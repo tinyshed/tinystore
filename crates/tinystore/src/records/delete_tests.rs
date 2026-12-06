@@ -5,10 +5,8 @@ use serde_json::json;
 
 use super::super::block;
 use super::super::bloom::may_hold;
-use super::super::fixture::{Fixture, carried_by, fixture, released};
-use super::super::head::Codec;
+use super::super::fixture::{Fixture, blocks, carried_by, fixture, released, write_as};
 use super::super::maintain::maintain;
-use super::super::segment::Schema;
 use crate::records::{AllEvents, Event, NewEvent, Not, SpanId, TraceId};
 use crate::{Error, ErrorKind};
 
@@ -68,31 +66,6 @@ fn polls_kept(before: &[(Option<String>, Vec<String>)], all: &AllEvents, deleted
 /// What `deleted` leaves of `events`, in their order.
 fn less(events: &[String], deleted: &[&str]) -> Vec<String> {
     events.iter().filter(|name| !deleted.contains(&name.as_str())).cloned().collect()
-}
-
-/// Every block's segment, id, body and the row of its segment.
-fn blocks(fixture: &Fixture) -> Vec<(i64, i64, Vec<u8>, Vec<u8>)> {
-    let sql = "select b.segment, b.id, b.body, s.body from blocks b join segments s on s.id = b.segment order by b.id";
-    let found = |connection: &rusqlite::Connection| {
-        let mut select = connection.prepare(sql).unwrap();
-        let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)));
-        Ok(rows.unwrap().map(Result::unwrap).collect())
-    };
-    fixture.records().file.read(found).unwrap()
-}
-
-/// Writes each block of `segment` again as `version`, which a release
-/// before wrote.
-fn write_as(fixture: &Fixture, segment: i64, version: u8) {
-    let mut codec = Codec::default();
-    for (_, id, body, row) in blocks(fixture).into_iter().filter(|(of, ..)| *of == segment) {
-        let old = block::written_as(&Schema::parse(&row, &mut codec).unwrap(), &body, version);
-        let write = move |tx: &crate::sqlite::Tx<'_>| {
-            tx.execute("update blocks set body = ?1 where id = ?2", rusqlite::params![old, id]).unwrap();
-            Ok(())
-        };
-        fixture.records().file.write(0, write).unwrap();
-    }
 }
 
 /// The version of each segment's blocks.

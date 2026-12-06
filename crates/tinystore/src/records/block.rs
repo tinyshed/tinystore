@@ -621,6 +621,30 @@ fn kept(schema: &Schema, opened: &Opened<'_>, codec: &mut Codec, wanted: &Wanted
     Ok(keep)
 }
 
+/// A block's times alone, each event's in their order, read by the block's
+/// own header: its other columns are neither expanded nor counted, and its
+/// segment's row is not asked.
+pub(super) fn times(body: &[u8]) -> Result<Vec<i64>> {
+    let Some((framed, sum)) = body.split_last_chunk::<4>() else {
+        return Err(Error::corrupt("a block shorter than its checksum"));
+    };
+    let versions = [VERSION, VERSION_4, VERSION_3, VERSION_2];
+    if !framed.first().is_some_and(|version| versions.contains(version)) {
+        return Err(Error::corrupt("a block's version"));
+    }
+    if crc32(framed) != u32::from_le_bytes(*sum) {
+        return Err(Error::corrupt("a block's checksum"));
+    }
+    let mut reader = Reader::new(&framed[1..]);
+    let count = reader.count(ROW_EVENTS);
+    let columns = reader.count(framed.len());
+    let lengths: Vec<usize> = (0..columns).map(|_| reader.count(framed.len())).collect();
+    let mut column = Reader::new(reader.take(lengths.first().copied().unwrap_or(0)));
+    let times = read_ints(&mut column, count);
+    column.finish()?;
+    if count > 0 && times.len() == count { Ok(times) } else { Err(Error::corrupt("a block's times")) }
+}
+
 /// A block's columns as a narrowing reads them.
 struct Column<'a, 'b> {
     opened: &'a Opened<'b>,

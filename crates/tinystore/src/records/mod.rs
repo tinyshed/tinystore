@@ -42,6 +42,7 @@ mod pack;
 mod poll;
 mod read;
 mod repair;
+mod rows;
 mod segment;
 mod sessions;
 mod stamp;

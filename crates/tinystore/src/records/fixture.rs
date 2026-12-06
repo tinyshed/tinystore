@@ -9,10 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::block;
 use super::carried::{FieldInfo, Kind, NameCount, StreamFields};
 use super::engine::Records;
 use super::event::{Event, Fields};
 use super::events::Events;
+use super::head::Codec;
+use super::segment::Schema;
 use crate::{Options, Store, TestClock};
 
 pub(crate) const SECOND: Duration = Duration::from_secs(1);
@@ -129,6 +132,31 @@ pub(crate) fn timed_in_turns(passes: usize, reads: &[(&str, &dyn Fn() -> u64)]) 
     for (((name, _), mut passes), found) in reads.iter().zip(taken).zip(found) {
         passes.sort_by(f64::total_cmp);
         println!("{name:<52} {:>9.1} ms  {}", passes[passes.len() / 2], found.unwrap_or_default());
+    }
+}
+
+/// Every block's segment, id, body and the row of its segment.
+pub(crate) fn blocks(fixture: &Fixture) -> Vec<(i64, i64, Vec<u8>, Vec<u8>)> {
+    let sql = "select b.segment, b.id, b.body, s.body from blocks b join segments s on s.id = b.segment order by b.id";
+    let found = |connection: &rusqlite::Connection| {
+        let mut select = connection.prepare(sql).unwrap();
+        let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)));
+        Ok(rows.unwrap().map(Result::unwrap).collect())
+    };
+    fixture.records().file.read(found).unwrap()
+}
+
+/// Writes each block of `segment` again as `version`, which a release
+/// before wrote.
+pub(crate) fn write_as(fixture: &Fixture, segment: i64, version: u8) {
+    let mut codec = Codec::default();
+    for (_, id, body, row) in blocks(fixture).into_iter().filter(|(of, ..)| *of == segment) {
+        let old = block::written_as(&Schema::parse(&row, &mut codec).unwrap(), &body, version);
+        let write = move |tx: &crate::sqlite::Tx<'_>| {
+            tx.execute("update blocks set body = ?1 where id = ?2", rusqlite::params![old, id]).unwrap();
+            Ok(())
+        };
+        fixture.records().file.write(0, write).unwrap();
     }
 }
 

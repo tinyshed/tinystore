@@ -409,6 +409,24 @@ impl List {
         self.query.limit
     }
 
+    /// What the read asks of the store, at its clock now; none when its
+    /// streams keep nothing of its range.
+    pub(super) fn asked(&self) -> Result<Option<Asked>> {
+        self.records.asked(self.stream.as_ref(), &self.query)
+    }
+
+    pub(super) fn records(&self) -> &Records {
+        &self.records
+    }
+
+    /// Whether the read asks for every event of its range: no name, level,
+    /// trace, condition or text narrows it.
+    pub(super) fn asks_a_range_alone(&self) -> bool {
+        let query = &self.query;
+        let plain = query.names.is_empty() && query.min_level.is_none() && query.trace_id.is_none();
+        plain && query.filters.is_empty() && query.search.is_none()
+    }
+
     /// An error of this read, named by what it reads.
     pub(super) fn within(&self, error: Error) -> Error {
         match &self.stream {
@@ -552,6 +570,24 @@ pub(super) struct Asked {
 }
 
 impl Asked {
+    /// The range in nanoseconds, both ends in it, and the streams read as
+    /// SQLite takes a list, none for every stream.
+    pub(super) fn range(&self) -> (i64, i64, Option<&str>) {
+        (self.first, self.last, self.only.as_deref())
+    }
+
+    /// The range a stream's events are read in, both ends in it: the read's,
+    /// from where the stream keeps its events; none of a stream not read.
+    pub(super) fn kept_range(&self, stream: i64) -> Option<(i64, i64)> {
+        let (_, keeps_from) = self.streams.get(&stream)?;
+        Some((self.first.max(*keeps_from), self.last))
+    }
+
+    /// A stream's name, as an error names it.
+    pub(super) fn name_of(&self, stream: i64) -> &str {
+        self.streams.get(&stream).map_or("", |(name, _)| name)
+    }
+
     /// The end of a row a read walks by: where it begins, oldest first, and
     /// where it ends, newest first.
     fn edge(&self, row: &Picked) -> i64 {

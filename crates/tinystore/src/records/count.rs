@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Each walks every event the read finds, a page at a time, so that what it
-//! holds is its answer and never the events.
+//! holds is its answer and never the events; but a count of a range alone,
+//! which its rows answer without an event built (`rows.rs`).
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -175,8 +176,13 @@ pub struct StreamInfo {
 impl List {
     /// How many events the read finds.
     pub fn count(&self) -> Result<u64> {
+        let events = self.walk("count")?;
+        if self.asks_a_range_alone() {
+            // from the rows' own counts, the times alone of those the range cuts
+            return self.count_by_rows().map(|(found, _)| found).map_err(|error| self.within(error));
+        }
         let mut found = 0;
-        for event in self.walk("count")? {
+        for event in events {
             event?;
             found += 1;
         }

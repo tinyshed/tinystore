@@ -252,8 +252,9 @@ pub(crate) const WAITING_JOBS: Limit = Limit::of("waiting jobs", u64::MAX, Kind:
 /// How long a transaction holds a database's writer before it rolls back.
 #[cfg(feature = "sql")]
 pub(crate) const TRANSACTION_MILLIS: Limit = Limit::of("transaction millis", 5000, Kind::Time);
-/// How long a walk of a statement's rows holds one snapshot.
-#[cfg(feature = "sql")]
+/// How long a walk holds one snapshot: of a statement's rows, past it,
+/// `limit` unless it reads on by its key.
+#[cfg(any(feature = "sql", feature = "records"))]
 pub(crate) const SNAPSHOT_MILLIS: Limit = Limit::of("snapshot millis", 5000, Kind::Time);
 /// How long a mirror's run waits for its next call.
 #[cfg(feature = "sql")]
