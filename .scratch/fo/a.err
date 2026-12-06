@@ -1,0 +1,4 @@
+{"time":"2026-10-17T22:08:42.569Z","level":"INFO","stream":"tinystore","msg":"a node serves its files","address":"127.0.0.1:7501"}
+{"time":"2026-10-17T22:08:42.570Z","level":"INFO","stream":"tinystore","msg":"serving","dir":"D:\\dev\\projects\\tinystore\\.scratch\\fo\\a","endpoints":"pipe:tinystore-05f2ac626ae3064b"}
+{"time":"2026-10-17T22:08:47.152Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-js/0.0.0 bun/1.4.2","clients":1}
+{"time":"2026-10-17T22:08:47.942Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-js/0.0.0 bun/1.4.2","clients":0}

@@ -1,0 +1,194 @@
+bun install --frozen-lockfile
+bun install v1.4.2 (744846f84)
+
+Checked 8 installs across 35 packages (no changes) [12.00ms]
+bun run check
+$ biome check . && tsc --noEmit
+test\console.test.ts:25:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    23 │ 	const slash = String.fromCharCode(92)
+    24 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     23  23 │     const slash = String.fromCharCode(92)
+     24  24 │     const uri = 'postgres://ann:hunter2@db/app'
+     25     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         25 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+  
+
+test\console.test.ts:27:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    26 │ 	const unicode = uri
+  > 27 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    28 │ 		.replaceAll('/', slash + 'u002f')
+    29 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const escaped = uri.replaceAll('/', slash + '/')
+     26  26 │     const unicode = uri
+     27     │ - → → .replaceAll(':',·slash·+·'u003a')
+         27 │ + → → .replaceAll(':',·`${slash}u003a`)
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29  29 │       .replaceAll('@', slash + 'u0040')
+  
+
+test\console.test.ts:28:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  > 28 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    29 │ 		.replaceAll('@', slash + 'u0040')
+    30 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28     │ - → → .replaceAll('/',·slash·+·'u002f')
+         28 │ + → → .replaceAll('/',·`${slash}u002f`)
+     29  29 │       .replaceAll('@', slash + 'u0040')
+     30  30 │     for (const value of [escaped, unicode]) {
+  
+
+test\console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 		.replaceAll(':', slash + 'u003a')
+    28 │ 		.replaceAll('/', slash + 'u002f')
+  > 29 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 	for (const value of [escaped, unicode]) {
+    31 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29     │ - → → .replaceAll('@',·slash·+·'u0040')
+         29 │ + → → .replaceAll('@',·`${slash}u0040`)
+     30  30 │     for (const value of [escaped, unicode]) {
+     31  31 │       const json = quote + value + quote
+  
+
+test\console.test.ts:33:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    31 │ 		const json = quote + value + quote
+    32 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 33 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    34 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    35 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     31  31 │       const json = quote + value + quote
+     32  32 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     33     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         33 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     34  34 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     35  35 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test\sql.test.ts:330:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    328 │ 			}
+    329 │ 			// no row was left unfilled between two parts
+  > 330 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    331 │ 		})
+    332 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+    328 328 │         }
+    329 329 │         // no row was left unfilled between two parts
+    330     │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+        330 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+    331 331 │       })
+    332 332 │   
+  
+
+src\connection.ts:6:1 assist/source/organizeImports  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Sort these imports.
+  
+     4 │ // remote server.
+     5 │ 
+   > 6 │ import { randomBytes } from 'node:crypto'
+       │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   > 7 │ import { readFileSync } from 'node:fs'
+        ...
+  > 20 │ import type { NodeOptions } from './store.ts'
+  > 21 │ import { ConnectionLostError, Session, type SessionOptions, type Stream, watch } from './session.ts'
+       │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    22 │ import { Empty, methods, StoreOptions } from './wire/protocol.ts'
+    23 │ 
+  
+  i Safe fix: Organize imports and exports (Biome)
+  
+     18  18 │   } from './errors.ts'
+     19  19 │   import type { PrivateChild, Runtime, TlsOptions, Transport } from './runtime.ts'
+     20     │ - import·type·{·NodeOptions·}·from·'./store.ts'
+     21     │ - import·{·ConnectionLostError,·Session,·type·SessionOptions,·type·Stream,·watch·}·from·'./session.ts'
+         20 │ + import·{·ConnectionLostError,·Session,·type·SessionOptions,·type·Stream,·watch·}·from·'./session.ts'
+         21 │ + import·type·{·NodeOptions·}·from·'./store.ts'
+     22  22 │   import { Empty, methods, StoreOptions } from './wire/protocol.ts'
+     23  23 │   
+  
+
+src\connection.ts format ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Formatter would have printed the following content:
+  
+    240 240 │     const committing = started.durability === undefined ? [] : ['--durability', started.durability]
+    241 241 │     const key = started.encryptionKeyFile
+    242     │ - → const·keyed·=·key·===·undefined·?·committing·:·[...committing,·'--encryption-key-file',·resolve(key)]
+        242 │ + → const·keyed·=
+        243 │ + → → key·===·undefined·?·committing·:·[...committing,·'--encryption-key-file',·resolve(key)]
+    243 244 │     return [...keyed, ...nodeFlags(started.node)]
+    244 245 │   }
+    ······· │ 
+    503 504 │     const token =
+    504 505 │       node?.token ??
+    505     │ - → → (node?.tokenFile·===·undefined·?·undefined·:·readFileSync(resolve(node.tokenFile),·'utf8').trim())
+        506 │ + → → (node?.tokenFile·===·undefined
+        507 │ + → → → ?·undefined
+        508 │ + → → → :·readFileSync(resolve(node.tokenFile),·'utf8').trim())
+    506 509 │     const options = StoreOptions.encode({
+    507 510 │       durability: started.durability,
+  
+
+Checked 76 files in 146ms. No fixes applied.
+Found 2 errors.
+Found 6 infos.
+check ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while running checks.
+  
+
+error: script "check" exited with code 1
+error: recipe `sdk-check` failed on line 66 with exit code 1

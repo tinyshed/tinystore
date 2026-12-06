@@ -1,0 +1,10 @@
+{"time":"2026-10-17T22:09:03.171Z","level":"INFO","stream":"tinystore","msg":"a node serves its files","address":"127.0.0.1:7501"}
+{"time":"2026-10-17T22:09:03.172Z","level":"INFO","stream":"tinystore","msg":"serving","dir":"D:\\dev\\projects\\tinystore\\.scratch\\fo\\a","endpoints":"pipe:tinystore-05f2ac626ae3064b"}
+{"time":"2026-10-17T22:09:03.173Z","level":"INFO","stream":"tinystore","msg":"a node is linked to the node it copies","node":"d13b7a1baf86e6f9419ec08c57b7aab6","from":"127.0.0.1:7502"}
+{"time":"2026-10-17T22:09:03.174Z","level":"ERROR","stream":"tinystore","msg":"another node writes a file this node wrote, at a later epoch: this node takes no more writes of it","node":"d13b7a1baf86e6f9419ec08c57b7aab6","file":"kv.db","epoch":2}
+{"time":"2026-10-17T22:09:03.182Z","level":"INFO","stream":"tinystore","msg":"a node handed a file's home over, and copies it","node":"d13b7a1baf86e6f9419ec08c57b7aab6","file":"kv.db","to":"127.0.0.1:7502"}
+{"time":"2026-10-17T22:09:13.223Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-cli/0.0.0","clients":1}
+{"time":"2026-10-17T22:09:13.223Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-cli/0.0.0","clients":0}
+{"time":"2026-10-17T22:09:28.565Z","level":"WARN","stream":"tinystore","msg":"a node's link to its witness","node":"d13b7a1baf86e6f9419ec08c57b7aab6","witness":"127.0.0.1:7445","error":"a link to the witness: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}
+{"time":"2026-10-17T22:09:28.651Z","level":"INFO","stream":"tinystore","msg":"a node's link ended","peer":"Some(127.0.0.1:63465)","error":"a link: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}
+{"time":"2026-10-17T22:09:28.651Z","level":"WARN","stream":"tinystore","msg":"a node's link to the node it copies","node":"d13b7a1baf86e6f9419ec08c57b7aab6","from":"127.0.0.1:7502","error":"a link: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}

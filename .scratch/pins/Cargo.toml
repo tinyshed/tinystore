@@ -1,0 +1,11 @@
+[package]
+name = "pins"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+tinystore = { path = "../../crates/tinystore", default-features = false, features = ["search"] }
+unicode-segmentation = "1.13"
+unicode-normalization = "0.1.26"

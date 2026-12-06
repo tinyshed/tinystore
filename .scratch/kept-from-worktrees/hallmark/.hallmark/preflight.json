@@ -1,0 +1,14 @@
+{
+  "scanned": "2026-10-27",
+  "findings": {
+    "fonts": "Geist Variable + Geist Mono Variable, installed through @fontsource (web/package.json; web/src/app.css:56-57); fonts are installed, never fetched (web/AGENTS.md)",
+    "palette": "--ts-* tokens in web/src/app.css: amber accent #e29a36 over violet-grey neutrals, light and dark, and ten editor looks under [data-look]",
+    "brand": "the stacked-layers logo with an amber top (web/src/lib/components/Logo.svelte), the amber accent",
+    "motion": "lib/motion.ts, lib/reveal.ts, the scenes (lib/scene), view transitions on a change of look",
+    "spacing": "literal px per component, no scale",
+    "framework": "SvelteKit 2, Svelte 5 runes, adapter-static, Shiki at build time, Bun server",
+    "rules": "components read --ts-* only; landing words from web/landing.md; landing numbers from the README's SVG cards; every route prerendered"
+  },
+  "preserve": ["the logo", "the amber accent", "every --ts-* token name and every look", "the words of landing.md and docs/", "every link, handler and route"],
+  "introduce": ["the system: type, scale, spacing, surfaces", "the landing's composition", "the reader's chrome: header, sidebar, outline, prose, code, pager"]
+}

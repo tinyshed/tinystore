@@ -1,0 +1,11 @@
+bun install --frozen-lockfile
+bun install v1.4.5 (a7733435c)
+warn: dependencies in ../sdk/js/package.json changed since lockfile was saved (run 'bun install')
+
+$ svelte-kit sync || echo ''
+
++ @tinyshed/tinystore@../sdk/js
+
+2 packages installed [1146.00ms]
+bun run tables
+$ bun src/lib/content/tables.ts

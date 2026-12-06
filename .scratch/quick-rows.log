@@ -1,0 +1,341 @@
+bun tools/quick.ts
+quick: 9 files changed, 6 steps
+
+> cargo fmt --all --check
+
+
+> just contracts
+bun tools/contracts.ts
+contracts: 343 held, 329 named by 1974 tests, 2 untested
+
+> cargo clippy -p tinystore --all-features --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+
+> cargo clippy -p tinystore --no-default-features --features records --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.95s
+
+> cargo clippy -p tinystore --no-default-features --features kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.91s
+
+> cargo test -p tinystore --all-features --lib --locked -- records::
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.89s
+     Running unittests src\lib.rs (target\debug\deps\tinystore-057fef72254650a2.exe)
+
+running 308 tests
+test aio::records::tests::a_tail_gives_events_of_one_time_in_a_reads_order_when_a_blocking_and_an_awaited_append_commit_together ... ok
+test aio::records::tests::an_append_commits_while_every_thread_of_the_pool_waits_for_the_memory_it_holds ... ok
+test aio::records::tests::an_awaited_append_refuses_what_the_blocking_one_refuses_naming_the_same ... ok
+test aio::records::tests::awaited_sessions_cut_the_read_by_a_pause ... ok
+test records::ahead::tests::a_search_of_ten_million_lines_a_page_after_another_and_read_ahead ... ignored, a timing, run by hand
+test aio::records::tests::an_awaited_append_of_an_id_its_stream_holds_is_false_and_writes_nothing ... ok
+test aio::records::tests::a_handle_crosses_to_and_from_the_blocking_api_and_answers_closed_once_its_store_closed ... ok
+test aio::records::tests::lines_written_and_flushed_become_the_events_the_blocking_writer_makes ... ok
+test records::block::tests::a_block_gives_back_each_events_arrival_with_it_in_the_order_it_holds_them ... ok
+test records::block::tests::a_block_gives_back_its_events_each_value_as_it_was_spelled ... ok
+test aio::records::tests::a_tail_wakes_for_what_is_appended_as_the_blocking_tail_gives_it_and_ends_when_the_store_closes ... ok
+test records::block::tests::a_block_of_version_2_gives_its_events_the_arrivals_of_where_they_lie_below_every_head_rows ... ok
+test records::block::tests::a_block_of_version_3_reads_as_it_was_written_its_events_without_ids ... ok
+test records::block::tests::a_block_keeps_its_holes_where_its_events_were_and_counts_them_among_its_slots ... ok
+test records::block::tests::a_block_of_version_4_reads_as_it_was_written_its_slots_without_a_hole ... ok
+test records::block::tests::a_block_read_with_another_segments_row_is_refused_and_never_more ... ok
+test records::block::tests::a_corpus_by_its_columns ... ignored, a measurement, run by hand
+test aio::records::tests::an_append_waits_for_the_stores_memory_on_no_thread_and_once_polled_commits_though_dropped ... ok
+test records::block::tests::a_segment_of_one_name_and_one_shape_writes_no_column_of_them ... ok
+test records::block::tests::a_thousand_lines_in_a_block_and_in_a_head_row ... ignored, a measurement, run by hand
+test records::block::tests::a_read_rebuilds_only_the_events_its_columns_leave_and_no_other_column_when_none_is_left ... ok
+test records::block::tests::the_fields_of_a_shape_past_the_segments_columns_come_back_whole ... ok
+test records::block::tests::arrivals_appended_in_the_order_of_their_times_take_a_few_bytes_a_block ... ok
+test records::bloom::tests::only_short_strings_nearly_all_distinct_look_like_ids ... ok
+test aio::records::tests::a_polled_append_commits_though_its_future_is_dropped_and_one_never_polled_writes_nothing ... ok
+test aio::records::tests::awaited_polls_the_streams_and_their_fields_answer_as_the_blocking_calls_do ... ok
+test records::carried::tests::a_kind_is_read_from_how_its_json_is_spelled ... ok
+test records::bloom::tests::a_filter_holds_every_value_it_was_made_of_and_few_others ... ok
+test aio::records::tests::an_append_compresses_on_the_pool_while_another_holds_the_codec_or_past_a_row_and_commits_though_dropped ... ok
+test aio::records::tests::awaited_appends_and_reads_answer_as_the_blocking_calls_do_on_the_same_store ... ok
+test records::block::tests::a_changed_or_missing_byte_is_refused ... ok
+test aio::records::tests::an_awaited_read_keeps_to_the_values_a_statement_of_a_database_gives ... ok
+test aio::records::tests::a_read_or_a_walk_whose_future_is_dropped_leaves_the_line_for_a_reader_at_once ... ok
+test records::carried::tests::what_listing_counting_and_upkeep_cost ... ignored, a timing, run by hand
+test records::condition::tests::a_count_kept_to_a_statement_of_fifty_thousand_beside_no_where_and_the_programs_own_filter ... ignored, a timing, run by hand
+test aio::records::tests::a_databases_stream_appends_with_an_awaited_transaction_and_batch_or_not_at_all ... ok
+test aio::records::tests::what_no_longer_reads_is_listed_and_dropped_as_the_blocking_calls_do ... ok
+test records::carried::tests::a_merge_sums_what_its_segments_carried_and_what_waits_is_added_to_it ... ok
+test records::ahead::tests::the_threads_that_read_ahead_read_under_the_cancellation_tokens_of_their_call ... ok
+test records::carried::tests::a_key_counts_once_an_event_with_every_kind_its_values_have_and_a_context_apart ... ok
+test records::carried::tests::upkeep_passes_over_a_segment_that_no_longer_reads_and_counts_the_others ... ok
+test records::carried::tests::what_a_stream_keeps_no_longer_leaves_its_counts_before_expiry_removes_it_and_after ... ok
+test records::carried::tests::a_pass_of_upkeep_counts_sixteen_segments_at_most_and_a_gone_one_keeps_no_keys ... ok
+test records::carried::tests::a_stream_says_which_names_and_fields_its_events_carry_before_and_after_they_are_packed ... ok
+test records::carried::tests::segments_an_earlier_release_packed_are_counted_by_upkeep_and_left_out_till_then ... ok
+test records::ahead::tests::a_block_that_no_longer_reads_fails_a_read_ahead_after_the_events_before_it_as_pages_one_after_another ... ok
+test records::buffer::tests::a_logger_dropped_while_a_flush_writes_loses_none_of_its_lines ... ok
+test records::condition::tests::conditions_compare_by_their_values_and_a_statements_by_itself ... ok
+test records::condition::tests::a_delete_reads_its_statement_once_as_it_starts ... ok
+test records::condition::tests::a_statement_keeps_to_its_values_what_v0_1_0_packed ... ok
+test records::count::tests::an_integer_and_a_float_compare_exactly ... ok
+test records::count::tests::a_count_finds_what_a_list_finds_packed_and_waiting ... ok
+test records::condition::tests::a_statement_is_read_as_a_query_starts_and_again_for_a_page_asked_after ... ok
+test records::ahead::tests::a_read_ahead_finds_each_event_once_while_heads_pack_and_segments_merge ... ok
+test records::count::tests::a_sum_of_integers_is_exact_and_a_fraction_makes_it_a_floats ... ok
+test records::count::tests::calendar_rows_begin_at_local_midnight_and_every_and_a_calendar_together_are_refused ... ok
+test records::condition::tests::a_statements_ones_and_zeros_find_an_events_booleans_as_sqlite_keeps_them ... ok
+test records::count::tests::an_aggregate_gives_a_row_a_span_and_a_value_of_its_keys ... ok
+test records::condition::tests::a_where_keeps_to_the_values_a_statement_of_a_database_gives ... ok
+test records::condition::tests::a_statements_values_compare_as_the_json_an_events_field_is_written_as ... ok
+test records::count::tests::field_names_are_the_keys_of_fields_and_contexts_sorted ... ok
+test records::count::tests::what_a_count_holds_of_different_values_is_bounded_in_bytes_and_a_sum_past_128_bits_is_limit ... ok
+test records::count::tests::field_names_are_the_first_keys_of_every_segment_and_head_in_their_order ... ok
+test records::count::tests::fill_gives_a_row_for_every_span_of_the_range_and_a_calendars_rows_their_local_date ... ok
+test records::count::tests::field_names_hold_the_heads_they_read_of_the_stores_memory ... ok
+test records::count::tests::an_aggregate_past_ten_thousand_rows_is_limit_and_never_a_smaller_answer ... ok
+test records::count::tests::top_and_by_read_message_as_the_events_own_and_a_field_of_that_name_without_one ... ok
+test records::count::tests::fill_needs_a_start_keeps_to_what_the_stream_keeps_and_is_bounded_before_the_read ... ok
+test records::count::tests::streams_are_those_with_events_with_what_they_keep_where_it_begins_and_their_newest ... ok
+test records::count::tests::largest_gives_the_events_of_a_keys_largest_numbers_first_those_of_one_number_in_read_order ... ok
+test records::count::tests::top_gives_a_keys_most_frequent_values_first ... ok
+test records::delete::tests::a_delete_takes_a_where_and_no_search_order_limit_or_after ... ok
+test records::delete::tests::a_delete_leaves_no_byte_of_what_it_deleted_in_the_file_or_its_wal ... ok
+test records::engine::tests::a_stream_has_a_name_as_a_bucket_has_and_keeps_for_more_than_no_time ... ok
+test records::event::tests::a_level_between_two_names_reads_as_the_one_under_it ... ok
+test records::event::tests::fields_are_an_object_or_none ... ok
+test records::event::tests::fields_keep_their_order_and_the_spelling_of_each_value ... ok
+test records::engine::tests::a_file_v0_1_0_wrote_reads_and_polls_as_v0_1_0_read_it_and_v0_1_0_refuses_it_once_opened ... ok
+test records::delete::tests::after_a_delete_nothing_finds_a_deleted_event_or_a_value_only_it_held ... ok
+test records::engine::tests::a_stream_nobody_gave_a_keep_keeps_fourteen_days ... ok
+test records::delete::tests::a_delete_moves_no_cursor_and_no_order_of_what_v0_1_0_packed_and_merged ... ok
+test records::engine::tests::another_keep_while_the_store_is_open_is_invalid_and_names_both ... ok
+test records::delete::tests::a_delete_moves_no_cursor_of_blocks_of_versions_3_4_and_5_and_its_merges_carry_the_holes ... ok
+test records::engine::tests::what_v0_1_0_packed_is_counted_by_upkeep_and_a_release_before_the_counts_refuses_the_file ... ok
+test records::engine::tests::events_appended_after_v0_1_0_come_after_its_own_of_one_time_in_the_order_appended ... ok
+test records::engine::tests::a_stream_keeps_what_an_open_gave_it_across_runs_and_an_open_that_gives_none_changes_nothing ... ok
+test records::events::ids_tests::an_event_on_time_is_written_beside_a_late_one_its_stream_holds ... ok
+test records::events::ids_tests::an_id_is_its_streams_own ... ok
+test records::events::ids_tests::an_id_is_1_to_128_bytes ... ok
+test records::condition::tests::a_statements_values_are_bounded_in_bytes_and_held_of_the_stores_memory ... ok
+test records::events::ids_tests::of_a_list_the_first_event_of_an_id_is_written_and_the_rest_of_it_whole ... ok
+test records::events::ids_tests::an_id_is_held_while_its_stream_holds_its_event ... ok
+test records::events::ids_tests::appends_of_one_id_at_once_write_it_once_and_a_tail_sees_it_once ... ok
+test records::events::ids_tests::an_event_whose_id_its_stream_holds_is_written_as_nothing_packed_or_not ... ok
+test records::events::tests::a_head_packed_empty_forgets_the_newest_event_it_held ... ok
+test records::events::tests::a_list_is_written_whole_or_not_at_all_and_a_refused_event_names_itself ... ok
+test records::condition::tests::a_statement_past_its_rows_that_writes_or_gives_two_columns_is_refused_and_a_tail_takes_none ... ok
+test records::events::tests::a_row_whose_bytes_changed_is_corrupt_and_names_itself ... ok
+test records::events::tests::an_event_appended_alone_can_be_late_and_a_producer_ahead_of_the_clock_makes_no_one_late ... ok
+test records::events::tests::an_event_is_refused_without_a_name_past_its_keys_or_with_fields_that_are_no_object ... ok
+test records::events::tests::an_appended_event_is_read_at_once_with_what_it_carries ... ok
+test records::events::tests::a_reopened_store_knows_what_its_heads_hold ... ok
+test records::events::tests::an_event_and_an_append_have_the_bytes_they_carry_at_most ... ok
+test records::events::tests::a_page_several_windows_fill_with_one_calls_events_goes_on_between_any_two_of_them ... ok
+test records::fuzzing::tests::bytes_of_no_row_fail_corrupt ... ok
+test records::events::tests::an_append_is_cut_into_rows_of_the_events_and_the_bytes_a_row_holds ... ok
+test records::head::tests::a_row_gives_back_its_events_in_the_order_they_were_written ... ok
+test records::events::tests::an_events_time_is_from_as_long_ago_as_its_stream_keeps_to_ten_minutes_ahead ... ok
+test records::head::tests::one_small_event_under_zstd ... ignored, a timing, run by hand
+test records::head::tests::a_row_of_version_1_reads_as_it_was_written_its_events_without_ids ... ok
+test records::ints::tests::a_column_cut_short_or_of_a_kind_nobody_wrote_is_said ... ok
+test records::ints::tests::a_column_of_one_value_takes_no_bit_a_value ... ok
+test records::ints::tests::a_dictionary_or_a_dominant_value_read_otherwise_than_written_is_refused ... ok
+test records::ints::tests::a_few_distinct_values_take_a_dictionary ... ok
+test records::ints::tests::small_values_among_a_few_wide_ones_take_a_rice_code ... ok
+test records::ints::tests::the_value_seven_in_eight_share_is_kept_once_and_the_others_apart ... ok
+test records::head::tests::a_changed_or_missing_byte_is_refused ... ok
+test records::ints::tests::times_of_a_millisecond_clock_take_a_few_bits_each ... ok
+test records::ints::tests::any_integers_come_back ... ok
+test records::level::tests::a_colour_marks_a_level_as_brackets_do ... ok
+test records::level::tests::a_lines_level_is_found_where_its_program_writes_it ... ok
+test records::ints::tests::values_near_a_steady_step_are_kept_as_how_far_off_it_they_lie ... ok
+test records::events::tests::an_event_more_than_ten_seconds_behind_its_streams_newest_is_late ... ok
+test records::events::tests::events_are_there_after_the_store_opens_again ... ok
+test records::events::tests::late_events_are_packed_from_their_own_head ... ok
+test records::events::tests::every_stream_is_read_together_and_a_stream_reads_its_own ... ok
+test records::lines::tests::a_stack_trace_goes_on_with_a_cause_a_traceback_and_an_exceptions_name ... ok
+test records::ahead::tests::ranges_read_at_once_wait_for_the_stores_memory_when_it_holds_one_page_of_them ... ok
+test records::fuzzing::tests::any_text_cut_anywhere_comes_back_line_by_line ... ok
+test records::lines::tests::a_line_that_is_no_utf8_keeps_a_replacement_for_each_byte_that_spells_nothing ... ok
+test records::lines::tests::a_flush_writes_every_line_ended_and_keeps_one_without_its_newline ... ok
+test records::logfmt::tests::a_logfmt_line_keeps_its_pairs_when_they_spell_it_again ... ok
+test records::lines::tests::a_line_longer_than_an_event_holds_is_dropped_whole_and_counted ... ok
+test records::lines::tests::a_json_line_whose_fields_weigh_past_an_event_is_kept_as_its_text ... ok
+test records::lines::tests::a_logfmt_line_becomes_its_pairs_and_a_json_line_its_fields_which_a_read_finds ... ok
+test records::lines::tests::a_lines_text_comes_back_however_it_was_cut_into_writes ... ok
+test records::lines::tests::an_event_that_may_still_grow_waits_for_a_flush_it_did_not_grow_through ... ok
+test records::lines::tests::a_writer_never_waits_drops_what_its_buffer_has_no_room_for_and_closes_with_its_store ... ok
+test records::events::tests::the_events_of_one_call_that_give_no_time_take_100_ns_each_and_read_back_in_pages ... ok
+test records::lines::tests::the_lines_of_a_stack_trace_a_traceback_or_a_json_value_make_one_event ... ok
+test records::events::tests::a_head_packed_in_part_keeps_its_newest_event_until_the_store_opens_again ... ok
+test records::lines::tests::however_a_text_is_cut_its_lines_come_back_but_those_longer_than_an_event_holds ... ok
+test records::logger::tests::a_console_below_the_store_prints_more_and_the_kept_line_carries_only_the_spans_its_level_takes ... ok
+test records::logger::tests::a_console_part_alone_keeps_every_level_and_prints_from_its_own ... ok
+test records::logger::tests::a_console_part_changes_what_is_printed_and_never_what_is_kept ... ok
+test records::logger::tests::a_full_buffer_drops_a_line_counts_it_and_a_flush_says_so_once_in_ten_minutes ... ok
+test records::logger::tests::a_key_an_inner_span_gives_again_replaces_the_outer_ones_where_it_prints_is_kept_and_is_found ... ok
+test records::logger::tests::a_line_is_printed_as_it_is_logged_and_kept_once_its_logger_flushes ... ok
+test records::logger::tests::a_line_the_file_refuses_is_dropped_and_counted_and_the_rest_are_kept ... ok
+test records::logger::tests::a_logger_dropped_with_lines_waiting_loses_none_of_them ... ok
+test records::logger::tests::a_logger_opens_with_a_streams_name_a_buffer_of_lines_and_the_streams_keep ... ok
+test records::logger::tests::a_single_level_sets_what_is_kept_and_what_is_printed ... ok
+test records::logger::tests::a_secret_is_hidden_where_it_prints_and_where_it_is_kept ... ok
+test records::fuzzing::tests::a_block_with_any_byte_changed_or_cut_gives_its_events_or_fails_corrupt ... ok
+test records::maintain::tests::a_row_goes_once_its_newest_event_is_past_what_its_stream_keeps ... ok
+test records::maintain::tests::what_a_stream_leaves_in_its_file ... ignored, a measurement, run by hand
+test records::maintain::tests::a_blocks_id_is_never_given_twice_though_its_block_left ... ok
+test records::maintain::tests::a_reader_finds_each_event_once_while_heads_pack_and_segments_merge ... ok
+test records::logger::tests::a_store_that_closes_keeps_what_its_loggers_held_and_drops_a_line_after ... ok
+test records::logger::tests::an_event_is_kept_with_its_name_and_neither_a_level_nor_a_message ... ok
+test records::merge::tests::a_merge_leaves_overlapping_segments_out ... ok
+test records::logger::tests::half_a_buffer_wakes_the_flush_before_its_second ... ok
+test records::maintain::tests::an_event_older_than_its_stream_keeps_is_never_read_and_maintenance_removes_its_row ... ok
+test records::logger::tests::the_stores_own_lines_are_printed_and_never_kept ... ok
+test records::maintain::tests::maintenance_with_nothing_to_remove_commits_nothing ... ok
+test records::merge::tests::a_holders_places_are_found_through_an_index ... ok
+test records::merge::tests::a_late_segment_merges_after_one_that_ends_at_its_time_and_a_poll_past_it_finds_each_event_once ... ok
+test records::merge::tests::a_merge_after_a_member_packed_later_that_ends_at_its_time_keeps_the_order_they_were_appended ... ok
+test records::merge::tests::a_merge_goes_past_a_segment_that_no_longer_reads_and_the_other_streams_merge ... ok
+test records::merge::tests::small_segments_merge_four_of_a_size_in_the_order_of_their_times ... ok
+test records::merge::tests::a_merge_reads_its_members_alone_so_a_segment_beside_them_that_no_longer_reads_stops_nothing ... ok
+test records::maintain::tests::an_abrupt_exit_loses_no_appended_event_before_or_after_a_pack ... ok
+test records::merge::tests::a_merge_that_meets_a_changed_segment_leaves_everything_as_it_was ... ok
+test records::merge::tests::a_merged_segment_expires_whole_with_its_places ... ok
+test records::merge::tests::a_segment_a_merge_leaves_out_for_overlapping_keeps_its_place_among_events_of_one_time ... ok
+test records::merge::tests::four_small_segments_merge_into_the_one_of_lowest_id_and_keep_their_places ... ok
+test records::merge::tests::a_merge_written_after_a_larger_segment_that_holds_one_of_its_times_keeps_the_order_they_were_appended ... ok
+test records::merge::tests::a_merged_segment_merges_again_and_each_place_still_names_its_own_events ... ok
+test records::merge::tests::places_move_by_where_their_holders_events_begin_when_a_holder_is_not_the_earliest ... ok
+test records::outbox::tests::a_fresh_id_is_a_uuid_of_version_7_of_the_events_time ... ok
+test records::logger::tests::each_variable_wins_over_its_own_part_and_leaves_the_other_as_the_code_gave_it ... ok
+test records::maintain::tests::the_pages_its_heads_left_go_back_once_no_append_took_them_for_a_while_and_every_read_stays ... ok
+test records::pack::tests::a_head_packing_cannot_hold_waits_and_the_other_heads_are_packed ... ok
+test records::outbox::outbox_tests::an_append_around_the_databases_transaction_from_inside_it_is_refused ... ok
+test records::outbox::outbox_tests::a_batch_appends_its_events_with_its_rows_or_not_at_all ... ok
+test records::pack::tests::a_head_row_that_left_while_it_was_packed_fails_the_whole_and_leaves_nothing_written ... ok
+test records::ahead::tests::ranges_read_at_once_find_each_event_once_in_order_as_pages_read_one_after_another ... ok
+test records::outbox::outbox_tests::an_event_appended_in_a_transaction_is_in_its_stream_when_the_transaction_returns ... ok
+test records::outbox::outbox_tests::an_event_appended_in_a_transaction_that_rolls_back_is_never_written ... ok
+test records::outbox::outbox_tests::an_id_its_stream_or_the_transaction_holds_is_appended_as_nothing ... ok
+test records::outbox::outbox_tests::a_stream_kept_elsewhere_is_refused_in_a_transaction_and_a_batch ... ok
+test records::pack::tests::a_segment_goes_whole_once_its_newest_event_is_past_what_its_stream_keeps ... ok
+test records::pack::tests::a_read_finds_each_event_once_in_what_is_packed_and_what_waits ... ok
+test records::outbox::outbox_tests::an_event_a_crash_left_in_the_outbox_is_moved_once_at_the_next_open ... ok
+test records::outbox::outbox_tests::an_event_its_stream_keeps_no_longer_by_its_move_is_dropped_and_one_ahead_waits ... ok
+test records::pack::tests::a_streams_events_are_packed_once_its_oldest_row_has_waited_an_hour ... ok
+test records::pack::tests::each_stream_is_packed_by_itself ... ok
+test records::pack::tests::a_segment_holds_its_events_in_the_order_of_their_times_those_of_one_time_as_they_were_written ... ok
+test records::outbox::outbox_tests::maintenance_moves_what_the_outbox_holds_once ... ok
+test records::pack::tests::a_segment_is_cut_into_blocks_of_the_events_and_the_bytes_a_block_holds ... ok
+test records::pack::tests::what_a_read_looks_for_is_found_in_a_block_as_in_a_head ... ok
+test records::poll::tests::a_cursor_keeps_its_place_across_merges_the_middle_of_a_merged_segment_included ... ok
+test records::pack::tests::a_store_of_little_memory_packs_its_heads_in_segments_that_fit_it ... ok
+test records::poll::tests::a_first_poll_that_finds_nothing_counts_nothing_keep_removed_before_it ... ok
+test records::events::tests::records_work_holds_the_stores_memory_waits_for_it_and_one_past_it_is_limit ... ok
+test records::poll::tests::a_poll_counts_the_events_keep_removed_while_they_waited_in_a_head ... ok
+test records::poll::tests::a_poll_counts_the_events_keep_removed_before_its_cursor_reached_them ... ok
+test records::poll::tests::a_stream_that_keeps_less_than_an_hour_packs_its_events_before_keep_takes_them ... ok
+test records::read::tests::a_filter_finds_a_key_in_the_fields_or_the_context_by_the_json_of_its_value ... ok
+test records::read::tests::a_name_a_level_and_a_trace_find_their_events ... ok
+test records::read::tests::a_key_written_twice_is_found_by_its_last_value_waiting_and_packed ... ok
+test records::poll::tests::a_poll_gives_every_packed_event_once_a_segment_of_one_stream_at_a_time ... ok
+test records::read::tests::a_list_finds_any_of_its_values_not_finds_an_absent_key_and_a_prefix_a_text_waiting_and_packed ... ok
+test records::read::tests::a_page_never_splits_a_time_and_more_at_one_time_than_it_holds_is_limit ... ok
+test records::read::tests::a_page_or_a_count_whose_token_was_cancelled_fails_cancelled ... ok
+test records::read::tests::a_page_of_rows_of_several_events_is_whole_up_to_its_limit_and_the_next_goes_on_from_there ... ok
+test records::read::tests::a_range_is_a_span_before_now_counted_once_or_a_start_in_it_and_an_end_not ... ok
+test records::read::tests::a_read_passes_a_block_whose_segment_or_filters_say_it_holds_nothing_asked ... ok
+test records::read::tests::a_read_walks_the_time_index_from_the_end_of_its_range_it_begins_at ... ok
+test records::read::tests::three_reads_of_a_packed_corpus ... ignored, a measurement, run by hand
+test records::read::tests::a_search_finds_its_phrase_in_the_message_the_name_and_the_values_whatever_its_case ... ok
+test records::read::tests::all_walks_every_event_a_page_at_a_time ... ok
+test records::read::tests::events_come_in_the_order_of_their_times_and_those_of_one_time_as_they_were_written ... ok
+test records::read::tests::pages_go_on_without_losing_or_repeating_an_event_from_either_end ... ok
+test records::pack::tests::a_segments_worth_is_packed_at_once_and_what_is_left_waits ... ok
+test records::read::tests::rows_that_reach_over_a_ranges_end_are_all_read_so_that_the_next_page_begins_past_this_one ... ok
+test records::pack::tests::what_each_head_holds_is_kept_beside_it_as_its_rows_come_are_packed_and_expire ... ok
+test records::count::tests::a_count_that_reads_what_it_asks_alone_answers_as_one_that_reads_its_events_whole ... ok
+test records::read::tests::a_streams_events_of_one_time_come_as_appended_while_late_ones_and_other_streams_pack_and_merge_beside ... ok
+test records::repair::tests::a_damaged_head_row_is_left_for_a_drop_and_the_rows_around_it_still_pack ... ok
+test records::repair::tests::a_changed_head_row_is_named_as_a_drop_names_it_and_once_dropped_reads_go_past_it ... ok
+test records::repair::tests::a_dropped_part_lets_go_of_the_ids_of_its_events_so_that_they_are_appended_again ... ok
+test records::read::tests::a_page_several_windows_fill_goes_on_by_the_times_the_file_keeps_to_the_nanosecond ... ok
+test records::read::tests::a_page_reads_on_past_the_events_that_match_nothing_until_it_holds_its_limit_or_the_range_ends ... ok
+test records::repair::tests::a_poll_that_meets_a_damaged_holder_through_a_place_lists_the_holder ... ok
+test records::repair::tests::only_what_no_longer_reads_is_dropped_a_segment_whole_and_a_poll_behind_it_told ... ok
+test records::segment::tests::a_key_written_twice_has_a_column_each_time_which_another_shape_shares_by_its_place ... ok
+test records::segment::tests::a_segment_gives_columns_to_its_first_shapes_and_keeps_the_fields_of_the_rest_whole ... ok
+test records::segment::tests::a_segment_keeps_each_name_context_and_shape_once ... ok
+test records::segment::tests::a_segment_row_gives_back_its_schema_and_a_changed_or_missing_byte_is_refused ... ok
+test records::sessions::tests::a_million_events_of_eight_thousand_people_cut_into_sessions_beside_their_count ... ignored, a timing, run by hand
+test records::repair::tests::a_merged_segment_is_dropped_with_its_places_and_a_poll_behind_it_told_of_all ... ok
+test records::read::tests::events_of_one_time_come_as_appended_across_streams_late_heads_packing_merges_and_a_reopen ... ok
+test records::repair::tests::what_no_longer_reads_is_said_once_however_often_it_is_met ... ok
+test records::sessions::tests::a_session_counts_every_event_keeps_its_first_and_is_partial_where_the_range_cuts_it ... ok
+test records::sessions::tests::sessions_are_cut_in_the_order_of_times_whatever_the_order_appended_streams_and_packing ... ok
+test records::sessions::tests::sessions_by_message_take_the_events_own_message ... ok
+test records::stamp::tests::a_fraction_is_one_to_nine_digits_and_more_stay_text ... ok
+test records::stamp::tests::a_stamp_is_how_far_behind_its_event_it_lies_whatever_its_zone ... ok
+test records::stamp::tests::a_time_no_calendar_or_clock_shows_stays_text ... ok
+test records::stamp::tests::a_value_keeps_up_to_four_stamps_each_within_reach_of_the_one_before ... ok
+test records::stamp::tests::every_layout_spells_its_text_back ... ok
+test records::stamp::tests::stamps_are_cut_only_where_they_pay_for_their_columns ... ok
+test records::stamp::tests::stamps_read_with_other_times_or_from_changed_bytes_are_other_text_or_refused_and_never_more ... ok
+test records::rows::tests::a_count_over_a_row_a_read_met_damaged_fails_as_the_list_does ... ok
+test records::rows::tests::an_aggregate_from_rows_counts_each_stream_from_where_it_keeps_its_events ... ok
+test records::sessions::tests::what_v0_1_0_packed_is_cut_into_sessions_in_the_order_it_reads ... ok
+test records::sessions::tests::two_visits_ninety_minutes_apart_are_two_sessions_and_first_sessions_keeps_the_first ... ok
+test records::rows::tests::a_count_reads_the_row_its_streams_keep_cuts ... ok
+test records::text::tests::a_column_whose_bytes_changed_is_said_and_never_more ... ok
+test records::text::tests::any_texts_come_back ... ok
+test records::text::tests::byte_strings_come_back_whatever_bytes_they_hold ... ok
+test records::text::tests::lines_short_of_their_count_or_their_last_break_are_refused ... ok
+test records::text::tests::text_past_what_a_decoder_may_expand_is_refused_before_it_is_expanded ... ok
+test records::text::tests::values_that_repeat_are_written_once ... ok
+test records::text::tests::what_a_decoder_expands_is_counted_across_its_columns ... ok
+test records::values::tests::a_column_is_compared_as_it_keeps_its_values_and_none_is_spelled ... ok
+test records::values::tests::a_column_of_a_kind_nobody_wrote_or_cut_short_is_refused ... ok
+test records::values::tests::a_column_read_for_a_few_values_leaves_the_others_empty ... ok
+test records::values::tests::a_counter_takes_no_bit_a_value ... ok
+test records::values::tests::integers_are_kept_as_integers_and_every_value_as_it_was_spelled ... ok
+test records::values::tests::integers_but_for_a_few_keep_those_apart ... ok
+test records::values::tests::integers_that_count_time_are_kept_as_how_far_behind_their_events_they_lie ... ok
+test records::values::tests::quoted_values_are_typed_by_what_is_inside_and_come_back_quoted ... ok
+test records::values::tests::text_that_spells_times_is_kept_with_them_cut_out ... ok
+test records::tail::tests::a_tail_ends_when_the_store_closes ... ok
+test records::tail::tests::a_tail_gives_the_events_appended_after_it_opened_a_batch_as_they_come ... ok
+test records::tail::tests::a_tail_takes_a_reads_conditions_and_no_range_order_or_limit ... ok
+test records::tail::tests::what_a_tail_gave_of_one_time_a_read_gives_in_its_order_once_it_is_packed ... ok
+test records::sessions::tests::sessions_past_their_bound_are_limit_and_a_cut_out_of_bounds_is_invalid ... ok
+test wire::records::tests::a_delete_answers_how_many_it_deleted_once_and_none_sent_again_and_takes_a_where ... ok
+test wire::records::tests::a_list_is_appended_whole_or_not_at_all_and_a_refused_event_names_its_place ... ok
+test records::tail::tests::a_tail_slower_than_its_writers_says_how_many_left_before_it_read_them ... ok
+test wire::records::tests::a_poll_from_no_cursor_finds_nothing_packed_yet_and_gives_a_cursor ... ok
+test wire::records::tests::a_query_reads_by_what_events_hold_and_counts_and_aggregates_them ... ok
+test wire::records::tests::a_condition_keeps_to_the_values_a_statement_of_a_database_of_this_connection_gives ... ok
+test records::read::tests::pages_of_rare_matches_hold_their_limit_but_the_last_and_go_on_without_losing_or_repeating_one ... ok
+test wire::records::tests::a_read_connection_reads_and_gives_no_stream_a_keep_nor_appends ... ok
+test records::rows::tests::an_aggregate_that_only_counts_reads_no_row_one_span_holds_whole ... ok
+test records::read::tests::a_read_finds_the_events_of_blocks_of_every_size ... ok
+test wire::records::tests::a_stream_says_which_names_and_fields_its_events_carry_and_a_name_no_stream_could_have_is_refused ... ok
+test wire::records::tests::a_tail_sends_the_events_appended_after_it_that_its_query_finds_until_cancelled ... ok
+test wire::records::tests::an_aggregate_given_fill_answers_every_span_and_a_calendars_rows_their_date ... ok
+test wire::records::tests::a_writers_pieces_become_events_however_its_lines_were_cut ... ok
+test wire::records::tests::an_append_answers_how_many_events_it_held_and_a_read_gives_each_its_id ... ok
+test wire::records::tests::an_appended_event_comes_back_whole_its_fields_spelled_as_they_were_written ... ok
+test records::rows::tests::a_count_of_a_range_reads_no_row_the_range_holds_whole_whatever_the_stream_holds ... ok
+test wire::records::tests::every_stream_says_what_it_keeps_and_the_keys_its_events_hold ... ok
+test wire::records::tests::a_tail_slower_than_the_writers_says_how_many_left_the_hold_before_it_read_them ... ok
+test wire::records::tests::largest_answers_the_events_of_a_keys_largest_numbers_and_refuses_a_limit_past_its_bound ... ok
+test wire::records::tests::sessions_answer_each_visit_with_its_count_and_first_events_and_refuse_no_gap ... ok
+test wire::records::tests::where_finds_a_value_itself_and_conditions_a_list_none_of_one_or_a_prefix ... ok
+test wire::records::tests::what_no_longer_reads_is_listed_and_dropped_and_what_still_reads_is_refused ... ok
+test records::rows::tests::a_count_reads_the_rows_of_a_segment_a_delete_left_holes_in ... ok
+test records::rows::tests::an_aggregate_from_rows_counts_what_one_from_events_counts ... ok
+test records::rows::tests::a_count_from_rows_finds_what_a_list_finds_in_blocks_of_every_version ... ok
+test records::rows::tests::a_count_from_rows_finds_what_a_list_finds_packed_waiting_and_late ... ok
+test records::condition::tests::a_statement_of_thousands_of_values_keeps_to_them_in_packed_blocks_as_a_short_list_does ... ok
+
+test result: ok. 299 passed; 0 failed; 9 ignored; 0 measured; 2090 filtered out; finished in 3.04s
+
+
+quick: every step passed in 53 s; CI runs every lint set
+exit 0

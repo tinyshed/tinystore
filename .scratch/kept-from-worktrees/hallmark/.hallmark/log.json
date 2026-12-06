@@ -1,0 +1,32 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "site",
+  "shape": "Workbench",
+  "theme": "cobalt",
+  "axes": "light/grotesk-sans/cool",
+  "hero": "Settled",
+  "nav": "search-led bar",
+  "footer": "mast",
+  "imagery": "product",
+  "photos": [],
+  "entry": "code sample",
+  "fingerprint": "workbench/settled/search-bar/mast/index/race",
+  "sections": [
+   "hero",
+   "race",
+   "index",
+   "numbers",
+   "band",
+   "footer"
+  ],
+  "signature": "the start measured in real seconds, and the CLI reading back what the sample wrote",
+  "waived": [
+   "39b",
+   "64"
+  ],
+  "prompt": "redesign the TinyStore docs site",
+  "date": "2026-10-27"
+ }
+]

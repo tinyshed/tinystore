@@ -1,0 +1,19 @@
+   Compiling search-plan-lab v0.1.0 (/src/tinystore/search-plan-lab)
+    Finished `release` profile [optimized] target(s) in 24.52s
+
+thread 'main' (190) panicked at src/blocks.rs:751:14:
+called `Result::unwrap()` on an `Err` value: SqliteFailure(Error { code: Unknown, extended_code: 1 }, Some("no such table: keys"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (192) panicked at src/blocks.rs:751:14:
+called `Result::unwrap()` on an `Err` value: SqliteFailure(Error { code: Unknown, extended_code: 1 }, Some("no such table: keys"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (202) panicked at src/blocks.rs:751:14:
+called `Result::unwrap()` on an `Err` value: SqliteFailure(Error { code: Unknown, extended_code: 1 }, Some("no such table: keys"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (204) panicked at src/blocks.rs:751:14:
+called `Result::unwrap()` on an `Err` value: SqliteFailure(Error { code: Unknown, extended_code: 1 }, Some("no such table: keys"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+exit 0

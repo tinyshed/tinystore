@@ -1,0 +1,308 @@
+diff --git a/crates/tinystore/src/records/block.rs b/crates/tinystore/src/records/block.rs
+index 39140e0d..d03670ad 100644
+--- a/crates/tinystore/src/records/block.rs
++++ b/crates/tinystore/src/records/block.rs
+@@ -621,6 +621,25 @@ fn kept(schema: &Schema, opened: &Opened<'_>, codec: &mut Codec, wanted: &Wanted
+     Ok(keep)
+ }
+ 
++/// SPIKE: a block's times alone, read by its header with no segment's row.
++pub(super) fn times_alone(body: &[u8]) -> Result<Vec<i64>> {
++    let Some((framed, sum)) = body.split_last_chunk::<4>() else {
++        return Err(Error::corrupt("a block shorter than its checksum"));
++    };
++    if crc32(framed) != u32::from_le_bytes(*sum) {
++        return Err(Error::corrupt("a block's checksum"));
++    }
++    let mut reader = Reader::new(&framed[1..]);
++    let count = reader.count(ROW_EVENTS);
++    let written = reader.count(4096);
++    let first = reader.count(framed.len());
++    (1..written).for_each(|_| drop(reader.count(framed.len())));
++    let mut column = Reader::new(reader.take(first));
++    let times = read_ints(&mut column, count);
++    column.finish()?;
++    if times.len() == count { Ok(times) } else { Err(Error::corrupt("a block's times")) }
++}
++
+ /// A block's columns as a narrowing reads them.
+ struct Column<'a, 'b> {
+     opened: &'a Opened<'b>,
+diff --git a/crates/tinystore/src/records/read.rs b/crates/tinystore/src/records/read.rs
+index cc9c0c3f..fb486062 100644
+--- a/crates/tinystore/src/records/read.rs
++++ b/crates/tinystore/src/records/read.rs
+@@ -1197,6 +1197,9 @@ fn segments_keys(connection: &Connection, asked: &Asked, prefix: &str, keys: &mu
+     Ok(())
+ }
+ 
++#[path = "spike.rs"]
++mod spike;
++
+ #[cfg(test)]
+ #[path = "read_tests.rs"]
+ mod tests;
+diff --git a/crates/tinystore/src/records/spike.rs b/crates/tinystore/src/records/spike.rs
+new file mode 100644
+index 00000000..121b8ce5
+--- /dev/null
++++ b/crates/tinystore/src/records/spike.rs
+@@ -0,0 +1,141 @@
++//! SPIKE, not to be committed: a count by the walk's stretches, a row's
++//! count where the range holds the row whole, its times alone otherwise.
++
++use std::collections::HashMap;
++
++use rusqlite::{Connection, OptionalExtension};
++
++use super::*;
++use crate::walk::fold::{Counted, Fold, Source, Stretch, Weighs, run};
++
++const HOLED: &str = "select exists (select 1 from segments where (id = ?1 or holder = ?1) and erased > 0)";
++
++struct RowsOf<'r> {
++    records: &'r Records,
++    asked: &'r Asked,
++}
++
++struct RowKept {
++    stream: i64,
++    first_at: i64,
++    last_at: i64,
++    events: u64,
++    holed: bool,
++}
++
++struct RowPiece {
++    head: bool,
++    stream: i64,
++    body: Vec<u8>,
++}
++
++impl Weighs for RowPiece {
++    fn bytes(&self) -> usize {
++        self.body.len()
++    }
++}
++
++impl Source for RowsOf<'_> {
++    /// Where a row begins, a block before a head row of that time, and its id.
++    type Place = (i64, bool, i64);
++    type Want = ();
++    type Kept = RowKept;
++    type Piece = RowPiece;
++
++    fn file(&self) -> &crate::sqlite::File {
++        &self.records.file
++    }
++
++    fn scan(
++        &self,
++        snapshot: &Connection,
++        from: Option<&Self::Place>,
++        (): &(),
++        each: &mut dyn FnMut(Stretch<'_, Self>) -> Result<bool>,
++    ) -> Result<()> {
++        let failed = |error| sql_error("read a row of a count", error);
++        let mut holed: HashMap<i64, bool> = HashMap::new();
++        walk_rows(snapshot, self.asked, |row| {
++            let head = matches!(row.kind, Kind::Head);
++            let place = (row.first_at, head, row.id);
++            if from.is_some_and(|from| place <= *from) {
++                return Ok(true);
++            }
++            let holes = match (head, holed.get(&row.segment)) {
++                (true, _) => false,
++                (false, Some(holes)) => *holes,
++                (false, None) => {
++                    let holes: bool = snapshot
++                        .prepare_cached(HOLED)
++                        .and_then(|mut select| select.query_row([row.segment], |found| found.get(0)))
++                        .map_err(failed)?;
++                    holed.insert(row.segment, holes);
++                    holes
++                }
++            };
++            let (stream, id) = (row.stream, row.id);
++            let kept =
++                RowKept { stream, first_at: row.first_at, last_at: row.last_at, events: row.events, holed: holes };
++            let mut read = || -> Result<RowPiece> {
++                let body: Option<Vec<u8>> = snapshot
++                    .prepare_cached(if head { HEAD_BODY } else { BLOCK_BODY })
++                    .and_then(|mut select| select.query_row([id], |found| found.get(0)).optional())
++                    .map_err(failed)?;
++                Ok(RowPiece { head, stream, body: body.ok_or_else(|| Error::corrupt("a row its index names"))? })
++            };
++            each(Stretch { place, kept, read: &mut read })
++        })
++    }
++}
++
++struct Count<'a> {
++    asked: &'a Asked,
++    total: u64,
++}
++
++impl Count<'_> {
++    /// The range a stream's events are counted in, both ends in it.
++    fn range(&self, stream: i64) -> Option<(i64, i64)> {
++        let (_, keeps_from) = self.asked.streams.get(&stream)?;
++        Some((self.asked.first.max(*keeps_from), self.asked.last))
++    }
++}
++
++impl Fold<RowsOf<'_>> for Count<'_> {
++    type State = u64;
++    type Answer = u64;
++
++    fn want(&self) {}
++
++    fn kept(&self, kept: &RowKept) -> Option<u64> {
++        let Some((from, to)) = self.range(kept.stream) else { return Some(0) };
++        (!kept.holed && kept.first_at >= from && kept.last_at <= to).then_some(kept.events)
++    }
++
++    fn fold(&self, piece: RowPiece) -> Result<u64> {
++        let Some((from, to)) = self.range(piece.stream) else { return Ok(0) };
++        let times: Vec<i64> = if piece.head {
++            head::parse(&piece.body, &mut Codec::default())?.into_iter().map(|event| event.at).collect()
++        } else {
++            block::times_alone(&piece.body)?
++        };
++        Ok(times.iter().filter(|at| (from..=to).contains(*at)).count() as u64)
++    }
++
++    fn join(&mut self, state: u64) -> Result<()> {
++        self.total += state;
++        Ok(())
++    }
++
++    fn finish(self) -> Result<u64> {
++        Ok(self.total)
++    }
++}
++
++impl List {
++    /// SPIKE: `count` of a read that asks a range alone, by the walk.
++    pub fn count_by_walk(&self) -> Result<(u64, Counted)> {
++        let Some(asked) = self.records.asked(self.stream.as_ref(), &self.query)? else { return Ok((0, [0; 4])) };
++        run(&RowsOf { records: &self.records, asked: &asked }, Count { asked: &asked, total: 0 }, 16 << 20)
++    }
++}
+diff --git a/crates/tinystore/src/walk/fold.rs b/crates/tinystore/src/walk/fold.rs
+new file mode 100644
+index 00000000..25414329
+--- /dev/null
++++ b/crates/tinystore/src/walk/fold.rs
+@@ -0,0 +1,98 @@
++//! SPIKE, not to be committed: a storage read a stretch at a time, each
++//! answered from what its row keeps of it or from its bytes.
++
++use rusqlite::Connection;
++
++use crate::Result;
++use crate::sqlite::File;
++
++pub(crate) trait Source {
++    type Place: Clone + PartialEq;
++    type Want;
++    type Kept;
++    type Piece: Weighs;
++
++    fn file(&self) -> &File;
++
++    /// Gives `each` the stretches after `from`, in their order, inside one
++    /// snapshot, while it says to go on.
++    fn scan(
++        &self,
++        snapshot: &Connection,
++        from: Option<&Self::Place>,
++        want: &Self::Want,
++        each: &mut dyn FnMut(Stretch<'_, Self>) -> Result<bool>,
++    ) -> Result<()>;
++}
++
++pub(crate) struct Stretch<'a, S: Source + ?Sized> {
++    pub(crate) place: S::Place,
++    pub(crate) kept: S::Kept,
++    pub(crate) read: &'a mut dyn FnMut() -> Result<S::Piece>,
++}
++
++pub(crate) trait Weighs {
++    fn bytes(&self) -> usize;
++}
++
++pub(crate) trait Fold<S: Source> {
++    type State;
++    type Answer;
++
++    fn want(&self) -> S::Want;
++    fn kept(&self, kept: &S::Kept) -> Option<Self::State>;
++    fn fold(&self, piece: S::Piece) -> Result<Self::State>;
++    fn join(&mut self, state: Self::State) -> Result<()>;
++    fn finish(self) -> Result<Self::Answer>;
++}
++
++/// Stretches answered from their rows, read, the bytes read and snapshots.
++pub(crate) type Counted = [usize; 4];
++
++/// Runs a fold that answers once over a source, `room` bytes a snapshot.
++pub(crate) fn run<S: Source, F: Fold<S>>(source: &S, mut fold: F, room: usize) -> Result<(F::Answer, Counted)> {
++    let want = fold.want();
++    let mut counted = [0; 4];
++    let mut from: Option<S::Place> = None;
++    loop {
++        crate::cancel::check(|| "a walk".to_owned())?;
++        let mut taken: Vec<std::result::Result<F::State, S::Piece>> = Vec::new();
++        let (mut last, mut more, mut bytes) = (None, false, 0);
++        source.file().read(|snapshot| {
++            source.scan(snapshot, from.as_ref(), &want, &mut |stretch| {
++                if bytes >= room {
++                    more = true;
++                    return Ok(false);
++                }
++                match fold.kept(&stretch.kept) {
++                    Some(state) => {
++                        counted[0] += 1;
++                        taken.push(Ok(state));
++                    }
++                    None => {
++                        let piece = (stretch.read)()?;
++                        bytes += piece.bytes();
++                        counted[1] += 1;
++                        taken.push(Err(piece));
++                    }
++                }
++                last = Some(stretch.place);
++                Ok(true)
++            })
++        })?;
++        counted[2] += bytes;
++        counted[3] += 1;
++        // decoded and joined outside the snapshot, in the order of their places
++        for each in taken {
++            let state = match each {
++                Ok(state) => state,
++                Err(piece) => fold.fold(piece)?,
++            };
++            fold.join(state)?;
++        }
++        if !more {
++            return Ok((fold.finish()?, counted));
++        }
++        from = last;
++    }
++}
+diff --git a/crates/tinystore/src/walk/mod.rs b/crates/tinystore/src/walk/mod.rs
+index cb24b3bc..8e764df4 100644
+--- a/crates/tinystore/src/walk/mod.rs
++++ b/crates/tinystore/src/walk/mod.rs
+@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+ use std::time::{Duration, SystemTime};
+ 
++pub(crate) mod fold;
++
+ use crate::pool::Pool;
+ use crate::{Error, Result};
+ 

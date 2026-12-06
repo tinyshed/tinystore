@@ -1,0 +1,1115 @@
+bun install v1.4.2 (744846f84)
+
+Checked 9 installs across 35 packages (no changes) [27.00ms]
+$ biome check . && tsc --noEmit
+test/console.test.ts:25:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    23 │ 	const slash = String.fromCharCode(92)
+    24 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     23  23 │     const slash = String.fromCharCode(92)
+     24  24 │     const uri = 'postgres://ann:hunter2@db/app'
+     25     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         25 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+  
+
+test/console.test.ts:27:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    26 │ 	const unicode = uri
+  > 27 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    28 │ 		.replaceAll('/', slash + 'u002f')
+    29 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const escaped = uri.replaceAll('/', slash + '/')
+     26  26 │     const unicode = uri
+     27     │ - → → .replaceAll(':',·slash·+·'u003a')
+         27 │ + → → .replaceAll(':',·`${slash}u003a`)
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29  29 │       .replaceAll('@', slash + 'u0040')
+  
+
+test/console.test.ts:28:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  > 28 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    29 │ 		.replaceAll('@', slash + 'u0040')
+    30 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28     │ - → → .replaceAll('/',·slash·+·'u002f')
+         28 │ + → → .replaceAll('/',·`${slash}u002f`)
+     29  29 │       .replaceAll('@', slash + 'u0040')
+     30  30 │     for (const value of [escaped, unicode]) {
+  
+
+test/console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 		.replaceAll(':', slash + 'u003a')
+    28 │ 		.replaceAll('/', slash + 'u002f')
+  > 29 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 	for (const value of [escaped, unicode]) {
+    31 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29     │ - → → .replaceAll('@',·slash·+·'u0040')
+         29 │ + → → .replaceAll('@',·`${slash}u0040`)
+     30  30 │     for (const value of [escaped, unicode]) {
+     31  31 │       const json = quote + value + quote
+  
+
+test/console.test.ts:33:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    31 │ 		const json = quote + value + quote
+    32 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 33 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    34 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    35 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     31  31 │       const json = quote + value + quote
+     32  32 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     33     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         33 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     34  34 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     35  35 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test/sql.test.ts:330:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    328 │ 			}
+    329 │ 			// no row was left unfilled between two parts
+  > 330 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    331 │ 		})
+    332 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+    328 328 │         }
+    329 329 │         // no row was left unfilled between two parts
+    330     │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+        330 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+    331 331 │       })
+    332 332 │   
+  
+
+Checked 67 files in 144ms. No fixes applied.
+Found 6 infos.
+bun test v1.4.2 (744846f84)
+
+test/clock.test.ts:
+(pass) a private store runs on the clock it is given, which moves only forward [21.35ms]
+(pass) a running worker runs at once a job the moved clock made due [48.30ms]
+(pass) a clock is a private store's, and a store on the system's time refuses to move one [4.60ms]
+
+test/metrics.test.ts:
+(pass) metrics through the core in this process > a series comes back bit for bit, its samples as two columns [4.41ms]
+(pass) metrics through the core in this process > an aggregate's buckets are exact by group, and a timer's percentile is its bounds [6.22ms]
+(pass) metrics through the core in this process > instruments count into the store's totals, a set of labels a series each [3.08ms]
+(pass) metrics through the core in this process > a timer's measure answers, rethrows, and records either way [0.92ms]
+{"time":"2026-10-13T09:28:58.134Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+(pass) metrics through the core in this process > an instrument the store refuses fails the next flush, writes nothing and keeps no other out [3.69ms]
+(pass) metrics through the core in this process > a call that would take a sum past the largest number throws where the program made it [1.33ms]
+(pass) metrics through the core in this process > a gauge's functions read a set of labels each, and a set is read by one [0.99ms]
+(pass) metrics through the core in this process > a call an instrument refuses throws where the program made it [0.31ms]
+(pass) metrics through the core in this process > a call made while a batch is on its way counts in the next [6.14ms]
+(pass) metrics through the core in this process > what a store holds, a page at a time, and its removal [2.84ms]
+(pass) metrics through a private child > a series comes back bit for bit, its samples as two columns [3.54ms]
+(pass) metrics through a private child > an aggregate's buckets are exact by group, and a timer's percentile is its bounds [6.07ms]
+(pass) metrics through a private child > instruments count into the store's totals, a set of labels a series each [3.53ms]
+(pass) metrics through a private child > a timer's measure answers, rethrows, and records either way [1.18ms]
+{"time":"2026-10-13T09:28:58.168Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+(pass) metrics through a private child > an instrument the store refuses fails the next flush, writes nothing and keeps no other out [2.41ms]
+(pass) metrics through a private child > a call that would take a sum past the largest number throws where the program made it [1.71ms]
+(pass) metrics through a private child > a gauge's functions read a set of labels each, and a set is read by one [1.31ms]
+(pass) metrics through a private child > a call an instrument refuses throws where the program made it [0.17ms]
+(pass) metrics through a private child > a call made while a batch is on its way counts in the next [13.12ms]
+(pass) metrics through a private child > what a store holds, a page at a time, and its removal [4.48ms]
+(pass) metrics through a sidecar > a series comes back bit for bit, its samples as two columns [2.95ms]
+(pass) metrics through a sidecar > an aggregate's buckets are exact by group, and a timer's percentile is its bounds [4.88ms]
+(pass) metrics through a sidecar > instruments count into the store's totals, a set of labels a series each [3.02ms]
+(pass) metrics through a sidecar > a timer's measure answers, rethrows, and records either way [1.03ms]
+{"time":"2026-10-13T09:28:58.214Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+(pass) metrics through a sidecar > an instrument the store refuses fails the next flush, writes nothing and keeps no other out [1.92ms]
+(pass) metrics through a sidecar > a call that would take a sum past the largest number throws where the program made it [1.41ms]
+(pass) metrics through a sidecar > a gauge's functions read a set of labels each, and a set is read by one [0.98ms]
+(pass) metrics through a sidecar > a call an instrument refuses throws where the program made it [0.06ms]
+(pass) metrics through a sidecar > a call made while a batch is on its way counts in the next [7.59ms]
+(pass) metrics through a sidecar > what a store holds, a page at a time, and its removal [3.42ms]
+(pass) metrics through a remote server over TCP > a series comes back bit for bit, its samples as two columns [3.82ms]
+(pass) metrics through a remote server over TCP > an aggregate's buckets are exact by group, and a timer's percentile is its bounds [4.78ms]
+(pass) metrics through a remote server over TCP > instruments count into the store's totals, a set of labels a series each [3.19ms]
+(pass) metrics through a remote server over TCP > a timer's measure answers, rethrows, and records either way [0.95ms]
+{"time":"2026-10-13T09:28:58.285Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+(pass) metrics through a remote server over TCP > an instrument the store refuses fails the next flush, writes nothing and keeps no other out [1.72ms]
+(pass) metrics through a remote server over TCP > a call that would take a sum past the largest number throws where the program made it [1.39ms]
+(pass) metrics through a remote server over TCP > a gauge's functions read a set of labels each, and a set is read by one [1.07ms]
+(pass) metrics through a remote server over TCP > a call an instrument refuses throws where the program made it [0.07ms]
+(pass) metrics through a remote server over TCP > a call made while a batch is on its way counts in the next [8.78ms]
+(pass) metrics through a remote server over TCP > what a store holds, a page at a time, and its removal [3.08ms]
+{"time":"2026-10-13T09:28:58.305Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.306Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-13T09:28:58.307Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.307Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-13T09:28:58.309Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.309Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-13T09:28:58.312Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.313Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-13T09:28:58.317Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.317Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+(pass) a batch whose answer a lost connection took counts once [15.50ms]
+{"time":"2026-10-13T09:28:58.321Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-13T09:28:58.321Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-10-13T09:28:58.321Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+(pass) a flush the store cannot be reached for fails, and what it carried goes once it can be [4.13ms]
+(pass) what a program writes wrong does not compile: a duration, an op, a label its instrument has not [0.03ms]
+{"time":"2026-10-13T09:28:58.345Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-10-13T09:28:58.347Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-10-13T09:28:58.347Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+(pass) a flush whose batch a store that started again may have counted fails, its outcome unknown, and counts nothing twice [27.39ms]
+(pass) a value falls in the interval of the grid where the store puts it [0.18ms]
+
+test/logger.test.ts:
+{"time":"2026-10-13T09:28:58.351Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+(pass) a logger's buffer > what filled the buffer while a write ran goes as the write ends, not at the next second [0.66ms]
+{"time":"2026-10-13T09:28:58.351Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+(pass) a logger's buffer > a write that fails drops its lines and lets the next go [0.24ms]
+(pass) FORCE_COLOR > makes a pipe pretty and coloured, unless NO_COLOR [88.11ms]
+(pass) LOG_LEVEL, LOG_FORMAT and LOG_TIME > win over the options, and never turn on a console turned off [0.64ms]
+(pass) LOG_LEVEL, LOG_FORMAT and LOG_TIME > a value they cannot mean is ignored, and said once [0.22ms]
+(pass) a logger writes where to says: JSON off a terminal, pretty on one [0.12ms]
+
+test/pipe.test.ts:
+(pass) a value set through the core in this process reads back [2.36ms]
+(pass) many writes at once share the core and all land [11.85ms]
+(pass) an answer longer than the room it is read into comes whole [13.75ms]
+(pass) take reads a key once [1.85ms]
+
+test/background.test.ts:
+(pass) background work > a repeated failure is said once a quiet period, and its recovery once [0.12ms]
+(pass) background work > a failure that changes is said at once [0.06ms]
+(pass) background work > dropped lines are said at a flush, once a quiet period, counted since the last time [0.07ms]
+
+test/direct.test.ts:
+(pass) calls made in one turn leave in one write, and each gets its own answer [0.53ms]
+(pass) a read whose connection ends goes on the next one, and a write says its outcome is unknown [0.42ms]
+(pass) an answer that is not its message fails its call alone [0.23ms]
+(pass) stream IDs sharing a table slot resolve their own calls in any order [2.06ms]
+(pass) a prepared get keeps key validation and rebuilds its prefix after reconnecting [0.80ms]
+
+test/queries.test.ts:
+(pass) the query vectors > equal values in the order of their names, a group of alternatives, an order and a limit [0.90ms]
+(pass) the query vectors > a piece of SQL beside others goes in parentheses [0.06ms]
+(pass) the query vectors > a piece of SQL alone stands as it is [0.03ms]
+(pass) the query vectors > null is is null [0.03ms]
+(pass) the query vectors > a list is in, one value of any length [0.05ms]
+(pass) the query vectors > an empty list finds nothing, and is the same statement [0.05ms]
+(pass) the query vectors > groups inside groups, their values in the order they are written [0.11ms]
+(pass) the query vectors > a piece with an or of its own, inside a group, goes in parentheses [0.04ms]
+(pass) the query vectors > an empty or finds nothing, and an empty and everything [0.02ms]
+(pass) the query vectors > a ? in a string or a comment is not a placeholder [0.06ms]
+(pass) the query vectors > a join without select reads the first table's columns [0.13ms]
+(pass) the query vectors > a left join's condition keeps its values in its on [0.07ms]
+(pass) the query vectors > a select, its groups and a condition on them [0.11ms]
+(pass) the query vectors > a name a request chooses is quoted, each part on its own [0.03ms]
+(pass) the query vectors > a limit and an offset compile once [0.04ms]
+(pass) the query vectors > an offset without a limit [0.02ms]
+(pass) the query vectors > a JSON list holding a value [0.03ms]
+(pass) the query vectors > an update sets values and pieces of SQL, where its condition says [0.18ms]
+(pass) the query vectors > a delete deletes where its condition says [0.05ms]
+(pass) the query vectors > rows inserted as one statement, given back as the file keeps them [0.29ms]
+(pass) the query vectors > an upsert sets only what it names, on the row its owner holds [0.15ms]
+(pass) the query vectors > a count counts every match, without the order and the limit [0.13ms]
+(pass) the query vectors > an included query's rows as literals in its row, in its order, its limit a row's [0.35ms]
+(pass) the query vectors > an included query beside a select, its column named by as, its values before the row's own [0.12ms]
+(pass) an included query > a select's columns are named by themselves or by their as [0.13ms]
+(pass) an included query > rows read back from their literals [0.34ms]
+
+test/protocol.test.ts:
+(pass) protocol 2 > the methods are the schema’s, by name and number [0.02ms]
+(pass) protocol 2 > blobs.Open with every field [0.21ms]
+(pass) protocol 2 > blobs.Open with no field [0.03ms]
+(pass) protocol 2 > blobs.At with every field [0.13ms]
+(pass) protocol 2 > blobs.At with no field [0.02ms]
+(pass) protocol 2 > blobs.Info with every field [0.20ms]
+(pass) protocol 2 > blobs.Info with no field [0.02ms]
+(pass) protocol 2 > blobs.Write with every field [0.19ms]
+(pass) protocol 2 > blobs.Write with no field [0.02ms]
+(pass) protocol 2 > blobs.Written with every field [0.16ms]
+(pass) protocol 2 > blobs.Written with no field [0.03ms]
+(pass) protocol 2 > blobs.Piece with every field [0.06ms]
+(pass) protocol 2 > blobs.Piece with no field [0.01ms]
+(pass) protocol 2 > blobs.Got with every field [0.16ms]
+(pass) protocol 2 > blobs.Got with no field [0.01ms]
+(pass) protocol 2 > blobs.Read with every field [0.11ms]
+(pass) protocol 2 > blobs.Read with no field [0.01ms]
+(pass) protocol 2 > blobs.Head with every field [0.15ms]
+(pass) protocol 2 > blobs.Head with no field [0.02ms]
+(pass) protocol 2 > blobs.Delete with every field [0.12ms]
+(pass) protocol 2 > blobs.Delete with no field [0.02ms]
+(pass) protocol 2 > blobs.Move with every field [0.09ms]
+(pass) protocol 2 > blobs.Move with no field [0.01ms]
+(pass) protocol 2 > blobs.Expire with every field [0.08ms]
+(pass) protocol 2 > blobs.Expire with no field [0.01ms]
+(pass) protocol 2 > blobs.Found with every field [0.06ms]
+(pass) protocol 2 > blobs.Found with no field [0.01ms]
+(pass) protocol 2 > blobs.List with every field [0.09ms]
+(pass) protocol 2 > blobs.List with no field [0.02ms]
+(pass) protocol 2 > blobs.Page with every field [0.10ms]
+(pass) protocol 2 > blobs.Page with no field [0.03ms]
+(pass) protocol 2 > blobs.Folder with every field [0.11ms]
+(pass) protocol 2 > blobs.Folder with no field [0.02ms]
+(pass) protocol 2 > blobs.Usage with every field [0.05ms]
+(pass) protocol 2 > blobs.Usage with no field [0.04ms]
+(pass) protocol 2 > Hello with every field [0.09ms]
+(pass) protocol 2 > Hello with no field [0.05ms]
+(pass) protocol 2 > Welcome with every field [0.05ms]
+(pass) protocol 2 > Welcome with no field [0.01ms]
+(pass) protocol 2 > store.Options with every field [0.05ms]
+(pass) protocol 2 > store.Options with no field [0.01ms]
+(pass) protocol 2 > GoAway with every field [0.05ms]
+(pass) protocol 2 > GoAway with no field [0.01ms]
+(pass) protocol 2 > Failure with every field [0.05ms]
+(pass) protocol 2 > Failure with no field [0.03ms]
+(pass) protocol 2 > Handle with every field [0.01ms]
+(pass) protocol 2 > Handle with no field
+(pass) protocol 2 > Empty with every field [0.03ms]
+(pass) protocol 2 > Empty with no field [0.01ms]
+(pass) protocol 2 > jobs.Concurrency with every field [0.05ms]
+(pass) protocol 2 > jobs.Concurrency with no field [0.01ms]
+(pass) protocol 2 > jobs.Backoff with every field [0.08ms]
+(pass) protocol 2 > jobs.Backoff with no field [0.01ms]
+(pass) protocol 2 > jobs.Rate with every field [0.05ms]
+(pass) protocol 2 > jobs.Rate with no field [0.01ms]
+(pass) protocol 2 > jobs.QueueOpen with every field [0.09ms]
+(pass) protocol 2 > jobs.QueueOpen with no field [0.01ms]
+(pass) protocol 2 > jobs.ScheduleOpen with every field [0.11ms]
+(pass) protocol 2 > jobs.ScheduleOpen with no field [0.02ms]
+(pass) protocol 2 > jobs.Call with every field [0.09ms]
+(pass) protocol 2 > jobs.Call with no field [0.01ms]
+(pass) protocol 2 > jobs.Id with every field [0.05ms]
+(pass) protocol 2 > jobs.Id with no field [0.01ms]
+(pass) protocol 2 > jobs.Changed with every field [0.03ms]
+(pass) protocol 2 > jobs.Changed with no field
+(pass) protocol 2 > jobs.Job with every field [0.11ms]
+(pass) protocol 2 > jobs.Job with no field [0.01ms]
+(pass) protocol 2 > jobs.List with every field [0.06ms]
+(pass) protocol 2 > jobs.List with no field [0.01ms]
+(pass) protocol 2 > jobs.Page with every field [0.16ms]
+(pass) protocol 2 > jobs.Page with no field [0.01ms]
+(pass) protocol 2 > jobs.Work with every field [0.04ms]
+(pass) protocol 2 > jobs.Work with no field [0.01ms]
+(pass) protocol 2 > jobs.Held with every field [0.11ms]
+(pass) protocol 2 > jobs.Held with no field [0.01ms]
+(pass) protocol 2 > jobs.Answer with every field [0.07ms]
+(pass) protocol 2 > jobs.Answer with no field [0.01ms]
+(pass) protocol 2 > jobs.Step with every field [0.05ms]
+(pass) protocol 2 > jobs.Step with no field [0.01ms]
+(pass) protocol 2 > jobs.Kept with every field [0.05ms]
+(pass) protocol 2 > jobs.Kept with no field [0.01ms]
+(pass) protocol 2 > jobs.Op with every field [0.08ms]
+(pass) protocol 2 > jobs.Op with no field [0.01ms]
+(pass) protocol 2 > jobs.Tx with every field [0.08ms]
+(pass) protocol 2 > jobs.Tx with no field [0.01ms]
+(pass) protocol 2 > jobs.TxResults with every field [0.06ms]
+(pass) protocol 2 > jobs.TxResults with no field [0.01ms]
+(pass) protocol 2 > kv.BucketOpen with every field [0.07ms]
+(pass) protocol 2 > kv.BucketOpen with no field [0.01ms]
+(pass) protocol 2 > kv.Call with every field [0.09ms]
+(pass) protocol 2 > kv.Call with no field [0.02ms]
+(pass) protocol 2 > kv.Entry with every field [0.09ms]
+(pass) protocol 2 > kv.Entry with no field [0.01ms]
+(pass) protocol 2 > kv.Written with every field [0.06ms]
+(pass) protocol 2 > kv.Written with no field [0.01ms]
+(pass) protocol 2 > kv.Found with every field [0.05ms]
+(pass) protocol 2 > kv.Found with no field
+(pass) protocol 2 > kv.Branch with every field [0.07ms]
+(pass) protocol 2 > kv.Branch with no field [0.01ms]
+(pass) protocol 2 > kv.List with every field [0.08ms]
+(pass) protocol 2 > kv.List with no field [0.01ms]
+(pass) protocol 2 > kv.Page with every field [0.10ms]
+(pass) protocol 2 > kv.Page with no field [0.01ms]
+(pass) protocol 2 > kv.CountersOpen with every field [0.09ms]
+(pass) protocol 2 > kv.CountersOpen with no field [0.01ms]
+(pass) protocol 2 > kv.Count with every field [0.04ms]
+(pass) protocol 2 > kv.Count with no field [0.01ms]
+(pass) protocol 2 > kv.RateLimitOpen with every field [0.06ms]
+(pass) protocol 2 > kv.RateLimitOpen with no field [0.01ms]
+(pass) protocol 2 > kv.Window with every field [0.05ms]
+(pass) protocol 2 > kv.Window with no field [0.01ms]
+(pass) protocol 2 > kv.QuotaOpen with every field [0.07ms]
+(pass) protocol 2 > kv.QuotaOpen with no field [0.01ms]
+(pass) protocol 2 > kv.WindowUse with every field [0.08ms]
+(pass) protocol 2 > kv.WindowUse with no field [0.01ms]
+(pass) protocol 2 > kv.Allowance with every field [0.09ms]
+(pass) protocol 2 > kv.Allowance with no field [0.01ms]
+(pass) protocol 2 > kv.OnceOpen with every field [0.05ms]
+(pass) protocol 2 > kv.OnceOpen with no field [0.01ms]
+(pass) protocol 2 > kv.Answer with every field [0.05ms]
+(pass) protocol 2 > kv.Answer with no field [0.01ms]
+(pass) protocol 2 > kv.Check with every field [0.08ms]
+(pass) protocol 2 > kv.Check with no field [0.01ms]
+(pass) protocol 2 > kv.Op with every field [0.07ms]
+(pass) protocol 2 > kv.Op with no field [0.01ms]
+(pass) protocol 2 > kv.Tx with every field [0.13ms]
+(pass) protocol 2 > kv.Tx with no field [0.01ms]
+(pass) protocol 2 > kv.Outcome with every field [0.14ms]
+(pass) protocol 2 > kv.Outcome with no field [0.01ms]
+(pass) protocol 2 > kv.TxResults with every field [0.08ms]
+(pass) protocol 2 > kv.TxResults with no field [0.01ms]
+(pass) protocol 2 > metrics.Condition with every field [0.05ms]
+(pass) protocol 2 > metrics.Condition with no field [0.01ms]
+(pass) protocol 2 > metrics.Query with every field [0.09ms]
+(pass) protocol 2 > metrics.Query with no field [0.02ms]
+(pass) protocol 2 > metrics.Series with every field [0.06ms]
+(pass) protocol 2 > metrics.Series with no field
+(pass) protocol 2 > metrics.Read with every field [0.06ms]
+(pass) protocol 2 > metrics.Read with no field
+(pass) protocol 2 > metrics.Newest with every field [0.08ms]
+(pass) protocol 2 > metrics.Newest with no field
+(pass) protocol 2 > metrics.Latest with every field [0.07ms]
+(pass) protocol 2 > metrics.Latest with no field
+(pass) protocol 2 > metrics.AggregateAsked with every field [0.09ms]
+(pass) protocol 2 > metrics.AggregateAsked with no field [0.01ms]
+(pass) protocol 2 > metrics.Bucket with every field [0.07ms]
+(pass) protocol 2 > metrics.Bucket with no field
+(pass) protocol 2 > metrics.Group with every field [0.15ms]
+(pass) protocol 2 > metrics.Group with no field [0.01ms]
+(pass) protocol 2 > metrics.Aggregates with every field [0.08ms]
+(pass) protocol 2 > metrics.Aggregates with no field [0.01ms]
+(pass) protocol 2 > metrics.Plan with every field [0.09ms]
+(pass) protocol 2 > metrics.Plan with no field [0.01ms]
+(pass) protocol 2 > metrics.Exceeds with every field [0.01ms]
+(pass) protocol 2 > metrics.Exceeds with no field
+(pass) protocol 2 > metrics.NewSeries with every field [0.06ms]
+(pass) protocol 2 > metrics.NewSeries with no field [0.01ms]
+(pass) protocol 2 > metrics.Ingest with every field [0.06ms]
+(pass) protocol 2 > metrics.Ingest with no field [0.01ms]
+(pass) protocol 2 > metrics.PageAsked with every field [0.05ms]
+(pass) protocol 2 > metrics.PageAsked with no field [0.01ms]
+(pass) protocol 2 > metrics.Name with every field [0.08ms]
+(pass) protocol 2 > metrics.Name with no field [0.02ms]
+(pass) protocol 2 > metrics.NamePage with every field [0.07ms]
+(pass) protocol 2 > metrics.NamePage with no field
+(pass) protocol 2 > metrics.TextPage with every field [0.05ms]
+(pass) protocol 2 > metrics.TextPage with no field
+(pass) protocol 2 > metrics.Description with every field [0.04ms]
+(pass) protocol 2 > metrics.Description with no field
+(pass) protocol 2 > metrics.NameAsked with every field [0.03ms]
+(pass) protocol 2 > metrics.NameAsked with no field [0.01ms]
+(pass) protocol 2 > metrics.SeriesNamed with every field [0.05ms]
+(pass) protocol 2 > metrics.SeriesNamed with no field [0.01ms]
+(pass) protocol 2 > metrics.Deleted with every field [0.03ms]
+(pass) protocol 2 > metrics.Deleted with no field
+(pass) protocol 2 > metrics.Damage with every field [0.07ms]
+(pass) protocol 2 > metrics.Damage with no field [0.01ms]
+(pass) protocol 2 > metrics.Damages with every field [0.05ms]
+(pass) protocol 2 > metrics.Damages with no field [0.01ms]
+(pass) protocol 2 > metrics.Session with every field [0.04ms]
+(pass) protocol 2 > metrics.Session with no field [0.01ms]
+(pass) protocol 2 > metrics.Instrument with every field [0.08ms]
+(pass) protocol 2 > metrics.Instrument with no field [0.03ms]
+(pass) protocol 2 > metrics.Set with every field [0.06ms]
+(pass) protocol 2 > metrics.Set with no field [0.03ms]
+(pass) protocol 2 > metrics.Change with every field [0.13ms]
+(pass) protocol 2 > metrics.Change with no field [0.02ms]
+(pass) protocol 2 > metrics.Batch with every field [0.14ms]
+(pass) protocol 2 > metrics.Batch with no field [0.04ms]
+(pass) protocol 2 > metrics.Refused with every field [0.04ms]
+(pass) protocol 2 > metrics.Refused with no field
+(pass) protocol 2 > metrics.Ack with every field [0.06ms]
+(pass) protocol 2 > metrics.Ack with no field
+(pass) protocol 2 > records.Open with every field [0.06ms]
+(pass) protocol 2 > records.Open with no field [0.01ms]
+(pass) protocol 2 > records.NewEvent with every field [0.10ms]
+(pass) protocol 2 > records.NewEvent with no field [0.01ms]
+(pass) protocol 2 > records.Append with every field [0.11ms]
+(pass) protocol 2 > records.Append with no field [0.01ms]
+(pass) protocol 2 > records.Event with every field [0.09ms]
+(pass) protocol 2 > records.Event with no field [0.01ms]
+(pass) protocol 2 > records.Query with every field [0.17ms]
+(pass) protocol 2 > records.Query with no field [0.01ms]
+(pass) protocol 2 > records.Page with every field [0.10ms]
+(pass) protocol 2 > records.Page with no field [0.01ms]
+(pass) protocol 2 > records.Count with every field [0.04ms]
+(pass) protocol 2 > records.Count with no field [0.01ms]
+(pass) protocol 2 > records.TopAsked with every field [0.09ms]
+(pass) protocol 2 > records.TopAsked with no field [0.01ms]
+(pass) protocol 2 > records.Top with every field [0.06ms]
+(pass) protocol 2 > records.Top with no field [0.01ms]
+(pass) protocol 2 > records.Tops with every field [0.07ms]
+(pass) protocol 2 > records.Tops with no field [0.02ms]
+(pass) protocol 2 > records.AggregateAsked with every field [0.18ms]
+(pass) protocol 2 > records.AggregateAsked with no field [0.01ms]
+(pass) protocol 2 > records.Stats with every field [0.07ms]
+(pass) protocol 2 > records.Stats with no field [0.01ms]
+(pass) protocol 2 > records.Row with every field [0.16ms]
+(pass) protocol 2 > records.Row with no field [0.01ms]
+(pass) protocol 2 > records.Rows with every field [0.09ms]
+(pass) protocol 2 > records.Rows with no field [0.01ms]
+(pass) protocol 2 > records.Stream with every field [0.07ms]
+(pass) protocol 2 > records.Stream with no field [0.01ms]
+(pass) protocol 2 > records.Streams with every field [0.07ms]
+(pass) protocol 2 > records.Streams with no field [0.01ms]
+(pass) protocol 2 > records.FieldNamesAsked with every field [0.10ms]
+(pass) protocol 2 > records.FieldNamesAsked with no field [0.01ms]
+(pass) protocol 2 > records.Names with every field [0.06ms]
+(pass) protocol 2 > records.Names with no field [0.01ms]
+(pass) protocol 2 > records.PollAsked with every field [0.05ms]
+(pass) protocol 2 > records.PollAsked with no field [0.01ms]
+(pass) protocol 2 > records.Batch with every field [0.09ms]
+(pass) protocol 2 > records.Batch with no field [0.01ms]
+(pass) protocol 2 > records.TailBatch with every field [0.08ms]
+(pass) protocol 2 > records.TailBatch with no field [0.01ms]
+(pass) protocol 2 > records.Piece with every field [0.05ms]
+(pass) protocol 2 > records.Piece with no field
+(pass) protocol 2 > records.Dropped with every field [0.04ms]
+(pass) protocol 2 > records.Dropped with no field
+(pass) protocol 2 > records.Damage with every field [0.08ms]
+(pass) protocol 2 > records.Damage with no field [0.01ms]
+(pass) protocol 2 > records.Damages with every field [0.07ms]
+(pass) protocol 2 > records.Damages with no field [0.01ms]
+(pass) protocol 2 > server.Clock with every field [0.01ms]
+(pass) protocol 2 > server.Clock with no field
+(pass) protocol 2 > sql.Migration with every field [0.05ms]
+(pass) protocol 2 > sql.Migration with no field
+(pass) protocol 2 > sql.Open with every field [0.10ms]
+(pass) protocol 2 > sql.Open with no field [0.01ms]
+(pass) protocol 2 > sql.Text with every field [0.11ms]
+(pass) protocol 2 > sql.Text with no field [0.01ms]
+(pass) protocol 2 > sql.Statement with every field [0.08ms]
+(pass) protocol 2 > sql.Statement with no field [0.01ms]
+(pass) protocol 2 > sql.Query with every field [0.07ms]
+(pass) protocol 2 > sql.Query with no field [0.01ms]
+(pass) protocol 2 > sql.Rows with every field [0.08ms]
+(pass) protocol 2 > sql.Rows with no field [0.01ms]
+(pass) protocol 2 > sql.Column with every field [0.09ms]
+(pass) protocol 2 > sql.Column with no field [0.01ms]
+(pass) protocol 2 > sql.Columns with every field [0.11ms]
+(pass) protocol 2 > sql.Columns with no field [0.01ms]
+(pass) protocol 2 > sql.Done with every field [0.05ms]
+(pass) protocol 2 > sql.Done with no field
+(pass) protocol 2 > sql.Batch with every field [0.07ms]
+(pass) protocol 2 > sql.Batch with no field [0.01ms]
+(pass) protocol 2 > sql.Batched with every field [0.06ms]
+(pass) protocol 2 > sql.Batched with no field [0.01ms]
+(pass) protocol 2 > sql.TxOpen with every field [0.06ms]
+(pass) protocol 2 > sql.TxOpen with no field
+(pass) protocol 2 > sql.TxCall with every field [0.13ms]
+(pass) protocol 2 > sql.TxCall with no field [0.02ms]
+(pass) protocol 2 > sql.TxAnswer with every field [0.11ms]
+(pass) protocol 2 > sql.TxAnswer with no field [0.01ms]
+(pass) a message's own reader and writer > every message of the schema has them [0.09ms]
+(pass) a message's own reader and writer > blobs.At writes and reads what its table of fields does [11.36ms]
+(pass) a message's own reader and writer > blobs.Delete writes and reads what its table of fields does [5.88ms]
+(pass) a message's own reader and writer > blobs.Expire writes and reads what its table of fields does [6.61ms]
+(pass) a message's own reader and writer > blobs.Folder writes and reads what its table of fields does [3.88ms]
+(pass) a message's own reader and writer > blobs.Found writes and reads what its table of fields does [2.40ms]
+(pass) a message's own reader and writer > blobs.Got writes and reads what its table of fields does [7.78ms]
+(pass) a message's own reader and writer > blobs.Head writes and reads what its table of fields does [3.79ms]
+(pass) a message's own reader and writer > blobs.Info writes and reads what its table of fields does [7.37ms]
+(pass) a message's own reader and writer > blobs.List writes and reads what its table of fields does [4.96ms]
+(pass) a message's own reader and writer > blobs.Move writes and reads what its table of fields does [6.73ms]
+(pass) a message's own reader and writer > blobs.Open writes and reads what its table of fields does [3.10ms]
+(pass) a message's own reader and writer > blobs.Page writes and reads what its table of fields does [8.42ms]
+(pass) a message's own reader and writer > blobs.Piece writes and reads what its table of fields does [2.61ms]
+(pass) a message's own reader and writer > blobs.Read writes and reads what its table of fields does [6.68ms]
+(pass) a message's own reader and writer > blobs.Usage writes and reads what its table of fields does [2.41ms]
+(pass) a message's own reader and writer > blobs.Write writes and reads what its table of fields does [11.80ms]
+(pass) a message's own reader and writer > blobs.Written writes and reads what its table of fields does [3.43ms]
+(pass) a message's own reader and writer > Empty writes and reads what its table of fields does [1.92ms]
+(pass) a message's own reader and writer > Failure writes and reads what its table of fields does [5.09ms]
+(pass) a message's own reader and writer > GoAway writes and reads what its table of fields does [3.15ms]
+(pass) a message's own reader and writer > Handle writes and reads what its table of fields does [2.13ms]
+(pass) a message's own reader and writer > Hello writes and reads what its table of fields does [5.51ms]
+(pass) a message's own reader and writer > jobs.Answer writes and reads what its table of fields does [3.59ms]
+(pass) a message's own reader and writer > jobs.Backoff writes and reads what its table of fields does [2.17ms]
+(pass) a message's own reader and writer > jobs.Call writes and reads what its table of fields does [6.09ms]
+(pass) a message's own reader and writer > jobs.Changed writes and reads what its table of fields does [1.83ms]
+(pass) a message's own reader and writer > jobs.Concurrency writes and reads what its table of fields does [2.03ms]
+(pass) a message's own reader and writer > jobs.Held writes and reads what its table of fields does [4.70ms]
+(pass) a message's own reader and writer > jobs.Id writes and reads what its table of fields does [2.30ms]
+(pass) a message's own reader and writer > jobs.Job writes and reads what its table of fields does [5.82ms]
+(pass) a message's own reader and writer > jobs.Kept writes and reads what its table of fields does [4.24ms]
+(pass) a message's own reader and writer > jobs.List writes and reads what its table of fields does [3.37ms]
+(pass) a message's own reader and writer > jobs.Op writes and reads what its table of fields does [4.25ms]
+(pass) a message's own reader and writer > jobs.Page writes and reads what its table of fields does [14.11ms]
+(pass) a message's own reader and writer > jobs.QueueOpen writes and reads what its table of fields does [4.06ms]
+(pass) a message's own reader and writer > jobs.Rate writes and reads what its table of fields does [2.06ms]
+(pass) a message's own reader and writer > jobs.ScheduleOpen writes and reads what its table of fields does [6.03ms]
+(pass) a message's own reader and writer > jobs.Step writes and reads what its table of fields does [2.72ms]
+(pass) a message's own reader and writer > jobs.Tx writes and reads what its table of fields does [6.57ms]
+(pass) a message's own reader and writer > jobs.TxResults writes and reads what its table of fields does [2.44ms]
+(pass) a message's own reader and writer > jobs.Work writes and reads what its table of fields does [2.16ms]
+(pass) a message's own reader and writer > kv.Allowance writes and reads what its table of fields does [4.40ms]
+(pass) a message's own reader and writer > kv.Answer writes and reads what its table of fields does [3.95ms]
+(pass) a message's own reader and writer > kv.Branch writes and reads what its table of fields does [3.39ms]
+(pass) a message's own reader and writer > kv.BucketOpen writes and reads what its table of fields does [3.07ms]
+(pass) a message's own reader and writer > kv.Call writes and reads what its table of fields does [7.18ms]
+(pass) a message's own reader and writer > kv.Check writes and reads what its table of fields does [3.88ms]
+(pass) a message's own reader and writer > kv.Count writes and reads what its table of fields does [2.10ms]
+(pass) a message's own reader and writer > kv.CountersOpen writes and reads what its table of fields does [2.74ms]
+(pass) a message's own reader and writer > kv.Entry writes and reads what its table of fields does [5.01ms]
+(pass) a message's own reader and writer > kv.Found writes and reads what its table of fields does [1.95ms]
+(pass) a message's own reader and writer > kv.List writes and reads what its table of fields does [3.58ms]
+(pass) a message's own reader and writer > kv.OnceOpen writes and reads what its table of fields does [2.58ms]
+(pass) a message's own reader and writer > kv.Op writes and reads what its table of fields does [5.34ms]
+(pass) a message's own reader and writer > kv.Outcome writes and reads what its table of fields does [2.93ms]
+(pass) a message's own reader and writer > kv.Page writes and reads what its table of fields does [6.73ms]
+(pass) a message's own reader and writer > kv.QuotaOpen writes and reads what its table of fields does [4.31ms]
+(pass) a message's own reader and writer > kv.RateLimitOpen writes and reads what its table of fields does [2.59ms]
+(pass) a message's own reader and writer > kv.Tx writes and reads what its table of fields does [16.43ms]
+(pass) a message's own reader and writer > kv.TxResults writes and reads what its table of fields does [4.84ms]
+(pass) a message's own reader and writer > kv.Window writes and reads what its table of fields does [2.87ms]
+(pass) a message's own reader and writer > kv.WindowUse writes and reads what its table of fields does [2.64ms]
+(pass) a message's own reader and writer > kv.Written writes and reads what its table of fields does [3.70ms]
+(pass) a message's own reader and writer > metrics.Ack writes and reads what its table of fields does [3.59ms]
+(pass) a message's own reader and writer > metrics.AggregateAsked writes and reads what its table of fields does [8.65ms]
+(pass) a message's own reader and writer > metrics.Aggregates writes and reads what its table of fields does [14.00ms]
+(pass) a message's own reader and writer > metrics.Batch writes and reads what its table of fields does [18.21ms]
+(pass) a message's own reader and writer > metrics.Bucket writes and reads what its table of fields does [2.87ms]
+(pass) a message's own reader and writer > metrics.Change writes and reads what its table of fields does [5.13ms]
+(pass) a message's own reader and writer > metrics.Condition writes and reads what its table of fields does [3.46ms]
+(pass) a message's own reader and writer > metrics.Damage writes and reads what its table of fields does [3.49ms]
+(pass) a message's own reader and writer > metrics.Damages writes and reads what its table of fields does [5.91ms]
+(pass) a message's own reader and writer > metrics.Deleted writes and reads what its table of fields does [2.49ms]
+(pass) a message's own reader and writer > metrics.Description writes and reads what its table of fields does [4.18ms]
+(pass) a message's own reader and writer > metrics.Exceeds writes and reads what its table of fields does [2.46ms]
+(pass) a message's own reader and writer > metrics.Group writes and reads what its table of fields does [4.88ms]
+(pass) a message's own reader and writer > metrics.Ingest writes and reads what its table of fields does [9.45ms]
+(pass) a message's own reader and writer > metrics.Instrument writes and reads what its table of fields does [5.97ms]
+(pass) a message's own reader and writer > metrics.Latest writes and reads what its table of fields does [7.48ms]
+(pass) a message's own reader and writer > metrics.Name writes and reads what its table of fields does [10.09ms]
+(pass) a message's own reader and writer > metrics.NameAsked writes and reads what its table of fields does [3.74ms]
+(pass) a message's own reader and writer > metrics.NamePage writes and reads what its table of fields does [8.76ms]
+(pass) a message's own reader and writer > metrics.NewSeries writes and reads what its table of fields does [4.93ms]
+(pass) a message's own reader and writer > metrics.Newest writes and reads what its table of fields does [3.61ms]
+(pass) a message's own reader and writer > metrics.PageAsked writes and reads what its table of fields does [6.63ms]
+(pass) a message's own reader and writer > metrics.Plan writes and reads what its table of fields does [3.83ms]
+(pass) a message's own reader and writer > metrics.Query writes and reads what its table of fields does [4.06ms]
+(pass) a message's own reader and writer > metrics.Read writes and reads what its table of fields does [9.01ms]
+(pass) a message's own reader and writer > metrics.Refused writes and reads what its table of fields does [2.29ms]
+(pass) a message's own reader and writer > metrics.Series writes and reads what its table of fields does [5.35ms]
+(pass) a message's own reader and writer > metrics.SeriesNamed writes and reads what its table of fields does [3.16ms]
+(pass) a message's own reader and writer > metrics.Session writes and reads what its table of fields does [2.45ms]
+(pass) a message's own reader and writer > metrics.Set writes and reads what its table of fields does [4.37ms]
+(pass) a message's own reader and writer > metrics.TextPage writes and reads what its table of fields does [3.94ms]
+(pass) a message's own reader and writer > records.AggregateAsked writes and reads what its table of fields does [10.75ms]
+(pass) a message's own reader and writer > records.Append writes and reads what its table of fields does [11.04ms]
+(pass) a message's own reader and writer > records.Batch writes and reads what its table of fields does [16.00ms]
+(pass) a message's own reader and writer > records.Count writes and reads what its table of fields does [2.22ms]
+(pass) a message's own reader and writer > records.Damage writes and reads what its table of fields does [3.85ms]
+(pass) a message's own reader and writer > records.Damages writes and reads what its table of fields does [6.86ms]
+(pass) a message's own reader and writer > records.Dropped writes and reads what its table of fields does [2.07ms]
+(pass) a message's own reader and writer > records.Event writes and reads what its table of fields does [5.11ms]
+(pass) a message's own reader and writer > records.FieldNamesAsked writes and reads what its table of fields does [7.36ms]
+(pass) a message's own reader and writer > records.Names writes and reads what its table of fields does [3.57ms]
+(pass) a message's own reader and writer > records.NewEvent writes and reads what its table of fields does [7.27ms]
+(pass) a message's own reader and writer > records.Open writes and reads what its table of fields does [2.60ms]
+(pass) a message's own reader and writer > records.Page writes and reads what its table of fields does [10.79ms]
+(pass) a message's own reader and writer > records.Piece writes and reads what its table of fields does [2.35ms]
+(pass) a message's own reader and writer > records.PollAsked writes and reads what its table of fields does [2.57ms]
+(pass) a message's own reader and writer > records.Query writes and reads what its table of fields does [8.40ms]
+(pass) a message's own reader and writer > records.Row writes and reads what its table of fields does [4.94ms]
+(pass) a message's own reader and writer > records.Rows writes and reads what its table of fields does [11.68ms]
+(pass) a message's own reader and writer > records.Stats writes and reads what its table of fields does [2.86ms]
+(pass) a message's own reader and writer > records.Stream writes and reads what its table of fields does [2.49ms]
+(pass) a message's own reader and writer > records.Streams writes and reads what its table of fields does [3.58ms]
+(pass) a message's own reader and writer > records.TailBatch writes and reads what its table of fields does [14.71ms]
+(pass) a message's own reader and writer > records.Top writes and reads what its table of fields does [3.92ms]
+(pass) a message's own reader and writer > records.TopAsked writes and reads what its table of fields does [5.42ms]
+(pass) a message's own reader and writer > records.Tops writes and reads what its table of fields does [3.10ms]
+(pass) a message's own reader and writer > server.Clock writes and reads what its table of fields does [3.88ms]
+(pass) a message's own reader and writer > sql.Batch writes and reads what its table of fields does [5.42ms]
+(pass) a message's own reader and writer > sql.Batched writes and reads what its table of fields does [2.89ms]
+(pass) a message's own reader and writer > sql.Column writes and reads what its table of fields does [7.45ms]
+(pass) a message's own reader and writer > sql.Columns writes and reads what its table of fields does [8.73ms]
+(pass) a message's own reader and writer > sql.Done writes and reads what its table of fields does [3.13ms]
+(pass) a message's own reader and writer > sql.Migration writes and reads what its table of fields does [2.91ms]
+(pass) a message's own reader and writer > sql.Open writes and reads what its table of fields does [4.26ms]
+(pass) a message's own reader and writer > sql.Query writes and reads what its table of fields does [4.83ms]
+(pass) a message's own reader and writer > sql.Rows writes and reads what its table of fields does [6.23ms]
+(pass) a message's own reader and writer > sql.Statement writes and reads what its table of fields does [3.05ms]
+(pass) a message's own reader and writer > sql.Text writes and reads what its table of fields does [4.73ms]
+(pass) a message's own reader and writer > sql.TxAnswer writes and reads what its table of fields does [5.22ms]
+(pass) a message's own reader and writer > sql.TxCall writes and reads what its table of fields does [6.19ms]
+(pass) a message's own reader and writer > sql.TxOpen writes and reads what its table of fields does [2.15ms]
+(pass) a message's own reader and writer > store.Options writes and reads what its table of fields does [2.88ms]
+(pass) a message's own reader and writer > Welcome writes and reads what its table of fields does [7.57ms]
+
+test/sql.test.ts:
+(pass) sql through the core in this process > a write returns once it is durable, and the verbs say what comes back [1.84ms]
+(pass) sql through the core in this process > a key already held is a conflict, and the error names the database and the constraint [1.07ms]
+(pass) sql through the core in this process > a batch writes all of its statements or none [0.50ms]
+(pass) sql through the core in this process > a statement changes nothing of the connection it runs on [0.82ms]
+(pass) sql through the core in this process > a transaction sees its own writes, commits what it returns and rolls back a throw [0.81ms]
+(pass) sql through the core in this process > a value goes as SQLite keeps it, and one it would change is refused before it leaves [0.66ms]
+(pass) sql through the core in this process > a database opens without migrations as it is, and refuses a migration changed after it was applied [0.64ms]
+(pass) sql through the core in this process > each reads a query past one message a part at a time [54.44ms]
+(pass) sql through the core in this process > a statement gives by its columns what it gives by its rows [1.39ms]
+(pass) sql through the core in this process > a column of no value is an array as any other, and an integer past 2^53 a bigint [1.91ms]
+(pass) sql through the core in this process > columns past one message come in parts, and are whole [85.17ms]
+(pass) sql through the core in this process > a query past its bound is a limit, which names the bound [181.77ms]
+(pass) sql through the core in this process > a table inserts rows and gives them back in their types [6.23ms]
+(pass) sql through the core in this process > an update or a delete changes what its condition says, and refuses every row [2.41ms]
+(pass) sql through the core in this process > an upsert sets only what it names, on the row its owner holds [0.65ms]
+(pass) sql through the core in this process > a page reads after the last row of the one before, and only its own query [3.54ms]
+(pass) sql through the core in this process > a join reads its first table, a query in a piece is a subquery, and a plan explains it [1.54ms]
+(pass) sql through the core in this process > a table inside a transaction writes with it, and rolls back with it [0.63ms]
+(pass) sql through the core in this process > an included query gives each row its rows, every value as it is kept [2.05ms]
+(pass) sql through the core in this process > a bucket and a queue opened from the database commit with its rows, or roll back with them [4.56ms]
+(pass) sql through the core in this process > a transaction refuses a handle kept elsewhere, or one made after it began [0.52ms]
+(pass) sql through the core in this process > a call around a transaction from inside it is refused, and one beside it waits its turn [1.46ms]
+(pass) sql through the core in this process > a worker runs a job its transaction added, once the transaction commits [20.72ms]
+(pass) sql through a private child > a write returns once it is durable, and the verbs say what comes back [3.52ms]
+(pass) sql through a private child > a key already held is a conflict, and the error names the database and the constraint [2.17ms]
+(pass) sql through a private child > a batch writes all of its statements or none [1.06ms]
+(pass) sql through a private child > a statement changes nothing of the connection it runs on [3.26ms]
+(pass) sql through a private child > a transaction sees its own writes, commits what it returns and rolls back a throw [3.56ms]
+(pass) sql through a private child > a value goes as SQLite keeps it, and one it would change is refused before it leaves [0.75ms]
+(pass) sql through a private child > a database opens without migrations as it is, and refuses a migration changed after it was applied [1.37ms]
+(pass) sql through a private child > each reads a query past one message a part at a time [67.44ms]
+(pass) sql through a private child > a statement gives by its columns what it gives by its rows [2.64ms]
+(pass) sql through a private child > a column of no value is an array as any other, and an integer past 2^53 a bigint [9.34ms]
+(pass) sql through a private child > columns past one message come in parts, and are whole [93.97ms]
+(pass) sql through a private child > a query past its bound is a limit, which names the bound [151.10ms]
+(pass) sql through a private child > a table inserts rows and gives them back in their types [5.51ms]
+(pass) sql through a private child > an update or a delete changes what its condition says, and refuses every row [3.90ms]
+(pass) sql through a private child > an upsert sets only what it names, on the row its owner holds [1.55ms]
+(pass) sql through a private child > a page reads after the last row of the one before, and only its own query [5.46ms]
+(pass) sql through a private child > a join reads its first table, a query in a piece is a subquery, and a plan explains it [2.35ms]
+(pass) sql through a private child > a table inside a transaction writes with it, and rolls back with it [1.87ms]
+(pass) sql through a private child > an included query gives each row its rows, every value as it is kept [3.63ms]
+(pass) sql through a private child > a bucket and a queue opened from the database commit with its rows, or roll back with them [9.58ms]
+(pass) sql through a private child > a transaction refuses a handle kept elsewhere, or one made after it began [1.40ms]
+(pass) sql through a private child > a call around a transaction from inside it is refused, and one beside it waits its turn [4.39ms]
+(pass) sql through a private child > a worker runs a job its transaction added, once the transaction commits [2.05ms]
+(pass) sql through a sidecar > a write returns once it is durable, and the verbs say what comes back [2.26ms]
+(pass) sql through a sidecar > a key already held is a conflict, and the error names the database and the constraint [1.20ms]
+(pass) sql through a sidecar > a batch writes all of its statements or none [0.58ms]
+(pass) sql through a sidecar > a statement changes nothing of the connection it runs on [1.71ms]
+(pass) sql through a sidecar > a transaction sees its own writes, commits what it returns and rolls back a throw [1.52ms]
+(pass) sql through a sidecar > a value goes as SQLite keeps it, and one it would change is refused before it leaves [0.47ms]
+(pass) sql through a sidecar > a database opens without migrations as it is, and refuses a migration changed after it was applied [1.46ms]
+(pass) sql through a sidecar > each reads a query past one message a part at a time [54.09ms]
+(pass) sql through a sidecar > a statement gives by its columns what it gives by its rows [1.73ms]
+(pass) sql through a sidecar > a column of no value is an array as any other, and an integer past 2^53 a bigint [4.78ms]
+(pass) sql through a sidecar > columns past one message come in parts, and are whole [74.17ms]
+(pass) sql through a sidecar > a query past its bound is a limit, which names the bound [157.69ms]
+(pass) sql through a sidecar > a table inserts rows and gives them back in their types [5.26ms]
+(pass) sql through a sidecar > an update or a delete changes what its condition says, and refuses every row [3.40ms]
+(pass) sql through a sidecar > an upsert sets only what it names, on the row its owner holds [1.05ms]
+(pass) sql through a sidecar > a page reads after the last row of the one before, and only its own query [3.90ms]
+(pass) sql through a sidecar > a join reads its first table, a query in a piece is a subquery, and a plan explains it [1.56ms]
+(pass) sql through a sidecar > a table inside a transaction writes with it, and rolls back with it [0.84ms]
+(pass) sql through a sidecar > an included query gives each row its rows, every value as it is kept [2.52ms]
+(pass) sql through a sidecar > a bucket and a queue opened from the database commit with its rows, or roll back with them [5.99ms]
+(pass) sql through a sidecar > a transaction refuses a handle kept elsewhere, or one made after it began [0.73ms]
+(pass) sql through a sidecar > a call around a transaction from inside it is refused, and one beside it waits its turn [2.66ms]
+(pass) sql through a sidecar > a worker runs a job its transaction added, once the transaction commits [21.18ms]
+(pass) sql through a remote server over TCP > a write returns once it is durable, and the verbs say what comes back [2.15ms]
+(pass) sql through a remote server over TCP > a key already held is a conflict, and the error names the database and the constraint [1.07ms]
+(pass) sql through a remote server over TCP > a batch writes all of its statements or none [1.00ms]
+(pass) sql through a remote server over TCP > a statement changes nothing of the connection it runs on [1.80ms]
+(pass) sql through a remote server over TCP > a transaction sees its own writes, commits what it returns and rolls back a throw [3.63ms]
+(pass) sql through a remote server over TCP > a value goes as SQLite keeps it, and one it would change is refused before it leaves [0.65ms]
+(pass) sql through a remote server over TCP > a database opens without migrations as it is, and refuses a migration changed after it was applied [1.13ms]
+(pass) sql through a remote server over TCP > each reads a query past one message a part at a time [65.96ms]
+(pass) sql through a remote server over TCP > a statement gives by its columns what it gives by its rows [1.76ms]
+(pass) sql through a remote server over TCP > a column of no value is an array as any other, and an integer past 2^53 a bigint [5.60ms]
+(pass) sql through a remote server over TCP > columns past one message come in parts, and are whole [82.58ms]
+(pass) sql through a remote server over TCP > a query past its bound is a limit, which names the bound [100.86ms]
+(pass) sql through a remote server over TCP > a table inserts rows and gives them back in their types [4.56ms]
+(pass) sql through a remote server over TCP > an update or a delete changes what its condition says, and refuses every row [3.17ms]
+(pass) sql through a remote server over TCP > an upsert sets only what it names, on the row its owner holds [1.10ms]
+(pass) sql through a remote server over TCP > a page reads after the last row of the one before, and only its own query [4.06ms]
+(pass) sql through a remote server over TCP > a join reads its first table, a query in a piece is a subquery, and a plan explains it [1.58ms]
+(pass) sql through a remote server over TCP > a table inside a transaction writes with it, and rolls back with it [1.04ms]
+(pass) sql through a remote server over TCP > an included query gives each row its rows, every value as it is kept [2.39ms]
+(pass) sql through a remote server over TCP > a bucket and a queue opened from the database commit with its rows, or roll back with them [6.27ms]
+(pass) sql through a remote server over TCP > a transaction refuses a handle kept elsewhere, or one made after it began [0.52ms]
+(pass) sql through a remote server over TCP > a call around a transaction from inside it is refused, and one beside it waits its turn [2.73ms]
+(pass) sql through a remote server over TCP > a worker runs a job its transaction added, once the transaction commits [21.19ms]
+
+test/durability.test.ts:
+(pass) durability through the core in this process > a store opened 'os' gives its files that, and a database may say its own [3.53ms]
+(pass) durability through the core in this process > a store that says nothing syncs every commit [1.28ms]
+(pass) durability through the core in this process > a store open one way is not opened again another [0.79ms]
+(pass) durability through the core in this process > a word that is neither is refused before anything opens [0.11ms]
+(pass) durability through a private child > a store opened 'os' gives its files that, and a database may say its own [9.86ms]
+(pass) durability through a private child > a store that says nothing syncs every commit [8.04ms]
+(skip) durability through a private child > a store open one way is not opened again another
+(pass) durability through a private child > a word that is neither is refused before anything opens [0.07ms]
+(pass) durability through a sidecar > a store opened 'os' gives its files that, and a database may say its own [30.27ms]
+(pass) durability through a sidecar > a store that says nothing syncs every commit [28.70ms]
+(pass) durability through a sidecar > a store open one way is not opened again another [28.52ms]
+(pass) durability through a sidecar > a word that is neither is refused before anything opens [0.10ms]
+
+test/encrypted.test.ts:
+(pass) an encrypted bucket through the core in this process > its files show no value, and its key is made beside them [3.68ms]
+(pass) an encrypted bucket through the core in this process > its key is the file the options name, which the store only reads [3.60ms]
+(pass) an encrypted bucket through a private child > its files show no value, and its key is made beside them [12.89ms]
+(pass) an encrypted bucket through a private child > its key is the file the options name, which the store only reads [16.40ms]
+(pass) an encrypted bucket through a sidecar > its files show no value, and its key is made beside them [56.89ms]
+(pass) an encrypted bucket through a sidecar > its key is the file the options name, which the store only reads [87.96ms]
+
+test/blobs.test.ts:
+(pass) files through the core in this process > a file comes back byte for byte, empty, inline, in one call and in pieces [53.32ms]
+(pass) files through the core in this process > a Blob gives its type, and a stream of unknown length goes in pieces [55.88ms]
+(pass) files through the core in this process > a small file keeps the bytes its get brought, and a large one read after a replace is ConflictError [49.40ms]
+(pass) files through the core in this process > slice reads a range as Blob.slice takes one, from a large file or a small one [65.33ms]
+(pass) files through the core in this process > a folder is whole segments, listed, counted and cleared [1.88ms]
+(pass) files through the core in this process > ifMatch and create write only as they say [0.72ms]
+(pass) files through the core in this process > a copy shares the bytes, and a copy or a rename replaces a file only by its ETag [0.90ms]
+(pass) files through the core in this process > a file expires by its own term or its files [0.68ms]
+(pass) files through the core in this process > an upload appears at its commit, and one left without it leaves nothing [36.44ms]
+(pass) files through the core in this process > a file past maxFileSize is refused and leaves nothing [7.60ms]
+(pass) files through the core in this process > a whole read of a changed byte fails CorruptError before its end [26.11ms]
+(pass) files through a private child > a file comes back byte for byte, empty, inline, in one call and in pieces [68.71ms]
+(pass) files through a private child > a Blob gives its type, and a stream of unknown length goes in pieces [75.81ms]
+(pass) files through a private child > a small file keeps the bytes its get brought, and a large one read after a replace is ConflictError [68.06ms]
+(pass) files through a private child > slice reads a range as Blob.slice takes one, from a large file or a small one [81.33ms]
+(pass) files through a private child > a folder is whole segments, listed, counted and cleared [5.39ms]
+(pass) files through a private child > ifMatch and create write only as they say [2.66ms]
+(pass) files through a private child > a copy shares the bytes, and a copy or a rename replaces a file only by its ETag [3.39ms]
+(pass) files through a private child > a file expires by its own term or its files [2.38ms]
+(pass) files through a private child > an upload appears at its commit, and one left without it leaves nothing [42.48ms]
+(pass) files through a private child > a file past maxFileSize is refused and leaves nothing [3.46ms]
+(pass) files through a private child > a whole read of a changed byte fails CorruptError before its end [41.95ms]
+(pass) files through a sidecar > a file comes back byte for byte, empty, inline, in one call and in pieces [54.52ms]
+(pass) files through a sidecar > a Blob gives its type, and a stream of unknown length goes in pieces [70.57ms]
+(pass) files through a sidecar > a small file keeps the bytes its get brought, and a large one read after a replace is ConflictError [60.47ms]
+(pass) files through a sidecar > slice reads a range as Blob.slice takes one, from a large file or a small one [74.96ms]
+(pass) files through a sidecar > a folder is whole segments, listed, counted and cleared [3.27ms]
+(pass) files through a sidecar > ifMatch and create write only as they say [1.64ms]
+(pass) files through a sidecar > a copy shares the bytes, and a copy or a rename replaces a file only by its ETag [1.84ms]
+(pass) files through a sidecar > a file expires by its own term or its files [1.48ms]
+(pass) files through a sidecar > an upload appears at its commit, and one left without it leaves nothing [38.78ms]
+(pass) files through a sidecar > a file past maxFileSize is refused and leaves nothing [2.39ms]
+(pass) files through a sidecar > a whole read of a changed byte fails CorruptError before its end [39.56ms]
+(pass) files through a remote server over TCP > a file comes back byte for byte, empty, inline, in one call and in pieces [52.68ms]
+(pass) files through a remote server over TCP > a Blob gives its type, and a stream of unknown length goes in pieces [59.62ms]
+(pass) files through a remote server over TCP > a small file keeps the bytes its get brought, and a large one read after a replace is ConflictError [59.60ms]
+(pass) files through a remote server over TCP > slice reads a range as Blob.slice takes one, from a large file or a small one [64.18ms]
+(pass) files through a remote server over TCP > a folder is whole segments, listed, counted and cleared [3.18ms]
+(pass) files through a remote server over TCP > ifMatch and create write only as they say [1.56ms]
+(pass) files through a remote server over TCP > a copy shares the bytes, and a copy or a rename replaces a file only by its ETag [1.92ms]
+(pass) files through a remote server over TCP > a file expires by its own term or its files [1.49ms]
+(pass) files through a remote server over TCP > an upload appears at its commit, and one left without it leaves nothing [40.57ms]
+(pass) files through a remote server over TCP > a file past maxFileSize is refused and leaves nothing [2.61ms]
+(pass) files through a remote server over TCP > a whole read of a changed byte fails CorruptError before its end [32.02ms]
+
+test/console.test.ts:
+(pass) a URL password is hidden through JSON escapes without changing other numbers [0.40ms]
+(pass) console lines > secrets are the vectors [0.06ms]
+(pass) console lines > a line of a stream, its context before its attributes [0.25ms]
+(pass) console lines > a line with no fields [0.05ms]
+(pass) console lines > an empty message: the fields follow the stream [0.07ms]
+(pass) console lines > values that need quotes, and values that are not text [0.08ms]
+(pass) console lines > an error whose stack goes under its line [0.11ms]
+(pass) console lines > text of several lines ending in CRLF goes under its line without them [0.05ms]
+(pass) console lines > debug [0.08ms]
+(pass) console lines > a level between two, spelled as slog spells it [0.03ms]
+(pass) console lines > a level below debug [0.02ms]
+(pass) console lines > a level past error, as Python's CRITICAL becomes [0.02ms]
+(pass) console lines > an event: its name where the message goes, and no level [0.07ms]
+(pass) console lines > redacted: a key, its case, a dotted key's last part, a key deep in an object and in an array, and not a longer name [0.54ms]
+(pass) console lines > a traced line: its whole trace in JSON, eight digits of it pretty [0.05ms]
+(pass) console lines > a message and keys JSON must escape, and text past ASCII [0.04ms]
+(pass) console lines > a key repeated stays repeated [0.02ms]
+(pass) console lines > colours on a terminal [0.10ms]
+(pass) console lines > colours of a debug line [0.02ms]
+(pass) console lines > colours of a warning [0.02ms]
+(pass) console lines > colours of an info line [0.02ms]
+(pass) console lines > colours of an event [0.05ms]
+(pass) console lines > no time: the line starts at its level [0.03ms]
+(pass) console lines > the time in full, its date and zone [0.03ms]
+(pass) console lines > the time of day, as without a time [0.05ms]
+(pass) console lines > no stream: the message follows the level [0.07ms]
+(pass) console lines > no stream and an empty message: the fields follow the level [0.04ms]
+(pass) console lines > no stream and nothing else: nothing trails the level [0.02ms]
+(pass) console lines > a level past five letters, with no time and no stream [0.03ms]
+(pass) console lines > an event with no time and no stream [0.03ms]
+(pass) console lines > no stream, its stack still under the line [0.04ms]
+(pass) console lines > colours with no time and no stream [0.02ms]
+(pass) console lines > colours of the time in full [0.02ms]
+(pass) console lines > a secret whatever its key's spelling, and a counter that only looks like one [0.56ms]
+(pass) console lines > a name's words: token hides token_count and not tokens_used [0.04ms]
+(pass) console lines > a password inside a URL, a string's or an object's, and a URL without one [0.15ms]
+(pass) console lines > keep_url_passwords leaves a URL as it is [0.03ms]
+(pass) console lines > a source shows its directory, file and line on a pretty line, and as it is in JSON [0.08ms]
+(pass) console lines > a Windows source, and an object of another key, which stays JSON [0.05ms]
+(pass) redaction > a key's words are as a person reads them [0.07ms]
+(pass) redaction > secrets hide every spelling of a secret and leave a counter that looks like one [0.20ms]
+(pass) redaction > replace changes a value before it is hidden and kept [0.17ms]
+(pass) a logger of the console alone > writes each line as it is logged, a child with its context, redacted [0.12ms]
+(pass) a logger of the console alone > is pretty on a terminal and JSON elsewhere, keeps its level, and off writes nothing [0.17ms]
+(pass) a logger of the console alone > a value JSON cannot write costs its own spelling, not the line [0.13ms]
+(pass) a logger of the console alone > needs no store [0.03ms]
+(pass) a logger of the console alone > says where a line was logged when asked [0.14ms]
+(pass) the environment > a logger that named its prefix reads its own variables and not the bare ones [0.10ms]
+(pass) the environment > env false reads nothing [0.05ms]
+
+test/events.test.ts:
+(pass) events through the core in this process > an appended event comes back whole, an integer past 2^53 a bigint [2.96ms]
+(pass) events through the core in this process > a list is appended whole or not at all, and a refused event names its place [0.39ms]
+(pass) events through the core in this process > a query finds by what events hold, a page at a time [2.59ms]
+(pass) events through the core in this process > a condition given as undefined is InvalidError, never a condition left out [0.15ms]
+(pass) events through the core in this process > counts, a key’s top values and rows of a span with their stats [0.81ms]
+(pass) events through the core in this process > a store says its streams, what each keeps, and the keys events hold [0.65ms]
+(pass) events through the core in this process > a poll gives a cursor, and nothing not packed yet [0.23ms]
+(pass) events through the core in this process > a tail gives the events written after it that its query finds, a batch as they come [20.65ms]
+(pass) events through the core in this process > another program’s output becomes events, however it was cut [0.79ms]
+(pass) events through the core in this process > nothing damaged is listed, and what still reads is never dropped [0.30ms]
+{"time":"2026-10-13T09:29:02.479Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+(pass) events through the core in this process > a store's logger never waits: a full buffer drops and counts [0.65ms]
+(pass) events through the core in this process > a store's logger keeps its lines, their fields and the context of with [0.45ms]
+(pass) events through a private child > an appended event comes back whole, an integer past 2^53 a bigint [2.87ms]
+(pass) events through a private child > a list is appended whole or not at all, and a refused event names its place [0.96ms]
+(pass) events through a private child > a query finds by what events hold, a page at a time [4.57ms]
+(pass) events through a private child > a condition given as undefined is InvalidError, never a condition left out [0.03ms]
+(pass) events through a private child > counts, a key’s top values and rows of a span with their stats [1.61ms]
+(pass) events through a private child > a store says its streams, what each keeps, and the keys events hold [1.37ms]
+(pass) events through a private child > a poll gives a cursor, and nothing not packed yet [0.56ms]
+(pass) events through a private child > a tail gives the events written after it that its query finds, a batch as they come [20.66ms]
+(pass) events through a private child > another program’s output becomes events, however it was cut [1.31ms]
+(pass) events through a private child > nothing damaged is listed, and what still reads is never dropped [0.56ms]
+{"time":"2026-10-13T09:29:02.518Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+(pass) events through a private child > a store's logger never waits: a full buffer drops and counts [1.36ms]
+(pass) events through a private child > a store's logger keeps its lines, their fields and the context of with [0.98ms]
+(pass) events through a sidecar > an appended event comes back whole, an integer past 2^53 a bigint [2.24ms]
+(pass) events through a sidecar > a list is appended whole or not at all, and a refused event names its place [0.67ms]
+(pass) events through a sidecar > a query finds by what events hold, a page at a time [4.68ms]
+(pass) events through a sidecar > a condition given as undefined is InvalidError, never a condition left out [0.04ms]
+(pass) events through a sidecar > counts, a key’s top values and rows of a span with their stats [1.13ms]
+(pass) events through a sidecar > a store says its streams, what each keeps, and the keys events hold [0.84ms]
+(pass) events through a sidecar > a poll gives a cursor, and nothing not packed yet [0.35ms]
+(pass) events through a sidecar > a tail gives the events written after it that its query finds, a batch as they come [20.64ms]
+(pass) events through a sidecar > another program’s output becomes events, however it was cut [1.04ms]
+(pass) events through a sidecar > nothing damaged is listed, and what still reads is never dropped [0.36ms]
+{"time":"2026-10-13T09:29:02.561Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+(pass) events through a sidecar > a store's logger never waits: a full buffer drops and counts [0.96ms]
+(pass) events through a sidecar > a store's logger keeps its lines, their fields and the context of with [0.54ms]
+(pass) events through a remote server over TCP > an appended event comes back whole, an integer past 2^53 a bigint [2.31ms]
+(pass) events through a remote server over TCP > a list is appended whole or not at all, and a refused event names its place [0.68ms]
+(pass) events through a remote server over TCP > a query finds by what events hold, a page at a time [2.98ms]
+(pass) events through a remote server over TCP > a condition given as undefined is InvalidError, never a condition left out [0.03ms]
+(pass) events through a remote server over TCP > counts, a key’s top values and rows of a span with their stats [1.20ms]
+(pass) events through a remote server over TCP > a store says its streams, what each keeps, and the keys events hold [0.95ms]
+(pass) events through a remote server over TCP > a poll gives a cursor, and nothing not packed yet [0.36ms]
+(pass) events through a remote server over TCP > a tail gives the events written after it that its query finds, a batch as they come [20.52ms]
+(pass) events through a remote server over TCP > another program’s output becomes events, however it was cut [0.84ms]
+(pass) events through a remote server over TCP > nothing damaged is listed, and what still reads is never dropped [0.38ms]
+{"time":"2026-10-13T09:29:02.636Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+(pass) events through a remote server over TCP > a store's logger never waits: a full buffer drops and counts [1.00ms]
+(pass) events through a remote server over TCP > a store's logger keeps its lines, their fields and the context of with [0.71ms]
+
+test/kv.test.ts:
+(pass) kv through the core in this process > a bucket > a value comes back as it went in, under its owner [1.43ms]
+(pass) kv through the core in this process > a bucket > a stale version is a conflict naming its bucket and key [0.60ms]
+(pass) kv through the core in this process > a bucket > a version that may be absent does not compile, so a write is never unchecked by accident [0.23ms]
+(pass) kv through the core in this process > a bucket > an expiry holds the key until its time, and expire moves it either way [0.75ms]
+(pass) kv through the core in this process > a bucket > create and add write a key only where none is, and say so [0.43ms]
+(pass) kv through the core in this process > a bucket > take reads and burns, and delete says whether the key was there [0.50ms]
+(pass) kv through the core in this process > a bucket > clear empties a branch and those under it [0.46ms]
+(pass) kv through the core in this process > a bucket > list reads a page in the order of the keys, and all walks every page [1.73ms]
+(pass) kv through the core in this process > a bucket > ttl and idle are one or the other, and a duration is checked before anything leaves [0.12ms]
+(pass) kv through the core in this process > value types > each type keeps its values as the core keeps a Rust type [0.89ms]
+(pass) kv through the core in this process > value types > a value of another type is corrupt, and an integer past a number is refused rather than rounded [0.37ms]
+(pass) kv through the core in this process > value types > a set's member reads as null from a bucket of JSON [0.15ms]
+(pass) kv through the core in this process > counters > add gives the new count, each branch apart, and an absent counter is 0 [1.02ms]
+(pass) kv through the core in this process > counters > counters kept in memory count all the same [0.99ms]
+(pass) kv through the core in this process > limits > a rate limit lets its burst through, then says when to try again, each key and branch apart [0.77ms]
+(pass) kv through the core in this process > limits > a rate it cannot read is refused, its type before its call [0.07ms]
+(pass) kv through the core in this process > limits > a quota counts in every window or in none, and gives uses back [0.92ms]
+(pass) kv through the core in this process > once > a run keeps its answer, and the next run of the key gets it without running [1.06ms]
+(pass) kv through the core in this process > once > an error keeps nothing, so the next run runs again [0.25ms]
+(pass) kv through the core in this process > once > runs of one key at once run its function once, and each gets its answer [50.64ms]
+(pass) kv through the core in this process > transactions > reads decide the writes, which commit together [1.55ms]
+(pass) kv through the core in this process > transactions > a key read that changed before the commit runs the function again [0.65ms]
+(pass) kv through the core in this process > transactions > a throw writes nothing [0.19ms]
+(pass) kv through the core in this process > transactions > take, create, delete and clear answer as the commit will leave the keys [1.12ms]
+(pass) kv through the core in this process > transactions > a handle of another store is refused [0.50ms]
+(pass) kv through a private child > a bucket > a value comes back as it went in, under its owner [3.02ms]
+(pass) kv through a private child > a bucket > a stale version is a conflict naming its bucket and key [1.69ms]
+(pass) kv through a private child > a bucket > a version that may be absent does not compile, so a write is never unchecked by accident [0.54ms]
+(pass) kv through a private child > a bucket > an expiry holds the key until its time, and expire moves it either way [2.78ms]
+(pass) kv through a private child > a bucket > create and add write a key only where none is, and say so [2.16ms]
+(pass) kv through a private child > a bucket > take reads and burns, and delete says whether the key was there [2.13ms]
+(pass) kv through a private child > a bucket > clear empties a branch and those under it [2.20ms]
+(pass) kv through a private child > a bucket > list reads a page in the order of the keys, and all walks every page [9.08ms]
+(pass) kv through a private child > a bucket > ttl and idle are one or the other, and a duration is checked before anything leaves [0.04ms]
+(pass) kv through a private child > value types > each type keeps its values as the core keeps a Rust type [4.57ms]
+(pass) kv through a private child > value types > a value of another type is corrupt, and an integer past a number is refused rather than rounded [1.66ms]
+(pass) kv through a private child > value types > a set's member reads as null from a bucket of JSON [0.85ms]
+(pass) kv through a private child > counters > add gives the new count, each branch apart, and an absent counter is 0 [3.06ms]
+(pass) kv through a private child > counters > counters kept in memory count all the same [1.75ms]
+(pass) kv through a private child > limits > a rate limit lets its burst through, then says when to try again, each key and branch apart [2.38ms]
+(pass) kv through a private child > limits > a rate it cannot read is refused, its type before its call [0.03ms]
+(pass) kv through a private child > limits > a quota counts in every window or in none, and gives uses back [2.81ms]
+(pass) kv through a private child > once > a run keeps its answer, and the next run of the key gets it without running [2.29ms]
+(pass) kv through a private child > once > an error keeps nothing, so the next run runs again [1.44ms]
+(pass) kv through a private child > once > runs of one key at once run its function once, and each gets its answer [51.54ms]
+(pass) kv through a private child > transactions > reads decide the writes, which commit together [2.21ms]
+(pass) kv through a private child > transactions > a key read that changed before the commit runs the function again [3.10ms]
+(pass) kv through a private child > transactions > a throw writes nothing [0.63ms]
+(pass) kv through a private child > transactions > take, create, delete and clear answer as the commit will leave the keys [3.12ms]
+(pass) kv through a private child > transactions > a handle of another store is refused [4.08ms]
+(pass) kv through a sidecar > a bucket > a value comes back as it went in, under its owner [2.05ms]
+(pass) kv through a sidecar > a bucket > a stale version is a conflict naming its bucket and key [0.93ms]
+(pass) kv through a sidecar > a bucket > a version that may be absent does not compile, so a write is never unchecked by accident [0.31ms]
+(pass) kv through a sidecar > a bucket > an expiry holds the key until its time, and expire moves it either way [1.78ms]
+(pass) kv through a sidecar > a bucket > create and add write a key only where none is, and say so [1.32ms]
+(pass) kv through a sidecar > a bucket > take reads and burns, and delete says whether the key was there [1.23ms]
+(pass) kv through a sidecar > a bucket > clear empties a branch and those under it [1.40ms]
+(pass) kv through a sidecar > a bucket > list reads a page in the order of the keys, and all walks every page [5.99ms]
+(pass) kv through a sidecar > a bucket > ttl and idle are one or the other, and a duration is checked before anything leaves [0.05ms]
+(pass) kv through a sidecar > value types > each type keeps its values as the core keeps a Rust type [2.78ms]
+(pass) kv through a sidecar > value types > a value of another type is corrupt, and an integer past a number is refused rather than rounded [0.99ms]
+(pass) kv through a sidecar > value types > a set's member reads as null from a bucket of JSON [0.48ms]
+(pass) kv through a sidecar > counters > add gives the new count, each branch apart, and an absent counter is 0 [1.76ms]
+(pass) kv through a sidecar > counters > counters kept in memory count all the same [1.14ms]
+(pass) kv through a sidecar > limits > a rate limit lets its burst through, then says when to try again, each key and branch apart [1.23ms]
+(pass) kv through a sidecar > limits > a rate it cannot read is refused, its type before its call [0.03ms]
+(pass) kv through a sidecar > limits > a quota counts in every window or in none, and gives uses back [1.66ms]
+(pass) kv through a sidecar > once > a run keeps its answer, and the next run of the key gets it without running [1.28ms]
+(pass) kv through a sidecar > once > an error keeps nothing, so the next run runs again [0.73ms]
+(pass) kv through a sidecar > once > runs of one key at once run its function once, and each gets its answer [50.77ms]
+(pass) kv through a sidecar > transactions > reads decide the writes, which commit together [1.47ms]
+(pass) kv through a sidecar > transactions > a key read that changed before the commit runs the function again [1.67ms]
+(pass) kv through a sidecar > transactions > a throw writes nothing [0.37ms]
+(pass) kv through a sidecar > transactions > take, create, delete and clear answer as the commit will leave the keys [2.11ms]
+(pass) kv through a sidecar > transactions > a handle of another store is refused [26.65ms]
+(pass) kv through a remote server over TCP > a bucket > a value comes back as it went in, under its owner [2.53ms]
+(pass) kv through a remote server over TCP > a bucket > a stale version is a conflict naming its bucket and key [1.01ms]
+(pass) kv through a remote server over TCP > a bucket > a version that may be absent does not compile, so a write is never unchecked by accident [0.33ms]
+(pass) kv through a remote server over TCP > a bucket > an expiry holds the key until its time, and expire moves it either way [1.81ms]
+(pass) kv through a remote server over TCP > a bucket > create and add write a key only where none is, and say so [1.32ms]
+(pass) kv through a remote server over TCP > a bucket > take reads and burns, and delete says whether the key was there [1.20ms]
+(pass) kv through a remote server over TCP > a bucket > clear empties a branch and those under it [1.29ms]
+(pass) kv through a remote server over TCP > a bucket > list reads a page in the order of the keys, and all walks every page [5.84ms]
+(pass) kv through a remote server over TCP > a bucket > ttl and idle are one or the other, and a duration is checked before anything leaves [0.07ms]
+(pass) kv through a remote server over TCP > value types > each type keeps its values as the core keeps a Rust type [3.00ms]
+(pass) kv through a remote server over TCP > value types > a value of another type is corrupt, and an integer past a number is refused rather than rounded [1.05ms]
+(pass) kv through a remote server over TCP > value types > a set's member reads as null from a bucket of JSON [0.51ms]
+(pass) kv through a remote server over TCP > counters > add gives the new count, each branch apart, and an absent counter is 0 [2.24ms]
+(pass) kv through a remote server over TCP > counters > counters kept in memory count all the same [0.68ms]
+(pass) kv through a remote server over TCP > limits > a rate limit lets its burst through, then says when to try again, each key and branch apart [1.39ms]
+(pass) kv through a remote server over TCP > limits > a rate it cannot read is refused, its type before its call [0.03ms]
+(pass) kv through a remote server over TCP > limits > a quota counts in every window or in none, and gives uses back [1.50ms]
+(pass) kv through a remote server over TCP > once > a run keeps its answer, and the next run of the key gets it without running [1.47ms]
+(pass) kv through a remote server over TCP > once > an error keeps nothing, so the next run runs again [0.81ms]
+(pass) kv through a remote server over TCP > once > runs of one key at once run its function once, and each gets its answer [50.92ms]
+(pass) kv through a remote server over TCP > transactions > reads decide the writes, which commit together [1.75ms]
+(pass) kv through a remote server over TCP > transactions > a key read that changed before the commit runs the function again [1.59ms]
+(pass) kv through a remote server over TCP > transactions > a throw writes nothing [0.37ms]
+(pass) kv through a remote server over TCP > transactions > take, create, delete and clear answer as the commit will leave the keys [1.89ms]
+(pass) kv through a remote server over TCP > transactions > a handle of another store is refused [22.43ms]
+
+test/jobs.test.ts:
+(pass) jobs through the core in this process > an id adds a job once, set makes it whatever it was, update changes one not started, cancel takes it [2.62ms]
+(pass) jobs through the core in this process > a worker runs each job as it falls due, the value first and the run second [20.99ms]
+(pass) jobs through the core in this process > what a handler returns settles its job: a throw retries, retry counts its run, snooze does not, fail ends it [2.31ms]
+(pass) jobs through the core in this process > a step one attempt kept is found by the next, which runs only the steps left [1.02ms]
+(pass) jobs through the core in this process > what a handler reports shows while its job runs, and a report past 4 KiB is refused [21.17ms]
+(pass) jobs through the core in this process > a cancel tells a running handler to stop, and what it returns then settles nothing [21.78ms]
+(pass) jobs through the core in this process > a watch follows its job through its progress to its end, and an id with no job yields nothing [41.29ms]
+(pass) jobs through the core in this process > a watch of a job a cancel took ends cancelled [28.29ms]
+(pass) jobs through the core in this process > a schedule keeps its one job, and a cron needs a time zone [2.60ms]
+(pass) jobs through the core in this process > a page reads the ids under a prefix, and the failed jobs the last failed first [0.97ms]
+(pass) jobs through the core in this process > a schema checks each value before a handler gets it, and one that no longer meets it fails its job, not its queue [0.71ms]
+(pass) jobs through the core in this process > a worker runs as many handlers at once as its concurrency says [101.32ms]
+(pass) jobs through the core in this process > dedupe keeps a done id taken, so that adding it again adds nothing, and the job its last run [1.11ms]
+(pass) jobs through the core in this process > a value JSON cannot write is refused before it leaves [0.13ms]
+(pass) jobs through the core in this process > a transaction of the store makes its jobs together, or none of them [1.26ms]
+(pass) jobs through a private child > an id adds a job once, set makes it whatever it was, update changes one not started, cancel takes it [5.46ms]
+(pass) jobs through a private child > a worker runs each job as it falls due, the value first and the run second [21.77ms]
+(pass) jobs through a private child > what a handler returns settles its job: a throw retries, retry counts its run, snooze does not, fail ends it [6.45ms]
+(pass) jobs through a private child > a step one attempt kept is found by the next, which runs only the steps left [2.63ms]
+(pass) jobs through a private child > what a handler reports shows while its job runs, and a report past 4 KiB is refused [22.64ms]
+(pass) jobs through a private child > a cancel tells a running handler to stop, and what it returns then settles nothing [23.08ms]
+(pass) jobs through a private child > a watch follows its job through its progress to its end, and an id with no job yields nothing [42.17ms]
+(pass) jobs through a private child > a watch of a job a cancel took ends cancelled [21.09ms]
+(pass) jobs through a private child > a schedule keeps its one job, and a cron needs a time zone [3.55ms]
+(pass) jobs through a private child > a page reads the ids under a prefix, and the failed jobs the last failed first [2.60ms]
+(pass) jobs through a private child > a schema checks each value before a handler gets it, and one that no longer meets it fails its job, not its queue [2.41ms]
+(pass) jobs through a private child > a worker runs as many handlers at once as its concurrency says [103.30ms]
+(pass) jobs through a private child > dedupe keeps a done id taken, so that adding it again adds nothing, and the job its last run [2.61ms]
+(pass) jobs through a private child > a value JSON cannot write is refused before it leaves [0.09ms]
+(pass) jobs through a private child > a transaction of the store makes its jobs together, or none of them [2.58ms]
+(pass) jobs through a sidecar > an id adds a job once, set makes it whatever it was, update changes one not started, cancel takes it [4.43ms]
+(pass) jobs through a sidecar > a worker runs each job as it falls due, the value first and the run second [21.77ms]
+(pass) jobs through a sidecar > what a handler returns settles its job: a throw retries, retry counts its run, snooze does not, fail ends it [4.12ms]
+(pass) jobs through a sidecar > a step one attempt kept is found by the next, which runs only the steps left [1.86ms]
+(pass) jobs through a sidecar > what a handler reports shows while its job runs, and a report past 4 KiB is refused [21.98ms]
+(pass) jobs through a sidecar > a cancel tells a running handler to stop, and what it returns then settles nothing [21.96ms]
+(pass) jobs through a sidecar > a watch follows its job through its progress to its end, and an id with no job yields nothing [41.55ms]
+(pass) jobs through a sidecar > a watch of a job a cancel took ends cancelled [20.84ms]
+(pass) jobs through a sidecar > a schedule keeps its one job, and a cron needs a time zone [2.33ms]
+(pass) jobs through a sidecar > a page reads the ids under a prefix, and the failed jobs the last failed first [1.85ms]
+(pass) jobs through a sidecar > a schema checks each value before a handler gets it, and one that no longer meets it fails its job, not its queue [1.61ms]
+(pass) jobs through a sidecar > a worker runs as many handlers at once as its concurrency says [102.33ms]
+(pass) jobs through a sidecar > dedupe keeps a done id taken, so that adding it again adds nothing, and the job its last run [1.72ms]
+(pass) jobs through a sidecar > a value JSON cannot write is refused before it leaves [0.06ms]
+(pass) jobs through a sidecar > a transaction of the store makes its jobs together, or none of them [1.48ms]
+(pass) jobs through a remote server over TCP > an id adds a job once, set makes it whatever it was, update changes one not started, cancel takes it [4.22ms]
+(pass) jobs through a remote server over TCP > a worker runs each job as it falls due, the value first and the run second [21.87ms]
+(pass) jobs through a remote server over TCP > what a handler returns settles its job: a throw retries, retry counts its run, snooze does not, fail ends it [3.82ms]
+(pass) jobs through a remote server over TCP > a step one attempt kept is found by the next, which runs only the steps left [1.73ms]
+(pass) jobs through a remote server over TCP > what a handler reports shows while its job runs, and a report past 4 KiB is refused [22.05ms]
+(pass) jobs through a remote server over TCP > a cancel tells a running handler to stop, and what it returns then settles nothing [22.04ms]
+(pass) jobs through a remote server over TCP > a watch follows its job through its progress to its end, and an id with no job yields nothing [41.45ms]
+(pass) jobs through a remote server over TCP > a watch of a job a cancel took ends cancelled [20.84ms]
+(pass) jobs through a remote server over TCP > a schedule keeps its one job, and a cron needs a time zone [2.15ms]
+(pass) jobs through a remote server over TCP > a page reads the ids under a prefix, and the failed jobs the last failed first [1.67ms]
+(pass) jobs through a remote server over TCP > a schema checks each value before a handler gets it, and one that no longer meets it fails its job, not its queue [1.77ms]
+(pass) jobs through a remote server over TCP > a worker runs as many handlers at once as its concurrency says [102.13ms]
+(pass) jobs through a remote server over TCP > dedupe keeps a done id taken, so that adding it again adds nothing, and the job its last run [1.63ms]
+(pass) jobs through a remote server over TCP > a value JSON cannot write is refused before it leaves [0.06ms]
+(pass) jobs through a remote server over TCP > a transaction of the store makes its jobs together, or none of them [1.49ms]
+
+1 tests skipped:
+(skip) durability through a private child > a store open one way is not opened again another
+
+ 912 pass
+ 1 skip
+ 0 fail
+ 179404 expect() calls
+Ran 913 tests across 16 files. [6.15s]

@@ -1,0 +1,19 @@
+std-last116k                 writes   216004 short    0 zeros    4  wait max per parent: 0ns 20.1µs 30.8µs 0ns 0ns 0ns
+probe 9676:   round 1509 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 20.1µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+probe 20596:   round 242 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 20µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+nt-sleep                     writes   216006 short    0 zeros    6  wait max per parent: 580.8µs 0ns 0ns 0ns 839.8µs 572.5µs
+probe 5556:   round 454 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 566.9µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+probe 5556:   round 1797 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 580.8µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+nt-small                     writes   432000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+nt-threads                   writes   216003 short    0 zeros    3  wait max per parent: 48.6µs 46.2µs 63.4µs 0ns 0ns 0ns
+probe 12472:   round 1464 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 48.6µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+probe 6512:   round 2598 room 11 of answer at 2883584+0, asked 116485, then 116485 after 1 tries in 46.2µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((14587, 0))
+last30000                    writes   216000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+last65536                    writes   216000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+last70000                    writes   216152 short    0 zeros  152  wait max per parent: 61.2µs 31.9µs 1.2028ms 37.3µs 46.7µs 30.4µs
+probe 828:   round 18 room 11 of answer at 2883584+0, asked 70000, then 70000 after 1 tries in 21.2µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((61072, 0))
+probe 828:   round 40 room 11 of answer at 2883584+0, asked 70000, then 70000 after 1 tries in 19.2µs; quota/avail/state at zero Some((65536, 0, 3)), after Some((61072, 0))
+last200000                   writes   216000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+all256k                      writes   216000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+room64k-last30000            writes   810000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns
+room100000                   writes   558000 short    0 zeros    0  wait max per parent: 0ns 0ns 0ns 0ns 0ns 0ns

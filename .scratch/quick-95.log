@@ -1,0 +1,237 @@
+bun tools/quick.ts
+quick: 5 files changed, 6 steps
+
+> cargo fmt --all --check
+
+
+> just contracts
+bun tools/contracts.ts
+contracts: 285 held, 273 named by 1597 tests, 2 untested
+
+> cargo clippy -p tinystore --all-features --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.61s
+
+> cargo clippy -p tinystore --no-default-features --features search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.06s
+
+> cargo clippy -p tinystore --no-default-features --features kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.15s
+
+> cargo test -p tinystore --all-features --lib --locked -- search::
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.74s
+     Running unittests src\lib.rs (target\debug\deps\tinystore-057fef72254650a2.exe)
+
+running 204 tests
+test aio::search::tests::a_change_leads_the_commit_of_the_set_it_waits_for_while_every_thread_of_the_pool_is_busy ... ok
+test aio::search::tests::a_wait_for_the_next_settle_on_a_store_that_closed_answers_closed ... ok
+test aio::search::tests::ready_runs_the_maintenance_itself_on_a_store_without_background_work ... ok
+test aio::search::tests::a_set_of_many_bytes_makes_its_words_on_the_pool_and_a_small_one_in_its_poll ... ok
+test aio::search::tests::a_write_polled_once_commits_though_its_future_is_dropped_and_its_poll_waits_for_no_commit ... ok
+test search::analyzer::tests::a_word_lies_where_its_place_in_the_normalized_text_says ... ok
+test search::analyzer::tests::a_word_reads_back_as_the_text_given_wrote_it_where_normalizing_changed_its_length ... ok
+test search::analyzer::tests::latin_accents_fold_and_a_word_keeps_only_its_letters_and_digits ... ok
+test search::analyzer::tests::only_cyrillic_words_are_stemmed_and_only_where_the_stem_differs ... ok
+test aio::search::tests::a_write_whose_future_is_never_polled_writes_nothing ... ok
+test search::analyzer::tests::stress_marks_and_yo_go_and_short_i_stays ... ok
+test aio::search::tests::from_and_blocking_cross_between_the_two_apis_on_one_index ... ok
+test aio::search::tests::a_set_or_a_get_polled_while_a_change_holds_the_rows_waits_for_it_on_the_pool_never_in_the_poll ... ok
+test search::analyzer::tests::unspaced_scripts_become_pairs_beside_spaced_words ... ok
+test aio::search::tests::a_refused_call_answers_the_error_its_blocking_call_does ... ok
+test search::clusters::tests::a_search_from_clusters_over_a_hundred_thousand_takes ... ignored, a timing, run by hand
+test aio::search::tests::documents_with_vectors_are_set_and_found_as_the_blocking_api_finds_them ... ok
+test aio::search::tests::a_search_whose_future_is_dropped_stops_waiting_for_a_reader ... ok
+test aio::search::tests::an_awaited_index_answers_as_the_blocking_one_on_the_same_store ... ok
+test search::clusters::tests::k_means_gathers_the_rows_drawn_about_each_center ... ok
+test aio::search::tests::the_stores_calls_list_and_drop_indexes_as_the_blocking_ones_do ... ok
+test aio::search::tests::table::a_tables_index_awaited_answers_as_the_blocking_one_and_searches_in_a_transaction ... ok
+test search::correct::tests::only_the_nearest_are_candidates ... ok
+test search::correct::tests::a_word_is_read_with_one_edit_from_five_letters_and_two_from_nine ... ok
+test search::document::tests::a_document_counts_its_words_and_stems_by_part ... ok
+test search::document::tests::a_string_document_is_its_own_text_and_a_field_of_no_text_is_refused ... ok
+test search::execute::tests::a_list_whose_next_block_goes_back_before_the_window_fails_corrupt ... ok
+test search::execute::tests::of_equal_scores_the_lower_document_comes_first ... ok
+test aio::search::tests::a_change_goes_on_while_the_set_it_waits_for_is_led_behind_searches_on_a_busy_pool ... ok
+test search::filter::tests::a_document_holds_each_value_of_its_list_and_none_where_it_has_none ... ok
+test search::filter::tests::a_filter_counts_the_conditions_inside_or_and_and ... ok
+test search::clusters::tests::a_build_whose_centroids_are_gone_fails_corrupt_rather_than_assign_to_none ... ok
+test search::filter::tests::a_union_and_an_intersection_keep_their_documents_in_order ... ok
+test search::filter::tests::a_value_is_a_term_by_its_type ... ok
+test search::filter::tests::places_sort_as_their_numbers_do ... ok
+test search::held::tests::an_integer_weighs_what_sqlite_keeps_it_in ... ok
+test search::hybrid::tests::a_half_of_equal_scores_scales_each_to_one ... ok
+test search::hybrid::tests::a_rerank_orders_the_words_hits_by_their_cosines_and_finds_nothing_else ... ok
+test search::hybrid::tests::a_sum_scales_each_half_to_its_own_lowest_and_highest ... ok
+test search::analyzer::tests::text_the_quick_check_passes_folds_as_it_does_composed_again ... ok
+test aio::search::tests::copy::a_write_awaited_on_a_copy_is_passed_to_its_home_from_the_pool_never_from_the_poll ... ok
+test aio::search::tests::searches_answer_while_a_change_waits_for_a_set_submitted_under_the_rows ... ok
+test aio::search::tests::a_dropped_ready_stops_waiting_and_the_rebuild_goes_on ... ok
+test aio::search::tests::ready_waits_on_no_thread_and_wakes_as_the_rebuild_switches_in ... ok
+test search::index::tests::a_changed_vector_weight_rebuilds_nothing_and_the_next_search_reads_it ... ok
+test search::index::tests::a_changed_weight_rebuilds_nothing_and_the_next_search_reads_it ... ok
+test search::index::tests::a_block_its_directory_places_past_its_run_fails_corrupt_in_a_merge_a_purge_and_a_search ... ok
+test search::index::tests::a_field_removed_leaves_searches_at_once_and_one_added_is_read_beside_the_index_until_it_switches_in ... ok
+test search::analyzer::tests::a_piece_between_spaces_is_cut_as_the_rules_cut_the_text_whole ... ok
+test search::index::tests::a_filter_keeps_a_search_to_its_documents_and_names_what_it_cannot_read ... ok
+test search::analyzer::tests::random_text_folds_a_grapheme_at_a_time_as_it_folds_whole_and_each_word_reads_back ... ok
+test search::index::tests::a_hit_keeps_each_half_of_its_score_and_a_floor_keeps_a_far_vector_out_of_the_sum ... ok
+test search::index::tests::a_maintenance_pass_that_keeps_failing_is_told_by_the_status_of_its_index_until_one_passes ... ok
+test search::index::tests::a_misspelt_word_is_read_as_the_nearest_and_corrected_says_the_text_read ... ok
+test search::index::tests::a_drop_leaves_working_the_index_an_open_made_after_the_drop_committed ... ok
+test search::index::tests::a_prefix_reads_as_the_guide_shows_it ... ok
+test search::index::tests::a_rebuild_that_cannot_read_a_document_fails_and_the_index_answers_as_before ... ok
+test search::index::tests::a_search_by_a_vector_answers_the_nearest_by_their_cosine ... ok
+test search::index::tests::a_search_by_a_vector_over_a_hundred_thousand_takes ... ignored, a timing, run by hand
+test search::index::tests::a_search_by_words_over_two_hundred_thousand_passages_takes ... ignored, a timing, run by hand
+test search::index::tests::a_search_finds_documents_by_any_of_its_words_the_best_first ... ok
+test search::index::tests::a_search_reading_every_word_as_a_prefix_takes ... ignored, a timing, run by hand
+test search::clusters::tests::a_cluster_grown_past_twice_its_size_splits_in_two ... ok
+test search::index::tests::a_set_is_seen_by_the_next_search_and_a_deleted_document_never_answers ... ok
+test search::index::tests::a_dropped_index_refuses_its_handles_and_leaves_no_row ... ok
+test search::filter::tests::a_ranges_blocks_hold_every_number_within_it_and_none_without ... ok
+test search::index::tests::a_word_is_found_as_written_and_by_its_stem_in_any_script ... ok
+test search::index::tests::a_word_new_since_the_dictionary_was_built_is_read_once_maintenance_builds_it_again ... ok
+test search::index::tests::a_total_counts_every_document_a_search_finds_under_its_filter_whatever_its_page ... ok
+test search::index::tests::a_total_past_ten_thousand_says_at_least_ten_thousand_and_one_of_ten_thousand_is_exact ... ok
+test search::index::tests::a_word_that_matches_is_never_changed ... ok
+test search::index::tests::a_dropped_index_gives_its_pages_back_to_the_disk_once_they_stayed_free ... ok
+test search::index::tests::a_word_typed_halfway_finds_the_words_it_begins_below_one_typed_whole ... ok
+test search::index::tests::an_index_rebuilt_by_hand_refuses_a_change_that_needs_it_until_reindex_asks ... ok
+test search::clusters::tests::a_vector_set_once_the_clusters_serve_is_found_from_the_head_and_once_assigned ... ok
+test search::clusters::tests::recall_removed_is_exact_at_once_and_drops_the_clusters ... ok
+test search::index::tests::an_index_answers_after_a_restart_as_it_did_before ... ok
+test search::index::tests::an_index_with_vectors_asks_each_set_for_one_and_refuses_a_vector_it_cannot_compare ... ok
+test search::index::tests::every_word_begun_finds_the_course_its_reader_shortened_first ... ok
+test search::index::tests::errors_name_the_index_the_id_and_what_failed ... ok
+test search::index::tests::every_word_begun_puts_first_the_documents_holding_a_word_for_each ... ok
+test search::index::tests::every_word_begun_reads_as_the_guide_shows_it ... ok
+test search::index::tests::get_answers_the_value_set_or_none ... ok
+test search::index::tests::pages_of_a_search_join_into_its_whole_ranking ... ok
+test search::index::tests::ready_on_a_store_without_background_work_runs_maintenance_itself ... ok
+test search::index::tests::an_index_whose_numbers_pass_twice_its_documents_is_numbered_again_and_answers_alike ... ok
+test search::index::tests::a_crash_between_steps_of_merging_or_purging_leaves_the_last_commit ... ok
+test search::index::tests::set_many_sets_every_document_in_one_commit_or_none ... ok
+test search::index::tests::setting_passages_a_thousand_at_a_time_takes ... ignored, a timing, run by hand
+test search::index::tests::an_index_reopened_in_the_middle_of_a_rebuild_goes_on_from_where_it_stood ... ok
+test search::index::tests::two_corrected_pairs_of_one_unspaced_run_read_as_one_text ... ok
+test search::index::tests::vectors_added_leave_the_documents_held_without_and_other_dimensions_are_refused ... ok
+test search::index::tests::where_a_filter_is_scored_alone_takes ... ignored, a timing, run by hand
+test search::index::tests::a_prefix_finds_every_document_holding_a_word_it_begins_waiting_and_packed ... ok
+test search::layouts::tests::a_piece_no_layout_types_whole_or_without_a_letter_reads_as_nothing_else ... ok
+test search::layouts::tests::a_piece_reads_as_the_same_keys_type_in_the_other_layout ... ok
+test search::layouts::tests::a_word_that_finds_something_as_typed_is_never_read_in_another_layout ... ok
+test search::layouts::tests::a_word_typed_with_the_other_layout_on_is_read_as_its_keys_type_there_and_corrected_says_so ... ok
+test search::layouts::tests::each_layout_has_a_character_a_key_and_each_once ... ok
+test search::layouts::tests::layouts_are_known_names_each_once_and_two_at_least ... ok
+test search::layouts::tests::layouts_read_without_typo_tolerance_and_an_index_without_them_reads_as_typed ... ok
+test search::layouts::tests::pieces_are_runs_between_spaces ... ok
+test search::execute::tests::the_best_a_filter_passes_are_the_best_of_every_posting_it_passes_on_either_path ... ok
+test search::legacy::tests::a_directory_and_a_block_read_back_as_a_release_wrote_them ... ok
+test search::legacy::tests::bytes_that_break_an_invariant_say_which ... ok
+test search::legacy::tests::what_tests_write_is_what_v0_5_wrote ... ok
+test search::matches::tests::a_hit_says_where_each_word_read_as_a_prefix_matched_and_where_a_word_typed_with_the_other_layout_did ... ok
+test search::matches::tests::a_document_that_is_its_own_text_matches_in_the_field_of_no_name ... ok
+test search::matches::tests::a_list_says_which_string_matched_and_a_word_matched_twice_gives_two_ranges ... ok
+test search::matches::tests::a_hit_says_where_it_matched_by_a_stem_by_a_prefix_and_after_a_typo ... ok
+test search::matches::tests::a_prefix_covers_the_letters_typed_and_what_lies_between_them ... ok
+test search::matches::tests::a_search_by_its_vector_alone_matched_no_word ... ok
+test search::matches::tests::overlapping_matches_join_and_a_word_typed_whole_and_begun_matches_both ... ok
+test search::matches::tests::overlapping_ranges_join_named_by_the_first_and_apart_ones_stay ... ok
+test search::matches::tests::ranges_count_in_bytes_utf16_units_or_code_points ... ok
+test search::matches::tests::a_match_slices_the_word_as_stored_however_folding_changed_its_length ... ok
+test search::merge::tests::a_writer_refuses_postings_out_of_their_order_rather_than_pack_them_as_others ... ok
+test search::open::tests::a_ready_woken_by_a_settle_waits_again_on_the_thread_that_woke_it ... ok
+test search::packed::tests::a_block_placed_past_its_run_or_the_next_says_so_and_names_its_run ... ok
+test search::packed::tests::a_block_reads_back_as_written_at_any_widths ... ok
+test search::index::tests::merging_and_purging_change_no_answer ... ok
+test search::packed::tests::a_bound_is_never_below_what_a_posting_of_its_block_saturates ... ok
+test search::packed::tests::a_directory_reads_back_as_written_and_says_where_each_block_lies ... ok
+test search::packed::tests::bytes_that_break_an_invariant_say_which ... ok
+test search::postings::tests::a_short_list_and_a_documents_keys_and_lengths_read_back_as_written ... ok
+test search::postings::tests::bytes_that_break_an_invariant_say_which ... ok
+test search::rabitq::tests::a_member_at_its_centroid_is_estimated_by_the_centroid ... ok
+test search::rabitq::tests::a_rotation_keeps_lengths_and_dot_products ... ok
+test search::read::tests::past_a_prefix_is_the_least_text_no_word_it_begins_reaches ... ok
+test search::score::tests::a_bound_from_a_blocks_largest_frequency_and_shortest_length_is_never_below_its_postings ... ok
+test search::index::tests::every_word_begun_answers_the_documents_holding_one_for_each_first_waiting_and_packed ... ok
+test search::score::tests::a_bound_packed_at_one_average_is_never_below_a_postings_points_at_another ... ok
+test search::score::tests::a_rarer_key_tells_more ... ok
+test search::settings::tests::a_field_added_takes_a_new_number_at_once_to_an_empty_index_and_asks_a_rebuild_of_one_that_holds_documents ... ok
+test search::settings::tests::a_filter_removed_leaves_at_once_and_one_added_waits_for_an_empty_index_as_a_field_does ... ok
+test search::settings::tests::a_key_of_one_column_keeps_its_name_as_every_release_wrote_it_and_one_of_several_their_list ... ok
+test search::rabitq::tests::an_estimate_lies_near_the_cosine ... ok
+test search::settings::tests::a_release_reads_text_by_the_unicode_the_release_before_it_did ... ok
+test search::settings::tests::a_weight_is_above_zero_and_a_path_names_a_field ... ok
+test search::settings::tests::a_vector_weight_is_from_zero_to_one_and_never_beside_a_rerank ... ok
+test search::settings::tests::a_weight_and_a_field_removed_change_at_once_and_say_so ... ok
+test search::open::tests::a_change_waits_for_the_writes_submitted_under_the_rows_to_commit ... ok
+test search::settings::tests::settings_read_back_as_written ... ok
+test search::settings::tests::layouts_are_kept_by_their_names_change_at_once_and_an_index_without_keeps_none ... ok
+test search::settings::tests::an_index_that_names_no_unicode_was_read_by_what_the_releases_before_the_key_were_built_with ... ok
+test search::settings::tests::vectors_added_change_at_once_and_other_dimensions_or_none_are_refused ... ok
+test search::settings::tests::words_read_by_another_unicode_are_read_again_and_no_index_rebuilt_by_hand_is_refused_for_them ... ok
+test search::table::tests::a_key_reads_back_from_the_value_a_document_keeps ... ok
+test search::table::tests::a_triggers_statement_starts_as_sqlite_keeps_it_and_quotes_every_name ... ok
+test search::table_index::tests::a_column_a_migration_dropped_reads_as_empty_until_the_index_is_opened_without_it ... ok
+test search::table_index::tests::a_hit_says_where_its_columns_matched_as_its_row_holds_them_inside_a_transaction_too ... ok
+test search::table_index::tests::a_drop_refused_inside_a_transaction_leaves_the_index_as_it_was ... ok
+test search::table_index::tests::a_column_added_reads_the_table_again_beside_the_index_and_a_drop_takes_the_triggers_off ... ok
+test search::table_index::tests::a_key_of_several_columns_is_unique_together_and_a_table_without_one_is_told_so_in_no_language_s_syntax ... ok
+test search::table_index::tests::a_row_whose_vector_does_not_read_fails_its_write_and_one_beside_the_store_is_left_out ... ok
+test search::table_index::tests::a_row_a_replace_removed_leaves_its_index_once_a_search_meets_it_and_the_page_fills_past_it ... ok
+test search::table_index::tests::a_row_changed_while_its_index_is_read_again_reaches_the_new_rows_by_what_only_they_read ... ok
+test search::table_index::tests::a_row_written_while_no_process_had_its_index_open_reaches_it_at_its_next_open ... ok
+test search::table_index::tests::a_search_in_a_transaction_goes_on_while_a_switch_of_its_index_waits_for_that_transaction ... ok
+test search::table_index::tests::a_search_in_the_transaction_that_wrote_sees_its_writes ... ok
+test search::table_index::tests::a_search_in_a_transaction_that_rolls_back_leaves_later_searches_what_committed ... ok
+test search::table_index::tests::a_status_asked_inside_a_transaction_is_refused_while_a_switch_waits_for_that_transaction ... ok
+test search::index::tests::searches_and_writes_from_many_threads_answer_as_one_at_a_time_would ... ok
+test search::table_index::tests::a_table_s_index_follows_one_table_by_a_key_of_unique_values ... ok
+test search::table_index::tests::a_table_a_migration_dropped_drops_its_index_at_the_file_s_next_start_and_says_so ... ok
+test search::table_index::tests::a_table_a_migration_rebuilt_is_read_again_when_its_index_opens ... ok
+test search::clusters::tests::an_index_reopened_mid_build_goes_on_and_serves ... ok
+test search::index::tests::a_call_past_a_bound_names_it_what_it_wanted_and_the_bound ... ok
+test search::table_index::tests::a_table_read_beside_an_index_goes_on_after_a_restart_with_the_writes_made_meanwhile ... ok
+test search::table_index::tests::a_tables_index_reads_a_word_typed_with_the_other_layout_on_in_its_layouts ... ok
+test search::table_index::tests::a_write_from_beside_the_store_reaches_the_index_at_the_store_s_next_write ... ok
+test search::table_index::tests::a_write_that_rolls_back_changes_neither_the_table_nor_its_index ... ok
+test search::index::tests::a_set_many_past_its_bound_is_a_limit_and_sets_nothing ... ok
+test search::table_index::tests::a_where_by_a_statement_answers_as_the_list_of_its_values_read_in_the_search_s_snapshot ... ok
+test search::table_index::tests::a_write_from_beside_the_store_reaches_the_index_within_a_second_when_the_store_writes_nothing ... ok
+test search::vectors::tests::a_code_that_no_longer_reads_is_named ... ok
+test search::clusters::tests::a_search_with_recall_is_exact_until_its_clusters_serve_and_then_finds_its_share ... ok
+test search::vectors::tests::a_dot_product_of_levels_is_exact_at_its_extremes ... ok
+test search::vectors::tests::a_vector_of_another_length_not_finite_or_of_zeros_is_refused ... ok
+test search::execute::tests::the_best_by_their_blocks_bounds_are_the_best_by_every_posting ... ok
+test search::table_index::tests::every_way_a_row_changes_reaches_its_index_and_a_hit_is_the_row ... ok
+test search::table_index::tests::keys_left_from_beside_the_store_for_a_table_it_then_renamed_hold_up_no_write_and_no_drop ... ok
+test search::vectors::tests::codes_rule_out_most_vectors ... ok
+test search::table_index::tests::another_table_or_key_is_read_beside_the_index_while_the_old_rows_answer_and_take_writes_then_switched_in ... ok
+test wire::search::tests::a_hit_s_matches_count_in_the_unit_its_client_slices_strings_in ... ok
+test search::vectors::tests::a_codes_range_holds_the_cosine_of_every_vector ... ok
+test search::table_index::tests::the_rows_of_a_table_index_s_hits_hold_the_store_s_memory_together ... ok
+test wire::search::tests::a_hit_says_each_half_of_its_score_and_a_floor_keeps_a_far_vector_out_of_the_sum ... ok
+test wire::search::tests::a_read_connection_opens_an_index_only_as_it_is_and_writes_none ... ok
+test wire::search::tests::a_refusal_over_the_wire_names_what_failed ... ok
+test wire::search::tests::a_table_s_index_opens_in_its_database_and_its_hits_carry_their_rows ... ok
+test wire::search::tests::an_index_is_listed_and_dropped_over_the_wire ... ok
+test wire::search::tests::an_index_opened_with_layouts_reads_a_word_typed_with_the_other_on_over_the_wire ... ok
+test wire::search::tests::an_index_sets_reads_searches_and_deletes_documents_over_the_wire ... ok
+test search::index::tests::writes_while_an_index_is_read_again_reach_its_new_rows_and_it_answers_by_them_once_switched ... ok
+test search::table_index::tests::a_table_s_index_keyed_by_several_columns_follows_each_row_once_by_their_values_together ... ok
+test search::table_index::tests::the_rows_of_a_table_index_s_hits_are_one_call_s_rows_within_its_bound ... ok
+test search::vectors::tests::the_best_by_codes_are_the_best_by_every_vector_bit_for_bit_of_all_or_of_those_a_filter_passes ... ok
+test search::table_index::tests::through_a_long_mix_of_writes_a_search_answers_what_an_index_made_afresh_of_the_rows_would ... ok
+test search::index::tests::searches_by_a_vector_and_by_both_answer_what_scoring_every_document_answers ... ok
+test search::index::tests::lists_and_a_head_a_release_wrote_answer_as_before_until_maintenance_writes_them_anew ... ok
+test search::index::tests::through_a_long_mix_the_file_stays_near_a_fresh_build_of_the_same_documents ... ok
+test search::index::tests::a_filtered_search_answers_what_scoring_every_document_it_passes_answers ... ok
+test search::index::tests::a_search_answers_what_scoring_every_document_answers_under_sets_deletes_packing_and_purging ... ok
+
+test result: ok. 198 passed; 0 failed; 6 ignored; 0 measured; 1918 filtered out; finished in 28.87s
+
+
+quick: every step passed in 131 s; CI runs every lint set

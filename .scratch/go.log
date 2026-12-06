@@ -1,0 +1,24 @@
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 0.75s
+test -z "$(gofmt -l .)"
+go vet ./...
+go test ./...
+ok  	tinyshed.org/tinystore	(cached)
+ok  	tinyshed.org/tinystore/blobs	(cached)
+ok  	tinyshed.org/tinystore/channels	4.787s
+ok  	tinyshed.org/tinystore/cmd/tinystore	(cached)
+ok  	tinyshed.org/tinystore/console	(cached)
+ok  	tinyshed.org/tinystore/internal/core	(cached)
+ok  	tinyshed.org/tinystore/internal/logline	(cached)
+?   	tinyshed.org/tinystore/internal/scripted	[no test files]
+ok  	tinyshed.org/tinystore/internal/term	(cached)
+?   	tinyshed.org/tinystore/internal/ways	[no test files]
+ok  	tinyshed.org/tinystore/internal/wire	0.627s
+ok  	tinyshed.org/tinystore/jobs	6.250s
+ok  	tinyshed.org/tinystore/kv	(cached)
+ok  	tinyshed.org/tinystore/locks	(cached)
+ok  	tinyshed.org/tinystore/metrics	6.428s
+ok  	tinyshed.org/tinystore/records	8.433s
+ok  	tinyshed.org/tinystore/search	2.897s
+ok  	tinyshed.org/tinystore/sqldb	7.177s

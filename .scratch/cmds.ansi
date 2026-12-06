@@ -1,0 +1,58 @@
+$ tinystore
+[1mtinystore[0m [2m0.0.0[0m
+
+[1mLook[0m
+  [1;32mstatus[0m [36m[dir][0m                          what the store holds, who serves it, how its node stands
+  [1;32mlogs[0m [36m[dir][0m                            the application's logs, and new ones as they arrive with -f
+  [1;32mkv[0m [36m[dir] get <bucket> <key>[0m           one value; list <bucket> [branch] for a bucket's keys
+  [1;32msql[0m [36m[dir] <db> "<query>"[0m              a query's rows; reads only unless --write
+  [1;32msearch[0m [36mlist [dir][0m                     the store's search indexes; drop <dir> <name> drops one
+
+[1mRun[0m
+  [1;32mserve[0m [36m<dir>[0m                           share the store with programs here and elsewhere, until Ctrl+C
+  [1;32mstop[0m [36m<dir>[0m                            stop the server of a directory, its work finished
+  [1;32mbackup[0m [36m<dir> <zip>[0m                    the whole store in one checked zip, while it runs
+  [1;32mrestore[0m [36m<zip> <dir>[0m                   a backup into an empty directory
+  [1;32mmcp[0m [36m[dir][0m                             let an AI agent read the store
+  [1;32mtoken[0m [36mnew [admin|data|read][0m           a token line for serve's --tokens
+
+[1mNodes[0m
+  [1;32mnode[0m [36mstatus [dir][0m                     the node's files, its links and how far behind its copies are
+  [1;32mnode[0m [36mpromote <dir> [file][0m             make a copy the home, once its old home is gone
+  [1;32mnode[0m [36mdemote <dir> [file][0m              make an old home's files copies again
+  [1;32mwitness[0m [36m<dir> --listen <host>:<port>[0m  decide which node writes a file when its home goes quiet
+
+[1mDevelop[0m
+  [1;32mmigrate[0m [36m<dir> <db> <migrations>[0m       apply a database's migration files
+  [1;32mschema[0m [36m<dir> [db][0m                     a database's tables, columns and indexes
+
+[2mtinystore help <command> · --version · --json for scripts · docs: tinyshed.org/tinystore[0m
+$ tinystore status ./data
+[2m○[0m [1m./data[0m  [2mnot served[0m
+
+  kv        52 KiB
+  jobs      80 KiB
+  search   100 KiB
+  sql/app   16 KiB
+  records   32 KiB
+  [2m────────────────[0m
+  total    280 KiB
+
+$ tinystore logs ./data --level warn
+[2m00:44:12.990[0m [33mWARN [0m [1mapi[0m  slow request  [2mrequestId=[0m7f3a [2mms=[0m1200
+[2m00:44:12.990[0m [1;31mERROR[0m [1mapi[0m  payment failed  [2morderId=[0m981 [2mreason=[0m"card declined"
+
+$ tinystore kv ./data get sessions 42
+{
+  "seen": "2026-10-18",
+  "user": 42
+}
+
+$ tinystore sql ./data app "select * from users"
+[1mid  email             score[0m
+1   ada@example.com   9.5
+2   alan@example.com  null
+
+$ tinystore logs ./data --levle warn
+[1;31mtinystore logs:[0m no flag --levle; did you mean --level?
+  [2mtinystore help logs[0m shows how it is called

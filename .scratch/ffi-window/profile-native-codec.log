@@ -1,0 +1,8 @@
+{"phase": "runtime", "rss_kib": 17808, "pss_kib": 11707, "private_kib": 9836, "monotonic_ns": 6347880993656}
+{"phase": "opened", "rss_kib": 20304, "pss_kib": 14108, "private_kib": 12164, "monotonic_ns": 6347882006450}
+{"phase": "ready", "rss_kib": 24624, "pss_kib": 18304, "private_kib": 16316, "monotonic_ns": 6347884395659}
+{"phase": "warmed", "rss_kib": 43336, "pss_kib": 36974, "private_kib": 34964, "monotonic_ns": 6348141959950}
+{"phase": "measure-start", "rss_kib": 43336, "pss_kib": 36974, "private_kib": 34964, "monotonic_ns": 6348142571429}
+{"phase": "measure-end", "rss_kib": 44092, "pss_kib": 37730, "private_kib": 35720, "monotonic_ns": 6349149666182}
+{"phase": "rested", "rss_kib": 44096, "pss_kib": 37734, "private_kib": 35724, "monotonic_ns": 6349400651582}
+{"engine": "python-pyo3", "case": "get", "scheduler": "window", "decode": "json", "depth": 64, "ops": 475668, "elapsed_ns": 1000077222, "per_second": 475631.2708020061, "checksum": 60885504, "peak_inflight": 64, "send_calls": 30385, "recv_calls": 30387, "partial_refills": 30340, "frames_per_send": 15.654698041796939, "decoder": "orjson", "sample_every": 0, "parser": "native", "encoder": "native", "cpu_user_ns": 3432195000, "cpu_system_ns": 1380218000, "cpu_ns_per_op": 10117.16785657223, "cpu_cores": 4.812041404538658, "latency_samples": 0, "latency_overflow": 0}

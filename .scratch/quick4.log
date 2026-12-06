@@ -1,0 +1,214 @@
+bun tools/quick.ts
+quick: 7 files changed, 4 steps
+
+> cargo fmt --all --check
+
+
+> just contracts
+bun tools/contracts.ts
+contracts: 193 held, 179 named by 935 tests, 2 untested
+
+> cargo clippy -p tinystore-cli --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+
+> cargo test -p tinystore-cli --locked
+   Compiling tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.90s
+     Running unittests src\main.rs (target\debug\deps\tinystore-8a38c317326f3747.exe)
+
+running 75 tests
+test client::tests::a_secret_reads_as_serve_spells_it ... ok
+test args::tests::a_sidecar_stays_thirty_seconds_unless_told ... ok
+test asked::tests::spans_read_as_people_write_them ... ok
+test args::tests::the_encryption_key_is_the_stores_own_file_unless_one_is_named ... ok
+test args::tests::the_disk_a_store_keeps_free_is_the_stores_own_unless_said ... ok
+test args::tests::the_series_a_store_holds_are_the_stores_own_unless_said ... ok
+test args::tests::a_remote_server_needs_its_tokens_and_a_tls_address_its_certificate ... ok
+test asked::tests::a_reading_commands_directory_is_its_first_word_dir_or_the_current_one ... ok
+test args::tests::durability_is_full_or_os_and_each_engines_own_unless_said ... ok
+test args::tests::spans_and_times_read_as_the_sdks_write_them ... ok
+test args::tests::a_clock_is_a_private_servers ... ok
+test events::tests::stdins_lines_are_counted_as_they_pass_the_last_one_open_too ... ok
+test banner::tests::a_banner_says_what_is_on_what_is_off_and_how_to_turn_it_on ... ok
+test events::tests::a_field_is_text_unless_it_says_json ... ok
+test complete::tests::commands_verbs_flags_and_values_come_from_the_help ... ok
+test help::tests::a_long_line_breaks_at_spaces_within_its_width ... ok
+test help::tests::a_commands_help_shows_its_flags_but_the_sdks_own ... ok
+test help::tests::every_word_a_command_takes_says_what_it_stands_for ... ok
+test lines::tests::a_files_time_is_utc_to_the_millisecond ... ok
+test help::tests::the_help_groups_every_command_and_lines_up_what_each_does ... ok
+test lines::tests::a_files_line_is_one_json_object_with_its_fields_as_they_were_given ... ok
+test lines::tests::an_unset_or_unknown_level_logs_info ... ok
+test lines::tests::a_terminal_shows_colours_unless_someone_said_otherwise ... ok
+test local::tests::random_bytes_are_spelled_as_serve_spells_them ... ok
+test lines::tests::stderr_shows_from_log_console_level_else_warnings_when_quiet_else_what_is_logged ... ok
+test local::tests::the_proof_is_the_hmac_of_the_challenge ... ok
+test lines::tests::a_persons_terminal_names_a_known_event_by_its_word ... ok
+test lines::tests::every_labelled_event_is_one_the_server_or_the_library_logs ... ok
+test logs::tests::an_events_id_is_printed_after_its_name_apart_from_a_field_of_that_name ... ok
+test logs::tests::following_prints_each_line_once_and_two_alike_twice ... ok
+test asked::tests::words_and_flags_are_read_against_the_commands_help ... ok
+test metrics::tests::a_condition_reads_as_a_shell_writes_it ... ok
+test connection::tests::a_client_that_closes_its_side_while_it_listens_ends_its_connection_at_once ... ok
+test metrics::tests::a_number_reads_as_prometheus_prints_it ... ok
+test metrics::tests::a_label_is_a_name_and_its_value ... ok
+test help::tests::the_sites_copy_of_the_help_is_the_help ... ok
+test logs::tests::a_json_line_is_the_consoles_byte_for_byte ... ok
+test metrics::tests::a_texts_samples_are_its_lines_that_are_no_comment ... ok
+test metrics::tests::an_op_is_a_word_or_a_rank ... ok
+test on_disk::tests::a_size_reads_as_a_person_reads_one ... ok
+test node_config::tests::a_nodes_file_reads_as_written_and_a_misspelt_setting_is_named ... ok
+test args::tests::a_misspelt_flag_is_told_its_nearest_and_every_flag_named_is_one ... ok
+another_local_user_is_refused_and_so_is_a_server_folder_it_made: skipped, since making a local user takes an elevated run, as GitHub's Windows runner is
+test owner_only::tests::another_local_user_is_refused_and_so_is_a_server_folder_it_made ... ok
+test node_config::tests::a_path_in_a_nodes_file_is_read_from_the_files_directory ... ok
+test owner_only::tests::the_server_folder_held_for_its_check_is_neither_moved_nor_removed ... ok
+test owner_only::tests::the_user_the_administrators_and_the_system_may_own_the_server_folder_and_nobody_else ... ok
+test remote::tests::a_token_admits_its_capability_and_nothing_else_admits ... ok
+test remote::tests::a_tokens_file_refuses_what_is_not_a_token ... ok
+test remote::tests::an_address_is_read_and_its_endpoint_written_with_the_port_taken ... ok
+test search::tests::a_line_says_an_index_its_documents_and_a_rebuild_under_way ... ok
+test args::tests::a_node_is_its_flags_and_its_config_file ... ok
+test on_disk::tests::a_stores_files_are_its_engines_with_their_wals ... ok
+test owner_only::tests::a_token_in_the_users_groups_but_not_the_user_is_refused ... ok
+test status::tests::a_nodes_file_says_whether_it_writes_or_copies_it ... ok
+test owner_only::tests::a_link_where_the_server_folder_belongs_is_refused_and_its_target_left_alone ... ok
+test status::tests::an_age_reads_as_a_person_says_it ... ok
+test owner_only::tests::server_serve_and_the_pipe_grant_the_user_alone ... ok
+test token::tests::a_tokens_line_is_one_the_server_reads ... ok
+test window::tests::a_clock_shows_milliseconds_only_when_it_has_them ... ok
+test window::tests::a_time_says_its_offset_or_takes_this_machines_zone ... ok
+test tests::a_misspelt_command_is_told_its_nearest_and_a_word_far_from_any_none ... ok
+test logs::tests::a_line_prints_as_the_loggers_pretty_line ... ok
+test mcp::tests::an_agent_lists_the_tools_and_reads_a_value_beside_the_program_that_holds_it ... ok
+test kv::tests::a_bucket_kept_in_a_database_is_read_through_it ... ok
+● C:\Users\risty\AppData\Local\Temp\.tmptVIoeZ  1 index
+  posts  1 documents · opened 2026-10-26 20:17:22 UTC
+test sql::tests::a_database_the_store_does_not_hold_is_named_with_those_it_does ... ok
+test sql::tests::a_rows_columns_keep_their_order_and_their_values_their_kinds ... ok
+test status::tests::a_store_no_server_holds_shows_its_files_and_says_it_is_not_served ... ok
+test kv::tests::each_kind_a_program_kept_reads_back_as_what_it_is ... ok
+test mcp::tests::a_bucket_and_a_queue_a_program_opened_from_its_database_are_read_with_that_database ... ok
+● C:\Users\risty\AppData\Local\Temp\.tmptVIoeZ  dropped posts
+test search::tests::list_reads_beside_and_drop_drops_a_stores_index ... ok
+test complete::tests::names_come_from_the_store_read_beside_it ... ok
+test connection::tests::a_client_that_leaves_while_its_calls_wait_for_it_to_read_ends_its_connection_at_once ... ok
+test client::tests::a_server_that_takes_the_connection_and_never_answers_is_said_within_the_wait ... ok
+test connection::tests::a_client_held_at_the_pipes_bound_that_leaves_ends_its_connection ... ok
+test connection::tests::a_client_that_sends_and_never_reads_is_read_no_further_than_the_pipes_bound ... ok
+
+test result: ok. 75 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+
+     Running tests\backup.rs (target\debug\deps\backup-500b9f64cec2d94f.exe)
+
+running 4 tests
+test backup_of_a_directory_that_is_not_there_makes_no_store ... ok
+test backup_writes_a_zip_that_restore_takes_back_into_an_empty_directory ... ok
+test backup_reads_beside_a_program_that_holds_the_directory ... ok
+test backup_beside_a_holder_whose_key_is_kept_apart_says_it_leaves_the_key_out ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests\channels.rs (target\debug\deps\channels-6bde83f31d5240f9.exe)
+
+running 2 tests
+test a_statement_writes_through_the_server_that_holds_the_store ... ok
+test a_message_published_from_a_shell_reaches_a_subscription_listening_now ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+
+     Running tests\closed_pipe.rs (target\debug\deps\closed_pipe-31d807c20e748fc4.exe)
+
+running 1 test
+test a_reader_that_closes_stdout_ends_the_command_quietly_and_done ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+     Running tests\config.rs (target\debug\deps\config-c2e3566895a64140.exe)
+
+running 1 test
+test a_config_is_explained_as_the_store_keeps_it_and_its_live_settings_changed_from_a_shell ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests\events.rs (target\debug\deps\events-6acdaa6ea19b1854.exe)
+
+running 3 tests
+test a_stream_is_listed_beside_its_holder_and_a_missing_one_is_not_made ... ok
+test another_programs_output_on_stdin_becomes_a_line_an_event ... ok
+test an_event_given_in_words_is_written_once_by_its_id_its_fields_typed_as_said ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\files.rs (target\debug\deps\files-bc1e377992e8df5d.exe)
+
+running 1 test
+test a_file_is_put_listed_got_and_deleted_from_a_shell ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests\jobs.rs (target\debug\deps\jobs-84dee89c4478f4db.exe)
+
+running 1 test
+test a_job_is_added_listed_and_cancelled_from_a_shell ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests\kv.rs (target\debug\deps\kv-51117b825cbe0965.exe)
+
+running 2 tests
+test a_key_set_from_a_shell_reads_back_as_the_type_it_was_given ... ok
+test an_encrypted_bucket_and_one_in_a_database_are_written_as_their_program_keeps_them ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests\lock.rs (target\debug\deps\lock-b75ff71f1c8d6beb.exe)
+
+running 2 tests
+test a_command_whose_lease_is_lost_is_stopped ... ok
+test a_command_runs_while_it_holds_the_key_and_ends_with_its_own_exit ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.61s
+
+     Running tests\mcp.rs (target\debug\deps\mcp-0d4e9a98b7b3912e.exe)
+
+running 1 test
+test an_agent_writes_with_the_tools_its_host_was_given_and_no_other ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\metrics.rs (target\debug\deps\metrics-a96222943df3131c.exe)
+
+running 10 tests
+test a_directory_that_holds_no_store_is_refused_and_left_as_it_was ... ok
+test a_store_without_metrics_says_so_and_a_read_beside_makes_none ... ok
+test a_metric_is_named_read_and_aggregated_from_a_shell ... ok
+test a_directory_no_one_holds_is_written_through_a_sidecar_the_command_starts ... ok
+test a_read_and_an_aggregate_print_a_page_and_where_the_next_one_begins ... ok
+test commands_that_write_at_once_write_through_one_server ... ok
+test a_series_is_deleted_by_its_exact_labels_through_a_server ... ok
+test a_stream_is_written_as_it_comes_and_a_line_it_cannot_read_is_skipped ... ok
+test a_directory_a_program_holds_inside_its_process_is_refused_at_once ... ok
+test a_text_past_one_message_is_written_whole ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.46s
+
+     Running tests\serve.rs (target\debug\deps\serve-6df2aca38856eeef.exe)
+
+running 10 tests
+test a_log_that_cannot_be_made_is_named_with_its_cause ... ok
+test a_private_child_answers_hello_and_leaves_when_its_stdin_ends ... ok
+test a_mistake_in_the_tokens_leaves_no_files_behind ... ok
+test a_server_started_with_a_durability_opens_its_store_with_it_and_says_so ... ok
+test a_remote_client_is_admitted_by_its_token_and_may_do_what_its_line_says ... ok
+test a_tls_server_answers_over_its_certificate ... ok
+test a_local_server_publishes_serve_proves_itself_stops_and_holds_its_directory_meanwhile ... ok
+test a_server_whose_stderr_nobody_reads_still_exits_with_why_it_stopped ... ok
+test status_finds_a_running_server_and_stop_stops_it_its_serve_gone ... ok
+test a_connection_that_says_no_hello_ends_with_the_handshakes_time ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.07s
+
+
+quick: every step passed in 21 s; CI runs every lint set
+exit 0

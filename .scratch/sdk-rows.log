@@ -1,0 +1,43 @@
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 1m 00s
+bun install --frozen-lockfile
+bun install v1.4.5 (a7733435c)
+
+Checked 53 installs across 80 packages (no changes) [4.00ms]
+bun test test/pipe.test.ts test/kv.test.ts test/once-fresh.test.ts test/jobs.test.ts test/sql.test.ts test/blobs.test.ts test/cache.test.ts test/get-or-create.test.ts test/directory.test.ts test/queries.test.ts test/session.test.ts test/clock.test.ts test/direct.test.ts test/durability.test.ts test/encrypted.test.ts test/protocol.test.ts test/console.test.ts test/events.test.ts test/logger.test.ts test/background.test.ts test/metrics.test.ts test/config.test.ts test/backup.test.ts test/locks.test.ts test/channels.test.ts test/search.test.ts test/node.test.ts test/open.test.ts test/values.test.ts test/limits.test.ts
+bun test v1.4.5 (a7733435c)
+{"time":"2026-12-06T13:12:31.222Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-12-06T13:12:31.498Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-12-06T13:12:31.816Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-12-06T13:12:32.148Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-12-06T13:12:55.889Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+{"time":"2026-12-06T13:12:55.892Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+{"time":"2026-12-06T13:12:57.348Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-12-06T13:12:58.909Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-12-06T13:13:00.460Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-12-06T13:13:02.097Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-12-06T13:13:02.148Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.148Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-12-06T13:13:02.150Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.150Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-12-06T13:13:02.154Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.155Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-12-06T13:13:02.159Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.159Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-12-06T13:13:02.164Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.165Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-12-06T13:13:02.186Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-12-06T13:13:02.186Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-12-06T13:13:02.188Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+{"time":"2026-12-06T13:13:02.209Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-12-06T13:13:02.223Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-12-06T13:13:02.223Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+
+ 1917 pass
+ 5 skip
+ 0 fail
+ 297076 expect() calls
+Ran 1922 tests across 30 files. [71.84s]

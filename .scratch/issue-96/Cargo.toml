@@ -1,0 +1,12 @@
+[package]
+name = "issue-96"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+tinystore = { path = "../../crates/tinystore", default-features = false, features = ["metrics"] }
+
+[profile.release]
+debug = 1

@@ -1,0 +1,1038 @@
+<title>TinyStore Simulators</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one docs column, each simulator a framed instrument with its controls above and its readout below. Tokens are the docs site's own. */
+:root {
+	--bg: #f7f6f9; --text: #23212b; --body: #3b3946; --muted: #6b6775; --line: #e2dfe9;
+	--border: #d9d6e1; --strong: #b4b0c0; --surface: #efedf3; --surface2: #e7e4ed; --card: #ffffff;
+	--accent: #e29a36; --accent-text: #a85f0b; --accent-soft: #f6e3c4; --accent-ink: #17130a;
+	--ok: #2f7d4f; --ok-soft: #d9efe1; --bad: #b5311f; --bad-soft: #f6dcd7; --warn: #8a5a00; --warn-soft: #f4e6c4;
+	--sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	--mono: "Geist Mono", ui-monospace, "SF Mono", "Cascadia Mono", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+	--bg: #141318; --text: #eceaf3; --body: #cfccda; --muted: #9a97a8; --line: #26242d;
+	--border: #2d2b35; --strong: #4d4a58; --surface: #1b1a21; --surface2: #201e27; --card: #1b1a21;
+	--accent: #e29a36; --accent-text: #e29a36; --accent-soft: #3a2b14; --accent-ink: #17130a;
+	--ok: #6fcf97; --ok-soft: #173325; --bad: #f0857a; --bad-soft: #3a1c19; --warn: #e8c06a; --warn-soft: #33290f;
+	color-scheme: dark; } }
+:root[data-theme="dark"] {
+	--bg: #141318; --text: #eceaf3; --body: #cfccda; --muted: #9a97a8; --line: #26242d;
+	--border: #2d2b35; --strong: #4d4a58; --surface: #1b1a21; --surface2: #201e27; --card: #1b1a21;
+	--accent: #e29a36; --accent-text: #e29a36; --accent-soft: #3a2b14; --accent-ink: #17130a;
+	--ok: #6fcf97; --ok-soft: #173325; --bad: #f0857a; --bad-soft: #3a1c19; --warn: #e8c06a; --warn-soft: #33290f;
+	color-scheme: dark; }
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--body); font: 15px/1.6 var(--sans); }
+main { max-width: 980px; margin: 0 auto; padding-block: 40px 80px;
+	padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.eyebrow { font: 500 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent-text); }
+h1 { margin: 6px 0 8px; font-size: 30px; line-height: 1.2; color: var(--text); text-wrap: balance; letter-spacing: -.01em; }
+h2 { margin: 0; font-size: 21px; color: var(--text); text-wrap: balance; letter-spacing: -.01em; }
+.lead { margin: 0 0 36px; max-width: 64ch; color: var(--muted); }
+p { margin: 0; }
+code, .mono { font-family: var(--mono); font-size: 13px; }
+
+.sim { margin-bottom: 56px; }
+.sim-head { padding: 0 0 12px; display: grid; gap: 6px; }
+.sim-head p { color: var(--muted); max-width: 70ch; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 22px; background: var(--surface2); border-bottom: 1px solid var(--border); }
+.group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.label { font: 500 11px var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+.seg button { border: 0; background: none; color: var(--muted); font: 500 13px var(--sans); padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
+button.act { border: 1px solid var(--strong); background: var(--card); color: var(--text); font: 500 13px var(--sans);
+	padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+button.act:hover:not(:disabled) { border-color: var(--accent); }
+button.act.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.act.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
+button.act:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--body); cursor: pointer; }
+
+/* a scene: lines and type, one colour for what moves */
+.scene-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0 0 56px; }
+.scene { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; container-type: inline-size; }
+.scene-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.scene-head h2 { font-size: 18px; font-weight: 650; }
+.src-toggle { border: 0; background: none; color: var(--muted); font: 500 12.5px var(--mono); cursor: pointer; padding: 2px 0; border-bottom: 1px dotted var(--strong); }
+.src-toggle[aria-pressed="true"] { color: var(--text); }
+.sc-code { margin: 0 0 4px; padding: 12px 0; background: var(--surface); border-radius: 10px; font: 13px/1.75 var(--mono); color: var(--text); overflow-x: auto; }
+.sc-ln { display: block; padding: 0 16px; border-left: 2px solid transparent; transition: background .3s, border-color .3s; white-space: pre; }
+.sc-ln.run { background: var(--accent-soft); border-left-color: var(--accent); }
+.sc-code i { font-style: normal; } .sc-code .k { color: var(--accent-text); } .sc-code .s { color: var(--ok); } .sc-code .c { color: var(--muted); }
+pre.src-md { margin: 0; padding: 14px 16px; border-left: 2px solid var(--accent); background: var(--surface); font: 12.5px/1.65 var(--mono); color: var(--text); overflow-x: auto; white-space: pre; }
+
+.sc-stage { position: relative; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.sc-stage svg { display: block; width: 100%; height: auto; overflow: hidden; }
+.sc-bar { position: absolute; left: 0; right: 0; top: -1px; height: 1px; }
+.sc-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .5s ease; }
+
+.sc-cable line { stroke: var(--strong); stroke-width: 1; }
+.sc-cable.cut line { stroke: var(--bad); stroke-dasharray: 3 5; }
+.sc-cable circle { fill: var(--bg); stroke: var(--bad); stroke-width: 1; }
+.sc-cable text { fill: var(--bad); font-size: 13px; }
+
+.sc-tile circle { fill: var(--surface2); }
+.sc-actor.down .sc-tile circle { fill: var(--bad-soft); }
+.sc-ic { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.sc-icf { fill: var(--text); }
+.sc-actor.down .sc-ic { stroke: var(--bad); }
+.sc-halo { fill: none; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 2 4; }
+.sc-label { font: 500 14px var(--sans); fill: var(--text); }
+.sc-line { font: 11.5px var(--mono); fill: var(--muted); }
+.sc-line.fresh { fill: var(--text); }
+.sc-line.struck { fill: var(--bad); text-decoration: line-through; }
+.sc-badge rect { fill: none; stroke: none; }
+.sc-badge text { font: 500 10.5px var(--mono); letter-spacing: .12em; fill: var(--muted); }
+.sc-badge.home text { fill: var(--accent-text); }
+.sc-badge.down text { fill: var(--bad); }
+
+.sc-trail { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .6; }
+.sc-packet rect { fill: var(--accent); }
+.sc-packet text { font: 500 11.5px var(--mono); fill: var(--accent-ink); }
+.sc-send.ok .sc-trail { stroke: var(--ok); } .sc-send.ok .sc-packet rect { fill: var(--ok); } .sc-send.ok .sc-packet text { fill: var(--bg); }
+.sc-send.ghost .sc-trail { stroke: var(--strong); } .sc-send.ghost .sc-packet rect { fill: var(--surface2); stroke: var(--strong); } .sc-send.ghost .sc-packet text { fill: var(--muted); }
+.sc-send.lost .sc-trail { stroke: var(--bad); } .sc-send.lost .sc-packet rect { fill: var(--bad); } .sc-send.lost .sc-packet text { fill: var(--bg); }
+.sc-ring { fill: none; stroke: var(--accent); stroke-width: 1; }
+
+.sc-say rect { fill: none; } .sc-say path { fill: none; }
+.sc-say text { font: 500 12.5px var(--mono); fill: var(--text); }
+.sc-say.ok text { fill: var(--ok); } .sc-say.bad text { fill: var(--bad); }
+
+.sc-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0; gap: 12px 20px; align-items: start; padding: 10px 6px 0; }
+.sc-ctl { display: flex; align-items: center; gap: 8px; }
+.sc-turn { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--strong); border-radius: 50%; background: none; color: var(--text); cursor: pointer; }
+.sc-turn:disabled { opacity: .35; cursor: default; }
+.sc-turn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sc-turn .fill { fill: currentColor; }
+.sc-next { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.sc-stage { cursor: pointer; }
+.sc-cap { display: grid; gap: 2px; min-height: 52px; }
+.sc-cap.in p { animation: cap .5s ease both; }
+@keyframes cap { from { opacity: 0; transform: translateY(3px); } }
+.sc-n { font: 500 11px var(--mono); color: var(--muted); }
+.sc-cap p { margin: 0; font-size: 15.5px; line-height: 1.5; color: var(--text); max-width: 64ch; }
+.sc-dots { display: flex; gap: 5px; padding-top: 10px; }
+.sc-dots button { width: 6px; height: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--strong); cursor: pointer; opacity: .5; }
+.sc-dots button.done { opacity: 1; }
+.sc-dots button[aria-current] { background: var(--accent); opacity: 1; }
+@container (max-width: 560px) { .sc-foot { grid-template-columns: minmax(0, 1fr); padding: 10px 6px 0; } .sc-ctl { justify-content: space-between; } .sc-dots { order: -1; margin-right: auto; padding-top: 0; } }
+
+/* a guide's code block with its calls, and the signature they open */
+.codeblock { margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.codebar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 8px 6px 16px; background: var(--surface2); border-bottom: 1px solid var(--border); min-height: 44px; flex-wrap: wrap; }
+.codebar .title { font: 12px var(--mono); color: var(--muted); }
+pre.src { margin: 0; padding: 16px 18px; overflow-x: auto; font: 13.5px/1.7 var(--mono); color: var(--text); tab-size: 4; }
+.k { color: #cf222e; } .s { color: #0a3069; } .f { color: #8250df; } .cm { color: var(--muted); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .k { color: #ff7b72; } :root:not([data-theme="light"]) .s { color: #a5d6ff; } :root:not([data-theme="light"]) .f { color: #d2a8ff; } }
+:root[data-theme="dark"] .k { color: #ff7b72; } :root[data-theme="dark"] .s { color: #a5d6ff; } :root[data-theme="dark"] .f { color: #d2a8ff; }
+a.api { color: inherit; text-decoration: underline dotted transparent; text-decoration-thickness: 1.5px; text-underline-offset: 4px;
+	cursor: pointer; border-radius: 3px; transition: text-decoration-color .15s, background .15s; }
+a.api:hover, a.api:focus-visible { text-decoration-color: var(--accent); outline: none; }
+a.api[aria-expanded="true"] { background: var(--accent-soft); text-decoration-color: var(--accent); }
+.hint { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+
+.pop { position: absolute; z-index: 40; width: min(520px, calc(100vw - 32px)); background: var(--card); color: var(--body);
+	border: 1px solid var(--strong); border-radius: 12px; box-shadow: 0 14px 40px -12px rgb(20 18 28 / .35), 0 2px 6px rgb(20 18 28 / .08);
+	transform-origin: var(--ox, 24px) top; animation: pop-in .16s cubic-bezier(.2, .9, .3, 1.2) both; }
+.pop.closing { animation: pop-out .11s ease-in both; }
+.pop.above { transform-origin: var(--ox, 24px) bottom; }
+.pop::before { content: ""; position: absolute; top: -6px; left: calc(var(--ox, 24px) - 6px); width: 10px; height: 10px; background: var(--card);
+	border-left: 1px solid var(--strong); border-top: 1px solid var(--strong); transform: rotate(45deg); }
+.pop.above::before { top: auto; bottom: -6px; transform: rotate(225deg); }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes pop-out { to { opacity: 0; transform: translateY(-3px) scale(.98); } }
+.pop-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 0; }
+.pop-name { font: 600 14px var(--mono); color: var(--text); }
+.pop-kind { font: 500 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent-text); background: var(--accent-soft); padding: 2px 7px; border-radius: 99px; }
+.pop-close { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+.pop-close:hover { background: var(--surface2); color: var(--text); }
+.pop pre { margin: 10px 14px 0; padding: 10px 12px; background: var(--surface); border-radius: 8px; overflow-x: auto; font: 12.5px/1.6 var(--mono); color: var(--text); }
+.pop .more-forms { margin: 6px 14px 0; font: 12px var(--mono); color: var(--muted); }
+.pop p.doc { margin: 10px 14px 0; font-size: 14px; color: var(--body); }
+.pop p.doc.none { color: var(--muted); font-style: italic; }
+.pop-foot { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 14px 12px; margin-top: 10px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.pop-foot a { color: var(--accent-text); font-weight: 500; font-size: 14px; text-decoration: none; }
+.pop-foot a:hover { text-decoration: underline; }
+.pop-foot button { border: 1px solid var(--border); background: var(--surface); color: var(--body); font: 500 12.5px var(--sans); padding: 4px 10px; border-radius: 7px; cursor: pointer; }
+.pop-foot .where { font: 12px var(--mono); color: var(--muted); }
+
+/* on a phone the signature is a sheet from the bottom */
+.scrim { position: fixed; inset: 0; z-index: 39; background: rgb(20 18 28 / .38); animation: fade-in .2s ease both; }
+.scrim.closing { animation: fade-out .18s ease both; }
+@keyframes fade-in { from { opacity: 0; } } @keyframes fade-out { to { opacity: 0; } }
+.pop.sheet { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; border-radius: 16px 16px 0 0; border-bottom: 0;
+	padding-bottom: env(safe-area-inset-bottom, 0px); max-height: 75vh; overflow-y: auto; animation: sheet-in .26s cubic-bezier(.2, .9, .25, 1) both; }
+.pop.sheet::before { display: none; }
+.pop.sheet.closing { animation: sheet-out .2s ease-in both; }
+.pop.sheet .grip { display: block; width: 40px; height: 4px; border-radius: 4px; background: var(--strong); margin: 8px auto 0; }
+.pop .grip { display: none; }
+@keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes sheet-out { to { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { .pop, .pop.sheet, .scrim { animation-duration: 1ms !important; } }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+
+<main>
+	<div class="eyebrow">Prototype · for review</div>
+	<h1>The docs site, moving</h1>
+	<p class="lead">A call in a code block opens its signature. A scene is a few lines of text in a
+	<code>```scene</code> fence: GitHub and agents read the text, the site plays it.</p>
+
+	<!-- ============ signatures ============ -->
+	<section class="sim" id="calls">
+		<div class="sim-head">
+			<div class="eyebrow">Every guide · code blocks</div>
+			<h2>A signature on every call</h2>
+			<p>Click a call in the block: <code>bucket</code>, <code>under</code>, <code>set</code>, <code>get</code>. Its signature and doc open
+			from the API reference, in the language you picked. On a phone they open as a sheet from the bottom. Tab to a call and press Enter for the keyboard.</p>
+		</div>
+		<div class="codeblock">
+			<div class="codebar"><span class="title">sessions</span>
+				<div class="seg" id="c-lang">
+					<button data-v="bun" aria-pressed="true">Bun</button><button data-v="python">Python</button><button data-v="go">Go</button><button data-v="rust">Rust</button>
+				</div></div>
+			<pre class="src" id="c-src"></pre>
+		</div>
+		<p class="hint">A call is linked only where the page shows the type of what it is called on: <code>store</code>, then whatever an earlier line assigned. A call the reference does not list fails the site's build.</p>
+	</section>
+
+	<div class="eyebrow" style="margin-bottom:10px">Scenes · written in markdown, played by the site</div>
+	<section class="scene-block" id="pay">
+		<div class="scene-head"><h2>A buyer double-clicks “Pay”</h2><button class="src-toggle" aria-pressed="false">markdown</button></div>
+		<pre class="src-md" hidden>```scene
+code ts
+  const charges = store.once&lt;Receipt>('charges', { keep: '1d' })
+
+  app.post('/pay', async req => {
+    const key = req.headers['idempotency-key']
+    return charges.run(key, () => stripe.charge(req.body.order, key))
+  })
+end
+actor buyer  "Buyer"       at 8,50  icon=user
+actor one    "Request 1"   at 36,22 icon=server
+actor two    "Request 2"   at 36,80 icon=server
+actor kv     "kv.db"       at 64,50 icon=database
+actor stripe "Stripe"      at 92,50 icon=credit-card
+link buyer one
+link buyer two
+link one kv
+link two kv
+link one stripe
+set kv "charges: —"
+set stripe "charged: 0"
+
+step "The buyer double-clicks “Pay”. Two requests with the same idempotency key reach your API at once." line=3-4
+  send buyer -> one "POST /pay"
+  &amp; send buyer -> two "POST /pay"
+
+step "Request 1 asks charges.run for the key. Nobody holds it, so it starts the charge." line=5
+  send one -> kv "run key-7f"
+  set kv "key-7f: running"
+  send one -> stripe "charge $40"
+
+step "Request 2 asks for the same key. It is already running, so Request 2 waits for that answer instead of charging again." line=5
+  send two -> kv "run key-7f"
+  say two "waiting…"
+
+step "Stripe charges the card once. charges.run keeps the receipt under the key for a day." line=5
+  set stripe "charged: 1"
+  send stripe -> one "receipt" color=ok
+  send one -> kv "keep receipt"
+  set kv "key-7f: receipt"
+
+step "Request 2 gets the same receipt. Both clicks are answered, and the card was charged once." line=5
+  send kv -> two "receipt" color=ok
+  send one -> buyer "200 receipt" color=ok
+  &amp; send two -> buyer "200 receipt" color=ok
+  say stripe "1 charge" color=ok
+```</pre>
+		<div class="scene" data-src="pay-src"></div>
+		<script type="text/plain" id="pay-src">code ts
+  const charges = store.once<Receipt>('charges', { keep: '1d' })
+
+  app.post('/pay', async req => {
+    const key = req.headers['idempotency-key']
+    return charges.run(key, () => stripe.charge(req.body.order, key))
+  })
+end
+actor buyer  "Buyer"       at 8,50  icon=user
+actor one    "Request 1"   at 36,22 icon=server
+actor two    "Request 2"   at 36,80 icon=server
+actor kv     "kv.db"       at 64,50 icon=database
+actor stripe "Stripe"      at 92,50 icon=credit-card
+link buyer one
+link buyer two
+link one kv
+link two kv
+link one stripe
+set kv "charges: —"
+set stripe "charged: 0"
+
+step "The buyer double-clicks “Pay”. Two requests with the same idempotency key reach your API at once." line=3-4
+  send buyer -> one "POST /pay"
+  & send buyer -> two "POST /pay"
+
+step "Request 1 asks charges.run for the key. Nobody holds it, so it starts the charge." line=5
+  send one -> kv "run key-7f"
+  set kv "key-7f: running"
+  send one -> stripe "charge $40"
+
+step "Request 2 asks for the same key. It is already running, so Request 2 waits for that answer instead of charging again." line=5
+  send two -> kv "run key-7f"
+  say two "waiting…"
+
+step "Stripe charges the card once. charges.run keeps the receipt under the key for a day." line=5
+  set stripe "charged: 1"
+  send stripe -> one "receipt" color=ok
+  send one -> kv "keep receipt"
+  set kv "key-7f: receipt"
+
+step "Request 2 gets the same receipt. Both clicks are answered, and the card was charged once." line=5
+  send kv -> two "receipt" color=ok
+  send one -> buyer "200 receipt" color=ok
+  & send two -> buyer "200 receipt" color=ok
+  say stripe "1 charge" color=ok
+</script>
+	</section>
+	<section class="scene-block" id="mail">
+		<div class="scene-head"><h2>A worker crashes mid-email</h2><button class="src-toggle" aria-pressed="false">markdown</button></div>
+		<pre class="src-md" hidden>```scene
+code ts
+  const emails = store.queue&lt;Email>('emails', { timeout: '1m' })
+
+  app.post('/signup', async req => {
+    await emails.add({ to: req.body.email, kind: 'welcome' })
+    return { ok: true }
+  })
+
+  emails.work(async email => {
+    await mailer.send(email)
+  })
+end
+actor user  "New user"  at 8,50  icon=user-plus
+actor api   "Your API"  at 30,50 icon=server
+actor jobs  "jobs.db"   at 54,50 icon=database
+actor a     "Worker A"  at 76,20 icon=cpu
+actor b     "Worker B"  at 76,80 icon=cpu
+actor mail  "Mailer"    at 95,50 icon=mail
+link user api
+link api jobs
+link jobs a
+link jobs b
+link a mail
+link b mail
+set jobs "emails: —"
+
+step "Someone signs up. emails.add writes the job to jobs.db, and the API answers right away without waiting for the email." line=3-5
+  send user -> api "POST /signup"
+  send api -> jobs "add welcome"
+  set jobs "emails: 1 waiting"
+  send api -> user "200 ok" color=ok
+
+step "Worker A takes the job. It has one minute, the queue's timeout, to finish it." line=8-9
+  send jobs -> a "welcome · try 1"
+  set jobs "emails: 1 running"
+
+step "Worker A's process crashes before the email goes out. The job is still in jobs.db." line=9
+  mark a down
+  say a "crashed" color=bad
+
+step "The minute passes with no answer, so jobs.db offers the job again." line=1
+  wait 600
+  set jobs "emails: 1 waiting · try 2"
+  pulse jobs
+
+step "Worker B takes it, sends the welcome email and marks the job done. Nothing was lost." line=8-9
+  send jobs -> b "welcome · try 2"
+  send b -> mail "welcome"
+  say mail "sent" color=ok
+  send b -> jobs "done" color=ok
+  set jobs "emails: 0 waiting"
+```</pre>
+		<div class="scene" data-src="mail-src"></div>
+		<script type="text/plain" id="mail-src">code ts
+  const emails = store.queue<Email>('emails', { timeout: '1m' })
+
+  app.post('/signup', async req => {
+    await emails.add({ to: req.body.email, kind: 'welcome' })
+    return { ok: true }
+  })
+
+  emails.work(async email => {
+    await mailer.send(email)
+  })
+end
+actor user  "New user"  at 8,50  icon=user-plus
+actor api   "Your API"  at 30,50 icon=server
+actor jobs  "jobs.db"   at 54,50 icon=database
+actor a     "Worker A"  at 76,20 icon=cpu
+actor b     "Worker B"  at 76,80 icon=cpu
+actor mail  "Mailer"    at 95,50 icon=mail
+link user api
+link api jobs
+link jobs a
+link jobs b
+link a mail
+link b mail
+set jobs "emails: —"
+
+step "Someone signs up. emails.add writes the job to jobs.db, and the API answers right away without waiting for the email." line=3-5
+  send user -> api "POST /signup"
+  send api -> jobs "add welcome"
+  set jobs "emails: 1 waiting"
+  send api -> user "200 ok" color=ok
+
+step "Worker A takes the job. It has one minute, the queue's timeout, to finish it." line=8-9
+  send jobs -> a "welcome · try 1"
+  set jobs "emails: 1 running"
+
+step "Worker A's process crashes before the email goes out. The job is still in jobs.db." line=9
+  mark a down
+  say a "crashed" color=bad
+
+step "The minute passes with no answer, so jobs.db offers the job again." line=1
+  wait 600
+  set jobs "emails: 1 waiting · try 2"
+  pulse jobs
+
+step "Worker B takes it, sends the welcome email and marks the job done. Nothing was lost." line=8-9
+  send jobs -> b "welcome · try 2"
+  send b -> mail "welcome"
+  say mail "sent" color=ok
+  send b -> jobs "done" color=ok
+  set jobs "emails: 0 waiting"
+</script>
+	</section>
+	<section class="scene-block" id="limit">
+		<div class="scene-head"><h2>A script floods your API</h2><button class="src-toggle" aria-pressed="false">markdown</button></div>
+		<pre class="src-md" hidden>```scene
+code ts
+  const api = store.rateLimit('api', { rate: '1/s', burst: 3 })
+
+  app.use(async req => {
+    const { ok, retryAt } = await api.allow(req.userId)
+    if (!ok) return tooManyRequests(retryAt)
+  })
+end
+actor bot  "Bob's script" at 10,50 icon=terminal
+actor api  "Your API"     at 46,50 icon=server
+actor kv   "kv.db"        at 84,50 icon=database
+link bot api
+link api kv
+set kv "user 42: ● ● ●"
+
+step "Bob's script calls your API four times in the same second. The limit allows 1 request a second, with a burst of 3." line=1
+  pulse kv
+
+step "Each request asks api.allow first. The first three each take one of the three slots." line=4
+  send bot -> api "GET 1"
+  send api -> kv "allow 42"
+  set kv "user 42: ● ● ○"
+  send bot -> api "GET 2"
+  &amp; send api -> kv "allow 42"
+  set kv "user 42: ● ○ ○"
+  send bot -> api "GET 3"
+  &amp; send api -> kv "allow 42"
+  set kv "user 42: ○ ○ ○"
+
+step "The fourth finds no slot. allow answers ok: false and when to try again, and your API returns 429." line=4-5
+  send bot -> api "GET 4"
+  send api -> kv "allow 42"
+  send api -> bot "429 · retry in 1s" color=bad
+
+step "A second later one slot is back, so the next request passes. Bob's script gets 1 request a second, never more." line=4
+  wait 500
+  set kv "user 42: ● ○ ○"
+  send bot -> api "GET 5"
+  send api -> kv "allow 42"
+  set kv "user 42: ○ ○ ○"
+  send api -> bot "200" color=ok
+```</pre>
+		<div class="scene" data-src="limit-src"></div>
+		<script type="text/plain" id="limit-src">code ts
+  const api = store.rateLimit('api', { rate: '1/s', burst: 3 })
+
+  app.use(async req => {
+    const { ok, retryAt } = await api.allow(req.userId)
+    if (!ok) return tooManyRequests(retryAt)
+  })
+end
+actor bot  "Bob's script" at 10,50 icon=terminal
+actor api  "Your API"     at 46,50 icon=server
+actor kv   "kv.db"        at 84,50 icon=database
+link bot api
+link api kv
+set kv "user 42: ● ● ●"
+
+step "Bob's script calls your API four times in the same second. The limit allows 1 request a second, with a burst of 3." line=1
+  pulse kv
+
+step "Each request asks api.allow first. The first three each take one of the three slots." line=4
+  send bot -> api "GET 1"
+  send api -> kv "allow 42"
+  set kv "user 42: ● ● ○"
+  send bot -> api "GET 2"
+  & send api -> kv "allow 42"
+  set kv "user 42: ● ○ ○"
+  send bot -> api "GET 3"
+  & send api -> kv "allow 42"
+  set kv "user 42: ○ ○ ○"
+
+step "The fourth finds no slot. allow answers ok: false and when to try again, and your API returns 429." line=4-5
+  send bot -> api "GET 4"
+  send api -> kv "allow 42"
+  send api -> bot "429 · retry in 1s" color=bad
+
+step "A second later one slot is back, so the next request passes. Bob's script gets 1 request a second, never more." line=4
+  wait 500
+  set kv "user 42: ● ○ ○"
+  send bot -> api "GET 5"
+  send api -> kv "allow 42"
+  set kv "user 42: ○ ○ ○"
+  send api -> bot "200" color=ok
+</script>
+	</section>
+</main>
+
+<script>
+/* ------------------------------------------------------------------ signatures on calls */
+(() => {
+	const ref = (lang, file, anchor) => `#reference/${lang}/${file}#${anchor}`
+	// as the site's index reads them back from docs/reference/<language>/<engine>.md
+	const sigs = {
+		'bun:Store.bucket': { owner: 'Store', page: 'store', a: 'storebucket', code: 'bucket<T = unknown>(name: string, options?: BucketOptions): Bucket<T>', doc: 'A bucket of values by key, JSON unless `type` says otherwise.' },
+		'bun:Bucket.under': { owner: 'Bucket', page: 'kv', a: 'bucketunder', code: 'under(...owners: Key[]): Bucket<T>', doc: 'The branch the owners name below this one: whose keys these are.' },
+		'bun:Bucket.set': { owner: 'Bucket', page: 'kv', a: 'bucketset', code: 'set(key: Key, value: T, options?: WriteOptions): Promise<void>', doc: 'Writes the value; a key that exists keeps its expiry unless the options give one.' },
+		'bun:Bucket.get': { owner: 'Bucket', page: 'kv', a: 'bucketget', code: 'get(key: Key): Promise<T | undefined>', doc: 'The key\'s value, undefined when it holds none.' },
+		'python:Store.bucket': { owner: 'Store', page: 'store', a: 'storebucket', forms: 2, code: 'def bucket[T](\n    name: str,\n    of: type[T],\n    *,\n    ttl: Duration | None = None,\n    idle: Duration | None = None,\n    encrypted: bool = False,\n) -> Bucket[T]', doc: 'A bucket of values of one type by key; without a type, any JSON value, or keys alone as a set.' },
+		'python:Bucket.under': { owner: 'Bucket', page: 'kv', a: 'bucketunder', code: 'def under(*owners: Key) -> Bucket[T]', doc: 'The branch the owners name below this one: whose keys these are.' },
+		'python:Bucket.set': { owner: 'Bucket', page: 'kv', a: 'bucketset', code: 'async def set(\n    key: Key,\n    value: T,\n    *,\n    ttl: Duration | None = None,\n    expires_at: datetime | None = None,\n    **check: Unpack[IfVersion],\n) -> None', doc: 'Writes the value; a key that exists keeps its expiry unless the call gives one.' },
+		'python:Bucket.get': { owner: 'Bucket', page: 'kv', a: 'bucketget', code: 'async def get(key: Key) -> T | None', doc: 'The key\'s value, None when it holds none.' },
+		'go:kv.OpenBucket': { owner: 'kv', page: 'kv', a: 'openbucket', code: 'func OpenBucket[T any](home tinystore.Home, name string, opts ...BucketOption) (*Bucket[T], error)', doc: 'OpenBucket opens a bucket of values of type T by key, on a store or on a database whose file then keeps it.' },
+		'go:kv.Idle': { owner: 'kv', page: 'kv', a: 'idle', code: 'func Idle(d time.Duration) idle', doc: 'Idle is how long a key lives from its last read or write: a session gone unused. A bucket has a TTL or an Idle, not both.' },
+		'go:Bucket.Under': { owner: 'Bucket', page: 'kv', a: 'bucketunder', code: 'func (b *Bucket[T]) Under(owners ...any) *Bucket[T]', doc: 'Under is the branch the owners name below this one: whose keys these are.' },
+		'go:Bucket.Set': { owner: 'Bucket', page: 'kv', a: 'bucketset', code: 'func (b *Bucket[T]) Set(ctx context.Context, key string, value T, opts ...SetOption) error', doc: 'Set writes the value; a key that exists keeps its expiry unless the call gives one.' },
+		'go:Bucket.Get': { owner: 'Bucket', page: 'kv', a: 'bucketget', code: 'func (b *Bucket[T]) Get(ctx context.Context, key string) (T, bool, error)', doc: 'Get is the key\'s value, and whether it holds one.' },
+		'rust:Store.bucket': { owner: 'Store', page: 'kv', a: 'storebucket', code: 'pub fn bucket<V: Value>(&self, name: &str) -> BucketBuilder<V>', doc: 'A bucket of values of type `V` by key, in the store\'s kv.db; the engine opens with the first handle.' },
+		'rust:BucketBuilder.idle': { owner: 'BucketBuilder', page: 'kv', a: 'bucketbuilderidle', code: 'pub fn idle(self, idle: Duration) -> Self', doc: 'Keys expire this long after they were last read or written.' },
+		'rust:BucketBuilder.open': { owner: 'BucketBuilder', page: 'kv', a: 'bucketbuilderopen', code: 'pub fn open(self) -> Result<Bucket<V>>', doc: '' },
+		'rust:Bucket.under': { owner: 'Bucket', page: 'kv', a: 'bucketunder', code: 'pub fn under(&self, owner: impl Key) -> Bucket<V>', doc: 'The same bucket seen from the branch `owner` names under this one: `sessions.under(user_id).clear()` signs a user out everywhere.' },
+		'rust:Bucket.set': { owner: 'Bucket', page: 'kv', a: 'bucketset', code: 'pub fn set(&self, key: impl Key, value: &V) -> Result<()>', doc: 'Writes `value` under `key`. A key that is there keeps its ttl; a new one takes the bucket\'s, and an idle key lives its span from the write.' },
+		'rust:Bucket.get': { owner: 'Bucket', page: 'kv', a: 'bucketget', code: 'pub fn get(&self, key: impl Key) -> Result<Option<V>>', doc: '' },
+	}
+	// {k:…} keyword, {s:…} string, {c:…} comment, {Owner.member|text} a call
+	const blocks = {
+		bun: `{k:const} sessions = store.{Store.bucket|bucket}<Session>({s:'sessions'}, { idle: {s:'30d'} })
+
+{k:await} sessions.{Bucket.under|under}(user.id).{Bucket.set|set}(digest(token), session)
+{k:const} found = {k:await} sessions.{Bucket.under|under}(user.id).{Bucket.get|get}(digest(token))  {c:// Session | undefined}`,
+		python: `sessions = store.{Store.bucket|bucket}({s:"sessions"}, Session, idle={s:"30d"})
+
+{k:await} sessions.{Bucket.under|under}(user.id).{Bucket.set|set}(digest(token), session)
+found = {k:await} sessions.{Bucket.under|under}(user.id).{Bucket.get|get}(digest(token))  {c:# Session | None}`,
+		go: `sessions, err := kv.{kv.OpenBucket|OpenBucket}[Session](store, {s:"sessions"}, kv.{kv.Idle|Idle}(30*24*time.Hour))
+
+err = sessions.{Bucket.Under|Under}(user.ID).{Bucket.Set|Set}(ctx, digest(token), session)
+found, ok, err := sessions.{Bucket.Under|Under}(user.ID).{Bucket.Get|Get}(ctx, digest(token))`,
+		rust: `{k:let} sessions = store.{Store.bucket|bucket}::<Session>({s:"sessions"}).{BucketBuilder.idle|idle}(Duration::from_hours(24 * 30)).{BucketBuilder.open|open}()?;
+
+sessions.{Bucket.under|under}(user_id).{Bucket.set|set}(&digest(&token), &session)?;
+{k:let} found: Option<Session> = sessions.{Bucket.under|under}(user_id).{Bucket.get|get}(&digest(&token))?;`,
+	}
+	const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+	let lang = 'bun', open = null
+
+	function render() {
+		const html = esc(blocks[lang]).replace(/\{(k|s|c):([^}]*)\}|\{([\w.]+)\|(\w+)\}/g, (_, kind, text, key, name) => {
+			if (kind) return `<span class="${kind === 'k' ? 'k' : kind === 's' ? 's' : 'cm'}">${text}</span>`
+			return `<a class="api" href="${ref(lang, sigs[`${lang}:${key}`].page, sigs[`${lang}:${key}`].a)}" data-key="${lang}:${key}" role="button" aria-expanded="false"><span class="f">${name}</span></a>`
+		})
+		document.getElementById('c-src').innerHTML = html
+	}
+
+	const phone = () => matchMedia('(max-width: 640px), (pointer: coarse)').matches
+
+	function colour(code, language) {
+		const words = { bun: 'Promise|void|string|undefined', python: 'def|async|None|bool|str', go: 'func|string|error|bool|any', rust: 'pub|fn|self|impl|Self|Result|Option' }[language]
+		return esc(code)
+			.replace(new RegExp(`\\b(${words})\\b`, 'g'), '<span class="k">$1</span>')
+			.replace(/\b(\w+)(?=(&lt;[^(]*&gt;|\[[^\]]*\])?\()/, '<span class="f">$1</span>')
+	}
+
+	function show(call) {
+		if (open?.call === call) return close()
+		close(true)
+		const key = call.dataset.key, sig = sigs[key], [language, name] = [key.split(':')[0], key.split(':')[1]]
+		const box = document.createElement('div')
+		box.className = 'pop' + (phone() ? ' sheet' : '')
+		box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', name)
+		box.innerHTML = `<span class="grip"></span>
+			<div class="pop-head"><span class="pop-kind">${sig.owner === 'kv' ? 'func · kv' : 'method · ' + sig.owner}</span>
+				<span class="pop-name">${esc(name.split('.').pop())}</span>
+				<button class="pop-close" aria-label="Close">×</button></div>
+			<pre>${colour(sig.code, language)}</pre>
+			${sig.forms ? `<div class="more-forms">+ ${sig.forms} more forms in the reference</div>` : ''}
+			<p class="doc${sig.doc ? '' : ' none'}">${sig.doc ? esc(sig.doc).replace(/`([^`]+)`/g, '<code>$1</code>') : 'No doc comment yet.'}</p>
+			<div class="pop-foot"><a href="${call.getAttribute('href')}">Open in the API reference →</a>
+				<span class="where">docs/reference/${language}/${sig.page}</span>
+				<button data-copy>Copy</button></div>`
+		let scrim = null
+		if (phone()) { scrim = document.createElement('div'); scrim.className = 'scrim'; document.body.append(scrim); scrim.onclick = () => close() }
+		document.body.append(box)
+		if (!phone()) place(box, call)
+		call.setAttribute('aria-expanded', 'true')
+		open = { call, box, scrim }
+		box.querySelector('.pop-close').onclick = () => close()
+		box.querySelector('[data-copy]').onclick = async e => {
+			try { await navigator.clipboard.writeText(sig.code); e.target.textContent = 'Copied' } catch { e.target.textContent = 'Select it above' }
+			setTimeout(() => e.target.textContent = 'Copy', 1400)
+		}
+		box.querySelector('.pop-foot a').onclick = e => { e.preventDefault(); e.target.textContent = 'The reference page opens here' }
+		if (phone()) dragToClose(box)
+		box.querySelector('.pop-close').focus({ preventScroll: true })
+	}
+
+	function place(box, call) {
+		const at = call.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight
+		const vw = document.documentElement.clientWidth
+		const left = Math.min(Math.max(16, at.left - 18), vw - w - 16)
+		const above = at.bottom + h + 12 > innerHeight && at.top - h - 12 > 0
+		box.classList.toggle('above', above)
+		box.style.left = `${left + scrollX}px`
+		box.style.top = `${(above ? at.top - h - 10 : at.bottom + 10) + scrollY}px`
+		box.style.setProperty('--ox', `${Math.max(16, Math.min(w - 16, at.left + at.width / 2 - left))}px`)
+	}
+
+	function close(now) {
+		if (!open) return
+		const { call, box, scrim } = open
+		open = null
+		call.setAttribute('aria-expanded', 'false')
+		if (now) { box.remove(); scrim?.remove(); return }
+		box.classList.add('closing'); scrim?.classList.add('closing')
+		box.addEventListener('animationend', () => box.remove(), { once: true })
+		scrim?.addEventListener('animationend', () => scrim.remove(), { once: true })
+		call.focus({ preventScroll: true })
+	}
+
+	function dragToClose(box) {
+		let y0 = null
+		box.addEventListener('touchstart', e => { if (box.scrollTop === 0) y0 = e.touches[0].clientY }, { passive: true })
+		box.addEventListener('touchmove', e => { if (y0 === null) return; const dy = Math.max(0, e.touches[0].clientY - y0); box.style.transform = `translateY(${dy}px)` }, { passive: true })
+		box.addEventListener('touchend', e => {
+			if (y0 === null) return
+			const dy = e.changedTouches[0].clientY - y0; y0 = null
+			if (dy > 80) { box.style.transform = ''; close() } else { box.style.transition = 'transform .2s'; box.style.transform = ''; setTimeout(() => box.style.transition = '', 200) }
+		})
+	}
+
+	document.getElementById('c-src').addEventListener('click', e => {
+		const call = e.target.closest('a.api'); if (!call) return
+		if (e.metaKey || e.ctrlKey || e.shiftKey) return
+		e.preventDefault(); show(call)
+	})
+	document.getElementById('c-src').addEventListener('keydown', e => {
+		const call = e.target.closest('a.api'); if (call && (e.key === ' ')) { e.preventDefault(); show(call) }
+	})
+	document.addEventListener('click', e => { if (open && !open.box.contains(e.target) && !e.target.closest('a.api')) close() })
+	document.addEventListener('keydown', e => { if (e.key === 'Escape') close() })
+	addEventListener('resize', () => { if (open && !phone()) place(open.box, open.call) })
+	document.getElementById('c-lang').addEventListener('click', e => {
+		const b = e.target.closest('button'); if (!b) return
+		lang = b.dataset.v; close(true)
+		for (const o of b.parentElement.children) o.setAttribute('aria-pressed', String(o === b))
+		render()
+	})
+	render()
+})();
+
+/*
+ * A scene: a short animation written as text in a ```scene fence.
+ *
+ *     actor app  "Your app"  at 10,50 icon=user     who is on stage, where (percent), and how it looks
+ *     link app core                                  a cable between two actors
+ *     set disk "k7q2: no value"                      an actor's line of state; `add` appends one
+ *     mark us home                                   home, copy, down: a badge and a halo
+ *
+ *     step "Your app calls set."                     each step is a caption and what happens under it
+ *       send app -> core "set"                       a packet flies along an arc; `lost`, `color=ok`
+ *       & send app -> disk "x"                       `&` runs with the action before it
+ *       pulse core | say app "ok ✓" | cut us eu | unlink us ru | strike us "line" | wait 400
+ *
+ * GitHub shows the fence as this text, and an agent reads it as text; the site plays it.
+ */
+const SCENE = (() => {
+	const svgNS = 'http://www.w3.org/2000/svg'
+	const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+	const out = t => 1 - Math.pow(1 - t, 3)
+	const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+	// --- the text ---------------------------------------------------------------
+	function parse(text) {
+		const scene = { actors: {}, order: [], links: [], setup: [], steps: [], code: null }
+		let step = null, code = null
+		for (const raw of text.split('\n')) {
+			// the program the scene plays: `code ts` … `end`, kept as written
+			if (code) { if (raw.trim() === 'end') code = null; else code.lines.push(raw.replace(/^ {2}/, '')); continue }
+			if (/^code\b/.test(raw.trim())) { code = scene.code = { lang: raw.trim().split(/\s+/)[1] ?? 'ts', lines: [] }; continue }
+			const line = raw.trim()
+			if (line === '' || line.startsWith('#')) continue
+			const together = line.startsWith('&')
+			const words = tokens(together ? line.slice(1).trim() : line)
+			const verb = words[0]
+			if (verb === 'actor') {
+				const [, id, label] = words
+				const at = words[words.indexOf('at') + 1].split(',').map(Number)
+				const opts = options(words)
+				scene.actors[id] = { id, label, x: at[0], y: at[1], icon: opts.icon ?? 'box' }
+				scene.order.push(id)
+				continue
+			}
+			if (verb === 'step') {
+				const at = options(words).line
+				const [from, to] = at ? at.split('-').map(Number) : [0, 0]
+				step = { caption: words[1], actions: [], lines: at ? [from, to || from] : null }
+				scene.steps.push(step)
+				continue
+			}
+			const action = { verb, together, words, opts: options(words) }
+			if (verb === 'send') Object.assign(action, { from: words[1], to: words[3], label: words[4] ?? '' })
+			else Object.assign(action, { a: words[1], b: words[2] })
+			;(step ? step.actions : scene.setup).push(action)
+		}
+		return scene
+	}
+
+	function tokens(line) {
+		return [...line.matchAll(/"([^"]*)"|(\S+)/g)].map(m => m[1] ?? m[2])
+	}
+
+	function options(words) {
+		const o = {}
+		for (const w of words) {
+			const m = /^(\w+)=(.+)$/.exec(w)
+			if (m) o[m[1]] = m[2]
+			else if (w === 'lost' || w === 'ghost' || w === 'slow') o[w] = true
+		}
+		return o
+	}
+
+	// --- what persists: badges, lines, cables -------------------------------------
+	function initial(scene) {
+		const st = { actor: {}, links: {} }
+		for (const id of scene.order) st.actor[id] = { lines: [], badge: null }
+		return st
+	}
+
+	const key = (a, b) => [a, b].sort().join('|')
+
+	function apply(st, act) {
+		const a = st.actor[act.a]
+		switch (act.verb) {
+			case 'set': a.lines = [{ text: act.b }]; break
+			case 'add': a.lines.push({ text: act.b, fresh: true }); break
+			case 'strike': for (const l of a.lines) if (l.text === act.b) l.struck = true; break
+			case 'mark': a.badge = act.b === 'copy' ? 'copy' : act.b; break
+			case 'link': st.links[key(act.a, act.b)] = { a: act.a, b: act.b, cut: false }; break
+			case 'cut': { const l = st.links[key(act.a, act.b)]; if (l) l.cut = true; break }
+			case 'unlink': delete st.links[key(act.a, act.b)]; break
+		}
+	}
+
+	// --- the player -------------------------------------------------------------------
+	class Player {
+		constructor(root, text) {
+			this.scene = parse(text)
+			this.root = root
+			this.at = 0
+			this.run = 0
+			this.playing = false
+			const program = this.scene.code
+			root.innerHTML = `${program ? `<pre class="sc-code">${program.lines.map((l, i) => `<span class="sc-ln" data-n="${i + 1}">${colour(l) || ' '}</span>`).join('')}</pre>` : ''}
+				<div class="sc-stage"><div class="sc-bar"><i></i></div><svg xmlns="${svgNS}"></svg></div>
+				<div class="sc-foot">
+					<div class="sc-cap" aria-live="polite"><span class="sc-n"></span><p></p></div>
+					<div class="sc-ctl"><div class="sc-dots"></div>
+						<button class="sc-turn sc-back" aria-label="Back a step"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+						<button class="sc-turn sc-next" aria-label="Play this step"></button></div>
+				</div>`
+			this.svg = root.querySelector('svg')
+			this.bar = root.querySelector('.sc-bar i')
+			this.played = false
+			root.querySelector('.sc-next').onclick = () => this.next()
+			root.querySelector('.sc-back').onclick = () => this.go(Math.max(0, this.at - 1), true)
+			root.querySelector('.sc-stage').onclick = () => this.go(this.at, true)
+			this.dots = root.querySelector('.sc-dots')
+			this.dots.innerHTML = this.scene.steps.map((_, i) => `<button aria-label="Step ${i + 1}"></button>`).join('')
+			this.dots.querySelectorAll('button').forEach((b, i) => (b.onclick = () => this.go(i, true)))
+			new ResizeObserver(() => this.layout()).observe(root)
+			this.layout()
+		}
+
+		layout() {
+			const tall = this.root.clientWidth < 560
+			if (tall === this.tall && this.svg.childNodes.length) return
+			this.tall = tall
+			this.W = tall ? 440 : 1000
+			this.H = tall ? 70 + (this.rows().length - 1) * 130 + 110 : 360
+			this.svg.setAttribute('viewBox', `0 0 ${this.W} ${this.H}`)
+			this.paint(this.stateBefore(this.played ? this.at + 1 : this.at))
+			this.caption()
+			this.buttons()
+		}
+
+		pos(id) {
+			const a = this.scene.actors[id]
+			// tall: each column of the wide picture is a row, rows packed tight
+			return this.tall ? { x: 60 + (a.y / 100) * (this.W - 120), y: 70 + this.rows().indexOf(a.x) * 130 } : { x: (a.x / 100) * this.W, y: (a.y / 100) * this.H }
+		}
+
+		rows() {
+			return [...new Set(Object.values(this.scene.actors).map(a => a.x))].sort((a, b) => a - b)
+		}
+
+		stateBefore(i) {
+			const st = initial(this.scene)
+			for (const act of this.scene.setup) apply(st, act)
+			for (const step of this.scene.steps.slice(0, i)) for (const act of step.actions) apply(st, act)
+			for (const a of Object.values(st.actor)) for (const l of a.lines) l.fresh = false
+			return st
+		}
+
+		// the still picture: cables, then actors, then a layer for what moves
+		paint(st) {
+			this.state = st
+			const links = Object.values(st.links).map(l => this.cable(l)).join('')
+			const actors = this.scene.order.map(id => this.actor(id, st.actor[id])).join('')
+			this.svg.innerHTML = `<g class="sc-links">${links}</g><g class="sc-actors">${actors}</g><g class="sc-fx"></g>`
+			this.fx = this.svg.querySelector('.sc-fx')
+		}
+
+		cable(l) {
+			const p = this.pos(l.a), q = this.pos(l.b)
+			const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2
+			return `<g class="sc-cable ${l.cut ? 'cut' : ''}" data-k="${key(l.a, l.b)}"><line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}"/>
+				${l.cut ? `<g transform="translate(${mx} ${my})"><circle r="17"/><text y="6" text-anchor="middle">✂</text></g>` : ''}</g>`
+		}
+
+		actor(id, s) {
+			const p = this.pos(id), a = this.scene.actors[id]
+			const badge = s.badge === 'home' ? ['home', '★ HOME'] : s.badge === 'down' ? ['down', 'CUT OFF'] : s.badge === 'copy' ? ['copy', 'COPY'] : null
+			const lines = s.lines.slice(-3).map((l, i) =>
+				`<text class="sc-line ${l.struck ? 'struck' : ''} ${l.fresh ? 'fresh' : ''}" y="${68 + i * 18}" text-anchor="middle">${esc(l.text)}</text>`).join('')
+			return `<g class="sc-actor ${s.badge ?? ''}" data-id="${id}" transform="translate(${p.x} ${p.y})">
+				${s.badge === 'home' ? '<circle class="sc-halo" r="54"/>' : ''}
+				<g class="sc-tile"><circle r="32"/>${icon(a.icon)}</g>
+				${badge ? `<g class="sc-badge ${badge[0]}" transform="translate(0 -50)"><rect x="-${badge[1].length * 4 + 12}" y="-11" width="${badge[1].length * 8 + 24}" height="22" rx="11"/><text y="4" text-anchor="middle">${badge[1]}</text></g>` : ''}
+				<text class="sc-label" y="52" text-anchor="middle">${esc(a.label)}</text>
+				${lines}
+			</g>`
+		}
+
+		caption() {
+			const step = this.scene.steps[this.at]
+			const cap = this.root.querySelector('.sc-cap')
+			cap.querySelector('.sc-n').textContent = `${this.at + 1} / ${this.scene.steps.length}`
+			cap.querySelector('p').textContent = step.caption
+			cap.classList.remove('in'); void cap.offsetWidth; cap.classList.add('in')
+			const [from, to] = step.lines ?? [0, -1]
+			this.root.querySelectorAll('.sc-ln').forEach(l => l.classList.toggle('run', +l.dataset.n >= from && +l.dataset.n <= to))
+			this.dots.querySelectorAll('button').forEach((b, i) => {
+				b.classList.toggle('done', i < this.at || (i === this.at && this.played))
+				b.toggleAttribute('aria-current', i === this.at)
+			})
+		}
+
+		// a step plays only when asked: Next plays it, or the one after it once it has played
+		next() {
+			const last = this.at === this.scene.steps.length - 1 && this.played
+			this.go(last ? 0 : this.played ? this.at + 1 : this.at, true)
+		}
+
+		buttons() {
+			const last = this.at === this.scene.steps.length - 1 && this.played
+			const next = this.root.querySelector('.sc-next')
+			next.innerHTML = last ? '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg>'
+				: this.played || this.playing ? '<svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg>'
+				: '<svg viewBox="0 0 16 16"><path class="fill" d="M5 3l8 5-8 5z"/></svg>'
+			this.root.querySelector('.sc-back').disabled = this.at === 0 && !this.played
+		}
+
+		async go(i, animate) {
+			const run = ++this.run
+			this.at = i
+			this.played = false
+			this.paint(this.stateBefore(i))
+			this.caption()
+			if (!animate) { this.buttons(); return }
+			this.playing = true
+			this.buttons()
+			const step = this.scene.steps[i]
+			const groups = []
+			for (const act of step.actions) act.together && groups.length ? groups.at(-1).push(act) : groups.push([act])
+			const total = groups.length
+			for (const [g, group] of groups.entries()) {
+				this.bar.style.width = `${(g / total) * 100}%`
+				await Promise.all(group.map(act => this.act(act, run)))
+				if (run !== this.run) return
+			}
+			this.bar.style.width = '100%'
+			this.playing = false
+			this.played = true
+			this.buttons()
+			this.caption()
+		}
+
+		sleep(ms, run) {
+			return new Promise(r => setTimeout(() => r(run === this.run), reduced() ? Math.min(ms, 300) : ms))
+		}
+
+		tween(ms, draw, run) {
+			if (reduced()) ms = 1
+			return new Promise(resolve => {
+				const t0 = performance.now()
+				const frame = now => {
+					if (run !== this.run) return resolve(false)
+					const t = Math.min(1, (now - t0) / ms)
+					draw(t)
+					t < 1 ? requestAnimationFrame(frame) : resolve(true)
+				}
+				requestAnimationFrame(frame)
+			})
+		}
+
+		async act(act, run) {
+			switch (act.verb) {
+				case 'send': return this.send(act, run)
+				case 'pulse': return this.pulse(act.a, run)
+				case 'say': return this.say(act, run)
+				case 'wait': return this.sleep(Number(act.a), run)
+				default: {
+					// a change that persists, shown with a small flourish
+					apply(this.state, act)
+					const st = this.state
+					this.paint(st)
+					if (act.verb === 'cut') this.snap(act, run)
+					if (act.verb === 'mark' || act.verb === 'add' || act.verb === 'strike' || act.verb === 'set') this.pop(act.a)
+					return this.sleep(act.verb === 'cut' ? 700 : 450, run)
+				}
+			}
+		}
+
+		// a packet along an arc: up when it goes right, down when it comes back, a trail behind it
+		async send(act, run) {
+			const p = this.pos(act.from), q = this.pos(act.to)
+			const dx = q.x - p.x, dy = q.y - p.y, dist = Math.hypot(dx, dy)
+			const bend = Math.min(140, dist * 0.22) * (dx >= 0 ? -1 : 1) * (this.tall ? -1 : 1)
+			const cx = (p.x + q.x) / 2 - (dy / dist) * bend, cy = (p.y + q.y) / 2 + (dx / dist) * bend
+			const path = `M${p.x} ${p.y} Q${cx} ${cy} ${q.x} ${q.y}`
+			const colour = act.opts.color ?? (act.opts.ghost ? 'ghost' : 'accent')
+			const g = document.createElementNS(svgNS, 'g')
+			g.setAttribute('class', `sc-send ${colour}`)
+			const label = act.label
+			const w = Math.max(30, label.length * 7.6 + 22)
+			g.innerHTML = `<path class="sc-trail" d="${path}"/><g class="sc-packet"><rect x="${-w / 2}" y="-14" width="${w}" height="28" rx="14"/><text y="5" text-anchor="middle">${esc(label)}</text></g>`
+			this.fx.append(g)
+			const trail = g.querySelector('.sc-trail'), pack = g.querySelector('.sc-packet')
+			const len = trail.getTotalLength()
+			trail.style.strokeDasharray = `${len}`
+			// leave the source's edge and land on the target's, never on its icon
+			const from = Math.min(40, len / 4), to = Math.max(from, len - 44)
+			const stop = act.opts.lost ? 0.55 : 1
+			const ms = (act.opts.slow ? 1.6 : 1) * (650 + dist * 0.9)
+			const ok = await this.tween(ms * stop, t => {
+				const k = ease(t) * stop
+				const pt = trail.getPointAtLength(from + (to - from) * k)
+				pack.setAttribute('transform', `translate(${pt.x} ${pt.y}) scale(${0.8 + 0.2 * Math.min(1, t * 4)})`)
+				trail.style.strokeDashoffset = `${len * (1 - k)}`
+			}, run)
+			if (!ok) return
+			if (act.opts.lost) {
+				g.classList.add('lost')
+				pack.querySelector('text').textContent = '✕ ' + label
+				await this.tween(700, t => { pack.style.opacity = `${1 - t}`; trail.style.opacity = `${0.6 * (1 - t)}` }, run)
+			} else {
+				this.pulse(act.to, run)
+				await this.tween(380, t => { pack.style.opacity = `${1 - out(t)}`; trail.style.opacity = `${0.5 * (1 - t)}` }, run)
+			}
+			g.remove()
+		}
+
+		async pulse(id, run) {
+			const p = this.pos(id)
+			const ring = document.createElementNS(svgNS, 'circle')
+			ring.setAttribute('class', 'sc-ring')
+			ring.setAttribute('cx', p.x); ring.setAttribute('cy', p.y)
+			this.fx.prepend(ring)
+			const tile = this.svg.querySelector(`.sc-actor[data-id="${id}"] .sc-tile`)
+			await this.tween(520, t => {
+				ring.setAttribute('r', 34 + 30 * out(t))
+				ring.style.opacity = `${0.7 * (1 - t)}`
+				tile?.setAttribute('transform', `scale(${1 + 0.08 * Math.sin(Math.PI * t)})`)
+			}, run)
+			ring.remove()
+		}
+
+		async say(act, run) {
+			const p = this.pos(act.a)
+			const text = act.b, w = text.length * 7.8 + 26
+			const g = document.createElementNS(svgNS, 'g')
+			const colour = act.opts.color ?? 'plain'
+			g.setAttribute('class', `sc-say ${colour}`)
+			// beside the speaker, on the side with room: a word said, not a sign in mid-air
+			const right = p.x < this.W * 0.7
+			const x = p.x + (right ? 46 : -46), y = p.y - 6
+			g.innerHTML = `<text text-anchor="${right ? 'start' : 'end'}">${esc(text)}</text>`
+			this.fx.append(g)
+			await this.tween(320, t => { g.style.opacity = `${t}`; g.setAttribute('transform', `translate(${x + (1 - out(t)) * (right ? -8 : 8)} ${y})`) }, run)
+			await this.sleep(500, run)
+		}
+
+		async snap(act, run) {
+			const el = this.svg.querySelector(`.sc-cable[data-k="${key(act.a, act.b)}"] g`)
+			if (!el) return
+			const t0 = el.getAttribute('transform')
+			await this.tween(420, t => el.setAttribute('transform', `${t0} scale(${out(t) * (1 + 0.3 * Math.sin(Math.PI * t))}) rotate(${(1 - t) * -40})`), run)
+		}
+
+		pop(id) {
+			const el = this.svg.querySelector(`.sc-actor[data-id="${id}"]`)
+			el?.classList.add('sc-pop')
+		}
+	}
+
+	// Lucide's icons (ISC), drawn on a 24-unit grid and scaled to the tile
+	const ICONS = {"cog": "<path d=\"M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z\" /> <path d=\"M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z\" /> <path d=\"M12 2v2\" /> <path d=\"M12 22v-2\" /> <path d=\"m17 20.66-1-1.73\" /> <path d=\"M11 10.27 7 3.34\" /> <path d=\"m20.66 17-1.73-1\" /> <path d=\"m3.34 7 1.73 1\" /> <path d=\"M14 12h8\" /> <path d=\"M2 12h2\" /> <path d=\"m20.66 7-1.73 1\" /> <path d=\"m3.34 17 1.73-1\" /> <path d=\"m17 3.34-1 1.73\" /> <path d=\"m11 13.73-4 6.93\" />", "cpu": "<rect width=\"16\" height=\"16\" x=\"4\" y=\"4\" rx=\"2\" /> <rect width=\"6\" height=\"6\" x=\"9\" y=\"9\" rx=\"1\" /> <path d=\"M15 2v2\" /> <path d=\"M15 20v2\" /> <path d=\"M2 15h2\" /> <path d=\"M2 9h2\" /> <path d=\"M20 15h2\" /> <path d=\"M20 9h2\" /> <path d=\"M9 2v2\" /> <path d=\"M9 20v2\" />", "credit-card": "<rect width=\"20\" height=\"14\" x=\"2\" y=\"5\" rx=\"2\" /> <line x1=\"2\" x2=\"22\" y1=\"10\" y2=\"10\" />", "database": "<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\" /> <path d=\"M3 5V19A9 3 0 0 0 21 19V5\" /> <path d=\"M3 12A9 3 0 0 0 21 12\" />", "mail": "<rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\" /> <path d=\"m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7\" />", "server": "<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\" /> <rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\" /> <line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\" /> <line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\" />", "terminal": "<polyline points=\"4 17 10 11 4 5\" /> <line x1=\"12\" x2=\"20\" y1=\"19\" y2=\"19\" />", "user-plus": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\" /> <circle cx=\"9\" cy=\"7\" r=\"4\" /> <line x1=\"19\" x2=\"19\" y1=\"8\" y2=\"14\" /> <line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\" />", "user": "<path d=\"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2\" /> <circle cx=\"12\" cy=\"7\" r=\"4\" />", "users": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\" /> <circle cx=\"9\" cy=\"7\" r=\"4\" /> <path d=\"M22 21v-2a4 4 0 0 0-3-3.87\" /> <path d=\"M16 3.13a4 4 0 0 1 0 7.75\" />"}
+	function icon(name) {
+		return `<g class="sc-ic" transform="translate(-15 -15) scale(1.25)">${ICONS[name] ?? ICONS.server}</g>`
+	}
+
+	const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+
+	// enough colour to read the program: strings, keywords, comments
+	function colour(line) {
+		return esc(line)
+			.replace(/(\/\/.*)$/, '<i class="c">$1</i>')
+			.replace(/('[^']*'|"[^"]*"|`[^`]*`)/g, '<i class="s">$1</i>')
+			.replace(/\b(const|await|async|return|if|let|new)\b/g, '<i class="k">$1</i>')
+	}
+
+	return { parse, Player }
+})()
+
+for (const el of document.querySelectorAll('.scene')) new SCENE.Player(el, document.getElementById(el.dataset.src).textContent)
+for (const b of document.querySelectorAll('.src-toggle')) b.onclick = () => {
+	const pre = b.closest('.scene-block').querySelector('pre.src-md')
+	pre.hidden = !pre.hidden
+	b.setAttribute('aria-pressed', String(!pre.hidden))
+}
+</script>

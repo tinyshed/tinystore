@@ -1,0 +1,3 @@
+2026-10-17T02:06:26.492Z info  serving dir=D:\dev\projects\tinystore\.scratch\st\copy endpoints=["pipe:tinystore-ce8b72f4664ec3ed"]
+2026-10-17T02:06:26.492Z info  a node is linked to the node it copies from=127.0.0.1:7464
+2026-10-17T02:06:27.780Z info  a node holds a whole copy of a file file=kv.db

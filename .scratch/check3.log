@@ -1,0 +1,49 @@
+cargo fmt --all --check
+Diff in \\?\D:\dev\projects\tinystore\crates\cli\src\kv.rs:205:
+             (Stored::Unread, _) => f.write_str("(a value this command cannot read)"),
+             (Stored::Integer(integer), _) => write!(f, "{integer}"),
+             (_, json @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
+[31m-                let written = if f.alternate() { serde_json::to_string_pretty(&json) } else { serde_json::to_string(&json) };
+[0m[32m+                let written =
+[0m[32m+                    if f.alternate() { serde_json::to_string_pretty(&json) } else { serde_json::to_string(&json) };
+[0m                 f.write_str(&written.map_err(|_| fmt::Error)?)
+             }
+             (Stored::Bytes(bytes), _) if std::str::from_utf8(bytes).is_err() => {
+Diff in \\?\D:\dev\projects\tinystore\crates\cli\src\lines.rs:214:
+     pairs.extend(spans.iter().map(|(key, value)| (key.as_str(), value.clone().into())));
+     pairs.extend(fields.named.iter().map(|(key, value)| (*key, value.json())));
+     // written by hand, so that its keys keep this order: a JSON map sorts them
+[31m-    let written: Vec<String> = pairs
+[0m[31m-        .iter()
+[0m[31m-        .map(|(key, value)| format!("{}:{value}", serde_json::Value::String((*key).to_owned())))
+[0m[31m-        .collect();
+[0m[32m+    let written: Vec<String> =
+[0m[32m+        pairs.iter().map(|(key, value)| format!("{}:{value}", serde_json::Value::String((*key).to_owned()))).collect();
+[0m     format!("{{{}}}", written.join(","))
+ }
+ 
+Diff in \\?\D:\dev\projects\tinystore\crates\cli\src\logs.rs:75:
+                 printed.add(&event);
+             }
+         }
+[31m-        None => println!("{} holds no logs yet: a program's logger keeps them, as store.logger(\"api\") does", dir.display()),
+[0m[32m+        None => println!(
+[0m[32m+            "{} holds no logs yet: a program's logger keeps them, as store.logger(\"api\") does",
+[0m[32m+            dir.display()
+[0m[32m+        ),
+[0m     }
+     if wanted.follow {
+         follow(&dir, &wanted, &printer, printed)?;
+Diff in \\?\D:\dev\projects\tinystore\crates\cli\src\logs.rs:91:
+     let mut first = true;
+     loop {
+         let from = printed.newest.unwrap_or(started) - LATE;
+[31m-        let found = read(dir, |events| narrowed(events.list(), wanted, Some(from)).all().collect::<tinystore::Result<Vec<_>>>())?;
+[0m[32m+        let found = read(dir, |events| {
+[0m[32m+            narrowed(events.list(), wanted, Some(from)).all().collect::<tinystore::Result<Vec<_>>>()
+[0m[32m+        })?;
+[0m         for event in found.unwrap_or_default() {
+             if printed.add(&event) && (!first || event.at > started) {
+                 printer.print(&event);
+error: recipe `fmt-check` failed on line 43 with exit code 1
+exit 1

@@ -1,0 +1,21 @@
+    Updating crates.io index
+   Packaging tinystore v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\tinystore)
+    Updating crates.io index
+    Packaged 403 files, 4.6MiB (1.1MiB compressed)
+   Packaging tinystore-cli v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\cli)
+    Updating crates.io index
+    Packaged 31 files, 304.8KiB (85.7KiB compressed)
+   Verifying tinystore v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling rust-stemmers v1.2.0
+   Compiling tinystore v0.1.0-rc.6 (D:\dev\projects\tinystore\target\package\tinystore-0.1.0-rc.6)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 28.67s
+   Verifying tinystore-cli v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\cli)
+    Updating crates.io index
+   Unpacking tinystore v0.1.0-rc.6 (registry `D:\dev\projects\tinystore\target\package\tmp-registry`)
+   Compiling tinystore v0.1.0-rc.6
+   Compiling tinystore-cli v0.1.0-rc.6 (D:\dev\projects\tinystore\target\package\tinystore-cli-0.1.0-rc.6)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 57.77s
+   Uploading tinystore v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\tinystore)
+warning: aborting upload due to dry run
+   Uploading tinystore-cli v0.1.0-rc.6 (D:\dev\projects\tinystore\crates\cli)
+warning: aborting upload due to dry run

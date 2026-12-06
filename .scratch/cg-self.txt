@@ -1,0 +1,80 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg.out' (creator: callgrind-3.24.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 8394308312
+Trigger: Program termination
+Profiled target:  /target/day-work/release/day-work noisy 3 (PID 406, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                     
+--------------------------------------------------------------------------------
+8,428,088,033 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                    file:function
+--------------------------------------------------------------------------------
+872,801,067 (10.36%)  /p/tinystore/crates/tinystore/src/compress/bits.rs:tinystore::compress::bits::read_rice [/target/day-work/release/day-work]
+645,271,000 ( 7.66%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::sample [/target/day-work/release/day-work]
+523,605,180 ( 6.21%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::exact::Exact>::add_float [/target/day-work/release/day-work]
+460,833,319 ( 5.47%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+448,159,460 ( 5.32%)  /p/tinystore/crates/tinystore/src/metrics/bucket.rs:<tinystore::metrics::bucket::Open>::add [/target/day-work/release/day-work]
+346,952,900 ( 4.12%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::enter [/target/day-work/release/day-work]
+330,393,600 ( 3.92%)  /p/tinystore/crates/tinystore/src/metrics/clock.rs:<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<usize, core::result::Result<(), tinystore::error::Error>, <tinystore::metrics::clock::Times>::walk<<tinystore::metrics::clock::Times>::fill::{closure#0}>::{closure#1}>::{closure#0}, core::result::Result<(), tinystore::error::Error>>
+292,821,603 ( 3.47%)  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+224,469,120 ( 2.66%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::check [/target/day-work/release/day-work]
+189,363,960 ( 2.25%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/range.rs:tinystore::metrics::clock::decode
+189,002,076 ( 2.24%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:tinystore::metrics::codec::decode_values [/target/day-work/release/day-work]
+157,502,390 ( 1.87%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3VdbeExec [/target/day-work/release/day-work]
+143,522,816 ( 1.70%)  /p/tinystore/crates/tinystore/src/metrics/summary.rs:<tinystore::metrics::bucket::Open>::add
+122,244,669 ( 1.45%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/zstd_decompress_block.c:ZSTD_decompressSequences_bmi2.constprop.0 [/target/day-work/release/day-work]
+117,709,200 ( 1.40%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/uint_macros.rs:<tinystore::metrics::counting::Joining>::join
+114,518,460 ( 1.36%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/uint_macros.rs:<tinystore::metrics::exact::Exact>::add_float
+ 94,582,820 ( 1.12%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/option.rs:<tinystore::metrics::counting::Fold>::enter
+ 88,360,640 ( 1.05%)  ./malloc/./malloc/malloc.c:_int_malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+ 87,771,600 ( 1.04%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::counting::Joining>::join
+ 87,268,914 ( 1.04%)  /p/tinystore/crates/tinystore/src/compress/checksum.rs:<tinystore::compress::checksum::Crc32>::update [/target/day-work/release/day-work]
+ 81,999,408 ( 0.97%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::exact::Exact>::read [/target/day-work/release/day-work]
+ 76,526,232 ( 0.91%)  /p/tinystore/crates/tinystore/src/compress/bits.rs:tinystore::metrics::codec::decode_values
+ 67,861,926 ( 0.81%)  /p/tinystore/crates/tinystore/src/compress/varint.rs:tinystore::metrics::codec::decode_values
+ 58,312,800 ( 0.69%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/option.rs:<tinystore::metrics::counting::Fold>::sample
+ 57,259,230 ( 0.68%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/iter/macros.rs:<tinystore::metrics::exact::Exact>::add_float
+ 55,993,967 ( 0.66%)  ./malloc/./malloc/malloc.c:free [/usr/lib/x86_64-linux-gnu/libc.so.6]
+ 52,507,962 ( 0.62%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3BtreeTableMoveto [/target/day-work/release/day-work]
+ 46,200,600 ( 0.55%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Counting>::series [/target/day-work/release/day-work]
+ 44,499,600 ( 0.53%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/result.rs:<tinystore::metrics::counting::Counting>::series
+ 42,508,292 ( 0.50%)  ./malloc/./malloc/malloc.c:malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+ 41,367,168 ( 0.49%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3GetVarint [/target/day-work/release/day-work]
+ 41,299,200 ( 0.49%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/uint_macros.rs:<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<usize, core::result::Result<(), tinystore::error::Error>, <tinystore::metrics::clock::Times>::walk<<tinystore::metrics::clock::Times>::fill::{closure#0}>::{closure#1}>::{closure#0}, core::result::Result<(), tinystore::error::Error>>
+ 40,666,545 ( 0.48%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/../common/bitstream.h:ZSTD_decompressSequences_bmi2.constprop.0
+ 39,928,380 ( 0.47%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/f64.rs:<tinystore::metrics::counting::Fold>::check
+ 38,257,380 ( 0.45%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ptr/non_null.rs:<tinystore::metrics::counting::Joining>::join
+ 38,172,820 ( 0.45%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/f64.rs:<tinystore::metrics::exact::Exact>::add_float
+ 36,865,800 ( 0.44%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/num/int_macros.rs:<tinystore::metrics::counting::Fold>::enter
+ 36,061,200 ( 0.43%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/convert/num.rs:<tinystore::metrics::counting::Joining>::join
+ 36,047,988 ( 0.43%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ptr/non_null.rs:tinystore::metrics::codec::decode_values
+ 34,795,110 ( 0.41%)  /p/tinystore/crates/tinystore/src/metrics/clock.rs:tinystore::metrics::clock::decode [/target/day-work/release/day-work]
+ 33,785,262 ( 0.40%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:<alloc::vec::Vec<u64> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u64, core::iter::adapters::map::Map<core::ops::range::Range<usize>, tinystore::metrics::codec::unpack_rice::{closure#0}>>>::from_iter
+ 33,332,367 ( 0.40%)  /p/tinystore/crates/tinystore/src/compress/varint.rs:<tinystore::compress::varint::Reader>::uvarint [/target/day-work/release/day-work]
+ 31,994,136 ( 0.38%)  /p/tinystore/crates/tinystore/src/metrics/bucket.rs:<tinystore::metrics::counting::Joining>::join
+ 30,960,117 ( 0.37%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/iter/macros.rs:<tinystore::metrics::counting::Joining>::join
+ 30,220,185 ( 0.36%)  /p/tinystore/crates/tinystore/src/metrics/directory.rs:<tinystore::metrics::directory::Group>::decode [/target/day-work/release/day-work]
+ 30,196,800 ( 0.36%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ptr/non_null.rs:<tinystore::metrics::counting::Counting>::series
+ 29,185,200 ( 0.35%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/traits/iterator.rs:<tinystore::metrics::counting::Counting>::series
+ 27,590,400 ( 0.33%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/cmp.rs:<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<usize, core::result::Result<(), tinystore::error::Error>, <tinystore::metrics::clock::Times>::walk<<tinystore::metrics::clock::Times>::fill::{closure#0}>::{closure#1}>::{closure#0}, core::result::Result<(), tinystore::error::Error>>
+ 26,618,920 ( 0.32%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/result.rs:<tinystore::metrics::counting::Fold>::sample
+ 25,208,640 ( 0.30%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/cmp.rs:<tinystore::metrics::counting::Counting>::join
+ 25,208,640 ( 0.30%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/cmp.rs:<tinystore::metrics::counting::Joining>::join
+ 24,800,220 ( 0.29%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::bucket::Open>::add
+ 24,262,200 ( 0.29%)  /p/tinystore/crates/tinystore/src/metrics/aggregate.rs:<tinystore::metrics::counting::Fold>::enter
+ 24,143,496 ( 0.29%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/collections/btree/search.rs:<tinystore::metrics::counting::Joining>::join
+ 22,841,910 ( 0.27%)  ./malloc/./malloc/malloc.c:_int_free_chunk [/usr/lib/x86_64-linux-gnu/libc.so.6]

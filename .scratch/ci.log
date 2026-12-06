@@ -1,0 +1,2861 @@
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 2 minutes ago
+
+JOBS
+* quality (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  * The Python SDK's lint and types
+  * The Bun SDK's lint and types
+  * Workflows
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  * Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 3 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 4 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 5 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 6 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 7 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 8 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 9 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 10 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 11 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 12 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 13 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 14 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 15 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 16 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 17 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 18 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 19 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 20 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 21 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 22 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 40394988974
+Triggered via push about 23 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+
+✓ main CI · 40394988974
+Triggered via push about 24 minutes ago
+
+JOBS
+✓ quality in 52s (ID 121826187796)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 14m36s (ID 121826188394)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (ubuntu-latest) in 7m4s (ID 121826188451)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (windows-latest) in 23m29s (ID 121826188551)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 9m52s (ID 121826188583)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 6m45s (ID 121826188595)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 11m5s (ID 121826188614)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+quality: .github#1
+
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+rust (ubuntu-latest): .github#1
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+rust (macos-latest): .github#1
+

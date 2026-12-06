@@ -1,0 +1,20 @@
+waiting
+
+CI passed already completed success
+the version is new completed success
+build darwin-arm64 completed success
+build linux-x64-musl completed success
+build linux-arm64 completed success
+build linux-x64 completed success
+build darwin-x64 completed success
+build win32-x64 completed success
+build linux-arm64-musl completed success
+ci completed skipped
+pack completed success
+try linux-arm64 completed success
+try linux-x64 completed success
+try linux-arm64-musl completed success
+try darwin-arm64 completed success
+try win32-x64 completed success
+try linux-x64-musl completed success
+push the tags waiting 

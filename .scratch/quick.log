@@ -1,0 +1,8 @@
+bun tools/quick.ts
+quick: 22 files changed, 1 steps
+
+> just contracts
+bun tools/contracts.ts
+contracts: 173 held, 159 named by 426 tests, 3 untested
+
+quick: every step passed in 0 s; just check runs before a push

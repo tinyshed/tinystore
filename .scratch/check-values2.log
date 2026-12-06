@@ -1,0 +1,95 @@
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+    Finished `release` profile [optimized] target(s) in 0.13s
+bun install --frozen-lockfile
+bun install v1.4.2 (744846f84)
+
+Checked 8 installs across 35 packages (no changes) [3.00ms]
+bun test test/pipe.test.ts test/kv.test.ts test/jobs.test.ts test/sql.test.ts test/blobs.test.ts test/queries.test.ts test/clock.test.ts test/direct.test.ts test/durability.test.ts test/encrypted.test.ts test/protocol.test.ts test/console.test.ts test/events.test.ts test/logger.test.ts test/background.test.ts test/metrics.test.ts test/config.test.ts test/backup.test.ts test/locks.test.ts test/channels.test.ts test/search.test.ts test/node.test.ts test/values.test.ts
+bun test v1.4.2 (744846f84)
+{"time":"2026-10-18T21:03:29.189Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-18T21:03:29.283Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-18T21:03:29.439Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-18T21:03:29.553Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-18T21:03:41.211Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+{"time":"2026-10-18T21:03:41.211Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+{"time":"2026-10-18T21:03:41.370Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-18T21:03:41.439Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-18T21:03:41.516Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-18T21:03:41.626Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-18T21:03:41.664Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.664Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-18T21:03:41.666Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.666Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-18T21:03:41.669Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.669Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-18T21:03:41.673Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.674Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-18T21:03:41.678Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.679Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-18T21:03:41.715Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-18T21:03:41.715Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-10-18T21:03:41.715Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+{"time":"2026-10-18T21:03:41.763Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-10-18T21:03:41.781Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-10-18T21:03:41.781Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+
+ 1147 pass
+ 1 skip
+ 0 fail
+ 217379 expect() calls
+Ran 1148 tests across 23 files. [27.25s]
+test -z "$(gofmt -l .)"
+go vet ./...
+go test ./...
+ok  	github.com/tinyshed/tinystore	7.390s
+ok  	github.com/tinyshed/tinystore/blobs	6.582s
+ok  	github.com/tinyshed/tinystore/channels	13.841s
+ok  	github.com/tinyshed/tinystore/console	(cached)
+ok  	github.com/tinyshed/tinystore/internal/core	(cached)
+ok  	github.com/tinyshed/tinystore/internal/logline	(cached)
+ok  	github.com/tinyshed/tinystore/internal/term	(cached)
+?   	github.com/tinyshed/tinystore/internal/ways	[no test files]
+ok  	github.com/tinyshed/tinystore/internal/wire	(cached)
+ok  	github.com/tinyshed/tinystore/jobs	6.822s
+ok  	github.com/tinyshed/tinystore/kv	6.891s
+ok  	github.com/tinyshed/tinystore/locks	12.606s
+ok  	github.com/tinyshed/tinystore/metrics	4.074s
+ok  	github.com/tinyshed/tinystore/records	6.429s
+ok  	github.com/tinyshed/tinystore/search	3.309s
+ok  	github.com/tinyshed/tinystore/sqldb	4.999s
+cargo build --release --locked -p tinystore-ffi --features python
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 27.15s
+cp target/release/tinystore_ffi.dll sdk/python/src/tinystore/_core.pyd
+uv run --frozen pytest -q
+........................................................................ [  5%]
+........................................................................ [ 11%]
+........................................................................ [ 16%]
+........................................................................ [ 22%]
+........................................................................ [ 27%]
+........................................................................ [ 33%]
+........................................................................ [ 38%]
+........................................................................ [ 44%]
+........................................................................ [ 49%]
+........................................................................ [ 55%]
+........................................................................ [ 60%]
+........................................................................ [ 66%]
+........................................................................ [ 71%]
+........................................................................ [ 77%]
+........................................................................ [ 82%]
+........................................................................ [ 88%]
+........................................................................ [ 93%]
+........................................................................ [ 99%]
+...........                                                              [100%]
+1307 passed in 50.52s
+uv run --frozen ruff check src tests
+E501 Line too long (128 > 120)
+  --> tests\test_values.py:19:121
+   |
+18 | VECTORS = json.loads((Path(__file__).parents[3] / "testdata" / "kv" / "values.json").read_text(encoding="utf-8"))
+19 | CODECS: dict[str, Any] = {"text": values_of(str), "bytes": values_of(bytes), "json": values_of(None), "float": values_of(float)}
+   |                                                                                                                         ^^^^^^^^
+
+Found 1 error.
+error: recipe `sdk-python-check` failed on line 101 with exit code 1

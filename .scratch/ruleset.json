@@ -1,0 +1,8 @@
+{
+  "name": "release tags",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["refs/tags/v*", "refs/tags/sdk/go/v*"], "exclude": [] } },
+  "rules": [ { "type": "update" }, { "type": "deletion" }, { "type": "non_fast_forward" } ],
+  "bypass_actors": []
+}

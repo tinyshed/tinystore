@@ -1,0 +1,4 @@
+{"time":"2026-10-17T22:08:41.505Z","level":"INFO","stream":"tinystore","msg":"a node serves its files","address":"127.0.0.1:7445"}
+{"time":"2026-10-17T22:08:47.931Z","level":"INFO","stream":"tinystore","msg":"a witness granted a file's lease","file":"kv.db","holder":"d13b7a1baf86e6f9419ec08c57b7aab6","epoch":1}
+{"time":"2026-10-17T22:08:50.141Z","level":"INFO","stream":"tinystore","msg":"a node's link ended","peer":"Some(127.0.0.1:63432)","error":"a link: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}
+{"time":"2026-10-17T22:08:56.805Z","level":"INFO","stream":"tinystore","msg":"a witness granted a file's lease","file":"kv.db","holder":"999331ed26f6790dadc0c3a1b39a6e80","epoch":2}

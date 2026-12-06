@@ -1,0 +1,51 @@
+test replication::link_tests::an_old_home_started_again_after_a_crash_and_a_failover_becomes_a_copy ... FAILED
+thread 'replication::link_tests::an_old_home_started_again_after_a_crash_and_a_failover_becomes_a_copy' (122980) panicked at crates\tinystore\src\replication\link_tests.rs:1338:64:
+test result: FAILED. 1036 passed; 1 failed; 9 ignored; 0 measured; 0 filtered out; finished in 51.05s
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.07s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1046 filtered out; finished in 1.43s
+?   	github.com/tinyshed/tinystore	[no test files]
+ok  	github.com/tinyshed/tinystore/blobs	5.000s
+?   	github.com/tinyshed/tinystore/internal/core	[no test files]
+?   	github.com/tinyshed/tinystore/internal/ways	[no test files]
+ok  	github.com/tinyshed/tinystore/internal/wire	(cached)
+ok  	github.com/tinyshed/tinystore/jobs	5.239s
+ok  	github.com/tinyshed/tinystore/kv	5.237s
+ok  	github.com/tinyshed/tinystore/sqldb	3.803s
+cargo build --release --locked -p tinystore-ffi --features python
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 29.02s
+cp target/release/tinystore_ffi.dll sdk/python/src/tinystore/_core.pyd
+uv run --frozen pytest -q
+........................................................................ [  5%]
+........................................................................ [ 11%]
+........................................................................ [ 16%]
+........................................................................ [ 22%]
+........................................................................ [ 27%]
+........................................................................ [ 33%]
+........................................................................ [ 38%]
+........................................................................ [ 44%]
+........................................................................ [ 50%]
+........................................................................ [ 55%]
+........................................................................ [ 61%]
+........................................................................ [ 66%]
+........................................................................ [ 72%]
+........................................................................ [ 77%]
+........................................................................ [ 83%]
+........................................................................ [ 88%]
+........................................................................ [ 94%]
+........................................................................ [100%]
+1296 passed in 50.67s
+uv run --frozen ruff check src tests
+All checks passed!
+uv run --frozen ruff format --check src tests
+54 files already formatted
+uv run --frozen pyright
+0 errors, 0 warnings, 0 informations
+docker run --rm -v "D:\dev\projects\tinystore:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+exit 0

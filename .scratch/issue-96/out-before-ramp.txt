@@ -1,0 +1,5 @@
+day, one number, increase      11.1 ms  decoded  180000
+day by hour, increase          23.5 ms  decoded  900000
+day by 4 hours, increase       10.0 ms  decoded  180000
+day by 5 min, increase         38.2 ms  decoded  900000
+C:\Users\risty\AppData\Local\Temp\ts-metrics-day-ramp-35048

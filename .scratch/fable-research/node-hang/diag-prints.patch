@@ -1,0 +1,74 @@
+diff --git a/crates/cli/src/connection.rs b/crates/cli/src/connection.rs
+index 4073ba69..5336182a 100644
+--- a/crates/cli/src/connection.rs
++++ b/crates/cli/src/connection.rs
+@@ -126,11 +126,19 @@ impl<W: AsyncWrite + Unpin> Output<W> {
+         while written < owed.len() {
+             match Pin::new(&mut writing.writer).poll_write(&mut context, &owed[written..]) {
+                 Poll::Ready(Ok(taken)) if taken > 0 => written += taken,
+-                _ => break,
++                Poll::Ready(other) => {
++                    eprintln!("DIAG write_now: poll_write of {} gave {other:?}", owed.len() - written);
++                    break;
++                }
++                Poll::Pending => break,
+             }
+         }
+         // stdout holds what it is given until a newline, which frames lack
+-        let flushed = matches!(Pin::new(&mut writing.writer).poll_flush(&mut context), Poll::Ready(Ok(())));
++        let flush = Pin::new(&mut writing.writer).poll_flush(&mut context);
++        if let Poll::Ready(Err(error)) = &flush {
++            eprintln!("DIAG write_now: poll_flush gave {error:?}");
++        }
++        let flushed = matches!(flush, Poll::Ready(Ok(())));
+         if written < owed.len() || !flushed {
+             writing.left.extend_from_slice(&owed[written..]);
+             writing.unflushed = true;
+@@ -204,15 +212,21 @@ async fn write_frames<W: AsyncWrite + Unpin>(pipe: Arc<Pipe>, output: Arc<Output
+         let mut writing = output.writing.lock().await;
+         let left = std::mem::take(&mut writing.left);
+         let mut wrote = std::mem::take(&mut writing.unflushed) || !left.is_empty();
+-        if !left.is_empty() && writing.writer.write_all(&left).await.is_err() {
+-            break;
++        if !left.is_empty() {
++            if let Err(error) = writing.writer.write_all(&left).await {
++                eprintln!("DIAG write_frames: write_all of the {} left gave {error:?}", left.len());
++                break;
++            }
+         }
+         loop {
+             // a room filled may have left more, which no wake announces
+             let taken = pipe.recv_into(Duration::ZERO, &mut room);
+             output.drained.notify_one();
+-            if taken > 0 && writing.writer.write_all(&room[..taken]).await.is_err() {
+-                break 'woken;
++            if taken > 0 {
++                if let Err(error) = writing.writer.write_all(&room[..taken]).await {
++                    eprintln!("DIAG write_frames: write_all of a room's {taken} gave {error:?}");
++                    break 'woken;
++                }
+             }
+             wrote |= taken > 0;
+             if taken < room.len() {
+@@ -220,14 +234,19 @@ async fn write_frames<W: AsyncWrite + Unpin>(pipe: Arc<Pipe>, output: Arc<Output
+             }
+         }
+         // stdout holds what it is given until a newline, which frames lack
+-        if wrote && writing.writer.flush().await.is_err() {
+-            break;
++        if wrote {
++            if let Err(error) = writing.writer.flush().await {
++                eprintln!("DIAG write_frames: flush gave {error:?}");
++                break;
++            }
+         }
+         drop(writing);
+         if last {
++            eprintln!("DIAG write_frames: the last pass is done");
+             break;
+         }
+     }
++    eprintln!("DIAG write_frames: the writer leaves");
+     let mut writing = output.writing.lock().await;
+     let _ = writing.writer.flush().await;
+     let _ = writing.writer.shutdown().await;

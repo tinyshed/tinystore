@@ -1,0 +1,28 @@
+tinystore 0.1.0
+
+Look
+  status [dir]                          what the store holds, who serves it, how its node stands
+  logs [dir]                            the application's logs, and new ones as they arrive with -f
+  kv [dir] get <bucket> <key>           one value; list <bucket> [branch] for a bucket's keys
+  sql [dir] <db> "<query>"              a query's rows; reads only unless --write
+  search list [dir]                     the store's search indexes; drop <dir> <name> drops one
+
+Run
+  serve <dir>                           share the store with programs here and elsewhere, until Ctrl+C
+  stop <dir>                            stop the server of a directory, its work finished
+  backup <dir> <zip>                    the whole store in one checked zip, while it runs
+  restore <zip> <dir>                   a backup into an empty directory
+  mcp [dir]                             let an AI agent read the store
+  token new [admin|data|read]           a token line for serve's --tokens
+
+Nodes
+  node status [dir]                     the node's files, its links and how far behind its copies are
+  node promote <dir> [file]             make a copy the home, once its old home is gone
+  node demote <dir> [file]              make an old home's files copies again
+  witness <dir> --listen <host>:<port>  decide which node writes a file when its home goes quiet
+
+Develop
+  migrate <dir> <db> <migrations>       apply a database's migration files
+  schema <dir> [db]                     a database's tables, columns and indexes
+
+tinystore help <command> · --version · --json for scripts · docs: tinyshed.org/tinystore

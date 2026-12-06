@@ -1,0 +1,3 @@
+2026-10-17T02:06:25.456Z info  a node serves its files address=127.0.0.1:7464
+2026-10-17T02:06:25.458Z info  serving dir=D:\dev\projects\tinystore\.scratch\st\home endpoints=["pipe:tinystore-481832fdf52b4e37"]
+2026-10-17T02:06:37.208Z info  a node's link ended peer=Some(127.0.0.1:53682) error=a link: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)

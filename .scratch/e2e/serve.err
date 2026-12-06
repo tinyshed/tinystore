@@ -1,0 +1,9 @@
+{"time":"2026-10-17T21:46:50.322Z","level":"INFO","stream":"tinystore","msg":"serving","dir":"D:\\dev\\projects\\tinystore\\.scratch\\e2e\\data","endpoints":"pipe:tinystore-6e012db9ae14db2a"}
+{"time":"2026-10-17T21:46:53.406Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-js/0.0.0 bun/1.4.2","clients":1}
+{"time":"2026-10-17T21:46:54.913Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-js/0.0.0 bun/1.4.2","clients":0}
+{"time":"2026-10-17T21:47:08.069Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-cli/0.0.0","clients":1}
+{"time":"2026-10-17T21:47:08.069Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-cli/0.0.0","clients":0}
+{"time":"2026-10-17T21:47:51.396Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-cli/0.0.0","clients":1}
+{"time":"2026-10-17T21:47:51.396Z","level":"INFO","stream":"tinystore","msg":"stopping","why":"a client asked","clients":1}
+{"time":"2026-10-17T21:47:51.396Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-cli/0.0.0","clients":0}
+{"time":"2026-10-17T21:47:51.400Z","level":"INFO","stream":"tinystore","msg":"stopped","took":"0.0s"}

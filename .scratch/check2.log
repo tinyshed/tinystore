@@ -1,0 +1,74 @@
+cargo fmt --all --check
+bun tools/contracts.ts
+contracts: 173 held, 159 named by 426 tests, 3 untested
+cargo clippy --workspace --all-targets --locked -- -D warnings
+    Checking tinystore-protocol v0.0.0 (D:\dev\projects\tinystore\crates\protocol)
+    Checking tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.13s
+cargo clippy -p tinystore --no-default-features --features console --all-targets --locked -- -D warnings
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling syn v3.0.6
+   Compiling serde_derive v1.0.229
+    Checking serde v1.0.229
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.18s
+cargo clippy -p tinystore --no-default-features --features typos --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+cargo clippy -p tinystore --no-default-features --features kv --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s
+cargo clippy -p tinystore --no-default-features --features config --all-targets --locked -- -D warnings
+    Checking serde v1.0.229
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.23s
+cargo clippy -p tinystore --no-default-features --features locks --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.72s
+cargo clippy -p tinystore --no-default-features --features channels --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.41s
+cargo clippy -p tinystore --no-default-features --features jobs --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s
+cargo clippy -p tinystore --no-default-features --features sql --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.56s
+cargo clippy -p tinystore --no-default-features --features blobs --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+cargo clippy -p tinystore --no-default-features --features records --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.04s
+cargo clippy -p tinystore --no-default-features --features metrics --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.10s
+cargo clippy -p tinystore --no-default-features --features system --all-targets --locked -- -D warnings
+   Compiling syn v2.0.119
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+    Checking windows-core v0.62.2
+    Checking windows-numerics v0.3.1
+    Checking windows-collections v0.3.2
+    Checking windows-future v0.3.2
+    Checking windows v0.62.2
+    Checking sysinfo v0.39.6
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.17s
+cargo clippy -p tinystore --no-default-features --features search --all-targets --locked -- -D warnings
+    Checking rust-stemmers v1.2.0
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.39s
+cargo clippy -p tinystore --no-default-features --features wire --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.90s
+cargo clippy -p tinystore --no-default-features --features kv,backup --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.70s
+cargo clippy -p tinystore --no-default-features --features kv,channels --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.72s
+cargo clippy -p tinystore --no-default-features --features sql,search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)

@@ -1,0 +1,402 @@
+<title>Отчёт по TinyStore 0.1.1</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column, a summary strip on top, then chapters; tables scroll in their own box */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #dde1e8;
+  --accent: #1f5fbf;
+  --accent-soft: #e6eefb;
+  --high: #b42318;
+  --high-soft: #fde8e6;
+  --mid: #9a5b00;
+  --mid-soft: #fdf1dc;
+  --low: #4b5565;
+  --low-soft: #eceff3;
+  --ok: #17703f;
+  --ok-soft: #e3f4ea;
+  --code-bg: #eef1f5;
+  --font-body: "Golos Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #181d26; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2a313d;
+    --accent: #7aa7ff; --accent-soft: #1c2a44;
+    --high: #ff8a7a; --high-soft: #3a1d1a; --mid: #f0b452; --mid-soft: #35290f;
+    --low: #b3bccb; --low-soft: #262c36; --ok: #6fd39b; --ok-soft: #15301f; --code-bg: #1f2530;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #181d26; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2a313d;
+  --accent: #7aa7ff; --accent-soft: #1c2a44;
+  --high: #ff8a7a; --high-soft: #3a1d1a; --mid: #f0b452; --mid-soft: #35290f;
+  --low: #b3bccb; --low-soft: #262c36; --ok: #6fd39b; --ok-soft: #15301f; --code-bg: #1f2530;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 64px;
+}
+main { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; margin: 0; }
+h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.4rem; font-weight: 700; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 14px; }
+.eyebrow { font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.lead { font-size: 1.08rem; color: var(--muted); }
+code, pre { font-family: var(--font-mono); font-size: 0.86em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; margin: 0; line-height: 1.5; }
+pre code { background: none; padding: 0; }
+a { color: var(--accent); }
+.strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.stat b { font-size: 1.6rem; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.stat span { color: var(--muted); font-size: 0.9rem; }
+.note { background: var(--accent-soft); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.note.warn { background: var(--mid-soft); }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
+.chip { display: inline-block; font-size: 0.74rem; font-weight: 600; padding: 1px 8px; border-radius: 99px; white-space: nowrap; }
+.chip.high { color: var(--high); background: var(--high-soft); }
+.chip.mid { color: var(--mid); background: var(--mid-soft); }
+.chip.low { color: var(--low); background: var(--low-soft); }
+.chip.ok { color: var(--ok); background: var(--ok-soft); }
+.list { display: flex; flex-direction: column; gap: 10px; }
+.item { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.item .was { color: var(--muted); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pair > div { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 640px) { .pair { grid-template-columns: 1fr; } }
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+summary { cursor: pointer; font-weight: 600; }
+summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details ul { margin: 10px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 0.92rem; }
+ul.plain { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 70ch; }
+</style>
+
+<main>
+  <header style="display:flex;flex-direction:column;gap:10px">
+    <div class="eyebrow">TinyStore · 23–24 октября 2026</div>
+    <h1>Что сделано к 0.1.1</h1>
+    <p class="lead">Всё по-простому: какие баги были, что с ними сделано, что нашло ревью, что такое async Rust и что ещё ждёт тебя. Ничего не опубликовано: 0.1.1 выйдет только после твоего «да».</p>
+  </header>
+
+  <section>
+    <div class="strip">
+      <div class="stat"><b>22 из 22</b><span>issues закрыты, открытых нет</span></div>
+      <div class="stat"><b>83 + 5</b><span>находок ревью починено и решено по-твоему</span></div>
+      <div class="stat"><b>11</b><span>движков с async в Rust</span></div>
+      <div class="stat"><b>зелёный</b><span>CI на Linux, macOS, Windows</span></div>
+      <div class="stat"><b>прошла</b><span>сборка всех 7 платформ без публикации</span></div>
+    </div>
+    <div class="note"><b>Где всё лежит.</b> Всё на <code>main</code> и запушено, последний коммит <code>1b4ccb3c</code>, CI на нём зелёный на Linux, macOS и Windows (Rust и все SDK). Открытых issues нет. <b>0.1.1 не опубликована</b>: тега нет, в npm, PyPI, crates.io и GHCR ничего не загружалось.</div>
+  </section>
+
+  <section id="issues">
+    <div class="eyebrow">Часть 1</div>
+    <h2>15 issues с бенчмарка 0.1.0</h2>
+    <p>Их завели после сравнения 0.1.0 с Redis, PostgreSQL, MinIO, Loki и VictoriaMetrics. Каждый закрыт отдельным коммитом с тестом, на GitHub оставлены комментарии, что осталось на потом.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>Что было</th><th>Что теперь</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td>Чтение, которое уже никто не ждёт (клиент ушёл), нельзя было остановить. Брошенные чтения занимали всех читателей.</td><td><code>CancellationToken</code>: чтение под токеном останавливается по <code>cancel()</code> или таймауту, читатель свободен сразу. Через сеть тоже: клиент отменил запрос, сервер остановил запрос в SQLite.</td></tr>
+        <tr><td class="num">2</td><td><code>once</code> с ответом больше 1 MiB: каждый, кто ждал, запускал работу заново, по очереди.</td><td>Большой ответ раздаётся всем, кто ждал. Он просто не сохраняется, и следующий запуск считает заново.</td></tr>
+        <tr><td class="num">3</td><td>Предупреждение «SQLite собран без нужных флагов» терялось, если логирование настроено как в доках.</td><td>Оно печатается первыми строками в логгер стора, если его никто не услышал раньше.</td></tr>
+        <tr><td class="num">4</td><td>Лимит 100 000 серий метрик был константой.</td><td>Опция <code>max_series</code> у стора, во всех SDK и в <code>serve --max-series</code>. Серия стоит около 283 байт памяти.</td></tr>
+        <tr><td class="num">5</td><td>Метрики не читали текстовый формат Prometheus.</td><td>Один парсер Prometheus и OpenMetrics в ядре, для всех SDK: <code>stats.prometheus().ingest(body)</code>.</td></tr>
+        <tr><td class="num">6</td><td>Просишь durability <code>full</code> у сервера, запущенного просто <code>tinystore serve</code>, получаешь отказ без объяснений.</td><td>Ошибка говорит, с какой durability работает сервер и как запустить его с нужной. <code>status</code> её показывает.</td></tr>
+        <tr><td class="num">7</td><td>Запись в KV с durability <code>os</code> упиралась примерно в 30 000 в секунду.</td><td>Set одним SQL-запросом, ревизия раз на коммит, чекпоинт WAL не держит очередь писателя. 8 писателей: было ~14 000, стало ~28–32 000 set/с.</td></tr>
+        <tr><td class="num">8</td><td>17 и больше <code>db.tx</code> одновременно висели 5 секунд и откатывались, 16 никогда.</td><td>Транзакции одной базы ждут писателя в очереди, не занимая поток. Сколько угодно одновременно.</td></tr>
+        <tr><td class="num">9</td><td>Строка и её задача в очереди коммитились вместе только через <code>db.tx</code>, а он не группируется: ~3 000 в секунду при любой нагрузке.</td><td><code>db.batch([строка, queue.adding(&amp;job)])</code>: вместе или никак, и с группировкой коммитов. Во всех SDK.</td></tr>
+        <tr><td class="num">10</td><td>Чтение файла в 1 MiB в 1,6–5,7 раза медленнее MinIO.</td><td>Файл читается прямо в ответ, без промежуточных копий, хеш считается по ходу чтения.</td></tr>
+        <tr><td class="num">11</td><td>Bun: цикл из await-чтений встроенного стора не давал event loop крутиться.</td><td>Bun и Node отдают ход event loop каждые 64 ответа, пришедших сразу.</td></tr>
+        <tr><td class="num">12</td><td>Linux-сборки 0.1.0 делали полный <code>fsync</code> на каждый коммит: 3,1 мс против 1,7.</td><td><code>fdatasync</code> на всех платформах, и релиз падает при сборке, если бинарь зовёт <code>fsync</code>.</td></tr>
+        <tr><td class="num">13</td><td>Текстовый поиск по логам читал блоки в один поток. Loki считал 11 млн строк HDFS вдвое быстрее.</td><td>Когда совпадений мало, страницы читаются заранее на нескольких потоках машины.</td></tr>
+        <tr><td class="num">14</td><td>Файлы логов и метрик держали на диске лишние пустые страницы.</td><td>Обслуживание отдаёт пустые страницы диску, маленький файл 0.1.0 сжимается один раз. Цена: добавление логов медленнее на 6–30%.</td></tr>
+        <tr><td class="num">15</td><td>Чтение KV через sidecar шло в два раза дольше Redis и ело в 2,5 раза больше CPU.</td><td>Сервер пишет ответы сразу из читателя соединения. Это ~10% CPU при 8 запросах в полёте. Основной разрыв остался: он в самом протоколе, это работа на потом.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="review">
+    <div class="eyebrow">Часть 2</div>
+    <h2>Ревью архитектуры: 88 находок</h2>
+    <p>Десять агентов читали по одной области кода. Каждую находку проверял второй агент, который пытался её опровергнуть: из 89 опровергнута одна. Каждый фикс начинался с теста, который падает на старом коде, а потом третий агент проверял, что тест без фикса действительно падает.</p>
+    <div class="strip">
+      <div class="stat"><b>16</b><span><span class="chip high">серьёзные</span> потеря данных, зависание, падение</span></div>
+      <div class="stat"><b>35</b><span><span class="chip mid">средние</span> неверный ответ в редком случае</span></div>
+      <div class="stat"><b>37</b><span><span class="chip low">мелкие</span> края, Windows, документация</span></div>
+    </div>
+
+    <h3>Серьёзные, все 16</h3>
+    <div class="list">
+      <div class="item"><div><span class="chip high">SQLite</span></div><div class="was">Если один запрос в общей пачке записей откатывал всю транзакцию (например <code>insert or rollback</code>), соседние записи коммитились по одной, а им отвечали «откатилось». Клиент повторял, и заказ появлялся дважды.</div><div>Теперь такая запись падает одна, остальные коммитятся вместе и получают честный ответ.</div></div>
+      <div class="item"><div><span class="chip high">SQLite</span></div><div class="was">Две транзакции в разных файлах, каждая пишет в файл другой, навсегда вешали оба писателя.</div><div>Теперь такая запись сразу падает с <code>Invalid</code>, вместо вечного ожидания.</div></div>
+      <div class="item"><div><span class="chip high">Channels</span></div><div class="was">Выброшенная подписка в Rust переставала получать сообщения, но держала место и лог навсегда.</div><div>Теперь она слушает до <code>stop</code> или закрытия стора.</div></div>
+      <div class="item"><div><span class="chip high">KV, реплики</span></div><div class="was">Когда копия становилась главной (home), её счётчик ревизий не обновлялся: версии повторялись, <code>clear</code> ломался, новые записи прятались, а потом удалялись.</div><div>Теперь новая главная берёт следующую версию после ревизии файла.</div></div>
+      <div class="item"><div><span class="chip high">Jobs, реплики</span></div><div class="was">Копия, применяя коммит главной, сбрасывала живое состояние всех очередей в процессе: одна очередь раздваивалась.</div><div>Теперь очереди процесса остаются открытыми и одними.</div></div>
+      <div class="item"><div><span class="chip high">Jobs</span></div><div class="was"><code>set</code> на бегущей задаче, у которой потом попытка падала, запускал новое значение как повтор старого: старые шаги отвечали за новые, время <code>set</code> терялось.</div><div>Теперь новый запуск идёт в своё время и без шагов старого.</div></div>
+      <div class="item"><div><span class="chip high">Blobs, реплики</span></div><div class="was">То же, что у KV: после смены главной <code>clear</code> папки переставал прятать старые файлы, а новые файлы в помеченной папке пропадали.</div><div>Теперь ревизия берётся из файла blobs.db.</div></div>
+      <div class="item"><div><span class="chip high">Search</span></div><div class="was">Поиск по индексу таблицы внутри <code>db.tx</code> мог намертво сцепиться с обслуживанием индекса: два замка в разном порядке.</div><div>Теперь поиск в транзакции не ждёт переключения индекса.</div></div>
+      <div class="item"><div><span class="chip high">Search</span></div><div class="was">При перестройке индекса таблицы терялись изменения колонок, которые читают только новые настройки (например добавленный вектор). После переключения строки оставались старыми.</div><div>Теперь такие изменения доезжают в новый индекс.</div></div>
+      <div class="item"><div><span class="chip high">Metrics</span></div><div class="was">Упаковка оставляла просроченные сэмплы в голове серии. Чтение видело их не по порядку, называло это порчей и навсегда отключало здоровую серию.</div><div>Теперь просроченное убирается до упаковки.</div></div>
+      <div class="item"><div><span class="chip high">Сеть</span></div><div class="was">Каждый воркер задач держал до 1 MiB кредита соединения. Пять воркеров на одном соединении вешали его.</div><div>Теперь кредит возвращается сразу по ответу воркера, девять воркеров на соединении работают.</div></div>
+      <div class="item"><div><span class="chip high">Сеть</span></div><div class="was">Отменённая подписка могла прислать данные после своего последнего кадра, и каждый SDK тогда рвал всё соединение.</div><div>Теперь после последнего кадра ничего не уходит.</div></div>
+      <div class="item"><div><span class="chip high">Сеть</span></div><div class="was">Клиент, который не читает ответы, заставлял сервер копить вывод без предела.</div><div>Теперь сервер перестаёт читать такого клиента, когда должен ему больше 8 MiB.</div></div>
+      <div class="item"><div><span class="chip high">Реплики, TLS</span></div><div class="was">По TLS не проходило ни одно сообщение больше 64 KiB: снимки и файлы между узлами по TLS не ходили вообще.</div><div>Теперь любой размер.</div></div>
+      <div class="item"><div><span class="chip high">Бэкап, реплики</span></div><div class="was">Бэкап или проверка, закрываясь, сливали WAL файла главной и теряли коммиты, которых ещё нет в логе реплик.</div><div>Теперь WAL такого файла остаётся логу.</div></div>
+      <div class="item"><div><span class="chip high">SDK</span></div><div class="was"><code>db.tx</code>: если соединение терялось после отправки коммита, все три SDK отвечали «закрыто», хотя коммит мог пройти.</div><div>Теперь ответ <code>outcome_unknown</code>: неизвестно, прошло ли, проверь.</div></div>
+    </div>
+
+    <h3>Средние и мелкие, по областям</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Область</th><th>Сколько</th><th>Например</th></tr></thead>
+      <tbody>
+        <tr><td>Реплики и бэкап</td><td class="num">10</td><td>Узел на старой эпохе мог выиграть выборы и потерять коммиты новой. Незнакомец без токена мог заставить узел держать ~1 GiB. Аренда главной считалась не от того запроса.</td></tr>
+        <tr><td>Сеть и CLI</td><td class="num">8</td><td>Записанная, но слишком длинная для ответа запись отвечала <code>limit</code>, и клиент повторял её. <code>docs/wire.md</code> расходился с протоколом: теперь его таблицы генерируются.</td></tr>
+        <tr><td>Search и SQL</td><td class="num">9</td><td>Постраничное чтение пропускало все строки, если страница кончалась на <code>NULL</code>. Миграции с CRLF из Windows-чекаута не открывались. Исправление опечаток в тайском могло упасть.</td></tr>
+        <tr><td>Jobs и Blobs</td><td class="num">8</td><td>Брошенная повторяющаяся задача падала навсегда. На Windows далёкий срок жизни файла ронял каждое чтение папки.</td></tr>
+        <tr><td>Рантайм стора</td><td class="num">10</td><td>Потерянный ключ шифрования молча заменялся новым при живых зашифрованных значениях. Бэкап рядом с сервером терял ключ без предупреждения. Память раздавалась не по очереди.</td></tr>
+        <tr><td>SDK</td><td class="num">8</td><td>Go: гонка в <code>Close</code>, которая могла уронить процесс; <code>uint64</code> и <code>float32</code> не читались Rust. Python и JS: лишние соединения после отмены и закрытия.</td></tr>
+        <tr><td>SQLite</td><td class="num">5</td><td><code>create temp table</code> оседал на общем писателе, и чужие записи пропадали в нём. WAL не начинался заново, пока идут чтения.</td></tr>
+        <tr><td>KV, locks, channels</td><td class="num">5</td><td>Лок, запрошенный заново после конца аренды, выдавал мёртвую аренду: два держателя сразу.</td></tr>
+        <tr><td>Records и консоль</td><td class="num">6</td><td>Строки логгера, брошенного во время фонового сброса, терялись. Упаковка не помещалась в маленький бюджет памяти и вставала навсегда.</td></tr>
+        <tr><td>Metrics</td><td class="num">3</td><td><code>explain</code> говорил «влезет», а запрос потом падал по пределу ответа.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Пять, которые решал ты</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Находка</th><th>Твоё решение</th><th>Что сделано</th></tr></thead>
+      <tbody>
+        <tr><td>Windows: секрет SERVE и именованный pipe без прав только для владельца</td><td>Чинить, тестом доказать отказ чужому пользователю</td><td>Маленький модуль на <code>windows-sys</code> ставит защищённый DACL только своему пользователю. Тест заводит второго пользователя и проверяет отказ. Контракт SEC-06.</td></tr>
+        <tr><td>Jobs: задача, чьё значение больше не читается, роняет каждую страницу</td><td>Строгое чтение, ошибка с ID</td><td>Ошибка называет ID задачи и тип очереди.</td></tr>
+        <tr><td>Blobs: ETag сравнивает только содержимое</td><td>Не менять, описать</td><td>BLOB-04 и гайд говорят: ETag это сами байты, вернувшиеся те же байты дают тот же ETag.</td></tr>
+        <tr><td>Records: события одного времени не в порядке записи</td><td>Вторичный ключ, если есть, иначе миграция отдельно</td><td>Ключа не было: REC-04 сужен, ограничение записано, миграция предложена в #16 и сделана (ниже).</td></tr>
+        <tr><td>STORE-05: «лимит памяти контейнера даёт бюджет»</td><td>Привести контракт к коду</td><td>Контракт говорит: бюджета нет, пока не задан <code>memory</code>. Автоматики cgroup нет.</td></tr>
+      </tbody>
+    </table></div>
+
+    <details>
+      <summary>Все 88 находок списком, как их записало ревью (по-английски)</summary>
+      <ul>
+<li><span class="chip high">jobs-blobs-1</span> Jobs::applied drops every queue&#x27;s live state on any copy&#x27;s applied commit, splitting a queue into two QueueStates in one process</li>
+<li><span class="chip high">jobs-blobs-2</span> A set on a running job whose attempt then fails or snoozes runs the new value as a retry of the old run: old steps answer it and the set&#x27;s time is lost</li>
+<li><span class="chip high">jobs-blobs-3</span> Blobs&#x27; revision counter is never reloaded when a copy becomes home: clears stop hiding old files and new writes into a marked folder vanish</li>
+<li><span class="chip high">kv-1</span> A dropped channel Subscription stops getting messages but keeps its slot and its log forever</li>
+<li><span class="chip high">kv-2</span> kv&#x27;s in-memory revision is never refreshed when a copy becomes home: versions repeat, clears fail, and new writes are hidden and then deleted</li>
+<li><span class="chip high">metrics-1</span> Packing leaves expired samples in the head before the block it writes. A read then sees them out of order, calls it corrupt and suspends a healthy series for good</li>
+<li><span class="chip high">replication-backup-1</span> A TLS link fails every message over 64 KiB, so snapshots and blob files never cross TLS</li>
+<li><span class="chip high">replication-backup-2</span> Backup and verify connections checkpoint away a home file&#x27;s WAL on close, losing commits its log lacks</li>
+<li><span class="chip high">sdks-1</span> db.tx: a connection lost after the commit was sent surfaces as ClosedError, not outcome_unknown, in all three SDKs</li>
+<li><span class="chip high">sql-search-1</span> Searching a table&#x27;s index inside db.tx can deadlock with search maintenance: lock-order inversion between OpenIndex.current and the file&#x27;s writer</li>
+<li><span class="chip high">sql-search-2</span> Rebuilding a table&#x27;s index loses updates to columns that only the new settings read; after the switch those rows stay stale</li>
+<li><span class="chip high">sqlite-1</span> A write that ends the shared transaction makes the rest of its batch commit one by one in autocommit, and every write is then answered as rolled back</li>
+<li><span class="chip high">sqlite-3</span> Two transactions on different files, each writing to the other&#x27;s file, deadlock both writers for good</li>
+<li><span class="chip high">wire-cli-1</span> Job worker streams pin up to 1 MiB each of the connection&#x27;s credit; five or more workers on one connection deadlock it</li>
+<li><span class="chip high">wire-cli-2</span> A subscription cancelled or closed by GOAWAY can send a DATA after its final frame, and every SDK then faults the whole connection</li>
+<li><span class="chip high">wire-cli-3</span> A connection&#x27;s output grows without bound when its client does not read (PINGs, pipelined calls)</li>
+<li><span class="chip mid">jobs-blobs-4</span> An abandoned repeating job fails for good; a schedule re-registers beside its failed row, and a second abandonment wedges the queue&#x27;s claims forever</li>
+<li><span class="chip mid">jobs-blobs-5</span> A stale lease&#x27;s settlement deletes the job an update changed after the lease ended; update says true for a job whose handler still runs</li>
+<li><span class="chip mid">jobs-blobs-6</span> On Windows a far expiry panics every head, get and list of the file; a far ttl fails every put as &#x27;a grouped write panicked&#x27;</li>
+<li><span class="chip mid">kv-3</span> A hold asked again with its request id after the lease ran out is granted that dead lease, so two holders overlap</li>
+<li><span class="chip mid">kv-4</span> Reads of an idle bucket on a copy never renew the key, so active keys expire at their home</li>
+<li><span class="chip mid">metrics-3</span> `explain` never counts the answer bound, so a plan says a call fits and the call then fails `limit: answer`</li>
+<li><span class="chip mid">records-console-1</span> Events that keep removes while they still wait in a head are never polled, and poll&#x27;s `expired` never counts them</li>
+<li><span class="chip mid">records-console-2</span> A logger or writer of lines dropped during a background flush loses the lines it handed over, uncounted (LOG-02)</li>
+<li><span class="chip mid">records-console-3</span> Packing sizes a segment without the store&#x27;s memory budget, so under about 16 MiB packing fails for good and stops every stream after the failing one</li>
+<li><span class="chip mid">replication-backup-3</span> A judged home&#x27;s transaction checks its lease and fence only at BEGIN, so it can commit after another node took the file</li>
+<li><span class="chip mid">replication-backup-5</span> A synchronous home counts a follower&#x27;s Applied claim from another chain as holding its new commits</li>
+<li><span class="chip mid">replication-backup-7</span> The witness picks the freshest copy by sequence alone, so a copy on an older epoch wins and the current epoch&#x27;s commits are lost uncounted</li>
+<li><span class="chip mid">replication-backup-8</span> The TLS reader stops on &#x27;received plaintext buffer full&#x27; when a raw read decrypts more than 16 KiB</li>
+<li><span class="chip mid">replication-backup-9</span> A stranger with no token can make a node buffer about 1 GiB and hold a thread per connection before the token is checked</li>
+<li><span class="chip mid">runtime-1</span> A lost encryption key is replaced by a new one while values sealed with it remain (SEC-04)</li>
+<li><span class="chip mid">runtime-2</span> A continually woken background task starves every task registered after it, past the flush intervals that KV-08 and the logger promise</li>
+<li><span class="chip mid">runtime-3</span> `tinystore backup` beside a running server drops --encryption-key-file: the key is silently missing and the backup says it was not left out</li>
+<li><span class="chip mid">runtime-4</span> Store close shuts engines down under job handlers that are still running when the queue was opened before those engines</li>
+<li><span class="chip mid">runtime-5</span> The memory budget does not serve waiters in arrival order: small reservations pass a large waiter until it fails `limit` (STORE-05)</li>
+<li><span class="chip mid">sdks-2</span> After GOAWAY a queued REQUEST stays in the send queue, leaves on a released stream id, and the server&#x27;s &#x27;unavailable&#x27; answer faults the draining connection</li>
+<li><span class="chip mid">sdks-3</span> Go Store.Close ranges each stage&#x27;s stop map without the lock while stops that already finished delete from it: a data race and a possible fatal &#x27;concurrent map iteration and map write&#x27;</li>
+<li><span class="chip mid">sdks-4</span> Go keeps uint64/uint and float32 values in rows the core&#x27;s u64 and f32 do not read, and cannot read the rows Rust writes for them (KV-02)</li>
+<li><span class="chip mid">sdks-5</span> Go Session.Open: a waiter whose ctx ends leaves its slot queued, and release spends its one wakeup on that dead slot (a lost wakeup)</li>
+<li><span class="chip mid">sdks-6</span> Python Link: a caller cancelled while it waits for a dial clears _current, so the next call dials in parallel and the first connection is orphaned and never closed</li>
+<li><span class="chip mid">sql-search-3</span> A search inside a db.tx that later rolls back poisons the index&#x27;s shared cache of gone documents</li>
+<li><span class="chip mid">sql-search-4</span> A pending key whose table or key column is gone wedges every write to the database, including drop_search_index and migrations</li>
+<li><span class="chip mid">sql-search-5</span> Typo correction of adjacent overlapping pairs (Thai, Khmer, Myanmar runs) garbles `corrected` and can panic in String::replace_range</li>
+<li><span class="chip mid">sql-search-6</span> A table index&#x27;s hits read whole rows with no memory reservation, up to 64 MiB a row × 1,000 hits in one snapshot</li>
+<li><span class="chip mid">sql-search-7</span> Keyset paging (`list`) skips every remaining row once a page ends on a NULL order value</li>
+<li><span class="chip mid">sqlite-2</span> A given `create temp table/trigger/view` stays on the shared writer: later writes by other callers land in the temp object and vanish</li>
+<li><span class="chip mid">sqlite-5</span> With reads always in flight, the WAL never starts over while the store is open</li>
+<li><span class="chip mid">wire-cli-4</span> A read connection writes through its opens: an idle handle renews any key&#x27;s expiry, and sql durability or counters&#x27; flush_every set by it bind the application</li>
+<li><span class="chip mid">wire-cli-5</span> A committed write whose answer passes the agreed body is answered `limit`, hiding the commit and losing taken values</li>
+<li><span class="chip mid">wire-cli-6</span> tinystore_close can return while a core thread is about to call the host&#x27;s wake; Bun then frees the callback it calls</li>
+<li><span class="chip mid">wire-cli-7</span> The server refuses a HELLO carrying a field it does not know, where the protocol promises it skips it</li>
+<li><span class="chip low">jobs-blobs-10</span> An upload whose rename into objects/ succeeded but whose directory sync failed leaves its file there forever</li>
+<li><span class="chip low">jobs-blobs-11</span> Opening blobs fails while an orphaned object file cannot be removed, though the upload sweep beside it is tolerated (Windows)</li>
+<li><span class="chip low">jobs-blobs-7</span> if_match compares only the content hash, so two writes that read one ETag both succeed when the bytes are equal (BLOB-04)</li>
+<li><span class="chip low">jobs-blobs-8</span> After a whole read fails corrupt, reading the same StoredFile again returns the changed bytes unchecked (BLOB-02)</li>
+<li><span class="chip low">jobs-blobs-9</span> A failed job whose value no longer decodes, which JOB-12 itself keeps, makes every typed list page, get and watch that meets it fail corrupt</li>
+<li><span class="chip low">kv-5</span> Leases of a client that died stay in the lock state until someone asks that same key</li>
+<li><span class="chip low">kv-6</span> A quota window of a huge span overflows `now + span`: a panic in debug, and a quota that never limits in release</li>
+<li><span class="chip low">kv-7</span> The channels guide&#x27;s Rust example passes a two-argument closure to on_error, which takes one</li>
+<li><span class="chip low">metrics-4</span> A series written once per sample at a high rate can never be packed, because every ingest bumps its version and voids the publication. Its head then fills and ingest is refused</li>
+<li><span class="chip low">metrics-5</span> An ingest refused inside its write still commits the keep (and names) it gave, against &quot;every one or none&quot;</li>
+<li><span class="chip low">records-console-4</span> Events of one time are not returned in the order they were written once late heads, other streams or merges are involved (REC-04)</li>
+<li><span class="chip low">records-console-5</span> The cursor of an empty first poll, &quot;0:0&quot;, later reports every segment ever expired as missed</li>
+<li><span class="chip low">records-console-6</span> `field_names` loads every distinct key of the range and every head body before its limit, outside the memory budget</li>
+<li><span class="chip low">replication-backup-10</span> A copy&#x27;s log append that fails partway leaves garbage mid-segment, and every node taking from that copy fails until it restarts</li>
+<li><span class="chip low">replication-backup-11</span> A copy with commits a crash left unnamed takes a same-epoch entry as one it holds, without checking it</li>
+<li><span class="chip low">replication-backup-12</span> A copy&#x27;s log is never synced before the copy checkpoints, so after a power loss its position is ahead of its log and it takes a full snapshot again</li>
+<li><span class="chip low">replication-backup-4</span> A hand-over&#x27;s fence is lost when the file&#x27;s log is opening at the same moment, so the old home keeps writing after the moved point</li>
+<li><span class="chip low">replication-backup-6</span> A home times its lease from the latest ask, not from the ask the witness answered</li>
+<li><span class="chip low">runtime-10</span> A huge `flush_every` panics in `Scheduler::add` on Instant overflow, leaving the counters&#x27; buffer with no flush task</li>
+<li><span class="chip low">runtime-6</span> `store.close()` called inside `store.tx` or `db.tx` deadlocks on the writer the transaction holds (DUR-07)</li>
+<li><span class="chip low">runtime-7</span> A store opened without `memory` has no budget, though STORE-05 says a container&#x27;s memory limit gives one</li>
+<li><span class="chip low">runtime-8</span> A node&#x27;s commit waits up to a second for memory while it holds the file&#x27;s writer (STORE-05)</li>
+<li><span class="chip low">runtime-9</span> Opening files on a store beside its holder creates blobs/, blobs/uploads and blobs/objects in the holder&#x27;s directory (STORE-01)</li>
+<li><span class="chip low">sdks-7</span> JS and Python Store.close leave channel subscriptions, each() loops and tails open, so closing a private store waits out the child&#x27;s 10 s drain</li>
+<li><span class="chip low">sdks-8</span> JS Link can dial a new connection after close(): the redial path never checks #closed</li>
+<li><span class="chip low">sdks-9</span> A write whose handle open was lost with the connection is reported outcome_unknown although the write never left (all three SDKs)</li>
+<li><span class="chip low">sql-search-10</span> exec reports a last_insert_rowid for an update when a trigger&#x27;s insert (a table index&#x27;s pending key) reuses the previous rowid</li>
+<li><span class="chip low">sql-search-11</span> Migrations compare text byte for byte, so a CRLF checkout on Windows refuses a database migrated from LF files</li>
+<li><span class="chip low">sql-search-8</span> A table index&#x27;s triggers are added in a later transaction than its first fill, so maintenance can read rows before writes are followed</li>
+<li><span class="chip low">sql-search-9</span> drop_index marks the in-memory index dropped before its transaction is refused, so a failed drop still breaks every handle</li>
+<li><span class="chip low">sqlite-4</span> A given statement can overwrite raw pages of its file through sqlite_dbpage</li>
+<li><span class="chip low">sqlite-6</span> Idle readers of records.db, metrics.db, search.db and blobs&#x27; file never close</li>
+<li><span class="chip low">sqlite-7</span> A read handed a reader just before a pause sleeps out its whole patience: resume never wakes it</li>
+<li><span class="chip low">wire-cli-10</span> docs/wire.md&#x27;s method numbers and engine bytes disagree with protocol/*.wire, so a client written from it calls the wrong methods</li>
+<li><span class="chip low">wire-cli-11</span> On Windows SERVE&#x27;s secret and the named pipe get no owner-only DACL, so a server gone can be impersonated</li>
+<li><span class="chip low">wire-cli-8</span> Cancelling a metrics instruments stream races its drain: acks after the final frame, a second final frame, and a reused stream&#x27;s instruments removed</li>
+<li><span class="chip low">wire-cli-9</span> A list of empty messages decodes into hundreds of bytes per wire byte, past any bound</li>
+</ul>
+    </details>
+  </section>
+
+  <section id="async">
+    <div class="eyebrow">Часть 3</div>
+    <h2>Async Rust: <code>tinystore::aio</code></h2>
+    <p>Как в redis-rs: модуль <code>aio</code> за фичей <code>async</code>, по умолчанию выключен. Те же имена, что в блокирующем API, только каждый вызов, который читает, пишет или ждёт, возвращает future. TinyStore не тащит tokio: futures будят через стандартный <code>Waker</code>, работают на tokio, async-std, smol.</p>
+    <div class="pair">
+      <div><div class="eyebrow">Было: блокирует поток</div><pre><code>let stock = store.bucket::&lt;i64&gt;("stock").open()?;
+stock.set("sku-1", &amp;10)?;
+let left = stock.get("sku-1")?;</code></pre></div>
+      <div><div class="eyebrow">Стало: await</div><pre><code>use tinystore::aio::Store;
+let store = Store::open("data", Default::default())?;
+let stock = store.bucket::&lt;i64&gt;("stock").open()?;
+stock.set("sku-1", &amp;10).await?;
+let left = stock.get("sku-1").await?;</code></pre></div>
+    </div>
+    <ul class="plain">
+      <li>Все 11 движков: KV, config, locks, channels, jobs, SQL, blobs, search, records, metrics, backup. Бакет, очередь и индекс таблицы открываются прямо с async-базы.</li>
+      <li>Брошенная future чтения останавливает запрос в SQLite сразу: <code>tokio::time::timeout</code> работает как отмена.</li>
+      <li>Запись, которую хоть раз опросили, коммитится, даже если future бросили: коммиты общие, наполовину их не остановить. Это написано в доках.</li>
+      <li>Ничего не синкает диск и не ждёт на потоке executor'а: работа идёт на своём пуле стора (до 16 потоков, гаснут через минуту без дела).</li>
+      <li>Подписки, хвосты, обходы всех ключей и файл blobs это <code>Stream</code>. <code>once.run</code> берёт async-функцию. Лок держится без потока.</li>
+      <li>Транзакция <code>store.tx</code> и <code>db.tx</code> ждётся, но её замыкание блокирующее: она держит писателя и не должна ждать чужих await.</li>
+    </ul>
+    <div class="note"><b>Финальная проверка нашла и починила:</b> на копии записи blobs ждали ответа home на общем пуле стора, хотя доки обещают отдельный поток. Теперь поток отдельный, тест держит занятыми все 16 потоков пула и проверяет, что записи проходят. Заодно нашёлся баг с 0.1.0: <code>clear</code> папки на копии не уходил в home, а падал на read-only файле копии. Это нарушало контракт REPL-06, теперь исправлено. Плюс четыре неточности в доках async: какие futures занимают ссылки, где работают claims воркера, как ждёт <code>ready</code>, и пример в гайде SQL, который не компилировался.</div>
+  </section>
+
+  <section id="records">
+    <div class="eyebrow">Часть 4</div>
+    <h2>Миграция records, #16</h2>
+    <p>Логи одного времени теперь отдаются в порядке записи, через упаковку и слияния, по всем потокам. Каждое событие получает ключ прихода, новый блок версии 3 хранит его рядом со временем. Миграция 0002 не даёт 0.1.0 открыть файл после обновления: лучше отказ, чем неверное чтение. Блоки версии 2 читаются как раньше.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Что мерили, 13 наборов LogHub</th><th>Порог</th><th>Вышло</th></tr></thead>
+      <tbody>
+        <tr><td>Рост файла records.db</td><td>до ~2%</td><td>+0,005% всего, худший набор +0,63%</td></tr>
+        <tr><td>Добавление событий</td><td>до ~5% медленнее</td><td>в шуме: код тот же, такты +4,7% в одной сборке и −2,3% в другой</td></tr>
+        <tr><td>Упаковка и слияние</td><td>—</td><td>+4–6% тактов</td></tr>
+        <tr><td>Если события приходят вперемешку по времени</td><td>—</td><td>+0,5 байта на событие</td></tr>
+      </tbody>
+    </table></div>
+    <div class="note"><b>Что нашла проверка после переноса на main.</b> Хвост логов (tail) отдавал события одного времени в том порядке, в каком возвращались коммиты, а не в порядке записи. Awaited-append всегда обгонял блокирующий из того же коммита. Теперь события уходят в хвосты внутри коммита, в его порядке, и хвост совпадает с чтением. Тест падал без фикса.</div>
+  </section>
+
+  <section id="more">
+    <div class="eyebrow">Часть 5</div>
+    <h2>Ещё шесть issues, #17–#22</h2>
+    <p>Их завели из телеграм-бота, когда TinyStore был у него логгером, метриками и live-конфигом. Все шесть воспроизвелись на main, у каждого был разбор и скептик. Потом фикс во всех четырёх языках, тест, который падал до фикса, проверка и ремонт по замечаниям.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>Что было</th><th>Что теперь</th></tr></thead>
+      <tbody>
+        <tr><td class="num">17</td><td>Sidecar не стартовал и писал только «exited with 1: it wrote no log», без причины.</td><td>Путь-файл: <code>InvalidError</code> «… is a file, not a directory», одинаково во всех способах открыть стор. Нет бинаря: «cannot start the sidecar &lt;path&gt;: not found». Упавший старт показывает последние строки своего stderr. В Python больше не вылетает голый <code>ProcessLookupError</code>.</td></tr>
+        <tr><td class="num">18</td><td><code>open</code> нельзя было прервать, на занятом каталоге он ждал 15 с, а поздно поднятое соединение держало sidecar живым.</td><td>Новой опции нет: <code>withSignal</code>, <code>asyncio.timeout</code> и <code>ctx</code> теперь останавливают и <code>open</code>, и <code>connect</code>. Соединение принадлежит стору, а не первому позвавшему, поэтому отказ одного не рвёт его другим. После отмены ничего не остаётся. Скептик нашёл, что отменённый <code>open</code> всё ещё запускал sidecar, это тоже починено.</td></tr>
+        <tr><td class="num">19</td><td>Гайд метрик советовал Bun-тесту <code>background: false</code>, а эта опция есть только в Rust.</td><td>Гайд говорит: в любом языке тест зовёт <code>flush</code> перед чтением, <code>background: false</code> есть только у Rust.</td></tr>
+        <tr><td class="num">20</td><td><code>explain()</code> отдавал источник значения только английским текстом.</td><td>Новое поле <code>given</code>: все значения настройки, новые сначала, у каждого <code>from</code> как данные (<code>declaration</code>, <code>layer</code>, <code>file</code>, <code>env</code>, <code>change</code> с версией и временем). Текст остался. Примеры в гайдах взяты из реального вывода.</td></tr>
+        <tr><td class="num">21</td><td>Один уровень на экран и на стор: тихая консоль переставала хранить info.</td><td>Как ты решил: <code>level: 'info'</code> или <code>level: { store: 'info', console: 'warn' }</code>, плюс переменная <code>LOG_CONSOLE_LEVEL</code>. Заодно Python <code>log_handler</code> начал слушаться <code>LOG_LEVEL</code> и live-конфига.</td></tr>
+        <tr><td class="num">22</td><td>Поле <code>undefined</code> писалось строкой <code>"undefined"</code>.</td><td>Такое поле выкидывается, как у pino и <code>JSON.stringify</code>. <code>replace</code>, вернувший <code>undefined</code>, удаляет поле.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="pair">
+      <div><div class="eyebrow">#21, логгер</div><pre><code>store.logger('bot', { level: 'info' })
+store.logger('bot', {
+  level: { store: 'info', console: 'warn' },
+})</code></pre></div>
+      <div><div class="eyebrow">#20, explain</div><pre><code>const [own, ...over] = line.given
+if (own.from.kind === 'change')
+  reply(`изменено, версия ${own.from.version}`)</code></pre></div>
+    </div>
+    <div class="note warn"><b>CI после переноса.</b> Первый прогон упал на двух тестах, сам код был в порядке. Python-тест из #17 на macOS не учёл, что <code>/var</code> там раскрывается в <code>/private/var</code>. В Go на Windows старый флейк: тест удалял папку, пока sidecar ещё держал <code>kv.db</code>, тот же был 23 октября. Оба исправлены, следующий прогон зелёный на всех платформах.</div>
+  </section>
+
+  <section id="build">
+    <div class="eyebrow">Часть 6</div>
+    <h2>Сборка вживую, без публикации</h2>
+    <p>Это тот же Release workflow, что выпускал 0.1.0, только с <code>publish=false</code>: он всё собирает и пробует, но ничего не публикует (<a href="https://github.com/tinyshed/tinystore/actions/runs/40095120594">run 40095120594</a>, коммит <code>1b4ccb3c</code> со всеми фиксами #17–#22, версия <code>v0.1.1</code>; первый такой прогон, 40061512968 на <code>f507a1a7</code>, тоже был зелёным).</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Шаг</th><th>Итог</th></tr></thead>
+      <tbody>
+        <tr><td>Версия новая, CI на коммите уже прошёл</td><td><span class="chip ok">да</span></td></tr>
+        <tr><td>Сборка: linux-x64, linux-arm64, оба musl, darwin-arm64, darwin-x64, win32-x64</td><td><span class="chip ok">7 из 7</span> за 4–11 минут каждая</td></tr>
+        <tr><td>Упаковка: архивы, 8 пакетов npm, колёса PyPI, SHA256SUMS</td><td><span class="chip ok">готово</span>, артефакт <code>dist</code> 358 МБ</td></tr>
+        <tr><td>Smoke: стор встроенный и дочерним процессом из Node, Bun и Python</td><td><span class="chip ok">6 из 6</span> платформ; Intel macOS не пробуется, машины нет</td></tr>
+        <tr><td>Теги, npm, PyPI, crates.io, образ, GitHub release</td><td><span class="chip low">пропущены</span>, как и должно быть без publish</td></tr>
+      </tbody>
+    </table></div>
+    <p>Артефакты этого прогона живут в GitHub 90 дней. Публикация собирает заново из тега, который сама и ставит, так что этот прогон только доказывает, что сборка проходит.</p>
+  </section>
+
+  <section id="checks">
+    <div class="eyebrow">Проверки</div>
+    <h2>Что запускалось и что нет</h2>
+    <ul class="plain">
+      <li>Локально на Windows: <code>just quick</code> по всему изменению, clippy с <code>-D warnings</code> на всех наборах фич aio, 1510 тестов библиотеки со всеми фичами, Bun 1229, тесты сайта 172 (ссылки, якоря, код в доках).</li>
+      <li>CI на Linux, macOS и Windows: Rust и все четыре SDK, зелёный на <code>1b4ccb3c</code>. Два прогона по дороге падали: один на lint (тестовый хук), другой на двух тестах SDK (путь на macOS и флейк очистки в Go на Windows). Оба починены отдельными коммитами.</li>
+      <li>После переноса на main два ревьюера и скептик на каждую находку проверили миграцию records и склейку async. Нашли 6 настоящих проблем, все исправлены, у каждой есть тест, который падал без фикса.</li>
+      <li>Не запускалось: fuzz (только вручную, по правилам репо), Intel macOS вживую, бенчмарк упаковки records при включённом фоне.</li>
+    </ul>
+  </section>
+
+  <section id="yours">
+    <div class="eyebrow">Ждёт тебя</div>
+    <h2>Что решить утром</h2>
+    <ul class="plain">
+      <li><b>Публиковать ли 0.1.1.</b> Сборка проверена, тег и пакеты не трогались. Скажи «да», и я запущу Release с publish, а ты одобришь окружение <code>release</code>.</li>
+      <li><b>Новые имена</b>, можно переименовать до релиза: <code>max_series</code> (<code>maxSeries</code>, <code>MaxSeries</code>), <code>CancellationToken</code>, <code>queue.adding(&amp;job)</code> и тип <code>Write</code>, <code>stats.prometheus().ingest(body)</code> (<code>ingestPrometheus</code> в SDK), модуль <code>tinystore::aio</code> и фича <code>async</code>.</li>
+      <li><b>Цена #14:</b> добавление логов медленнее на 6–30% ради места на диске. Можно оставить или откатить.</li>
+      <li><b>#15:</b> sidecar всё ещё в ~2 раза дольше Redis на одно чтение. Дальше это переделка протокола, отдельная работа.</li>
+      <li><b>Новые имена из #17–#22:</b> <code>given</code> и <code>from</code> в explain, типы <code>Origin</code> и <code>Given</code>, <code>Levels</code> с частями <code>store</code> и <code>console</code>, переменная <code>LOG_CONSOLE_LEVEL</code>.</li>
+      <li><b>Для заметок к 0.1.1:</b> строка explain стала шире. В Rust ломается код, который сам собирает или исчерпывающе разбирает <code>config::Line</code> (типы теперь <code>#[non_exhaustive]</code>, как и <code>Explained</code>, хотя у того поле не добавилось). В TS объект типа <code>ExplainLine</code> требует <code>given</code>, в Go <code>Line</code> больше не сравнивается через <code>==</code>.</li>
+      <li><b>Мелочи на твой вкус:</b> в Rust вложенный уровень пишется <code>Levels { store: Some(Level::INFO), console: Some(Level::WARN) }</code>. В Bun <code>given</code> не перечисляется, поэтому <code>{...line}</code> его теряет, зато <code>console.table</code> выглядит как раньше. В Python <code>log_handler(level=…)</code> теперь уровень стора, и <code>'CRITICAL'</code> стал ошибкой.</li>
+    </ul>
+  </section>
+</main>

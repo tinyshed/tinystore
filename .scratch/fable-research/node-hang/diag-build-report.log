@@ -1,0 +1,79 @@
+hung at slice of the film, round 63, after 19 s
+--- child 39840: running; stdout flowing=true buffered=0, stdin queued=0
+to child 39840 (stdin): 528546305 bytes in 1514 chunks, the last 15011 ms ago, 108 bytes; no unfinished frame
+    08:27:11.711 CREDIT flags=0 method=0x0 stream=750 length=4
+    08:27:11.711 REQUEST flags=1 method=0x402 stream=751 length=28
+    08:27:11.714 REQUEST flags=1 method=0x40d stream=752 length=85
+    08:27:11.715 REQUEST flags=1 method=0x406 stream=753 length=16
+    08:27:11.716 REQUEST flags=1 method=0x40d stream=754 length=89
+    08:27:11.716 REQUEST flags=0 method=0x403 stream=755 length=23
+    08:27:11.717 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.718 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.722 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.723 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.724 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.725 DATA flags=1 method=0x0 stream=755 length=84
+    08:27:11.740 REQUEST flags=1 method=0x404 stream=756 length=15
+    08:27:11.740 REQUEST flags=1 method=0x40d stream=757 length=96
+from child 39840 (stdout): 585361772 bytes in 10561 chunks, the last 15009 ms ago, 65536 bytes; an unfinished frame: DATA flags=0 method=0x0 stream=757 length=902887, 116473 bytes of its body still to come
+    08:27:11.716 RESPONSE flags=1 method=0x0 stream=753 length=1
+    08:27:11.716 RESPONSE flags=3 method=0x0 stream=754 length=97
+    08:27:11.719 RESPONSE flags=0 method=0x0 stream=755 length=1
+    08:27:11.721 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.721 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:27:11.722 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.724 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.725 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.726 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.740 DATA flags=1 method=0x0 stream=755 length=124
+    08:27:11.740 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:27:11.740 RESPONSE flags=1 method=0x0 stream=756 length=124
+    08:27:11.741 RESPONSE flags=0 method=0x0 stream=757 length=1048567
+    08:27:11.743 DATA flags=0 method=0x0 stream=757 length=1048567
+stderr: DIAG write_frames: flush gave Error { kind: WriteZero, message: "failed to write whole buffer" }
+DIAG write_frames: the writer leaves
+08:27:26.753 a small put after the hang…
+08:27:26.801 a small put after the hang: answered
+--- child 39840: exited at 08:27:26.764 with code 0 (0x0), signal null; stdout flowing=true buffered=0, stdin queued=0
+to child 39840 (stdin): 528546325 bytes in 1515 chunks, the last 556 ms ago, 20 bytes; no unfinished frame
+    08:27:11.711 REQUEST flags=1 method=0x402 stream=751 length=28
+    08:27:11.714 REQUEST flags=1 method=0x40d stream=752 length=85
+    08:27:11.715 REQUEST flags=1 method=0x406 stream=753 length=16
+    08:27:11.716 REQUEST flags=1 method=0x40d stream=754 length=89
+    08:27:11.716 REQUEST flags=0 method=0x403 stream=755 length=23
+    08:27:11.717 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.718 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.722 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.723 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.724 DATA flags=0 method=0x0 stream=755 length=1048567
+    08:27:11.725 DATA flags=1 method=0x0 stream=755 length=84
+    08:27:11.740 REQUEST flags=1 method=0x404 stream=756 length=15
+    08:27:11.740 REQUEST flags=1 method=0x40d stream=757 length=96
+    08:27:26.753 REQUEST flags=1 method=0x401 stream=758 length=8
+from child 39840 (stdout): 585361772 bytes in 10561 chunks, the last 15565 ms ago, 65536 bytes; an unfinished frame: DATA flags=0 method=0x0 stream=757 length=902887, 116473 bytes of its body still to come
+    08:27:11.716 RESPONSE flags=1 method=0x0 stream=753 length=1
+    08:27:11.716 RESPONSE flags=3 method=0x0 stream=754 length=97
+    08:27:11.719 RESPONSE flags=0 method=0x0 stream=755 length=1
+    08:27:11.721 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.721 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:27:11.722 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.724 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.725 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.726 CREDIT flags=0 method=0x0 stream=755 length=4
+    08:27:11.740 DATA flags=1 method=0x0 stream=755 length=124
+    08:27:11.740 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:27:11.740 RESPONSE flags=1 method=0x0 stream=756 length=124
+    08:27:11.741 RESPONSE flags=0 method=0x0 stream=757 length=1048567
+    08:27:11.743 DATA flags=0 method=0x0 stream=757 length=1048567
+stderr: DIAG write_frames: flush gave Error { kind: WriteZero, message: "failed to write whole buffer" }
+DIAG write_frames: the writer leaves
+{"time":"2026-11-10T08:27:26.762Z","level":"INFO","stream":"tinystore","msg":"stopped","took":"0.0s"}
+--- child 10760: running; stdout flowing=true buffered=0, stdin queued=0
+to child 10760 (stdin): 112 bytes in 3 chunks, the last 512 ms ago, 39 bytes; no unfinished frame
+    08:27:26.770 HELLO flags=0 method=0x0 stream=0 length=41
+    08:27:26.788 REQUEST flags=1 method=0x401 stream=1 length=8
+    08:27:26.798 REQUEST flags=1 method=0x402 stream=2 length=27
+from child 10760 (stdout): 299 bytes in 3 chunks, the last 509 ms ago, 132 bytes; no unfinished frame
+    08:27:26.787 WELCOME flags=0 method=0x0 stream=0 length=140
+    08:27:26.798 RESPONSE flags=1 method=0x0 stream=1 length=3
+    08:27:26.801 RESPONSE flags=1 method=0x0 stream=2 length=120

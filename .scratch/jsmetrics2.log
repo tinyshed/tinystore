@@ -1,0 +1,70 @@
+bun test v1.4.2 (744846f84)
+killed 1 dangling process
+
+test\metrics.test.ts:
+(fail) metrics through a private child > after a text that came in pieces, answers of 400 KiB arrive whole, however many in a row [5000.88ms]
+  ^ this test timed out after 5000ms.
+198 | 		}
+199 | 	})()
+200 | 	return {
+201 | 		transport: {
+202 | 			write: bytes => {
+203 | 				proc.stdin.write(bytes)
+                     ^
+EPIPE: broken pipe, write
+ syscall: "write",
+   errno: -4047,
+    code: "EPIPE"
+
+      at write (D:\dev\projects\tinystore\sdk\js\src\runtime\bun.ts:203:16)
+      at #flush (D:\dev\projects\tinystore\sdk\js\src\session.ts:570:8)
+(fail) metrics through a private child > a text past one message goes in pieces and is written whole, and one past 32 MiB is a limit [8.30ms]
+1008 | 	}
+1009 | 	const sent = err instanceof ConnectionLostError && err.sent
+1010 | 	if (!sent || idempotence === 'read') {
+1011 | 		return true
+1012 | 	}
+1013 | 	throw new OutcomeUnknownError(
+              ^
+OutcomeUnknownError: the connection was lost with the write in flight; read what it wrote before writing again: the connection ended: the private server exited with 143
+       what: {},
+ constraint: undefined,
+       code: "outcome_unknown"
+
+      at goesAgain (D:\dev\projects\tinystore\sdk\js\src\connection.ts:1013:8)
+      at run (D:\dev\projects\tinystore\sdk\js\src\connection.ts:932:22)
+      at async ingest (D:\dev\projects\tinystore\sdk\js\src\metrics.ts:337:20)
+      at async <anonymous> (D:\dev\projects\tinystore\sdk\js\test\metrics.test.ts:247:24)
+(fail) metrics through a private child > a calendar's buckets begin at the local midnight of their time zone [2.96ms]
+{"time":"2026-10-26T20:01:03.811Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+
+# Unhandled error between tests
+-------------------------------
+834 | 			// the store let go of what came and wrote nothing, so the whole text goes again
+835 | 			throw new ConnectionLostError(err.message, false)
+836 | 		}
+837 | 		stream.cancel()
+838 | 		if (err instanceof ConnectionLostError) {
+839 | 			throw new OutcomeUnknownError(
+               ^
+OutcomeUnknownError: the connection was lost as the text was written: the connection ended: the store closed
+       what: {},
+ constraint: undefined,
+       code: "outcome_unknown"
+
+      at uploaded (D:\dev\projects\tinystore\sdk\js\src\metrics.ts:839:10)
+      at async <anonymous> (D:\dev\projects\tinystore\sdk\js\src\metrics.ts:376:10)
+      at async run (D:\dev\projects\tinystore\sdk\js\src\connection.ts:930:18)
+      at async ingestPrometheus (D:\dev\projects\tinystore\sdk\js\src\metrics.ts:364:20)
+      at async <anonymous> (D:\dev\projects\tinystore\sdk\js\test\metrics.test.ts:227:24)
+-------------------------------
+
+{"time":"2026-10-26T20:01:10.363Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-26T20:01:16.155Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+
+ 47 pass
+ 23 skip
+ 3 fail
+ 1 error
+ 968 expect() calls
+Ran 73 tests across 1 file. [18.22s]

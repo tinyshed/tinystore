@@ -1,0 +1,2558 @@
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push less than a minute ago
+
+JOBS
+* quality (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Codecs
+  * Run oven-sh/setup-bun@v2
+  * The Python SDK's lint and types
+  * The Bun SDK's lint and types
+  * Workflows
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/checkout@v7
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  * Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  * Run Swatinem/rust-cache@v2
+  * Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  * Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 1 minute ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 2 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 3 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 4 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  * Lint the library's features alone
+  * Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  * Build the core's library and tinystore
+  * Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 5 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 6 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (ubuntu-latest) (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  * Bun over the core and tinystore serve
+  * Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 8 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* rust (ubuntu-latest) (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 9 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  * Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 10 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  * Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 11 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 12 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (macos-latest) (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 13 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 14 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (macos-latest) (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 15 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  * Python over the core and tinystore serve
+  * Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 16 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 17 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 18 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 19 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  * Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  * Node over its addon and tinystore serve
+  * Post Run actions/setup-node@v7
+  * Post Run astral-sh/setup-uv@v10.2.0
+  * Post Run actions/setup-go@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main CI · 44445311247
+Triggered via push about 20 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* rust (windows-latest) (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  * Test nodes linked through TLS
+  * Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* sdk (windows-latest) (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  * Post Run actions/checkout@v7
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+X main CI · 44445311247
+Triggered via push about 21 minutes ago
+
+JOBS
+✓ quality in 1m3s (ID 135295902788)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Formatting
+  ✓ Protocol
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Codecs
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ The Python SDK's lint and types
+  ✓ The Bun SDK's lint and types
+  ✓ Workflows
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (macos-latest) in 12m45s (ID 135295903081)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (macos-latest) in 14m45s (ID 135295903094)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+X sdk (ubuntu-latest) in 7m46s (ID 135295903145)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  X Node over its addon and tinystore serve
+  - Post Run actions/setup-node@v7
+  - Post Run astral-sh/setup-uv@v10.2.0
+  - Post Run actions/setup-go@v7
+  - Post Run oven-sh/setup-bun@v2
+  - Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (windows-latest) in 20m59s (ID 135295903166)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ rust (ubuntu-latest) in 8m3s (ID 135295903185)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Lint
+  ✓ Lint the library's features alone
+  ✓ Link no SQLite with the console, config-load or MCP alone
+  ✓ Test
+  ✓ Test nodes linked through TLS
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ sdk (windows-latest) in 20m29s (ID 135295903282)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Toolchain
+  ✓ Run Swatinem/rust-cache@v2
+  ✓ Build the core's library and tinystore
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Bun over the core and tinystore serve
+  ✓ Run actions/setup-go@v7
+  ✓ Go over the core and tinystore serve
+  ✓ Run astral-sh/setup-uv@v10.2.0
+  ✓ Python over the core and tinystore serve
+  ✓ Run actions/setup-node@v7
+  ✓ Node over its addon and tinystore serve
+  ✓ Post Run actions/setup-node@v7
+  ✓ Post Run astral-sh/setup-uv@v10.2.0
+  ✓ Post Run actions/setup-go@v7
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run Swatinem/rust-cache@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+X Process completed with exit code 1.
+sdk (ubuntu-latest): .github#2004
+
+! Restore cache failed: Dependencies file is not found in /home/runner/work/tinystore/tinystore. Supported file pattern: go.mod
+sdk (ubuntu-latest): .github#29
+
+! Restore cache failed: Dependencies file is not found in D:\a\tinystore\tinystore. Supported file pattern: go.mod
+sdk (windows-latest): .github#31
+
+EXIT 1

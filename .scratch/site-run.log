@@ -1,0 +1,2007 @@
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  * Run actions/checkout@v7
+  * The site's address
+  * Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push less than a minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  * Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  * Run docker/setup-buildx-action@v4
+  * Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  * Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 1 minute ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 2 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 3 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 4 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 5 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 6 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  * Run docker/build-push-action@v7
+  * Post Run docker/build-push-action@v7
+  * Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+* image (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  ✓ Run docker/build-push-action@v7
+  ✓ Post Run docker/build-push-action@v7
+  ✓ Post Run docker/login-action@v4
+  * Post Run docker/setup-buildx-action@v4
+  * Post Run oven-sh/setup-bun@v2
+  * Post Run actions/checkout@v7
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+✓ image in 7m5s (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  ✓ Run docker/build-push-action@v7
+  ✓ Post Run docker/build-push-action@v7
+  ✓ Post Run docker/login-action@v4
+  ✓ Post Run docker/setup-buildx-action@v4
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+image: .github#1
+
+✓ main Site · 39299099784
+Triggered via push about 7 minutes ago
+
+JOBS
+✓ image in 7m5s (ID 118219350863)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ The site's address
+  ✓ Run oven-sh/setup-bun@v2
+  ✓ Build the site
+  ✓ Run docker/setup-buildx-action@v4
+  ✓ Run docker/login-action@v4
+  ✓ Run docker/metadata-action@v6
+  ✓ Run docker/build-push-action@v7
+  ✓ Post Run docker/build-push-action@v7
+  ✓ Post Run docker/login-action@v4
+  ✓ Post Run docker/setup-buildx-action@v4
+  ✓ Post Run oven-sh/setup-bun@v2
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+
+ANNOTATIONS
+- "The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748"
+image: .github#1
+

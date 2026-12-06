@@ -1,0 +1,178 @@
+bun tools/quick.ts
+quick: 63 files changed, 15 steps
+
+> cargo fmt --all --check
+
+
+> just contracts
+bun tools/contracts.ts
+contracts: 274 held, 261 named by 1542 tests, 2 untested
+
+> just sdk-check
+bun install --frozen-lockfile
+bun install v1.4.4 (38afee6c8)
+
+Checked 53 installs across 80 packages (no changes) [4.00ms]
+bun run check
+$ biome check . && tsc --noEmit
+test\console.test.ts:27:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const slash = String.fromCharCode(92)
+    26 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const slash = String.fromCharCode(92)
+     26  26 │     const uri = 'postgres://ann:hunter2@db/app'
+     27     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         27 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+  
+
+test\console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    28 │ 	const unicode = uri
+  > 29 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 		.replaceAll('/', slash + 'u002f')
+    31 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │     const escaped = uri.replaceAll('/', slash + '/')
+     28  28 │     const unicode = uri
+     29     │ - → → .replaceAll(':',·slash·+·'u003a')
+         29 │ + → → .replaceAll(':',·`${slash}u003a`)
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31  31 │       .replaceAll('@', slash + 'u0040')
+  
+
+test\console.test.ts:30:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  > 30 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    31 │ 		.replaceAll('@', slash + 'u0040')
+    32 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30     │ - → → .replaceAll('/',·slash·+·'u002f')
+         30 │ + → → .replaceAll('/',·`${slash}u002f`)
+     31  31 │       .replaceAll('@', slash + 'u0040')
+     32  32 │     for (const value of [escaped, unicode]) {
+  
+
+test\console.test.ts:31:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    29 │ 		.replaceAll(':', slash + 'u003a')
+    30 │ 		.replaceAll('/', slash + 'u002f')
+  > 31 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    32 │ 	for (const value of [escaped, unicode]) {
+    33 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31     │ - → → .replaceAll('@',·slash·+·'u0040')
+         31 │ + → → .replaceAll('@',·`${slash}u0040`)
+     32  32 │     for (const value of [escaped, unicode]) {
+     33  33 │       const json = quote + value + quote
+  
+
+test\console.test.ts:35:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    33 │ 		const json = quote + value + quote
+    34 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 35 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    36 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    37 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     33  33 │       const json = quote + value + quote
+     34  34 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     35     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         35 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     36  36 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     37  37 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test\sql.test.ts:406:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    404 │ 			}
+    405 │ 			// no row was left unfilled between two parts
+  > 406 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    407 │ 		})
+    408 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+     404  404 │         }
+     405  405 │         // no row was left unfilled between two parts
+     406      │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+          406 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+     407  407 │       })
+     408  408 │   
+  
+
+Checked 87 files in 206ms. No fixes applied.
+Found 6 infos.
+
+> just sdk-python-check
+uv run --frozen ruff check src tests
+F821 Undefined name `cli`
+   --> src\tinystore\store.py:806:88
+    |
+804 |     """Opens as ``open`` does, the store made by ``made``: a test's, which removes its directory at close."""
+805 |     where = _directory(directory)
+806 |     _check_open(durability, max_series, clock, private=private, embedded=embedded, cli=cli)
+    |                                                                                        ^^^
+807 |     started = _started(
+808 |         cli=cli,
+    |
+
+F821 Undefined name `cli`
+   --> src\tinystore\store.py:808:13
+    |
+806 |     _check_open(durability, max_series, clock, private=private, embedded=embedded, cli=cli)
+807 |     started = _started(
+808 |         cli=cli,
+    |             ^^^
+809 |         durability=durability,
+810 |         encryption_key_file=encryption_key_file,
+    |
+
+Found 2 errors.
+error: recipe `sdk-python-check` failed on line 120 with exit code 1
+
+quick: failed at just sdk-python-check
+error: recipe `quick` failed on line 35 with exit code 1
+NOT-PUSHED

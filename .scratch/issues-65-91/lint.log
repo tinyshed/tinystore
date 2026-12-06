@@ -1,0 +1,146 @@
+test -z "$(cargo tree -p tinystore --no-default-features --features console -e normal --prefix none --locked | grep rusqlite)"
+test -z "$(cargo tree -p tinystore --no-default-features --features config-load -e normal --prefix none --locked | grep rusqlite)"
+test -z "$(cargo tree -p tinystore --no-default-features --features config-load,mcp,async -e normal --prefix none --locked | grep rusqlite)"
+cargo clippy --workspace --all-targets --locked -- -D warnings
+    Checking tinystore-protocol v0.0.0 (D:\dev\projects\tinystore\crates\protocol)
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Checking tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+    Checking tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.03s
+cargo clippy -p tinystore --no-default-features --features console --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+cargo clippy -p tinystore --no-default-features --features typos --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.21s
+cargo clippy -p tinystore --no-default-features --features kv --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+cargo clippy -p tinystore --no-default-features --features config-load --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
+cargo clippy -p tinystore --no-default-features --features config --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.51s
+cargo clippy -p tinystore --no-default-features --features locks --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.25s
+cargo clippy -p tinystore --no-default-features --features channels --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.32s
+cargo clippy -p tinystore --no-default-features --features jobs --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+cargo clippy -p tinystore --no-default-features --features sql --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.01s
+cargo clippy -p tinystore --no-default-features --features blobs --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.09s
+cargo clippy -p tinystore --no-default-features --features records --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+cargo clippy -p tinystore --no-default-features --features metrics --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.10s
+cargo clippy -p tinystore --no-default-features --features system --all-targets --locked -- -D warnings
+    Checking serde_json v1.0.151
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.34s
+cargo clippy -p tinystore --no-default-features --features search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.41s
+cargo clippy -p tinystore --no-default-features --features wire --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+cargo clippy -p tinystore --no-default-features --features client --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.95s
+cargo clippy -p tinystore --no-default-features --features local --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.99s
+cargo clippy -p tinystore --no-default-features --features metrics,client --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.20s
+cargo clippy -p tinystore --no-default-features --features records,client --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.83s
+cargo clippy -p tinystore --no-default-features --features kv,backup --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.33s
+cargo clippy -p tinystore --no-default-features --features kv,channels --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.28s
+cargo clippy -p tinystore --no-default-features --features sql,search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.33s
+cargo clippy -p tinystore --no-default-features --features wire,search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.08s
+cargo clippy -p tinystore --no-default-features --features kv,replication --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.06s
+cargo clippy -p tinystore --no-default-features --features kv,replication,replication-tls --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.17s
+cargo clippy -p tinystore --no-default-features --features testing --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.14s
+cargo clippy -p tinystore --no-default-features --features async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s
+cargo clippy -p tinystore --no-default-features --features kv,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.11s
+cargo clippy -p tinystore --no-default-features --features config,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.67s
+cargo clippy -p tinystore --no-default-features --features locks,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.46s
+cargo clippy -p tinystore --no-default-features --features channels,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.70s
+cargo clippy -p tinystore --no-default-features --features jobs,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.10s
+cargo clippy -p tinystore --no-default-features --features sql,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.59s
+cargo clippy -p tinystore --no-default-features --features blobs,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.88s
+cargo clippy -p tinystore --no-default-features --features records,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.26s
+cargo clippy -p tinystore --no-default-features --features metrics,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.44s
+cargo clippy -p tinystore --no-default-features --features search,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.90s
+cargo clippy -p tinystore --no-default-features --features mcp --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+cargo clippy -p tinystore --no-default-features --features mcp,records --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.90s
+cargo clippy -p tinystore --no-default-features --features mcp,kv --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.32s
+cargo clippy -p tinystore --no-default-features --features mcp,jobs --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.35s
+cargo clippy -p tinystore --no-default-features --features mcp,sql --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.23s
+cargo clippy -p tinystore --no-default-features --features mcp,search --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.37s
+cargo clippy -p tinystore --no-default-features --features mcp,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s
+cargo clippy -p tinystore --no-default-features --features mcp,async,sql --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.90s
+cargo clippy -p tinystore --no-default-features --features kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.30s
+LINT-OK
+To https://github.com/tinyshed/tinystore.git
+   75af395a..86f5c232  main -> main
+PUSHED

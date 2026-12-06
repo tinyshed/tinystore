@@ -1,0 +1,3 @@
+$ bun src/lib/content/reference.ts
+docs/reference/go/blobs.md: written from the source
+docs/reference/rust/blobs.md: written from the source

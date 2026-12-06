@@ -1,0 +1,13 @@
+[package]
+name = "slowbench"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+tinystore = { path = "../../crates/tinystore", default-features = false, features = ["metrics", "records", "sql"] }
+serde_json = "1"
+
+[profile.release]
+debug = 1

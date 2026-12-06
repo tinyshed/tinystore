@@ -1,0 +1,194 @@
+bun tools/quick.ts
+quick: 1 files changed, 3 steps
+
+> just contracts
+bun tools/contracts.ts
+contracts: 270 held, 257 named by 1528 tests, 2 untested
+
+> just sdk-check
+bun install --frozen-lockfile
+bun install v1.4.4 (38afee6c8)
+
+Checked 53 installs across 80 packages (no changes) [4.00ms]
+bun run check
+$ biome check . && tsc --noEmit
+test\console.test.ts:27:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const slash = String.fromCharCode(92)
+    26 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const slash = String.fromCharCode(92)
+     26  26 │     const uri = 'postgres://ann:hunter2@db/app'
+     27     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         27 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+  
+
+test\console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    28 │ 	const unicode = uri
+  > 29 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 		.replaceAll('/', slash + 'u002f')
+    31 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │     const escaped = uri.replaceAll('/', slash + '/')
+     28  28 │     const unicode = uri
+     29     │ - → → .replaceAll(':',·slash·+·'u003a')
+         29 │ + → → .replaceAll(':',·`${slash}u003a`)
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31  31 │       .replaceAll('@', slash + 'u0040')
+  
+
+test\console.test.ts:30:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  > 30 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    31 │ 		.replaceAll('@', slash + 'u0040')
+    32 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30     │ - → → .replaceAll('/',·slash·+·'u002f')
+         30 │ + → → .replaceAll('/',·`${slash}u002f`)
+     31  31 │       .replaceAll('@', slash + 'u0040')
+     32  32 │     for (const value of [escaped, unicode]) {
+  
+
+test\console.test.ts:31:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    29 │ 		.replaceAll(':', slash + 'u003a')
+    30 │ 		.replaceAll('/', slash + 'u002f')
+  > 31 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    32 │ 	for (const value of [escaped, unicode]) {
+    33 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31     │ - → → .replaceAll('@',·slash·+·'u0040')
+         31 │ + → → .replaceAll('@',·`${slash}u0040`)
+     32  32 │     for (const value of [escaped, unicode]) {
+     33  33 │       const json = quote + value + quote
+  
+
+test\console.test.ts:35:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    33 │ 		const json = quote + value + quote
+    34 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 35 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    36 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    37 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     33  33 │       const json = quote + value + quote
+     34  34 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     35     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         35 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     36  36 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     37  37 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test\sql.test.ts:406:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    404 │ 			}
+    405 │ 			// no row was left unfilled between two parts
+  > 406 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    407 │ 		})
+    408 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+     404  404 │         }
+     405  405 │         // no row was left unfilled between two parts
+     406      │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+          406 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+     407  407 │       })
+     408  408 │   
+  
+
+Checked 87 files in 233ms. No fixes applied.
+Found 6 infos.
+
+> just sdk
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+   Compiling tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+bun install --frozen-lockfile
+bun install v1.4.4 (38afee6c8)
+
+Checked 53 installs across 80 packages (no changes) [7.00ms]
+bun test test/pipe.test.ts test/kv.test.ts test/jobs.test.ts test/sql.test.ts test/blobs.test.ts test/cache.test.ts test/get-or-create.test.ts test/directory.test.ts test/queries.test.ts test/session.test.ts test/clock.test.ts test/direct.test.ts test/durability.test.ts test/encrypted.test.ts test/protocol.test.ts test/console.test.ts test/events.test.ts test/logger.test.ts test/background.test.ts test/metrics.test.ts test/config.test.ts test/backup.test.ts test/locks.test.ts test/channels.test.ts test/search.test.ts test/node.test.ts test/open.test.ts test/values.test.ts test/limits.test.ts
+bun test v1.4.4 (38afee6c8)
+{"time":"2026-11-19T00:54:52.283Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-19T00:54:52.457Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-19T00:54:52.636Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-19T00:54:52.830Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-19T00:55:11.212Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+{"time":"2026-11-19T00:55:11.217Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+{"time":"2026-11-19T00:55:12.901Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-19T00:55:14.577Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-19T00:55:16.190Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-19T00:55:17.847Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-19T00:55:17.904Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.904Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-19T00:55:17.906Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.906Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-19T00:55:17.909Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.910Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-19T00:55:17.913Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.913Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-19T00:55:17.918Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.918Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-19T00:55:17.957Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-19T00:55:17.957Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-11-19T00:55:17.957Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+{"time":"2026-11-19T00:55:18.023Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-11-19T00:55:18.051Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-11-19T00:55:18.051Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+
+ 1638 pass
+ 5 skip
+ 0 fail
+ 258645 expect() calls
+Ran 1643 tests across 29 files. [82.53s]
+
+quick: every step passed in 159 s; CI runs every lint set
+To https://github.com/tinyshed/tinystore.git
+   752b3cfb..ebcfe20b  main -> main
+PUSHED

@@ -1,0 +1,7 @@
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 1.18s
+cargo build --release --locked -p tinystore-ffi --features python
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 0.84s
+cp target/release/tinystore_ffi.dll sdk/python/src/tinystore/_core.pyd

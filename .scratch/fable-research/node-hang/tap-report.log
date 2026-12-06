@@ -1,0 +1,100 @@
+hung at slice of the film, round 86, after 22 s
+--- child 31992: running; stdout flowing=true buffered=0, stdin queued=0
+to child 31992 (stdin): 721507657 bytes in 2066 chunks, the last 15013 ms ago, 108 bytes; no unfinished frame
+    08:23:43.576 CREDIT flags=0 method=0x0 stream=1026 length=4
+    08:23:43.576 REQUEST flags=1 method=0x402 stream=1027 length=28
+    08:23:43.578 REQUEST flags=1 method=0x40d stream=1028 length=85
+    08:23:43.579 REQUEST flags=1 method=0x406 stream=1029 length=16
+    08:23:43.580 REQUEST flags=1 method=0x40d stream=1030 length=89
+    08:23:43.580 REQUEST flags=0 method=0x403 stream=1031 length=23
+    08:23:43.581 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.582 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.585 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.586 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.587 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.588 DATA flags=1 method=0x0 stream=1031 length=84
+    08:23:43.597 REQUEST flags=1 method=0x404 stream=1032 length=15
+    08:23:43.598 REQUEST flags=1 method=0x40d stream=1033 length=96
+from child 31992 (stdout): 799107925 bytes in 14464 chunks, the last 15011 ms ago, 65536 bytes; an unfinished frame: DATA flags=0 method=0x0 stream=1033 length=902887, 116473 bytes of its body still to come
+    08:23:43.580 RESPONSE flags=1 method=0x0 stream=1029 length=1
+    08:23:43.580 RESPONSE flags=3 method=0x0 stream=1030 length=97
+    08:23:43.583 RESPONSE flags=0 method=0x0 stream=1031 length=1
+    08:23:43.584 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.584 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:23:43.586 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.586 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.588 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.588 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.597 DATA flags=1 method=0x0 stream=1031 length=124
+    08:23:43.597 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:23:43.597 RESPONSE flags=1 method=0x0 stream=1032 length=124
+    08:23:43.599 RESPONSE flags=0 method=0x0 stream=1033 length=1048567
+    08:23:43.599 DATA flags=0 method=0x0 stream=1033 length=1048567
+threads of child 31992:
+39452 Wait Unknown
+9076 Wait EventPairLow
+26740 Wait EventPairLow
+35992 Wait EventPairLow
+15728 Wait Unknown
+16468 Wait Unknown
+21900 Wait Unknown
+2608 Wait Unknown
+36848 Wait Unknown
+1568 Wait EventPairLow
+11628 Wait Unknown
+26628 Wait Unknown
+17212 Wait Unknown
+31704 Wait Unknown
+11444 Wait Unknown
+40520 Wait Unknown
+24228 Wait Unknown
+25036 Wait Unknown
+30416 Wait Unknown
+37012 Wait Unknown
+30420 Wait Executive
+30408 Wait Unknown
+3520 Wait Unknown
+8404 Wait Unknown
+08:23:58.890 a small put after the hang…
+08:23:58.937 a small put after the hang: answered
+--- child 31992: exited at 08:23:58.900 with code 0 (0x0), signal null; stdout flowing=true buffered=0, stdin queued=0
+to child 31992 (stdin): 721507677 bytes in 2067 chunks, the last 561 ms ago, 20 bytes; no unfinished frame
+    08:23:43.576 REQUEST flags=1 method=0x402 stream=1027 length=28
+    08:23:43.578 REQUEST flags=1 method=0x40d stream=1028 length=85
+    08:23:43.579 REQUEST flags=1 method=0x406 stream=1029 length=16
+    08:23:43.580 REQUEST flags=1 method=0x40d stream=1030 length=89
+    08:23:43.580 REQUEST flags=0 method=0x403 stream=1031 length=23
+    08:23:43.581 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.582 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.585 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.586 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.587 DATA flags=0 method=0x0 stream=1031 length=1048567
+    08:23:43.588 DATA flags=1 method=0x0 stream=1031 length=84
+    08:23:43.597 REQUEST flags=1 method=0x404 stream=1032 length=15
+    08:23:43.598 REQUEST flags=1 method=0x40d stream=1033 length=96
+    08:23:58.890 REQUEST flags=1 method=0x401 stream=1034 length=8
+from child 31992 (stdout): 799107925 bytes in 14464 chunks, the last 15851 ms ago, 65536 bytes; an unfinished frame: DATA flags=0 method=0x0 stream=1033 length=902887, 116473 bytes of its body still to come
+    08:23:43.580 RESPONSE flags=1 method=0x0 stream=1029 length=1
+    08:23:43.580 RESPONSE flags=3 method=0x0 stream=1030 length=97
+    08:23:43.583 RESPONSE flags=0 method=0x0 stream=1031 length=1
+    08:23:43.584 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.584 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:23:43.586 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.586 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.588 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.588 CREDIT flags=0 method=0x0 stream=1031 length=4
+    08:23:43.597 DATA flags=1 method=0x0 stream=1031 length=124
+    08:23:43.597 CREDIT flags=0 method=0x0 stream=0 length=4
+    08:23:43.597 RESPONSE flags=1 method=0x0 stream=1032 length=124
+    08:23:43.599 RESPONSE flags=0 method=0x0 stream=1033 length=1048567
+    08:23:43.599 DATA flags=0 method=0x0 stream=1033 length=1048567
+stderr: {"time":"2026-11-10T08:23:58.905Z","level":"INFO","stream":"tinystore","msg":"stopped","took":"0.0s"}
+--- child 10488: running; stdout flowing=true buffered=0, stdin queued=0
+to child 10488 (stdin): 112 bytes in 3 chunks, the last 517 ms ago, 39 bytes; no unfinished frame
+    08:23:58.906 HELLO flags=0 method=0x0 stream=0 length=41
+    08:23:58.922 REQUEST flags=1 method=0x401 stream=1 length=8
+    08:23:58.934 REQUEST flags=1 method=0x402 stream=2 length=27
+from child 10488 (stdout): 299 bytes in 3 chunks, the last 514 ms ago, 132 bytes; no unfinished frame
+    08:23:58.922 WELCOME flags=0 method=0x0 stream=0 length=140
+    08:23:58.934 RESPONSE flags=1 method=0x0 stream=1 length=3
+    08:23:58.937 RESPONSE flags=1 method=0x0 stream=2 length=120

@@ -1,0 +1,49 @@
+	<!-- ============ the journey of a write ============ -->
+	<section class="sim" id="write">
+		<div class="sim-head">
+			<div class="eyebrow">Chapter 15 · Under the hood</div>
+			<p class="question">If the power goes out mid-write, what do you lose?</p>
+			<p class="sub">One <code>set</code> travels from your app to the disk. Drag the slider to choose the moment the power goes out, and see what your app heard and what the disk holds after the restart.</p>
+		</div>
+		<div class="bar">
+			<div class="group"><span class="label">Your app is in</span>
+				<div class="seg" id="w-lang">
+					<button data-v="bun" aria-pressed="true">Bun</button><button data-v="python">Python</button><button data-v="go">Go</button><button data-v="rust">Rust</button>
+				</div></div>
+			<div class="group"><span class="label">The store runs</span>
+				<div class="seg" id="w-mode">
+					<button data-v="embedded" aria-pressed="true">in your process</button><button data-v="sidecar">beside it</button><button data-v="remote">on a server</button>
+				</div></div>
+			<label class="toggle"><input type="checkbox" id="w-busy"> Busy app <small>6 writes at once</small></label>
+		</div>
+		<div class="art" id="w-art"></div>
+		<div class="when">
+			<div class="when-top"><span class="label">The power goes out here</span><button class="play" id="w-play">▶ Play</button></div>
+			<div class="range" id="w-range">
+				<div class="zones" id="w-zones"></div>
+				<input type="range" id="w-t" min="0" max="100" step="0.5" value="16" aria-label="The moment the power goes out">
+				<div class="zone-names" id="w-names"></div>
+			</div>
+		</div>
+		<div class="outcome3" id="w-out"></div>
+	</section>
+
+	<!-- ============ the home that dies ============ -->
+	<section class="sim" id="home">
+		<div class="sim-head">
+			<div class="eyebrow">Chapter 25 · Beyond one machine</div>
+			<p class="question">The chat’s main server goes dark. Which messages survive?</p>
+			<p class="sub">The chat’s database lives on three servers. America is the <b>home</b>: the only one that writes. Europe and Russia keep copies, so people there read fast. Step through what happens when America is cut off.</p>
+		</div>
+		<div class="bar">
+			<label class="toggle"><input type="checkbox" id="h-sync"> Synchronous mode <small>America says “sent” only once Europe has the message too</small></label>
+		</div>
+		<div class="art" id="h-art"></div>
+		<div class="steps" id="h-steps"></div>
+		<div class="tell">
+			<div id="h-tell"></div>
+			<div class="navs"><button class="round" id="h-prev" aria-label="Previous step">←</button><button class="round main" id="h-next" aria-label="Next step">→</button></div>
+		</div>
+		<div class="chats" id="h-chats"></div>
+		<div id="h-end"></div>
+	</section>

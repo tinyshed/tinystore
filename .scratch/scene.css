@@ -1,0 +1,58 @@
+/* a scene: lines and type, one colour for what moves */
+.scene-block { display: grid; gap: 10px; margin: 0 0 56px; }
+.scene-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.scene-head h2 { font-size: 18px; font-weight: 650; }
+.src-toggle { border: 0; background: none; color: var(--muted); font: 500 12.5px var(--mono); cursor: pointer; padding: 2px 0; border-bottom: 1px dotted var(--strong); }
+.src-toggle[aria-pressed="true"] { color: var(--text); }
+pre.src-md { margin: 0; padding: 14px 16px; border-left: 2px solid var(--accent); background: var(--surface); font: 12.5px/1.65 var(--mono); color: var(--text); overflow-x: auto; white-space: pre; }
+
+.sc-stage { position: relative; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.sc-stage svg { display: block; width: 100%; height: auto; overflow: visible; }
+.sc-bar { position: absolute; left: 0; right: 0; top: -1px; height: 1px; }
+.sc-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .5s ease; }
+
+.sc-cable line { stroke: var(--strong); stroke-width: 1; }
+.sc-cable.cut line { stroke: var(--bad); stroke-dasharray: 3 5; }
+.sc-cable circle { fill: var(--bg); stroke: var(--bad); stroke-width: 1; }
+.sc-cable text { fill: var(--bad); font-size: 13px; }
+
+.sc-tile rect { fill: var(--bg); stroke: var(--text); stroke-width: 1.25; }
+.sc-actor.down .sc-tile rect { stroke: var(--bad); stroke-dasharray: 3 3; }
+.sc-ic { fill: none; stroke: var(--text); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.sc-icf { fill: var(--text); }
+.sc-actor.down .sc-ic { stroke: var(--muted); } .sc-actor.down .sc-icf { fill: var(--muted); }
+.sc-halo { fill: none; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 2 4; }
+.sc-label { font: 500 14px var(--sans); fill: var(--text); }
+.sc-line { font: 11.5px var(--mono); fill: var(--muted); }
+.sc-line.fresh { fill: var(--text); }
+.sc-line.struck { fill: var(--bad); text-decoration: line-through; }
+.sc-badge rect { fill: none; stroke: none; }
+.sc-badge text { font: 500 10.5px var(--mono); letter-spacing: .12em; fill: var(--muted); }
+.sc-badge.home text { fill: var(--accent-text); }
+.sc-badge.down text { fill: var(--bad); }
+
+.sc-trail { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .6; }
+.sc-packet rect { fill: var(--accent); }
+.sc-packet text { font: 500 11.5px var(--mono); fill: var(--accent-ink); }
+.sc-send.ok .sc-trail { stroke: var(--ok); } .sc-send.ok .sc-packet rect { fill: var(--ok); } .sc-send.ok .sc-packet text { fill: var(--bg); }
+.sc-send.ghost .sc-trail { stroke: var(--strong); } .sc-send.ghost .sc-packet rect { fill: var(--surface2); stroke: var(--strong); } .sc-send.ghost .sc-packet text { fill: var(--muted); }
+.sc-send.lost .sc-trail { stroke: var(--bad); } .sc-send.lost .sc-packet rect { fill: var(--bad); } .sc-send.lost .sc-packet text { fill: var(--bg); }
+.sc-ring { fill: none; stroke: var(--accent); stroke-width: 1; }
+
+.sc-say rect { fill: none; } .sc-say path { fill: none; }
+.sc-say text { font: 500 12.5px var(--mono); fill: var(--text); }
+.sc-say.ok text { fill: var(--ok); } .sc-say.bad text { fill: var(--bad); }
+
+.sc-foot { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; }
+.sc-play { width: 28px; height: 28px; border: 1px solid var(--strong); border-radius: 50%; background: none; color: var(--text); font-size: 10px; cursor: pointer; line-height: 1; }
+.sc-play:hover { border-color: var(--text); }
+.sc-cap { display: grid; gap: 2px; min-height: 52px; }
+.sc-cap.in p { animation: cap .5s ease both; }
+@keyframes cap { from { opacity: 0; transform: translateY(3px); } }
+.sc-n { font: 500 11px var(--mono); color: var(--muted); }
+.sc-cap p { margin: 0; font-size: 15.5px; line-height: 1.5; color: var(--text); max-width: 64ch; }
+.sc-dots { display: flex; gap: 5px; padding-top: 10px; }
+.sc-dots button { width: 6px; height: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--strong); cursor: pointer; opacity: .5; }
+.sc-dots button.done { opacity: 1; }
+.sc-dots button[aria-current] { background: var(--accent); opacity: 1; }
+@media (max-width: 560px) { .sc-foot { grid-template-columns: auto minmax(0, 1fr); } .sc-dots { grid-column: 1 / -1; padding-top: 0; } }

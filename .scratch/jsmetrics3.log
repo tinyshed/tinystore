@@ -1,0 +1,10 @@
+bun test v1.4.2 (744846f84)
+{"time":"2026-10-26T20:01:55.261Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-26T20:02:00.994Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-26T20:02:06.765Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+
+ 50 pass
+ 23 skip
+ 0 fail
+ 981 expect() calls
+Ran 73 tests across 1 file. [17.90s]

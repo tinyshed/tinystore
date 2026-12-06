@@ -1,0 +1,14 @@
+{"time":"2026-10-17T22:08:44.094Z","level":"INFO","stream":"tinystore","msg":"a node serves its files","address":"127.0.0.1:7502"}
+{"time":"2026-10-17T22:08:44.095Z","level":"INFO","stream":"tinystore","msg":"serving","dir":"D:\\dev\\projects\\tinystore\\.scratch\\fo\\b","endpoints":"pipe:tinystore-f3b0584a2ceb3a30"}
+{"time":"2026-10-17T22:08:44.096Z","level":"INFO","stream":"tinystore","msg":"a node is linked to the node it copies","node":"999331ed26f6790dadc0c3a1b39a6e80","from":"127.0.0.1:7501"}
+{"time":"2026-10-17T22:08:44.105Z","level":"INFO","stream":"tinystore","msg":"a node holds a whole copy of a file","node":"999331ed26f6790dadc0c3a1b39a6e80","file":"catalog.db"}
+{"time":"2026-10-17T22:08:47.946Z","level":"INFO","stream":"tinystore","msg":"a node holds a whole copy of a file","node":"999331ed26f6790dadc0c3a1b39a6e80","file":"kv.db"}
+{"time":"2026-10-17T22:08:50.141Z","level":"WARN","stream":"tinystore","msg":"a node's link to the node it copies","node":"999331ed26f6790dadc0c3a1b39a6e80","from":"127.0.0.1:7501","error":"a link: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}
+{"time":"2026-10-17T22:08:52.596Z","level":"WARN","stream":"tinystore","msg":"a node's link to the node it copies","node":"999331ed26f6790dadc0c3a1b39a6e80","from":"127.0.0.1:7501","error":"node: from 127.0.0.1:7501: io: Подключение не установлено, т.к. конечный компьютер отверг запрос на подключение. (os error 10061)"}
+{"time":"2026-10-17T22:08:56.816Z","level":"INFO","stream":"tinystore","msg":"a copy took a file over, its lease granted","node":"999331ed26f6790dadc0c3a1b39a6e80","file":"kv.db","epoch":2}
+{"time":"2026-10-17T22:09:02.181Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-cli/0.0.0","clients":1}
+{"time":"2026-10-17T22:09:02.181Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-cli/0.0.0","clients":0}
+{"time":"2026-10-17T22:09:02.262Z","level":"INFO","stream":"tinystore","msg":"a client connected","client":"tinystore-js/0.0.0 bun/1.4.2","clients":1}
+{"time":"2026-10-17T22:09:03.131Z","level":"INFO","stream":"tinystore","msg":"a client left","client":"tinystore-js/0.0.0 bun/1.4.2","clients":0}
+{"time":"2026-10-17T22:09:03.315Z","level":"INFO","stream":"tinystore","msg":"a node is linked to the node it copies","node":"999331ed26f6790dadc0c3a1b39a6e80","from":"127.0.0.1:7501"}
+{"time":"2026-10-17T22:09:28.565Z","level":"WARN","stream":"tinystore","msg":"a node's link to its witness","node":"999331ed26f6790dadc0c3a1b39a6e80","witness":"127.0.0.1:7445","error":"a link to the witness: io: Удаленный хост принудительно разорвал существующее подключение. (os error 10054)"}

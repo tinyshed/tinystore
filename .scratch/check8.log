@@ -1,0 +1,1449 @@
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+    Checking tinystore-protocol v0.0.0 (D:\dev\projects\tinystore\crates\protocol)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.38s
+cargo clippy -p tinystore --no-default-features --features console --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features typos --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo clippy -p tinystore --no-default-features --features kv --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features config --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features locks --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features channels --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features jobs --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features sql --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo clippy -p tinystore --no-default-features --features blobs --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features records --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features metrics --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features search --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features wire --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features kv,backup --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features kv,channels --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo clippy -p tinystore --no-default-features --features kv,replication --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features kv,replication,replication-tls --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo clippy -p tinystore --no-default-features --features kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication --all-targets --locked -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+cargo test --workspace --locked
+   Compiling tinystore-protocol v0.0.0 (D:\dev\projects\tinystore\crates\protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.94s
+     Running unittests src\lib.rs (target\debug\deps\tinystore-fbbfab69b1113b1d.exe)
+
+running 1045 tests
+test backup::zip::tests::a_file_that_changes_as_it_is_read_is_refused ... ok
+test backup::tests::a_file_whose_sha256_is_not_its_manifests_is_refused_though_its_crc_is_the_zips ... ok
+test backup::zip::tests::a_changed_byte_fails_its_crc_and_a_zip_cut_short_reads_as_none ... ok
+test backup::zip::tests::a_zip_reads_back_every_file_it_holds ... ok
+test blobs::files::tests::a_file_without_a_type_is_octets_and_its_etag_is_its_hash ... ok
+test blobs::files::tests::a_file_expires_by_its_own_term_or_its_files_term ... ok
+test blobs::files::tests::a_path_is_its_own_bytes_whatever_the_file_system ... ok
+test blobs::files::tests::a_path_or_a_name_that_is_not_one_is_refused ... ok
+test backup::zip::tests::zip64s_fields_read_back_where_a_size_or_an_offset_is_past_its_field ... ok
+test blobs::files::tests::a_copy_shares_the_bytes_and_outlives_its_source ... ok
+test blobs::files::tests::a_write_again_lives_its_term_again ... ok
+test blobs::ids::tests::an_id_is_never_given_twice_and_the_mark_stays_below_what_is_held ... ok
+test blobs::files::tests::an_error_names_the_files_and_the_path ... ok
+test blobs::files::tests::copy_and_rename_never_replace_a_file_by_surprise ... ok
+test blobs::files::tests::create_writes_only_where_nothing_is_and_says_so ... ok
+test blobs::files::tests::a_put_that_returned_is_there_after_a_reopen ... ok
+test blobs::list::tests::pages_walk_every_file_once_in_the_byte_order_of_their_paths ... ok
+test blobs::files::tests::of_two_writes_that_read_one_etag_one_conflicts ... ok
+test blobs::list::tests::a_folder_is_whole_segments_never_a_prefix_of_text ... ok
+test blobs::list::tests::a_prefix_is_text_within_the_folder ... ok
+test blobs::maintain::tests::a_changed_inline_body_is_found_by_the_scrub ... ok
+test blobs::paths::tests::a_folder_is_whole_segments_and_a_path_is_its_folders_and_its_own ... ok
+test blobs::paths::tests::a_path_past_its_bounds_is_refused ... ok
+test blobs::paths::tests::the_text_past_a_prefix_bounds_exactly_the_texts_that_start_with_it ... ok
+test backup::tests::the_encryption_key_is_left_out_unless_asked_for_and_the_backup_says_so ... ok
+test blobs::files::tests::a_put_reads_back_whole_inline_and_in_a_file ... ok
+test blobs::maintain::tests::bytes_no_file_names_are_removed_when_their_removal_failed_before ... ok
+test blobs::read::tests::a_range_is_not_checked ... ok
+test blobs::maintain::tests::the_scrub_finds_a_changed_byte_and_a_read_of_it_is_corrupt ... ok
+test blobs::maintain::tests::maintenance_removes_expired_files_and_their_bytes ... ok
+test blobs::maintain::tests::an_open_removes_what_a_process_that_died_left ... ok
+test blobs::read::tests::an_inline_file_whose_bytes_changed_is_corrupt_when_read ... ok
+test backup::tests::a_closed_store_takes_no_backup ... ok
+test blobs::upload::tests::a_body_that_disagrees_with_its_size_is_refused_and_leaves_nothing ... ok
+test blobs::read::tests::a_whole_read_of_a_changed_byte_fails_before_its_end ... ok
+test channels::log::tests::a_log_holds_what_its_subscribers_have_not_all_read_and_says_what_one_missed ... ok
+test channels::tests::a_handler_that_panics_or_a_message_of_another_type_is_told_and_the_next_follows ... ok
+test blobs::upload::tests::a_file_that_would_leave_less_free_disk_than_the_store_keeps_is_refused_and_leaves_nothing ... ok
+test channels::tests::a_store_short_of_memory_drops_the_oldest_unread_messages_rather_than_refuse_a_publish ... ok
+test blobs::upload::tests::a_small_upload_stays_inline ... ok
+test channels::tests::a_subscriber_that_falls_behind_misses_messages_counted_and_the_publisher_never_waits ... ok
+test channels::tests::a_subscriber_receives_what_is_published_from_now_on_in_order ... ok
+test channels::tests::a_subscription_takes_its_exact_branch_and_recursive_the_branches_below_too ... ok
+test blobs::read::tests::a_reader_keeps_what_it_opened_through_a_replace_and_a_delete ... ok
+test channels::tests::closing_the_store_ends_a_loop_and_refuses_a_publish ... ok
+test clock::tests::a_test_clock_moves_only_forward ... ok
+test clock::tests::a_time_before_the_epoch_is_negative ... ok
+test compress::bits::tests::a_reader_that_left_a_field_or_found_padding_not_zero_has_not_finished ... ok
+test compress::bits::tests::a_rice_code_gives_back_any_value_at_any_parameter_in_the_bits_its_cost_says ... ok
+test compress::bits::tests::bits_read_past_their_end_are_zeros_and_said ... ok
+test compress::bits::tests::fields_of_every_width_read_back_and_end_on_zero_padding ... ok
+test compress::bits::tests::the_cheapest_parameter_is_priced_and_not_guessed_from_the_mean ... ok
+test compress::bits::tests::values_of_every_width_come_back_in_the_bytes_their_bits_take ... ok
+test compress::checksum::tests::pieces_sum_as_their_bytes_one_after_another ... ok
+test blobs::upload::tests::a_file_past_its_bound_is_refused_and_leaves_nothing ... ok
+test compress::frame::tests::a_frame_reads_back_within_its_bound_and_not_past_it ... ok
+test compress::varint::tests::a_length_past_its_bound_or_its_bytes_names_what_broke ... ok
+test compress::varint::tests::what_is_written_reads_back_and_nothing_is_left ... ok
+test console::env::tests::a_logger_that_named_its_prefix_reads_its_own_variables_and_not_the_bare_ones ... ok
+test console::env::tests::colours_need_a_terminal_without_no_color_and_force_color_colours_a_pipe ... ok
+test console::layer::tests::a_field_recorded_on_a_span_later_joins_its_context ... ok
+test console::layer::tests::a_float_is_spelled_as_gos_loggers_spell_it ... ok
+test console::layer::tests::a_line_has_its_fields_its_spans_fields_as_context_and_their_trace ... ok
+test console::layer::tests::a_line_under_the_level_is_not_printed_nor_a_span_under_it_its_context ... ok
+test console::layer::tests::a_logger_told_where_to_print_prints_json_there_and_force_color_makes_it_pretty ... ok
+test console::layer::tests::a_pretty_line_reads_as_the_other_languages_print_it ... ok
+test console::layer::tests::a_secret_is_hidden_and_replace_changes_a_field_before_it_is ... ok
+test compress::checksum::tests::the_checksum_is_zlibs ... ok
+test console::layer::tests::a_source_says_where_the_line_was_logged ... ok
+test console::layer::tests::a_variable_none_can_mean_is_said_once_and_ignored ... ok
+test console::layer::tests::an_event_has_its_name_its_fields_and_the_current_spans_context ... ok
+test console::layer::tests::an_events_own_trace_wins_over_its_spans_and_a_trace_that_is_no_id_is_a_field ... ok
+test console::layer::tests::the_environment_wins_over_the_code_and_never_turns_a_console_on ... ok
+test console::layer::tests::the_stores_own_lines_print_from_info_or_the_loggers_level_under_its_stream ... ok
+test console::layer::tests::the_subscribers_other_layers_still_see_what_a_loggers_level_hides ... ok
+test console::layer::tests::two_loggers_in_one_subscriber_each_print_a_spans_fields_once ... ok
+test console::tests::every_line_is_the_vectors_bytes_pretty_and_as_json ... ok
+test blobs::upload::tests::an_upload_aborted_or_dropped_leaves_nothing ... ok
+test console::layer::tests::the_lines_of_many_threads_never_interleave ... ok
+test encryption::tests::a_value_opens_only_at_its_place_with_its_key_and_unchanged ... ok
+test encryption::tests::a_value_sealed_twice_is_two_ciphers ... ok
+test error::tests::an_error_reads_from_the_outside_in ... ok
+test error::tests::an_error_says_its_cause_last ... ok
+test channels::tests::names_branches_and_messages_are_checked ... ok
+test blobs::read::tests::reads_at_from_several_threads_see_the_same_bytes ... ok
+test encryption::tests::a_file_that_is_not_a_key_or_not_there_says_so ... ok
+test encryption::tests::a_key_is_made_once_and_read_after ... ok
+test channels::tests::stop_from_inside_its_handler_answers_at_once_and_from_outside_waits_for_the_running_call ... ok
+test channels::tests::a_message_of_a_transaction_is_handed_over_after_its_commit_and_never_after_a_rollback ... ok
+test inside::tests::a_bucket_kept_in_a_database_commits_as_far_as_the_database_does ... ok
+test blobs::list::tests::a_clear_past_its_bound_hides_every_file_at_once_and_maintenance_removes_them ... ok
+test jobs::claim::tests::a_kept_error_is_bounded_on_a_character ... ok
+test jobs::claim::tests::a_retry_waits_longer_each_time_within_a_tenth_either_way ... ok
+test jobs::cron::tests::a_cron_reads_the_wall_clock_of_its_zone ... ok
+test jobs::cron::tests::a_cron_runs_at_the_next_minute_its_fields_accept ... ok
+test jobs::cron::tests::a_cron_that_never_runs_has_no_next ... ok
+test jobs::cron::tests::a_day_of_the_month_and_of_the_week_both_given_run_on_either ... ok
+test jobs::cron::tests::a_time_daylight_saving_repeats_runs_once ... ok
+test jobs::cron::tests::a_time_daylight_saving_skips_runs_when_the_skip_ends ... ok
+test jobs::cron::tests::what_is_not_cron_says_why ... ok
+test inside::tests::a_cancel_that_rolls_back_leaves_the_job ... ok
+test inside::tests::an_encrypted_bucket_of_a_database_commits_with_its_rows_and_shows_no_value_in_its_file ... ok
+test blobs::upload::tests::an_upload_appears_whole_at_its_commit_and_never_before ... ok
+test inside::tests::rows_keys_and_jobs_commit_together_or_not_at_all ... ok
+test jobs::queue_tests::a_call_that_cannot_be_kept_is_invalid_and_says_why ... ok
+test inside::tests::a_worker_runs_a_job_added_in_a_transaction_once_it_commits ... ok
+test jobs::queue_tests::a_cron_runs_on_its_zones_wall_clock ... ok
+test inside::tests::a_transaction_refuses_a_handle_kept_in_another_file ... ok
+test inside::tests::the_store_closes_what_a_database_keeps_before_its_file ... ok
+test inside::tests::a_bucket_and_a_queue_opened_from_a_database_live_in_its_file ... ok
+test backup::tests::a_restore_writes_into_an_empty_directory_and_none_other ... ok
+test jobs::queue_tests::a_name_keeps_its_kind_and_one_process_its_options ... ok
+test jobs::queue_tests::a_failed_job_is_kept_then_removed ... ok
+test jobs::queue_tests::a_queue_past_max_waiting_refuses_the_next_job ... ok
+test jobs::queue_tests::a_progress_past_4_kib_is_refused ... ok
+test backup::tests::a_backup_that_fails_leaves_no_zip ... ok
+test jobs::queue_tests::a_job_runs_at_its_time_and_not_before ... ok
+test jobs::queue_tests::a_time_outside_the_years_a_job_keeps_is_refused ... ok
+test jobs::queue_tests::a_repeating_job_neither_overlaps_nor_piles_up ... ok
+test backup::tests::a_changed_byte_is_refused_and_leaves_nothing ... ok
+test jobs::queue_tests::a_transaction_of_the_store_adds_its_jobs_together_or_not_at_all ... ok
+test jobs::queue_tests::add_of_an_id_whose_job_runs_adds_nothing ... ok
+test jobs::queue_tests::a_value_comes_back_as_the_json_it_went_in ... ok
+test jobs::queue_tests::a_schedule_keeps_the_codes_repeat_each_time_it_opens ... ok
+test jobs::queue_tests::a_value_that_no_longer_reads_fails_its_job_not_its_queue ... ok
+test jobs::queue_tests::add_adds_only_to_an_id_that_is_free ... ok
+test jobs::queue_tests::a_transaction_of_the_store_is_of_one_file ... ok
+test jobs::queue_tests::get_says_where_a_job_is_and_how_many_run_before_it ... ok
+test jobs::queue_tests::an_added_job_survives_a_reopen ... ok
+test jobs::rate::tests::a_rate_never_lets_more_than_its_count_start_in_a_span ... ok
+test jobs::rate::tests::starts_given_back_start_again ... ok
+test jobs::repeat::tests::a_cron_keeps_its_zone_in_its_text ... ok
+test jobs::repeat::tests::a_kept_repeat_that_does_not_read_is_corrupt ... ok
+test jobs::repeat::tests::a_repeat_is_refused_for_what_it_lacks ... ok
+test jobs::repeat::tests::an_interval_gives_each_id_a_phase_of_its_own_kept_in_its_text ... ok
+test jobs::queue_tests::cancel_says_whether_there_was_a_job_and_tells_a_running_handler_to_stop ... ok
+test jobs::queue_tests::ids_repeating_together_run_each_at_a_phase_of_its_own ... ok
+test jobs::queue_tests::dedupe_keeps_a_done_id_taken_until_its_span_passes ... ok
+test jobs::queue_tests::an_id_a_done_job_left_behind_names_nothing_and_maintenance_drops_it ... ok
+test jobs::queue_tests::list_reads_the_ids_under_a_prefix_a_page_at_a_time ... ok
+test jobs::queue_tests::jobs_run_in_the_order_of_their_time_equal_times_in_the_order_added ... ok
+test jobs::queue_tests::set_of_a_running_job_runs_it_once_more_with_its_value ... ok
+test jobs::watch_tests::a_watch_of_an_id_with_no_job_yields_nothing ... ok
+test jobs::queue_tests::set_makes_the_ids_job_this_value_at_this_time_whatever_it_was ... ok
+test jobs::queue_tests::update_changes_only_a_job_that_has_not_started ... ok
+test jobs::watch_tests::a_watch_of_a_cancelled_job_ends_cancelled ... ok
+test jobs::queue_tests::the_failed_jobs_list_the_last_failed_first ... ok
+test jobs::watch_tests::a_watch_follows_its_job_to_its_end ... ok
+test jobs::queue_tests::jobs_db_commits_as_far_as_its_store_says_and_syncs_each_commit_unless_told ... ok
+test jobs::watch_tests::a_watch_hears_its_store_close ... ok
+test jobs::watch_tests::a_watch_sees_its_job_come_due_when_the_clock_moves ... ok
+test jobs::work_tests::a_group_bounds_its_running_jobs_and_holds_back_no_other_group ... ok
+test jobs::work_tests::a_job_whose_lease_ended_runs_again_and_its_stale_lease_settles_nothing ... ok
+test jobs::work_tests::a_panic_is_an_error_with_its_message ... ok
+test jobs::work_tests::a_job_cancelled_while_it_runs_gives_its_groups_place_to_the_next ... ok
+test jobs::work_tests::a_run_that_ends_takes_its_steps_along_and_a_repeats_next_run_starts_without_them ... ok
+test jobs::work_tests::a_rate_lets_no_more_than_its_count_start_in_a_span ... ok
+test jobs::work_tests::a_handler_settles_its_job_by_what_it_returns ... ok
+test jobs::work_tests::a_step_runs_once_across_the_attempts_of_a_run ... ok
+test jobs::work_tests::a_retry_waits_longer_each_time_then_fails_for_good ... ok
+test jobs::work_tests::a_stopping_worker_waits_for_its_handlers_and_gives_back_what_it_had_not_started ... ok
+test jobs::work_tests::a_job_that_kills_its_process_fails_after_its_attempts ... ok
+test jobs::work_tests::a_stopping_worker_writes_each_answer_as_its_handler_gives_it ... ok
+test kv::bucket::tests::a_bad_name_or_key_is_refused ... ok
+test jobs::work_tests::a_total_holds_a_queue_to_its_places_across_claims ... ok
+test kv::bucket::tests::a_key_call_says_its_expiry_and_version_before_its_last_step ... ok
+test kv::bucket::tests::a_key_expires_on_the_stores_clock_and_maintenance_deletes_its_row ... ok
+test jobs::work_tests::a_worker_its_program_let_go_of_still_stops_when_the_store_closes ... ok
+test jobs::work_tests::an_update_of_a_parked_job_gives_it_back_its_time ... ok
+test backup::tests::a_backup_restores_every_engine_while_its_store_keeps_working ... ok
+test kv::bucket::tests::a_large_value_lives_in_a_row_of_its_own_until_it_is_replaced ... ok
+test kv::bucket::tests::a_renewal_never_extends_a_key_written_again_since_its_read ... ok
+test kv::bucket::tests::a_read_of_an_idle_key_waits_for_no_commit ... ok
+test kv::bucket::tests::a_value_of_another_type_is_corrupt_rather_than_misread ... ok
+test jobs::work_tests::a_worker_runs_a_job_its_moved_clock_made_due_at_once ... ok
+test backup::tests::an_engine_no_handle_opened_is_backed_up_from_its_files ... ok
+test kv::bucket::tests::a_set_keeps_the_expiry_a_live_key_has_and_expire_gives_a_new_one ... ok
+test kv::bucket::tests::a_take_whose_value_no_longer_reads_keeps_it ... ok
+test kv::bucket::tests::a_value_comes_back_as_its_type ... ok
+test kv::bucket::tests::a_value_over_a_mebibyte_is_refused ... ok
+test kv::bucket::tests::a_large_clear_hides_its_keys_at_once_and_maintenance_deletes_them ... ok
+test kv::bucket::tests::a_write_at_a_stale_version_is_a_conflict_naming_its_key ... ok
+test kv::bucket::tests::a_write_of_an_idle_key_is_a_use_and_a_ttl_key_keeps_its_expiry ... ok
+test kv::bucket::tests::an_expired_key_is_absent_to_every_call ... ok
+test kv::bucket::tests::a_version_never_repeats_across_a_delete_and_a_reopen ... ok
+test kv::bucket::tests::an_idle_key_read_in_its_last_minute_is_renewed_before_the_read_returns ... ok
+test kv::config::data::tests::a_declaration_sent_as_data_reads_as_the_store_keeps_one ... ok
+test kv::config::data::tests::a_declaration_sent_refuses_what_means_nothing ... ok
+test kv::bucket::tests::create_writes_only_a_key_that_is_not_there ... ok
+test kv::config::data::tests::a_rule_sent_refuses_a_layers_value_naming_it ... ok
+test kv::config::declaration::tests::a_declaration_finds_a_setting_or_a_group_by_its_path ... ok
+test kv::config::declaration::tests::a_mark_that_means_nothing_is_refused ... ok
+test kv::config::declaration::tests::a_rust_declaration_gives_each_setting_its_kind_default_and_marks ... ok
+test kv::config::declaration::tests::unmarked_takes_marks_off_and_writes_a_span_as_its_milliseconds ... ok
+test kv::config::env::tests::a_dotenv_file_reads_as_every_language_reads_it ... ok
+test kv::bucket::tests::an_idle_key_lives_on_while_it_is_read ... ok
+test kv::config::env::tests::a_name_given_a_setting_replaces_its_prefixed_one_and_two_settings_never_share_one ... ok
+test kv::config::env::tests::a_settings_variable_is_its_prefix_and_its_path_in_upper_snake_case_as_every_language_spells_it ... ok
+test kv::config::env::tests::a_variable_reads_as_its_settings_kind_and_one_that_does_not_is_named ... ok
+test kv::bucket::tests::clearing_a_branch_removes_the_branches_under_it_and_no_other ... ok
+test kv::config::env::tests::a_dotenv_files_variables_count_where_the_process_has_none ... ok
+test kv::config::files::tests::a_key_no_setting_has_and_a_value_of_another_kind_are_each_named ... ok
+test kv::config::env::tests::name_file_gives_its_files_text_without_its_last_newline_and_both_set_is_refused ... ok
+test kv::config::files::tests::comments_and_trailing_commas_leave_every_line_where_it_was ... ok
+test kv::bucket::tests::delete_removes_a_key_and_says_whether_it_was_there ... ok
+test kv::config::marks::tests::a_mark_is_its_value_to_the_program_and_a_map_to_the_core ... ok
+test kv::config::files::tests::a_missing_file_is_refused_unless_optional ... ok
+test kv::config::marks::tests::a_marked_setting_reads_back_as_its_value ... ok
+test kv::config::rules::tests::a_span_reads_as_every_language_reads_it_and_spells_back ... ok
+test kv::config::rules::tests::a_variables_text_reads_as_its_settings_kind ... ok
+test kv::config::rules::tests::a_whole_number_is_whole_and_a_rule_says_what_it_refused ... ok
+test kv::config::rules::tests::one_of_names_the_set_and_a_span_its_bound_spelled ... ok
+test kv::config::rules::tests::a_lists_items_are_checked_each_its_length_counted_and_a_group_item_filled ... ok
+test kv::config::files::tests::an_empty_key_declares_nothing_and_an_unknown_extension_is_refused ... ok
+test kv::bucket::tests::of_two_takes_of_one_key_one_gets_the_value ... ok
+test kv::config::data::tests::a_change_sent_keeps_the_live_settings_it_names_on_the_version_it_was_made_on ... ok
+test kv::config::data::tests::a_config_sent_reads_its_layers_as_sent_and_gives_its_value_as_data ... ok
+test kv::bucket::tests::values_outlive_the_store_that_wrote_them ... ok
+test kv::config::files::tests::toml_yaml_and_json_with_comments_give_the_same_settings ... ok
+test kv::config::data::tests::a_connection_that_may_only_read_keeps_no_declaration ... ok
+test kv::config::data::tests::a_file_sent_absent_is_refused_unless_optional ... ok
+test kv::config::tests::a_name_is_a_buckets_kind_of_name ... ok
+test kv::config::tests::a_value_past_what_its_type_holds_is_named_by_the_layer_that_gave_it ... ok
+test kv::config::tests::a_change_another_handles_declaration_refuses_keeps_nothing ... ok
+test kv::config::tests::a_change_past_its_bound_is_refused ... ok
+test kv::config::tests::a_change_of_a_setting_this_program_does_not_declare_is_another_programs ... ok
+test kv::config::tests::a_file_key_no_setting_has_and_a_missing_file_are_refused_but_an_optional_file_may_be_absent ... ok
+test kv::config::tests::a_required_setting_is_given_by_a_layer_or_the_config_does_not_open_naming_what_would ... ok
+test kv::config::tests::a_variable_is_read_as_its_settings_kind_and_every_bad_one_is_said_at_once ... ok
+test kv::config::tests::a_secret_prints_as_stars_wherever_it_goes_and_no_change_keeps_one ... ok
+test kv::config::tests::a_config_is_its_declaration_then_each_layer_in_the_order_written ... ok
+test kv::config::tests::a_kept_change_that_no_longer_fits_is_ignored_and_said_and_strict_refuses_to_open ... ok
+test kv::bucket::tests::kv_db_commits_as_far_as_its_store_says_and_syncs_each_commit_unless_told ... ok
+test kv::config::tests::a_change_goes_over_every_layer_survives_a_restart_and_reset_gives_the_layers_back ... ok
+test jobs::work_tests::a_worker_runs_jobs_on_the_stores_threads_until_it_stops ... ok
+test kv::config::tests::a_variable_with_the_prefix_that_names_no_setting_is_said ... ok
+test backup::tests::a_file_of_the_programs_is_kept_only_when_named_and_one_of_the_stores_never ... ok
+test kv::config::tests::a_watcher_that_changes_the_config_sees_each_version_in_order ... ok
+test kv::config::tests::every_handle_and_watcher_sees_a_change_before_update_returns ... ok
+test kv::config::tests::only_a_live_setting_changes_while_the_program_runs ... ok
+test kv::config::tests::the_store_keeps_the_last_declaration_a_config_was_opened_with ... ok
+test kv::config::tests::name_file_gives_a_setting_its_files_text_and_both_set_is_refused ... ok
+test kv::config::tests::validate_refuses_at_open_and_keeps_no_change_it_refuses ... ok
+test kv::config::tests::two_changes_of_different_settings_both_stay_and_if_version_refuses_a_change_made_since ... ok
+test kv::counters::tests::a_clear_of_counters_in_memory_never_brings_them_back ... ok
+test kv::counters::tests::a_name_holding_counters_opens_as_nothing_else ... ok
+test kv::counters::tests::a_counter_adds_up_from_zero_and_is_zero_when_gone ... ok
+test kv::counters::tests::counters_in_memory_reach_the_file_when_the_store_is_dropped_unclosed ... ok
+test kv::counters::tests::a_counters_window_starts_at_its_first_add_and_does_not_slide ... ok
+test kv::counters::tests::counters_in_memory_reach_the_file_at_a_flush_and_at_close ... ok
+test kv::counters::tests::counters_of_a_name_count_one_way_in_a_process ... ok
+test kv::counters::tests::counters_in_memory_stay_within_their_bound ... ok
+test kv::counters::tests::an_overflowing_counter_is_refused_rather_than_rounded ... ok
+test kv::encrypted::tests::a_name_keeps_whether_it_is_encrypted ... ok
+test kv::encrypted::tests::a_store_that_seals_nothing_makes_no_key ... ok
+test kv::encrypted::tests::a_key_lost_is_not_replaced_while_a_bucket_holds_values_sealed_with_it ... ok
+test kv::locks::tests::a_hold_inside_its_own_hold_or_inside_a_transaction_is_invalid ... ok
+test kv::locks::tests::a_cancelled_waiter_leaves_its_line ... ok
+test kv::encrypted::tests::the_key_is_the_file_the_options_name_which_the_store_never_makes ... ok
+test kv::locks::tests::a_key_is_held_by_one_holder_at_a_time_and_given_on_when_let_go ... ok
+test kv::config::tests::what_a_config_keeps_of_its_changes_is_bounded_and_a_path_too ... ok
+test kv::encrypted::tests::a_value_copied_under_another_key_does_not_open_and_can_be_deleted ... ok
+test kv::counters::tests::adds_from_many_threads_each_count_once ... ok
+test kv::encrypted::tests::an_encrypted_bucket_keeps_no_value_a_file_shows ... ok
+test kv::encrypted::tests::a_store_opened_with_another_key_reads_and_writes_nothing_until_the_bucket_is_cleared ... ok
+test kv::locks::tests::a_request_asked_again_answers_its_lease_or_takes_over_its_place_in_line ... ok
+test kv::locks::tests::a_panic_lets_the_key_go ... ok
+test kv::locks::tests::a_key_still_held_after_the_wait_is_in_use ... ok
+test kv::encrypted::tests::every_call_of_an_encrypted_bucket_gives_what_was_written ... ok
+test kv::locks::tests::a_lease_through_a_connection_lasts_its_ttl_from_its_last_renewal ... ok
+test kv::path::tests::a_path_is_under_its_branches_and_no_other ... ok
+test kv::path::tests::a_path_keeps_its_names_apart ... ok
+test kv::path::tests::a_zero_byte_inside_a_name_is_escaped_and_read_back ... ok
+test kv::path::tests::an_empty_or_too_long_key_is_refused ... ok
+test kv::path::tests::an_error_names_the_owners_and_the_key ... ok
+test kv::path::tests::an_integer_key_is_its_decimal_spelling ... ok
+test kv::path::tests::an_owner_that_starts_like_another_is_not_under_it ... ok
+test kv::locks::tests::a_semaphore_admits_its_limit_a_key_and_a_lock_of_its_name_is_another ... ok
+test kv::locks::tests::closing_the_store_ends_every_lease_and_answers_every_waiter ... ok
+test kv::locks::tests::max_hold_revokes_a_lease_gives_the_key_on_and_fails_the_hold_lost ... ok
+test kv::locks::tests::names_keys_limits_and_bounds_are_checked ... ok
+test kv::locks::tests::waiters_are_served_in_the_order_they_came ... ok
+test kv::once::tests::a_run_after_one_that_failed_runs_its_own_function ... ok
+test kv::once::tests::a_run_of_a_key_inside_its_own_run_fails_rather_than_waits ... ok
+test kv::once::tests::an_error_keeps_nothing_and_a_panic_lets_its_key_go ... ok
+test kv::once::tests::a_run_takes_the_callers_own_error_type ... ok
+test kv::quota::tests::a_quota_that_cannot_count_does_not_open ... ok
+test kv::once::tests::a_run_keeps_its_answer_and_runs_a_key_once ... ok
+test kv::locks::tests::fences_grow_with_every_lease_and_across_a_restart ... ok
+test kv::once::tests::a_run_waits_for_the_run_of_its_key_and_takes_its_answer ... ok
+test kv::quota::tests::a_quotas_windows_outlive_a_restart_and_follow_its_new_windows ... ok
+test kv::quota::tests::a_window_starts_at_the_first_use_after_the_last_ended ... ok
+test kv::quota::tests::a_sign_in_admits_no_more_password_checks_than_its_quotas ... ok
+test kv::quota::tests::uses_racing_for_a_key_pass_no_more_than_its_limit ... ok
+test kv::quota::tests::peek_counts_nothing_and_a_refund_never_goes_below_nothing ... ok
+test kv::rate_limit::tests::a_rate_limit_without_a_rate_does_not_open ... ok
+test kv::quota::tests::a_use_counts_in_every_window_or_in_none ... ok
+test kv::rate_limit::tests::a_rate_limit_lets_a_burst_through_then_its_rate ... ok
+test kv::tx::tests::a_call_made_around_a_transaction_from_inside_it_fails_rather_than_waits ... ok
+test kv::value::tests::a_compound_value_is_kept_as_json ... ok
+test kv::value::tests::a_dynamic_value_reads_whatever_the_row_holds ... ok
+test kv::rate_limit::tests::peek_uses_nothing_and_reset_gives_a_key_its_whole_burst ... ok
+test kv::value::tests::a_float_keeps_its_bits ... ok
+test kv::value::tests::a_primitive_is_kept_as_its_row ... ok
+test kv::value::tests::a_row_that_is_not_the_type_says_what_it_holds ... ok
+test kv::value::tests::json_with_anything_after_the_value_is_refused ... ok
+test kv::rate_limit::tests::a_quiet_key_is_forgotten_once_its_time_has_come ... ok
+test kv::rate_limit::tests::requests_asked_together_pass_together_or_not_at_all ... ok
+test log_config::tests::a_logger_declares_its_codes_options_and_the_variables_it_read_and_off_stays_off ... ok
+test kv::rate_limit::tests::a_rate_limits_times_outlive_a_restart ... ok
+test kv::tx::tests::a_handle_of_another_store_is_refused ... ok
+test kv::rate_limit::tests::requests_racing_for_a_key_pass_no_more_than_the_burst ... ok
+test memory::tests::a_request_larger_than_the_whole_budget_fails_without_waiting ... ok
+test memory::tests::a_reservation_grows_while_the_memory_is_free_and_says_which_bound_it_met ... ok
+test memory::tests::a_reservation_past_what_is_free_is_refused_and_says_who_asked ... ok
+test memory::tests::a_waiting_reservation_takes_the_bytes_another_gives_back ... ok
+test memory::tests::shrinking_gives_back_the_difference ... ok
+test backup::tests::a_backup_copies_while_a_writer_writes_and_holds_a_moment_of_it ... ok
+test kv::tx::tests::counters_join_a_transaction_unless_they_live_in_memory ... ok
+test kv::tx::tests::a_transaction_reads_its_own_writes ... ok
+test kv::tx::tests::a_key_call_inside_a_transaction_commits_with_it ... ok
+test kv::tx::tests::a_transaction_commits_what_it_wrote_or_nothing ... ok
+test kv::tx::tests::a_take_that_fails_inside_a_transaction_keeps_its_value_and_the_rest_goes_on ... ok
+test log_config::tests::a_level_no_logger_means_is_refused_while_a_logger_has_the_config_open ... ok
+test kv::tx::tests::of_two_transactions_taking_the_last_item_one_gets_it ... ok
+test log_config::tests::a_variable_no_logger_means_is_said_once_and_the_config_opens_without_it ... ok
+test metrics::aggregate::tests::an_overflowed_set_is_a_group_of_its_own_whatever_a_query_groups_by ... ok
+test log_config::tests::a_kept_change_is_the_level_of_a_logger_that_opens_after_it ... ok
+test log_config::tests::a_change_of_the_level_reaches_the_logger_at_once_and_a_reset_gives_its_own_back ... ok
+test log_config::tests::the_environment_goes_over_the_code_as_a_layer_that_explain_names ... ok
+test metrics::binary::tests::a_distance_spans_the_whole_range_of_times ... ok
+test metrics::binary::tests::a_float_takes_the_shortest_token_that_gives_its_bits_back ... ok
+test metrics::bucket::tests::a_delta_is_the_last_sample_less_the_one_before_the_first ... ok
+test metrics::bucket::tests::a_gauges_percentile_is_the_sample_at_its_nearest_rank_bit_for_bit ... ok
+test metrics::bucket::tests::a_group_adds_its_series_buckets_and_rounds_once ... ok
+test metrics::bucket::tests::an_increase_counts_a_reset_as_its_new_value_and_a_first_step_from_the_sample_before ... ok
+test metrics::bucket::tests::sums_are_exact_and_rounded_once ... ok
+test metrics::bucket::tests::the_least_and_the_greatest_put_minus_zero_before_plus_zero_and_ends_keep_their_bits ... ok
+test metrics::buckets::tests::a_bound_is_written_as_javascript_writes_the_number ... ok
+test metrics::buckets::tests::a_bound_reads_however_a_program_spelt_it ... ok
+test metrics::buckets::tests::bounds_ascend_from_zero_and_the_store_adds_infinity ... ok
+test metrics::budget::tests::a_limit_names_its_bound_what_was_wanted_and_the_bound ... ok
+test metrics::budget::tests::a_plan_counts_on_past_the_samples_a_call_decodes_and_stops_at_the_bytes_it_reads ... ok
+test metrics::clock::tests::a_block_evenly_spaced_keeps_no_steps_and_others_the_shortest_spelling ... ok
+test metrics::clock::tests::a_clock_reads_back_its_blocks_and_refuses_what_changed ... ok
+test metrics::clock::tests::steps_that_do_not_lead_to_the_end_are_refused ... ok
+test metrics::aggregate::tests::a_bucket_the_range_cut_or_the_clock_has_not_finished_is_partial ... ok
+test metrics::aggregate::tests::a_rate_is_a_second_of_what_the_range_leaves_of_a_bucket_and_a_bucket_begins_on_the_grid ... ok
+test metrics::codec::tests::a_decimal_travels_as_the_integer_it_was_written_as ... ok
+test metrics::codec::tests::a_head_that_does_not_fit_its_body_is_refused ... ok
+test metrics::codec::tests::a_word_of_ones_past_its_run_or_padding_that_is_not_zero_is_refused ... ok
+test metrics::aggregate::tests::a_group_is_the_series_of_a_name_that_share_the_labels_kept ... ok
+test metrics::codec::tests::a_value_no_scale_reproduces_is_refused_rather_than_rounded ... ok
+test metrics::codec::tests::the_extremes_survive_too ... ok
+test metrics::codec::tests::unordered_or_oversized_input_is_refused ... ok
+test metrics::codec::tests::times_are_kept_evenly_as_deltas_or_as_their_changes_whichever_is_shortest ... ok
+test metrics::codec::tests::values_alone_read_back_into_the_times_their_caller_gives ... ok
+test metrics::codec::tests::every_value_representation_keeps_the_bits ... ok
+test log_config::tests::a_stores_logger_follows_the_config_log_while_a_clone_of_it_lives ... ok
+test metrics::aggregate::tests::an_op_a_kind_has_not_and_a_value_no_aggregate_takes_are_invalid ... ok
+test metrics::aggregate::tests::only_a_step_across_an_empty_bucket_is_a_gap ... ok
+test metrics::aggregate::tests::last_adds_only_series_with_a_sample_in_the_bucket ... ok
+test metrics::aggregate::tests::a_gauges_percentile_is_the_sample_at_its_nearest_rank_among_every_series_of_its_group ... ok
+test metrics::aggregate::tests::buckets_of_any_width_add_up_to_the_range ... ok
+test metrics::delete::tests::a_delete_names_its_series_and_refuses_what_no_series_is ... ok
+test metrics::delete::tests::a_name_whose_newest_series_is_deleted_finds_its_newest_among_the_rest ... ok
+test metrics::delete::tests::a_series_of_the_stores_own_labels_and_one_an_instrument_writes_again_are_deleted ... ok
+test metrics::aggregate::tests::a_bucket_retention_cut_is_partial_and_so_is_a_step_from_a_sample_it_took ... ok
+test metrics::damage::tests::packing_suspends_a_series_whose_head_changed_and_packs_the_rest ... ok
+test metrics::directory::tests::a_directory_reads_back_every_block_it_describes ... ok
+test metrics::directory::tests::a_directory_reads_only_as_its_own_groups ... ok
+test metrics::describe::tests::a_description_past_its_bounds_is_refused_naming_its_name ... ok
+test metrics::exact::tests::a_sum_is_rounded_once_whatever_order_it_was_added_in ... ok
+test metrics::describe::tests::a_description_is_kept_by_name_replaced_by_the_next_and_removed_by_an_empty_one ... ok
+test metrics::exact::tests::an_exact_sum_is_written_one_way_and_read_back ... ok
+test metrics::exact::tests::another_spelling_of_the_same_sum_or_one_past_its_bound_is_refused ... ok
+test metrics::exact::tests::sums_compare_as_the_numbers_they_are ... ok
+test metrics::exact::tests::zero_is_positive_and_a_cancelled_sum_is_zero ... ok
+test metrics::exact::tests::a_quotient_rounds_as_a_float_division_does ... ok
+test metrics::exact::tests::a_sum_of_two_rounds_as_their_float_sum_does ... ok
+test metrics::engine::tests::the_engine_imports_no_other_engine ... ok
+test metrics::flush::tests::a_write_lands_after_what_its_series_holds ... ok
+test metrics::directory::tests::a_payload_two_blocks_name_is_refused ... ok
+test metrics::fuzzing::tests::a_head_a_clock_and_a_directory_read_from_any_bytes_give_what_they_hold_or_fail_corrupt ... ok
+test metrics::damage::tests::a_deleted_series_whose_group_no_longer_reads_leaves_that_groups_values_in_the_file ... ok
+test metrics::grid::tests::a_coarser_grid_takes_every_other_bound_so_two_resolutions_merge_exactly ... ok
+test metrics::grid::tests::a_label_reads_back_as_its_interval_and_no_other_text_does ... ok
+test metrics::grid::tests::a_value_falls_in_the_interval_whose_bounds_hold_it ... ok
+test metrics::grid::tests::a_value_falls_where_prometheus_puts_it ... ok
+test metrics::grid::tests::each_bound_lies_within_a_unit_in_the_last_place_of_its_power_of_two ... ok
+test metrics::head::tests::a_head_past_its_bound_is_a_limit ... ok
+test metrics::head::tests::a_head_reads_back_in_chunks_of_240 ... ok
+test metrics::head::tests::a_merge_keeps_the_incoming_value_of_a_time_given_twice ... ok
+test metrics::head::tests::a_read_decodes_only_the_chunks_its_range_touches ... ok
+test metrics::head::tests::untouched_head_chunks_keep_their_bytes ... ok
+test metrics::delete::tests::a_series_is_deleted_whole_and_its_neighbours_keep_theirs ... ok
+test metrics::head::tests::a_head_reads_only_as_its_own_series_and_extent ... ok
+test metrics::describe::tests::an_instrument_describes_the_names_it_writes_at_its_next_write_and_describe_replaces_it ... ok
+test metrics::damage::tests::a_series_whose_bytes_changed_is_suspended_by_the_read_that_met_them_and_its_neighbours_go_on ... ok
+test metrics::engine::tests::a_failed_open_lets_its_file_go_and_the_store_opens_one_engine ... ok
+test metrics::ingest::tests::a_histograms_bound_is_written_as_javascript_writes_it_and_one_without_is_refused ... ok
+test metrics::ingest::tests::a_name_has_one_kind_while_it_has_series ... ok
+test metrics::ingest::tests::a_sample_comes_back_bit_for_bit ... ok
+test metrics::ingest::tests::a_refused_series_names_itself_and_its_sample ... ok
+test jobs::work_tests::jobs_due_together_are_claimed_and_settled_in_batches ... ok
+test metrics::aggregate::tests::a_restart_counts_the_same_across_blocks ... ok
+test metrics::explain::tests::a_plan_says_what_the_call_spends_and_whole_blocks_decode_nothing ... ok
+test metrics::ingest::tests::a_sample_survives_a_restart ... ok
+test metrics::ingest::tests::a_names_keep_is_its_own_and_another_while_the_store_is_open_is_refused ... ok
+test metrics::ingest::tests::a_series_past_the_stores_bound_is_a_limit ... ok
+test metrics::ingest::tests::a_series_is_its_name_and_its_labels_in_any_order ... ok
+test metrics::ingest::tests::a_series_without_samples_is_refused ... ok
+test metrics::ingest::tests::an_ingest_is_atomic_and_a_time_given_twice_keeps_the_last_value ... ok
+test metrics::ingest::tests::an_ingest_past_its_bound_is_a_limit ... ok
+test metrics::ingest::tests::samples_in_any_order_come_back_in_the_order_of_their_times ... ok
+test metrics::aggregate::tests::a_block_inside_a_bucket_answers_as_its_samples_would ... ok
+test metrics::instruments::tests::a_call_it_refuses_changes_nothing ... ok
+test metrics::instruments::tests::a_counter_counts_into_one_total_written_with_its_runs_zero ... ok
+test metrics::explain::tests::a_plan_names_the_bound_a_call_would_stop_at ... ok
+test metrics::instruments::tests::a_gauges_function_is_read_at_each_write_and_writes_nothing_when_it_fails ... ok
+test metrics::instruments::tests::a_gauges_functions_read_a_set_of_labels_each_and_a_set_is_read_by_one ... ok
+test metrics::instruments::tests::a_histogram_records_numbers_and_its_bounds_read_as_javascript_writes_them ... ok
+test metrics::instruments::tests::a_grid_and_bounds_a_program_gave_meet_at_the_bounds_both_have ... ok
+test metrics::instruments::tests::a_restart_begins_a_new_run_with_its_zero_and_increase_counts_both ... ok
+test metrics::instruments::tests::a_timer_the_store_refuses_writes_none_of_its_series ... ok
+test metrics::instruments::tests::an_instrument_opens_against_what_the_store_and_its_file_hold ... ok
+test metrics::instruments::tests::a_timer_writes_its_count_sum_longest_and_buckets ... ok
+test metrics::labels::tests::a_series_is_its_name_and_its_labels_in_any_order ... ok
+test metrics::labels::tests::a_series_past_a_bound_or_with_a_label_of_the_stores_is_refused ... ok
+test metrics::labels::tests::a_value_is_printed_as_prometheus_escapes_it ... ok
+test metrics::labels::tests::label_ids_read_back_and_refuse_what_does_not_increase ... ok
+test metrics::ladder::tests::a_series_takes_the_largest_unit_that_holds_240_of_its_samples ... ok
+test metrics::ladder::tests::a_unit_is_counted_from_1970_in_utc_on_either_side_of_it ... ok
+test metrics::ladder::tests::every_unit_divides_a_day_and_none_holds_more_than_a_head_at_a_millisecond_a_sample ... ok
+test metrics::instruments::tests::an_exponential_histogram_keeps_a_series_for_each_interval_a_value_fell_in ... ok
+test metrics::instruments::tests::an_interval_nothing_fell_in_for_an_hour_ends_and_begins_again_with_its_zero ... ok
+test metrics::instruments::tests::a_store_opened_again_within_the_millisecond_it_closed_writes_after_its_last_sample ... ok
+test metrics::instruments::tests::a_series_nothing_was_sent_to_for_an_hour_ends_and_a_call_begins_another_run ... ok
+test metrics::instruments::tests::instruments_of_two_connections_add_into_one_total ... ok
+test metrics::instruments::tests::one_refused_instrument_keeps_no_other_out ... ok
+test metrics::latest::tests::latest_is_the_newest_sample_of_each_series_that_has_one_in_the_range ... ok
+test metrics::listing::tests::a_page_past_its_bounds_is_refused ... ok
+test metrics::listing::tests::a_name_is_retained_from_its_oldest_sample_or_where_its_keep_begins_while_it_holds_older ... ok
+test metrics::instruments::tests::calls_from_many_threads_count_once_each_while_the_store_writes ... ok
+test metrics::listing::tests::a_names_labels_and_a_labels_values_come_in_order_by_prefix_and_page ... ok
+test metrics::listing::tests::names_give_each_name_with_samples_its_kind_series_description_keep_and_times ... ok
+test metrics::latest::tests::latest_reads_one_small_piece_of_each_series_however_long_the_range ... ok
+test metrics::instruments::tests::past_128_intervals_the_grid_halves_and_a_percentile_merges_both_resolutions ... ok
+test metrics::listing::tests::the_stores_own_labels_are_not_among_a_names_labels ... ok
+test metrics::instruments::tests::a_runs_zero_survives_a_first_count_of_the_same_millisecond ... ok
+test metrics::maintain::tests::a_series_left_with_nothing_goes_with_its_pairs_and_frees_its_place_and_its_names_kind ... ok
+test metrics::maintain::tests::a_keep_changed_between_runs_moves_when_its_series_are_due ... ok
+test metrics::maintain::tests::samples_past_what_their_name_keeps_go_and_the_rest_stay ... ok
+test metrics::pack::tests::a_quiet_series_is_not_forced_into_a_block ... ok
+test metrics::pack::tests::a_publication_another_write_raced_is_dropped_and_tried_again ... ok
+test metrics::pack::tests::a_group_takes_in_the_one_before_it_while_that_holds_no_more_blocks ... ok
+test metrics::pack::tests::a_block_expires_whole_once_its_last_sample_has_and_a_group_keeps_its_payloads_addresses ... ok
+test metrics::pack::tests::a_range_reads_the_blocks_and_the_head_it_touches_and_no_more ... ok
+test metrics::pack::tests::a_sample_behind_what_its_series_has_packed_is_too_old ... ok
+test metrics::rank::tests::a_count_reaches_a_rank_compared_exactly_whole_or_not ... ok
+test metrics::rank::tests::a_rank_is_the_decimal_the_query_wrote_and_no_float_rounds_it ... ok
+test metrics::rank::tests::a_whole_count_reads_back_and_a_fraction_or_a_negative_is_none ... ok
+test metrics::aggregate::tests::an_answer_past_its_buckets_is_a_limit ... ok
+test metrics::pack::tests::a_read_sees_one_state_while_ingests_and_packing_go_on_beside_it ... ok
+test metrics::pack::tests::a_unit_holding_more_than_240_samples_is_cut_every_240 ... ok
+test metrics::pack::tests::series_written_at_the_same_ticks_share_a_clock_until_the_last_lets_go ... ok
+test metrics::pack::tests::a_series_is_cut_into_blocks_where_its_hours_begin_and_reads_back_whole ... ok
+test metrics::query::tests::a_condition_finds_series_beyond_equality ... ok
+test metrics::query::tests::a_condition_that_finds_nothing_or_cannot_be_taken_is_refused ... ok
+test metrics::query::tests::a_range_is_its_start_to_its_end_excluded_or_now_included ... ok
+test metrics::residuals::tests::residuals_read_back_whichever_way_is_shortest ... ok
+test metrics::residuals::tests::residuals_that_do_not_read_whole_are_refused ... ok
+test metrics::spread::tests::a_grids_intervals_join_at_the_coarsest_schema_and_meet_given_bounds_on_it ... ok
+test metrics::spread::tests::a_rank_lies_in_the_first_bound_whose_count_reaches_it ... ok
+test metrics::spread::tests::a_spread_that_counted_nothing_has_no_answer ... ok
+test metrics::spread::tests::bounds_a_member_does_not_hold_are_left_out_and_the_interval_widens ... ok
+test metrics::summary::tests::a_block_of_a_nan_an_infinity_or_a_counter_below_zero_has_no_exact_sums ... ok
+test metrics::summary::tests::a_counters_increase_counts_a_reset_as_its_new_value ... ok
+test metrics::summary::tests::a_gauges_least_and_greatest_put_minus_zero_below_plus_zero ... ok
+test metrics::recorder::tests::a_description_after_a_name_is_open_is_written_at_the_next_write ... ok
+test metrics::remote::tests::a_batch_applies_once_in_order_and_one_sent_again_changes_nothing ... ok
+test metrics::timer::tests::a_series_is_a_part_of_the_timer_a_query_named_by_the_end_of_its_name ... ok
+test metrics::recorder::tests::the_metrics_crates_macros_count_into_the_stores_instruments ... ok
+test metrics::remote::tests::a_gauge_leaves_the_totals_with_its_stream ... ok
+test metrics::remote::tests::a_timers_parts_move_together_and_a_change_whose_buckets_do_not_add_up_is_refused ... ok
+test metrics::timestamp::tests::a_time_reads_as_its_utc_date ... ok
+test metrics::pack::tests::a_series_a_sample_a_millisecond_packs_before_its_head_is_full ... ok
+test metrics::values::tests::a_body_read_as_another_blocks_is_refused ... ok
+test metrics::values::tests::the_extremes_keep_their_bits_in_every_way ... ok
+test pipe::tests::a_challenge_of_another_length_is_a_hello_the_server_cannot_take ... ok
+test pipe::tests::a_client_of_protocol_one_is_refused_with_goaway ... ok
+test metrics::remote::tests::an_instrument_the_store_refuses_is_answered_and_its_changes_go_nowhere ... ok
+test metrics::remote::tests::a_store_started_again_knows_no_session_and_numbers_on_from_its_clients_last_answer ... ok
+test metrics::remote::tests::an_exponential_timers_intervals_count_where_the_client_put_them ... ok
+test pipe::tests::a_frame_before_hello_ends_the_pipe_with_goaway ... ok
+test pipe::tests::a_host_reading_into_its_own_bytes_gets_the_stream_in_order_and_a_wake_for_what_became_ready ... ok
+test pipe::tests::a_method_the_core_does_not_have_is_unimplemented ... ok
+test pipe::tests::a_pipes_store_opens_as_its_options_say_and_a_pipe_that_joins_it_asks_for_the_same_or_nothing ... ok
+test metrics::values::tests::every_way_keeps_the_bits_and_the_shortest_wins ... ok
+test metrics::timer::tests::a_rank_past_the_last_bound_has_no_upper_bound ... ok
+test metrics::timer::tests::an_op_a_timer_has_not_and_a_part_it_keeps_none_of_are_invalid ... ok
+test metrics::timer::tests::a_timer_is_read_by_its_own_name ... ok
+test metrics::timer::tests::a_percentile_uses_the_bounds_two_sets_share_where_they_meet ... ok
+test pipe::tests::a_store_the_program_holds_answers_its_servers_calls ... ok
+test pipe::tests::a_client_sets_and_gets_a_key_through_the_pipe ... ok
+test pipe::tests::an_embedded_store_refuses_to_stop_and_has_no_clock_to_move ... ok
+test pipe::tests::a_closing_server_says_goaway_and_answers_a_later_request_unavailable_unrun ... ok
+test pipe::tests::a_pipes_store_reads_its_encryption_key_from_the_file_its_options_name ... ok
+test pipe::tests::a_field_the_core_does_not_know_is_unimplemented_and_named ... ok
+test pipe::tests::a_read_connection_reads_and_writes_nothing ... ok
+test pipe::tests::sets_in_flight ... ignored, a timing, not a check
+test pipe::tests::pipes_on_one_directory_share_its_store_until_the_last_closes ... ok
+test records::block::tests::a_block_gives_back_its_events_each_value_as_it_was_spelled ... ok
+test records::block::tests::a_block_read_with_another_segments_row_is_refused_and_never_more ... ok
+test pipe::tests::a_run_cancelled_while_it_waits_is_never_handed_the_key ... ok
+test records::block::tests::a_corpus_by_its_columns ... ignored, a measurement, run by hand
+test records::block::tests::a_read_rebuilds_only_the_events_its_columns_leave_and_no_other_column_when_none_is_left ... ok
+test pipe::tests::a_run_of_once_is_handed_to_the_client_and_its_answer_kept_for_the_next ... ok
+test records::block::tests::a_thousand_lines_in_a_block_and_in_a_head_row ... ignored, a measurement, run by hand
+test pipe::tests::a_run_that_failed_or_was_cancelled_hands_the_key_to_the_next_caller ... ok
+test records::block::tests::a_segment_of_one_name_and_one_shape_writes_no_column_of_them ... ok
+test records::bloom::tests::only_short_strings_nearly_all_distinct_look_like_ids ... ok
+test records::block::tests::the_fields_of_a_shape_past_the_segments_columns_come_back_whole ... ok
+test records::bloom::tests::a_filter_holds_every_value_it_was_made_of_and_few_others ... ok
+test pipe::tests::a_transaction_applies_its_writes_or_names_the_read_that_changed ... ok
+test metrics::timer::tests::a_timers_percentile_lies_in_the_bucket_that_holds_its_rank_and_whole_blocks_answer_from_summaries ... ok
+test metrics::query::tests::a_read_past_a_bound_is_a_limit_naming_it ... ok
+test pipe::tests::an_encrypted_bucket_opens_for_a_connection_that_writes_and_for_none_that_only_reads ... ok
+test records::block::tests::a_changed_or_missing_byte_is_refused ... ok
+test records::count::tests::what_a_count_holds_of_different_values_is_bounded_in_bytes_and_a_sum_past_128_bits_is_limit ... ok
+test records::engine::tests::a_span_is_said_in_its_largest_whole_unit ... ok
+test records::count::tests::a_count_finds_what_a_list_finds_packed_and_waiting ... ok
+test metrics::codec::tests::a_corrupt_body_is_refused ... ok
+test records::count::tests::a_sum_of_integers_is_exact_and_a_fraction_makes_it_a_floats ... ok
+test pipe::tests::writes_of_kv_in_flight_hold_no_thread_of_the_session ... ok
+test records::event::tests::a_level_between_two_names_reads_as_the_one_under_it ... ok
+test records::event::tests::fields_are_an_object_or_none ... ok
+test records::event::tests::fields_keep_their_order_and_the_spelling_of_each_value ... ok
+test records::count::tests::an_aggregate_gives_a_row_a_span_and_a_value_of_its_keys ... ok
+test records::count::tests::field_names_are_the_keys_of_fields_and_contexts_sorted ... ok
+test records::count::tests::streams_are_those_with_events_with_what_they_keep_where_it_begins_and_their_newest ... ok
+test records::engine::tests::a_stream_has_a_name_as_a_bucket_has_and_keeps_for_more_than_no_time ... ok
+test records::count::tests::top_gives_a_keys_most_frequent_values_first ... ok
+test records::engine::tests::a_stream_nobody_gave_a_keep_keeps_fourteen_days ... ok
+test records::engine::tests::another_keep_while_the_store_is_open_is_invalid_and_names_both ... ok
+test records::events::tests::a_head_packed_empty_forgets_the_newest_event_it_held ... ok
+test records::events::tests::a_list_is_written_whole_or_not_at_all_and_a_refused_event_names_itself ... ok
+test records::events::tests::a_row_whose_bytes_changed_is_corrupt_and_names_itself ... ok
+test records::engine::tests::a_stream_keeps_what_an_open_gave_it_across_runs_and_an_open_that_gives_none_changes_nothing ... ok
+test records::events::tests::an_appended_event_is_read_at_once_with_what_it_carries ... ok
+test records::events::tests::a_reopened_store_knows_what_its_heads_hold ... ok
+test records::events::tests::an_append_is_cut_into_rows_of_the_events_and_the_bytes_a_row_holds ... ok
+test records::events::tests::an_event_appended_alone_can_be_late_and_a_producer_ahead_of_the_clock_makes_no_one_late ... ok
+test records::events::tests::an_event_and_an_append_have_the_bytes_they_carry_at_most ... ok
+test records::count::tests::an_aggregate_past_ten_thousand_rows_is_limit_and_never_a_smaller_answer ... ok
+test records::events::tests::an_event_is_refused_without_a_name_past_its_keys_or_with_fields_that_are_no_object ... ok
+test records::fuzzing::tests::bytes_of_no_row_fail_corrupt ... ok
+test records::head::tests::a_row_gives_back_its_events_in_the_order_they_were_written ... ok
+test records::head::tests::one_small_event_under_zstd ... ignored, a timing, run by hand
+test records::ints::tests::a_column_cut_short_or_of_a_kind_nobody_wrote_is_said ... ok
+test records::ints::tests::a_column_of_one_value_takes_no_bit_a_value ... ok
+test records::head::tests::a_changed_or_missing_byte_is_refused ... ok
+test records::ints::tests::a_dictionary_or_a_dominant_value_read_otherwise_than_written_is_refused ... ok
+test records::ints::tests::a_few_distinct_values_take_a_dictionary ... ok
+test records::ints::tests::small_values_among_a_few_wide_ones_take_a_rice_code ... ok
+test records::ints::tests::the_value_seven_in_eight_share_is_kept_once_and_the_others_apart ... ok
+test records::ints::tests::any_integers_come_back ... ok
+test records::events::tests::an_events_time_is_from_as_long_ago_as_its_stream_keeps_to_ten_minutes_ahead ... ok
+test records::ints::tests::times_of_a_millisecond_clock_take_a_few_bits_each ... ok
+test records::level::tests::a_colour_marks_a_level_as_brackets_do ... ok
+test records::events::tests::an_event_more_than_ten_seconds_behind_its_streams_newest_is_late ... ok
+test records::level::tests::a_lines_level_is_found_where_its_program_writes_it ... ok
+test records::ints::tests::values_near_a_steady_step_are_kept_as_how_far_off_it_they_lie ... ok
+test records::events::tests::every_stream_is_read_together_and_a_stream_reads_its_own ... ok
+test records::events::tests::late_events_are_packed_from_their_own_head ... ok
+test records::events::tests::events_are_there_after_the_store_opens_again ... ok
+test records::lines::tests::a_stack_trace_goes_on_with_a_cause_a_traceback_and_an_exceptions_name ... ok
+test records::fuzzing::tests::any_text_cut_anywhere_comes_back_line_by_line ... ok
+test pipe::tests::reads_sent_together_are_each_answered_though_workers_take_the_crowd ... ok
+test records::lines::tests::a_line_that_is_no_utf8_keeps_a_replacement_for_each_byte_that_spells_nothing ... ok
+test records::lines::tests::a_line_longer_than_an_event_holds_is_dropped_whole_and_counted ... ok
+test records::lines::tests::a_flush_writes_every_line_ended_and_keeps_one_without_its_newline ... ok
+test records::logfmt::tests::a_logfmt_line_keeps_its_pairs_when_they_spell_it_again ... ok
+test records::fuzzing::tests::a_block_with_any_byte_changed_or_cut_gives_its_events_or_fails_corrupt ... ok
+test records::lines::tests::a_json_line_whose_fields_weigh_past_an_event_is_kept_as_its_text ... ok
+test records::lines::tests::a_lines_text_comes_back_however_it_was_cut_into_writes ... ok
+test pipe::tests::every_method_of_the_schema_is_answered ... ok
+test records::lines::tests::a_logfmt_line_becomes_its_pairs_and_a_json_line_its_fields_which_a_read_finds ... ok
+test records::lines::tests::a_writer_never_waits_drops_what_its_buffer_has_no_room_for_and_closes_with_its_store ... ok
+test records::lines::tests::an_event_that_may_still_grow_waits_for_a_flush_it_did_not_grow_through ... ok
+test records::lines::tests::the_lines_of_a_stack_trace_a_traceback_or_a_json_value_make_one_event ... ok
+test records::logger::tests::a_line_is_printed_as_it_is_logged_and_kept_once_its_logger_flushes ... ok
+test records::logger::tests::a_logger_dropped_with_lines_waiting_loses_none_of_them ... ok
+test records::logger::tests::a_full_buffer_drops_a_line_counts_it_and_a_flush_says_so_once_in_ten_minutes ... ok
+test records::logger::tests::a_logger_opens_with_a_streams_name_a_buffer_of_lines_and_the_streams_keep ... ok
+test records::logger::tests::a_line_the_file_refuses_is_dropped_and_counted_and_the_rest_are_kept ... ok
+test records::lines::tests::however_a_text_is_cut_its_lines_come_back_but_those_longer_than_an_event_holds ... ok
+test records::logger::tests::a_secret_is_hidden_where_it_prints_and_where_it_is_kept ... ok
+test records::logger::tests::a_store_that_closes_keeps_what_its_loggers_held_and_drops_a_line_after ... ok
+test records::logger::tests::an_event_is_kept_with_its_name_and_neither_a_level_nor_a_message ... ok
+test records::merge::tests::a_merge_leaves_overlapping_segments_out ... ok
+test records::maintain::tests::a_blocks_id_is_never_given_twice_though_its_block_left ... ok
+test records::logger::tests::the_stores_own_lines_are_printed_and_never_kept ... ok
+test records::maintain::tests::a_row_goes_once_its_newest_event_is_past_what_its_stream_keeps ... ok
+test records::logger::tests::half_a_buffer_wakes_the_flush_before_its_second ... ok
+test records::maintain::tests::maintenance_with_nothing_to_remove_commits_nothing ... ok
+test records::merge::tests::a_holders_places_are_found_through_an_index ... ok
+test records::maintain::tests::an_event_older_than_its_stream_keeps_is_never_read_and_maintenance_removes_its_row ... ok
+test records::merge::tests::small_segments_merge_four_of_a_size_in_the_order_of_their_times ... ok
+test records::maintain::tests::a_reader_finds_each_event_once_while_heads_pack_and_segments_merge ... ok
+test records::merge::tests::a_merge_goes_past_a_segment_that_no_longer_reads_and_the_other_streams_merge ... ok
+test records::merge::tests::a_merge_that_meets_a_changed_segment_leaves_everything_as_it_was ... ok
+test records::merge::tests::four_small_segments_merge_into_the_one_of_lowest_id_and_keep_their_places ... ok
+test records::merge::tests::a_merged_segment_expires_whole_with_its_places ... ok
+test records::maintain::tests::an_abrupt_exit_loses_no_appended_event_before_or_after_a_pack ... ok
+test records::merge::tests::a_merged_segment_merges_again_and_each_place_still_names_its_own_events ... ok
+test records::merge::tests::places_move_by_where_their_holders_events_begin_when_a_holder_is_not_the_earliest ... ok
+test records::pack::tests::a_head_row_that_left_while_it_was_packed_fails_the_whole_and_leaves_nothing_written ... ok
+test records::pack::tests::a_segment_holds_its_events_in_the_order_of_their_times_those_of_one_time_as_they_were_written ... ok
+test records::pack::tests::a_segment_goes_whole_once_its_newest_event_is_past_what_its_stream_keeps ... ok
+test records::pack::tests::a_read_finds_each_event_once_in_what_is_packed_and_what_waits ... ok
+test records::pack::tests::each_stream_is_packed_by_itself ... ok
+test records::pack::tests::a_streams_events_are_packed_once_its_oldest_row_has_waited_an_hour ... ok
+test records::pack::tests::a_segment_is_cut_into_blocks_of_the_events_and_the_bytes_a_block_holds ... ok
+test records::pack::tests::what_a_read_looks_for_is_found_in_a_block_as_in_a_head ... ok
+test records::poll::tests::a_cursor_keeps_its_place_across_merges_the_middle_of_a_merged_segment_included ... ok
+test records::poll::tests::a_poll_counts_the_events_keep_removed_before_its_cursor_reached_them ... ok
+test records::read::tests::a_filter_finds_a_key_in_the_fields_or_the_context_by_the_json_of_its_value ... ok
+test records::poll::tests::a_poll_gives_every_packed_event_once_a_segment_of_one_stream_at_a_time ... ok
+test records::read::tests::a_name_a_level_and_a_trace_find_their_events ... ok
+test records::read::tests::a_page_ends_at_the_rows_it_fetched_and_the_next_goes_on_from_there ... ok
+test records::read::tests::a_page_never_splits_a_time_and_more_at_one_time_than_it_holds_is_limit ... ok
+test records::read::tests::a_range_is_a_span_before_now_counted_once_or_a_start_in_it_and_an_end_not ... ok
+test records::read::tests::three_reads_of_a_packed_corpus ... ignored, a measurement, run by hand
+test records::read::tests::a_read_passes_a_block_whose_segment_or_filters_say_it_holds_nothing_asked ... ok
+test records::read::tests::a_read_walks_the_time_index_from_the_end_of_its_range_it_begins_at ... ok
+test records::read::tests::events_come_in_the_order_of_their_times_and_those_of_one_time_as_they_were_written ... ok
+test records::read::tests::all_walks_every_event_a_page_at_a_time ... ok
+test records::read::tests::a_search_finds_its_phrase_in_the_message_the_name_and_the_values_whatever_its_case ... ok
+test records::segment::tests::a_key_written_twice_has_a_column_each_time_which_another_shape_shares_by_its_place ... ok
+test records::segment::tests::a_segment_gives_columns_to_its_first_shapes_and_keeps_the_fields_of_the_rest_whole ... ok
+test records::segment::tests::a_segment_keeps_each_name_context_and_shape_once ... ok
+test records::segment::tests::a_segment_row_gives_back_its_schema_and_a_changed_or_missing_byte_is_refused ... ok
+test records::stamp::tests::a_fraction_is_one_to_nine_digits_and_more_stay_text ... ok
+test records::stamp::tests::a_stamp_is_how_far_behind_its_event_it_lies_whatever_its_zone ... ok
+test records::stamp::tests::a_time_no_calendar_or_clock_shows_stays_text ... ok
+test records::stamp::tests::a_value_keeps_up_to_four_stamps_each_within_reach_of_the_one_before ... ok
+test records::stamp::tests::every_layout_spells_its_text_back ... ok
+test records::stamp::tests::stamps_are_cut_only_where_they_pay_for_their_columns ... ok
+test records::stamp::tests::stamps_read_with_other_times_or_from_changed_bytes_are_other_text_or_refused_and_never_more ... ok
+test metrics::instruments::tests::the_overflow_is_a_group_of_its_own ... ok
+test records::repair::tests::a_changed_head_row_is_named_as_a_drop_names_it_and_once_dropped_reads_go_past_it ... ok
+test records::read::tests::pages_go_on_without_losing_or_repeating_an_event_from_either_end ... ok
+test records::read::tests::rows_that_reach_over_a_ranges_end_are_all_read_so_that_the_next_page_begins_past_this_one ... ok
+test records::text::tests::a_column_whose_bytes_changed_is_said_and_never_more ... ok
+test records::text::tests::any_texts_come_back ... ok
+test records::text::tests::byte_strings_come_back_whatever_bytes_they_hold ... ok
+test records::text::tests::lines_short_of_their_count_or_their_last_break_are_refused ... ok
+test records::text::tests::text_past_what_a_decoder_may_expand_is_refused_before_it_is_expanded ... ok
+test records::text::tests::values_that_repeat_are_written_once ... ok
+test records::repair::tests::a_damaged_head_row_is_left_for_a_drop_and_the_rows_around_it_still_pack ... ok
+test records::text::tests::what_a_decoder_expands_is_counted_across_its_columns ... ok
+test records::values::tests::a_column_is_compared_as_it_keeps_its_values_and_none_is_spelled ... ok
+test records::values::tests::a_column_of_a_kind_nobody_wrote_or_cut_short_is_refused ... ok
+test records::values::tests::a_column_read_for_a_few_values_leaves_the_others_empty ... ok
+test records::values::tests::integers_are_kept_as_integers_and_every_value_as_it_was_spelled ... ok
+test records::values::tests::a_counter_takes_no_bit_a_value ... ok
+test records::values::tests::integers_but_for_a_few_keep_those_apart ... ok
+test records::values::tests::quoted_values_are_typed_by_what_is_inside_and_come_back_quoted ... ok
+test records::values::tests::text_that_spells_times_is_kept_with_them_cut_out ... ok
+test records::values::tests::integers_that_count_time_are_kept_as_how_far_behind_their_events_they_lie ... ok
+test records::repair::tests::a_merged_segment_is_dropped_with_its_places_and_a_poll_behind_it_told_of_all ... ok
+test records::repair::tests::only_what_no_longer_reads_is_dropped_a_segment_whole_and_a_poll_behind_it_told ... ok
+test records::repair::tests::what_no_longer_reads_is_said_once_however_often_it_is_met ... ok
+test metrics::fuzzing::tests::a_run_read_from_any_bytes_gives_its_samples_or_fails_corrupt ... ok
+test records::tail::tests::a_tail_ends_when_the_store_closes ... ok
+test records::tail::tests::a_tail_gives_the_events_appended_after_it_opened_a_batch_as_they_come ... ok
+test metrics::explain::tests::a_plan_counts_every_sample_a_call_would_decode_past_their_bound ... ok
+test records::tail::tests::a_tail_takes_a_reads_conditions_and_no_range_order_or_limit ... ok
+test records::pack::tests::what_each_head_holds_is_kept_beside_it_as_its_rows_come_are_packed_and_expire ... ok
+test records::pack::tests::a_segments_worth_is_packed_at_once_and_what_is_left_waits ... ok
+test records::tail::tests::a_tail_slower_than_its_writers_says_how_many_left_before_it_read_them ... ok
+test records::events::tests::records_work_holds_the_stores_memory_waits_for_it_and_one_past_it_is_limit ... ok
+test replication::copy_tests::a_migration_its_home_has_not_shipped_yet_is_unavailable_on_a_copy ... ok
+test records::read::tests::a_read_finds_the_events_of_blocks_of_every_size ... ok
+test replication::copy_tests::a_copy_is_not_made_of_a_file_the_store_wrote_nor_from_a_log_begun_on_a_file_with_pages ... ok
+test replication::copy_tests::a_copy_refuses_an_entry_that_does_not_follow_and_takes_one_it_has_as_nothing ... ok
+test replication::copy_tests::a_copy_killed_between_a_commit_and_its_position_names_what_its_file_holds_and_writes_none_of_it_again ... ok
+test replication::copy_tests::a_copy_whose_last_position_a_power_loss_took_names_what_its_file_holds ... ok
+test replication::copy_tests::a_copy_promoted_with_commits_it_cannot_name_begins_its_log_again_past_them ... ok
+test replication::link_tests::a_copy_s_rate_limits_and_quotas_are_decided_at_their_home ... ok
+test replication::link_tests::a_document_set_on_a_copy_is_indexed_at_its_home_and_found_on_the_copy ... ok
+test replication::link_tests::a_file_a_home_makes_after_a_node_linked_reaches_the_node_with_no_wait_for_its_next_ask ... ok
+test replication::link_tests::a_bucket_and_a_queue_kept_in_a_database_s_file_pass_a_copy_s_writes_to_its_home ... ok
+test replication::link_tests::a_copy_checked_against_its_home_is_its_home_page_for_page_and_a_page_changed_beside_it_is_found ... ok
+test replication::link_tests::a_file_written_on_a_copy_is_kept_at_its_home_and_reads_back_on_the_copy ... ok
+test replication::link_tests::a_file_too_large_to_keep_inline_reaches_a_copy_of_a_copy ... ok
+test replication::copy_tests::a_reader_of_a_copy_never_sees_half_a_commit ... ok
+test replication::link_tests::a_job_added_on_a_copy_runs_at_its_home ... ok
+test replication::link_tests::a_large_file_reaches_a_copy_before_the_commit_that_names_it ... ok
+test replication::copy_tests::a_copy_is_its_home_at_each_commit_and_its_engines_read_it_and_write_nothing ... ok
+test replication::link_tests::a_judged_node_that_cannot_reach_its_witness_writes_nothing_not_even_a_file_born_on_it ... ok
+test replication::link_tests::a_node_that_serves_beyond_this_machine_takes_tls_or_says_insecure ... ok
+test replication::link_tests::a_node_asked_says_the_files_it_serves_and_an_address_with_no_node_says_none ... ok
+test replication::copy_tests::a_copy_takes_what_its_home_writes_next_its_caches_following ... ok
+test replication::link_tests::a_live_move_hands_a_file_s_home_over_and_loses_no_commit ... ok
+test replication::link_tests::a_schedule_a_copy_opens_is_kept_and_run_at_its_home ... ok
+test replication::link_tests::a_copy_promoted_once_its_home_stopped_moves_the_route_the_catalog_names ... ok
+test replication::link_tests::a_node_with_another_token_takes_nothing ... ok
+test replication::link_tests::a_link_cut_goes_on_from_its_position_and_a_node_reads_its_copy_while_cut ... ok
+test replication::link_tests::a_node_that_stops_refuses_at_once_the_writes_waiting_for_a_lease ... ok
+test replication::link_tests::a_node_takes_a_file_its_from_does_not_serve_straight_from_its_home_and_writes_it_there ... ok
+test replication::link_tests::a_synchronous_node_a_witness_judges_names_the_copies_it_waits_for ... ok
+test replication::link_tests::a_copy_promoted_once_its_home_stopped_is_the_home_the_nodes_behind_it_go_on_from ... ok
+test replication::link_tests::a_node_three_links_away_holds_the_home_s_files_and_follows_its_writes ... ok
+test kv::bucket::tests::a_branch_reads_in_pages_in_the_order_of_its_keys ... ok
+test replication::link_tests::a_synchronous_home_waits_for_the_copy_it_chose_and_counts_the_commits_none_held ... ok
+test replication::link_tests::a_synchronous_home_with_no_copy_does_its_own_work_and_says_of_each_write_that_no_copy_holds_it ... ok
+test replication::link_tests::a_synchronous_home_answers_a_write_once_a_copy_holds_it ... ok
+test replication::link_tests::a_move_its_new_home_never_claimed_is_called_off_and_a_later_move_goes_on_past_it ... ok
+test replication::link_tests::an_encrypted_bucket_s_value_written_on_a_copy_crosses_the_link_sealed ... ok
+test replication::link_tests::a_write_on_a_copy_two_links_away_commits_at_its_home_and_reads_back_at_once ... ok
+test replication::message::tests::every_message_reads_back_as_it_was_written ... ok
+test replication::link_tests::a_node_s_status_says_which_files_it_writes_and_where_its_copies_stand ... ok
+test replication::link_tests::once_on_two_copies_runs_a_key_s_function_once_across_the_nodes ... ok
+test replication::link_tests::an_old_home_back_without_its_demotion_hands_no_node_of_a_later_epoch_its_file ... ok
+test replication::link_tests::nodes_with_a_catalog_write_the_files_they_made_and_copy_the_others_with_no_list ... ok
+test replication::pack::tests::what_is_packed_unpacks_as_it_was_and_a_page_sent_again_costs_little ... ok
+test replication::stress_tests::every_answered_write_survives_restarts_moves_and_a_failover_and_every_copy_is_its_home ... ignored, a run of minutes, by hand
+test replication::node_tests::a_node_logs_every_file_and_each_log_rebuilds_its_file_across_restarts ... ok
+test replication::node_tests::a_store_alone_keeps_no_log ... ok
+test replication::link_tests::a_direct_link_takes_nothing_of_a_node_that_is_not_the_home_the_catalog_names ... ok
+test schedule::tests::a_task_that_panics_keeps_running_on_its_period ... ok
+test replication::link_tests::two_nodes_write_their_own_databases_and_copy_each_other_s ... ok
+test schedule::tests::a_wake_without_background_work_does_nothing ... ok
+test schedule::tests::without_background_work_nothing_runs_and_no_thread_starts ... ok
+test schedule::tests::work_added_after_stop_is_refused ... ok
+test replication::tests::a_copy_takes_a_file_s_log_whole_with_no_engine_open ... ok
+test search::analyzer::tests::a_word_lies_where_its_place_in_the_normalized_text_says ... ok
+test search::analyzer::tests::latin_accents_fold_and_a_word_keeps_only_its_letters_and_digits ... ok
+test search::analyzer::tests::only_cyrillic_words_are_stemmed_and_only_where_the_stem_differs ... ok
+test search::analyzer::tests::stress_marks_and_yo_go_and_short_i_stays ... ok
+test search::analyzer::tests::unspaced_scripts_become_pairs_beside_spaced_words ... ok
+test schedule::tests::work_runs_every_period_until_the_scheduler_stops ... ok
+test search::clusters::tests::a_search_from_clusters_over_a_hundred_thousand_takes ... ignored, a timing, run by hand
+test schedule::tests::a_woken_task_runs_before_its_period_and_again_when_woken_while_it_runs ... ok
+test search::clusters::tests::a_cluster_grown_past_twice_its_size_splits_in_two ... ok
+test search::clusters::tests::a_vector_set_once_the_clusters_serve_is_found_from_the_head_and_once_assigned ... ok
+test search::clusters::tests::k_means_gathers_the_rows_drawn_about_each_center ... ok
+test replication::link_tests::a_counter_s_adds_on_a_copy_answer_at_once_and_reach_its_home_each_once ... ok
+test search::correct::tests::a_word_is_read_with_one_edit_from_five_letters_and_two_from_nine ... ok
+test search::correct::tests::only_the_nearest_are_candidates ... ok
+test search::document::tests::a_document_counts_its_words_and_stems_by_part ... ok
+test search::document::tests::a_string_document_is_its_own_text_and_a_field_of_no_text_is_refused ... ok
+test search::execute::tests::of_equal_scores_the_lower_document_comes_first ... ok
+test search::clusters::tests::recall_removed_is_exact_at_once_and_drops_the_clusters ... ok
+test replication::tests::a_log_keeps_its_bounds_and_counts_on_past_the_segments_it_removed ... ok
+test search::filter::tests::a_document_holds_each_value_of_its_list_and_none_where_it_has_none ... ok
+test search::filter::tests::a_filter_counts_the_conditions_inside_or_and_and ... ok
+test replication::link_tests::a_copy_promoted_with_adds_still_queued_counts_them_itself_once ... ok
+test search::filter::tests::a_union_and_an_intersection_keep_their_documents_in_order ... ok
+test search::filter::tests::a_value_is_a_term_by_its_type ... ok
+test search::filter::tests::places_sort_as_their_numbers_do ... ok
+test search::hybrid::tests::a_half_of_equal_scores_scales_each_to_one ... ok
+test search::hybrid::tests::a_rerank_orders_the_words_hits_by_their_cosines_and_finds_nothing_else ... ok
+test search::hybrid::tests::a_sum_scales_each_half_to_its_own_lowest_and_highest ... ok
+test search::execute::tests::the_best_a_filter_passes_are_the_best_of_every_posting_it_passes_on_either_path ... ok
+test search::index::tests::a_changed_vector_weight_rebuilds_nothing_and_the_next_search_reads_it ... ok
+test search::index::tests::a_changed_weight_rebuilds_nothing_and_the_next_search_reads_it ... ok
+test search::filter::tests::a_ranges_blocks_hold_every_number_within_it_and_none_without ... ok
+test search::index::tests::a_field_removed_leaves_searches_at_once_and_one_added_is_read_beside_the_index_until_it_switches_in ... ok
+test search::index::tests::a_filter_keeps_a_search_to_its_documents_and_names_what_it_cannot_read ... ok
+test replication::link_tests::a_node_cut_off_from_the_catalog_s_home_writes_its_files_and_makes_no_new_one ... ok
+test search::index::tests::a_misspelt_word_is_read_as_the_nearest_and_corrected_says_the_text_read ... ok
+test search::index::tests::a_rebuild_that_cannot_read_a_document_fails_and_the_index_answers_as_before ... ok
+test replication::link_tests::a_witness_that_starts_again_keeps_each_lease_s_holder_and_its_home_writes_on ... ok
+test search::index::tests::a_search_by_a_vector_answers_the_nearest_by_their_cosine ... ok
+test search::index::tests::a_search_by_a_vector_over_a_hundred_thousand_takes ... ignored, a timing, run by hand
+test search::index::tests::a_dropped_index_refuses_its_handles_and_leaves_no_row ... ok
+test search::index::tests::a_search_finds_documents_by_any_of_its_words_the_best_first ... ok
+test search::index::tests::a_set_is_seen_by_the_next_search_and_a_deleted_document_never_answers ... ok
+test search::index::tests::a_word_is_found_as_written_and_by_its_stem_in_any_script ... ok
+test search::index::tests::a_word_new_since_the_dictionary_was_built_is_read_once_maintenance_builds_it_again ... ok
+test search::index::tests::a_word_that_matches_is_never_changed ... ok
+test replication::link_tests::a_synchronous_home_s_lease_goes_only_to_a_copy_it_waited_for_once_every_one_stands ... ok
+test search::index::tests::an_index_answers_after_a_restart_as_it_did_before ... ok
+test search::index::tests::an_index_rebuilt_by_hand_refuses_a_change_that_needs_it_until_reindex_asks ... ok
+test search::clusters::tests::a_search_with_recall_is_exact_until_its_clusters_serve_and_then_finds_its_share ... ok
+test search::index::tests::an_index_with_vectors_asks_each_set_for_one_and_refuses_a_vector_it_cannot_compare ... ok
+test search::index::tests::errors_name_the_index_the_id_and_what_failed ... ok
+test search::execute::tests::the_best_by_their_blocks_bounds_are_the_best_by_every_posting ... ok
+test search::clusters::tests::an_index_reopened_mid_build_goes_on_and_serves ... ok
+test search::index::tests::get_answers_the_value_set_or_none ... ok
+test search::index::tests::pages_of_a_search_join_into_its_whole_ranking ... ok
+test search::index::tests::a_crash_between_steps_of_packing_or_purging_leaves_the_last_commit ... ok
+test search::index::tests::set_many_sets_every_document_in_one_commit_or_none ... ok
+test search::index::tests::an_index_whose_numbers_pass_twice_its_documents_is_numbered_again_and_answers_alike ... ok
+test search::index::tests::vectors_added_leave_the_documents_held_without_and_other_dimensions_are_refused ... ok
+test search::index::tests::where_a_filter_is_scored_alone_takes ... ignored, a timing, run by hand
+test search::index::tests::an_index_reopened_in_the_middle_of_a_rebuild_goes_on_from_where_it_stood ... ok
+test search::postings::tests::a_directory_a_block_and_a_short_list_read_back_as_written ... ok
+test search::postings::tests::bytes_that_break_an_invariant_say_which ... ok
+test search::rabitq::tests::a_member_at_its_centroid_is_estimated_by_the_centroid ... ok
+test search::rabitq::tests::a_rotation_keeps_lengths_and_dot_products ... ok
+test search::rabitq::tests::an_estimate_lies_near_the_cosine ... ok
+test search::score::tests::a_bound_from_a_blocks_largest_frequency_and_shortest_length_is_never_below_its_postings ... ok
+test search::score::tests::a_rarer_key_tells_more ... ok
+test search::settings::tests::a_field_added_takes_a_new_number_at_once_to_an_empty_index_and_asks_a_rebuild_of_one_that_holds_documents ... ok
+test search::settings::tests::a_filter_removed_leaves_at_once_and_one_added_waits_for_an_empty_index_as_a_field_does ... ok
+test search::settings::tests::a_vector_weight_is_from_zero_to_one_and_never_beside_a_rerank ... ok
+test search::settings::tests::a_weight_and_a_field_removed_change_at_once_and_say_so ... ok
+test search::settings::tests::a_weight_is_above_zero_and_a_path_names_a_field ... ok
+test search::settings::tests::settings_read_back_as_written ... ok
+test search::settings::tests::vectors_added_change_at_once_and_other_dimensions_or_none_are_refused ... ok
+test search::table::tests::a_key_reads_back_from_the_value_a_document_keeps ... ok
+test search::table::tests::a_triggers_statement_starts_as_sqlite_keeps_it_and_quotes_every_name ... ok
+test search::table_index::tests::a_column_a_migration_dropped_reads_as_empty_until_the_index_is_opened_without_it ... ok
+test search::table_index::tests::a_column_added_reads_the_table_again_beside_the_index_and_a_drop_takes_the_triggers_off ... ok
+test search::table_index::tests::a_row_whose_vector_does_not_read_fails_its_write_and_one_beside_the_store_is_left_out ... ok
+test replication::link_tests::an_old_home_whose_move_went_silent_stays_fenced_while_the_catalog_is_out_of_reach ... ok
+test replication::link_tests::a_cut_between_a_home_and_its_witness_never_leaves_two_homes_taking_writes ... ok
+test search::table_index::tests::a_search_in_the_transaction_that_wrote_sees_its_writes ... ok
+test search::table_index::tests::a_row_written_while_no_process_had_its_index_open_reaches_it_at_its_next_open ... ok
+test search::table_index::tests::a_table_s_index_follows_one_table_by_a_key_of_unique_values ... ok
+test search::table_index::tests::a_table_a_migration_rebuilt_is_read_again_when_its_index_opens ... ok
+test search::table_index::tests::a_write_from_beside_the_store_reaches_the_index_at_the_store_s_next_write ... ok
+test replication::tests::a_log_keeps_the_segments_a_node_linked_now_has_not_applied_within_four_times_its_bytes ... ok
+test search::index::tests::packing_and_purging_change_no_answer ... ok
+test search::vectors::tests::a_code_that_no_longer_reads_is_named ... ok
+test search::table_index::tests::a_write_that_rolls_back_changes_neither_the_table_nor_its_index ... ok
+test search::vectors::tests::a_dot_product_of_levels_is_exact_at_its_extremes ... ok
+test search::vectors::tests::a_vector_of_another_length_not_finite_or_of_zeros_is_refused ... ok
+test search::table_index::tests::every_way_a_row_changes_reaches_its_index_and_a_hit_is_the_row ... ok
+test search::vectors::tests::codes_rule_out_most_vectors ... ok
+test space::tests::a_disk_with_room_says_how_much ... ok
+test search::table_index::tests::a_write_from_beside_the_store_reaches_the_index_within_a_second_when_the_store_writes_nothing ... ok
+test search::vectors::tests::a_codes_range_holds_the_cosine_of_every_vector ... ok
+test sql::columns::tests::a_column_of_integers_or_of_reals_alone_is_packed_and_any_other_keeps_its_values ... ok
+test sql::columns::tests::a_column_that_holds_no_value_is_what_its_declaration_says ... ok
+test sql::columns::tests::a_null_among_numbers_is_marked_and_is_zero_or_a_nan ... ok
+test sql::database_tests::a_batch_that_would_commit_writes_none_of_its_statements ... ok
+test sql::database_tests::a_batch_writes_all_of_its_statements_or_none ... ok
+test sql::database_tests::a_broken_constraint_says_which_as_sqlite_names_it ... ok
+test sql::database_tests::a_call_around_a_transaction_from_inside_it_is_invalid ... ok
+test sql::database_tests::a_constraint_failing_after_rows_came_rolls_the_whole_write_back ... ok
+test sql::database_tests::a_database_closes_with_its_store ... ok
+test sql::database_tests::a_database_applies_each_migration_once_and_checks_them_at_every_open ... ok
+test sql::database_tests::a_database_opens_without_migrations_as_it_is ... ok
+test sql::database_tests::a_kept_statement_names_the_columns_a_table_has_after_a_change_of_it ... ok
+test sql::database_tests::a_database_commits_as_far_as_it_says_or_as_its_store_does ... ok
+test sql::database_tests::a_key_already_held_is_a_conflict_and_another_constraint_is_invalid ... ok
+test sql::database_tests::a_name_that_could_leave_sql_or_meet_another_is_refused ... ok
+test sql::database_tests::a_migration_changed_renamed_missing_or_out_of_order_refuses_to_open ... ok
+test sql::database_tests::a_query_is_known_by_its_first_word_past_spaces_and_comments ... ok
+test sql::database_tests::a_migration_changes_tables_and_nothing_of_its_connection ... ok
+test sql::database_tests::a_pragma_that_only_reads_runs ... ok
+test sql::database_tests::a_row_reads_as_the_programs_type_and_each_value_as_it_went_in ... ok
+test sql::database_tests::a_statement_changes_nothing_of_the_connection_it_runs_on ... ok
+test sql::database_tests::a_transaction_past_its_bound_rolls_back ... ok
+test sql::database_tests::a_transaction_sees_its_writes_and_rolls_back_on_an_error ... ok
+test sql::database_tests::a_statement_reads_no_other_database_through_an_attach ... ok
+test sql::database_tests::a_value_sqlite_would_change_is_refused_and_every_placeholder_takes_one ... ok
+test sql::database_tests::a_value_that_does_not_read_as_its_field_names_its_column ... ok
+test search::index::tests::searches_and_writes_from_many_threads_answer_as_one_at_a_time_would ... ok
+test search::index::tests::a_set_many_past_its_bound_is_a_limit_and_sets_nothing ... ok
+test sql::database_tests::reading_past_the_bound_is_a_limit ... ok
+test sql::database_tests::a_write_with_returning_runs_on_the_writer_and_gives_its_rows_once_durable ... ok
+test sql::included::tests::a_selects_columns_are_named_by_themselves_or_by_their_as ... ok
+test sql::included::tests::rows_read_back_from_their_literals ... ok
+test sql::migrations::tests::a_migrations_name_numbers_it ... ok
+test sql::migrations::tests::migrations_load_in_the_order_of_their_numbers_however_wide_each_is_written ... ok
+test sql::database_tests::exec_says_what_it_changed_and_the_rowid_of_its_insert ... ok
+test sql::pieces::tests::a_piece_with_an_and_or_an_or_of_its_own_does_not_stand_alone ... ok
+test sql::pieces::tests::a_question_mark_in_a_string_or_a_comment_is_no_placeholder ... ok
+test sql::database_tests::one_given_two_rows_of_a_write_rolls_the_write_back ... ok
+test sql::query_tests::a_join_reads_its_first_table_and_a_table_inside_a_transaction_rolls_back_with_it ... ok
+test sql::query_tests::a_page_reads_after_the_last_row_of_the_one_before_and_only_its_own_query ... ok
+test sql::database_tests::migrations_run_without_foreign_keys_and_leave_none_broken ... ok
+test sql::query_tests::a_table_inserts_rows_and_reads_them_back_as_its_type ... ok
+test sql::database_tests::rows_hold_the_stores_memory_while_a_call_holds_them ... ok
+test sql::query_tests::every_query_of_the_vectors_is_the_statement_every_sdk_writes ... ok
+test sql::query_tests::an_included_query_names_its_columns_and_its_limit_and_includes_nothing ... ok
+test sql::query_tests::an_included_query_gives_each_row_its_rows_every_value_as_it_is_kept ... ok
+test sql::query_tests::an_upsert_sets_only_what_it_names_on_the_row_its_owner_holds ... ok
+test sql::query_tests::an_update_or_a_delete_changes_what_its_condition_says_and_refuses_every_row ... ok
+test sqlite::capture::tests::a_commit_its_observer_refuses_is_outcome_unknown_and_the_next_open_hands_it ... ok
+test search::index::tests::writes_while_an_index_is_read_again_reach_its_new_rows_and_it_answers_by_them_once_switched ... ok
+test sqlite::capture::tests::a_file_open_becomes_a_copy_and_a_home_again_its_commits_handed_only_as_a_home ... ok
+test sqlite::constraint::tests::a_constraint_is_named_as_sqlite_says_it ... ok
+test sqlite::capture::tests::a_wal_header_and_frames_read_as_sqlite_recovers_them ... ok
+test sqlite::capture::tests::a_wal_started_over_beside_the_store_is_a_gap ... ok
+test sqlite::file::tests::a_failing_write_rolls_back_alone ... ok
+test sqlite::file::tests::a_copy_s_readers_paused_hold_its_file_open_nowhere_and_their_reads_wait_for_what_replaces_it ... ok
+test sqlite::capture::tests::a_process_that_died_leaves_the_commits_its_observer_lost_to_the_next_open ... ok
+test sqlite::file::tests::a_given_statement_that_starts_as_the_adapters_own_is_refused_unrun ... ok
+test sqlite::file::tests::a_migration_the_program_does_not_have_or_has_edited_is_refused ... ok
+test search::vectors::tests::the_best_by_codes_are_the_best_by_every_vector_bit_for_bit_of_all_or_of_those_a_filter_passes ... ok
+test sqlite::file::tests::a_panicking_write_fails_alone_and_the_writer_goes_on ... ok
+test sqlite::file::tests::a_read_that_waited_takes_the_next_reader_before_one_that_came_after_it ... ok
+test sqlite::file::tests::a_commit_gathers_the_write_that_waited_and_the_one_its_last_answered ... ok
+test sqlite::file::tests::a_read_sees_one_snapshot_while_a_write_commits_beside_it ... ok
+test sqlite::file::tests::a_read_waits_for_a_busy_reader_and_then_gives_up ... ok
+test sqlite::file::tests::a_reader_cannot_write ... ok
+test sqlite::file::tests::closing_answers_the_queued_writes_and_refuses_new_ones ... ok
+test sqlite::file::tests::a_transaction_keeps_its_writes_only_when_it_succeeds ... ok
+test sqlite::file::tests::a_write_heavier_than_the_group_commits_alone ... ok
+test sqlite::file::tests::every_caller_of_a_commit_gets_its_own_answer_though_callers_wake_one_another ... ok
+test sqlite::file::tests::idle_readers_close_but_one ... ok
+test sqlite::file::tests::durability_sets_how_far_a_commit_goes ... ok
+test sqlite::file::tests::migrations_apply_once_in_order ... ok
+test sqlite::capture::tests::every_commit_of_every_kind_is_handed_once_and_rebuilds_the_file ... ok
+test sqlite::file::tests::no_connection_attaches_a_file_whoever_wrote_the_statement ... ok
+test sqlite::file::tests::sqlite_takes_the_cores_mutexes_before_its_first_connection ... ok
+test sqlite::file::tests::the_build_gives_each_connection_a_page_cache_of_its_own ... ok
+test sqlite::mutex::tests::a_reentrant_lock_is_its_holders_until_it_leaves_as_often_as_it_entered ... ok
+test sqlite::mutex::tests::a_thread_past_its_spins_parks_and_is_woken ... ok
+test sqlite::file::tests::sqlite_counts_the_memory_it_holds ... ok
+test sqlite::mutex::tests::sqlite_is_given_a_mutex_by_its_kind_and_the_same_one_by_its_number ... ok
+test sqlite::prefix::tests::a_prefix_ends_at_the_first_text_past_it ... ok
+test sqlite::file::tests::what_a_write_asks_to_run_after_its_commit_runs_in_commit_order_and_never_after_a_rollback ... ok
+test store::tests::a_closed_store_opens_nothing_more ... ok
+test store::tests::a_directory_opens_in_one_store_at_a_time ... ok
+test store::tests::a_file_is_claimed_by_one_engine_until_it_lets_go ... ok
+test store::tests::a_missing_directory_is_created ... ok
+test store::tests::a_store_dropped_without_close_closes_its_engines_and_lets_go ... ok
+test store::tests::engines_close_the_last_opened_first ... ok
+test store::tests::the_store_reads_the_clock_it_was_given ... ok
+test typos::tests::a_word_is_not_near_itself_and_none_is_past_the_edits_asked ... ok
+test typos::tests::an_empty_dictionary_has_nothing_near ... ok
+test sqlite::mutex::tests::a_lock_lets_one_thread_in_at_a_time ... ok
+test typos::tests::letters_count_as_letters_in_any_script ... ok
+test typos::tests::two_letters_swapped_are_one_edit ... ok
+test typos::tests::edits_past_two_look_across_two ... ok
+test typos::tests::the_nearest_comes_first_and_words_as_near_in_their_order ... ok
+test sqlite::file::tests::writes_submitted_while_a_commit_runs_return_at_once_and_share_the_next ... ok
+test store::tests::a_store_opened_beside_its_holder_reads_what_it_commits_and_writes_nothing ... ok
+test sqlite::file::tests::writes_from_many_threads_share_their_commits ... ok
+test wire::blobs::tests::a_file_put_over_the_wire_reads_back_whole_in_one_answer ... ok
+test wire::blobs::tests::a_connection_that_ends_mid_upload_leaves_nothing ... ok
+test wire::backup::tests::a_connection_that_may_not_administer_takes_no_backup ... ok
+test wire::blobs::tests::a_large_file_goes_up_and_comes_down_in_pieces_within_the_credit ... ok
+test wire::blobs::tests::a_read_on_an_etag_the_path_no_longer_holds_is_a_conflict ... ok
+test wire::blobs::tests::a_range_reads_only_its_bytes_and_is_not_checked ... ok
+test wire::blobs::tests::an_upload_cancelled_or_refused_leaves_nothing ... ok
+test wire::backup::tests::a_backup_its_client_cancels_ends_and_lets_its_worker_go ... ok
+test wire::blobs::tests::create_over_the_wire_writes_once ... ok
+test wire::channels::tests::a_read_connection_subscribes_but_publishes_nothing_and_a_publish_is_checked ... ok
+test wire::channels::tests::a_message_larger_than_the_connection_takes_is_counted_missed_and_the_next_follows ... ok
+test wire::codec::tests::a_field_of_another_type_is_refused_by_its_name ... ok
+test wire::codec::tests::a_map_of_more_than_fifteen_fields_writes_the_head_a_map_16_has ... ok
+test wire::codec::tests::a_map_of_names_is_refused_for_a_name_twice_or_a_number ... ok
+test wire::blobs::tests::a_whole_read_of_a_changed_byte_ends_corrupt_before_its_last_piece ... ok
+test wire::codec::tests::a_message_is_refused_for_the_rule_its_body_breaks ... ok
+test wire::codec::tests::a_value_reads_as_the_row_any_language_wrote ... ok
+test wire::codec::tests::a_value_the_profile_refuses_is_refused_in_a_message_too ... ok
+test wire::codec::tests::a_zero_is_left_out_unless_it_was_given ... ok
+test wire::codec::tests::a_message_reserves_what_it_writes_however_large_its_values ... ok
+test wire::codec::tests::every_vector_of_the_schema_reads_and_writes_its_own_bytes ... ok
+test wire::channels::tests::a_subscription_answers_once_it_is_registered_then_sends_what_is_published_under_its_branch ... ok
+test wire::channels::tests::a_connection_whose_host_reads_nothing_stops_its_subscriptions_near_its_bound_and_goes_on_once_read ... ok
+test wire::frame::tests::a_reader_says_how_many_frames_wait_whole ... ok
+test wire::frame::tests::every_frame_vector_reads_back_its_header_and_body ... ok
+test wire::frame::tests::every_refused_frame_is_refused_from_its_header ... ok
+test wire::config::tests::a_config_opened_over_the_wire_reads_the_layers_its_program_sent ... ok
+test wire::config::tests::a_follow_sends_the_value_now_then_each_change_until_cancelled ... ok
+test wire::config::tests::a_read_connection_opens_and_follows_a_config_and_changes_none ... ok
+test replication::link_tests::a_snapshot_read_while_its_home_writes_becomes_the_home_s_file ... ok
+test wire::jobs::tests::a_cancel_of_a_job_the_client_holds_tells_its_handler_and_settles_nothing ... ok
+test wire::jobs::tests::a_client_adds_finds_and_cancels_jobs_by_their_ids ... ok
+test wire::jobs::tests::a_client_that_leaves_with_a_job_in_hand_fails_that_attempt ... ok
+test wire::jobs::tests::a_closing_server_hands_its_workers_no_job_more ... ok
+test wire::jobs::tests::a_job_the_client_holds_when_its_worker_ends_fails_that_attempt ... ok
+test wire::jobs::tests::a_schedule_opened_over_the_wire_keeps_its_one_job ... ok
+test wire::jobs::tests::a_client_works_a_queue_one_job_at_a_time_for_each_handler ... ok
+test wire::backup::tests::a_backup_over_the_wire_is_its_stores_zip_in_pieces_within_the_clients_credit ... ok
+test replication::link_tests::an_old_home_started_again_after_a_crash_and_a_failover_becomes_a_copy ... ok
+test wire::jobs::tests::a_step_one_attempt_kept_is_found_by_the_next ... ok
+test wire::jobs::tests::a_transaction_of_jobs_writes_all_of_its_jobs_or_none ... ok
+test wire::jobs::tests::a_value_that_is_not_json_is_refused_before_it_is_kept ... ok
+test wire::jobs::tests::a_watch_ends_cancelled_with_its_job_and_at_once_with_no_job ... ok
+test replication::node_tests::a_crash_after_the_wal_started_over_loses_nothing_its_log_had_not_synced ... ok
+test wire::jobs::tests::a_watch_the_client_cancels_or_its_server_leaves_ends_with_why ... ok
+test wire::jobs::tests::a_watch_follows_its_job_through_a_client_worker_to_its_end ... ok
+test wire::jobs::tests::a_stopped_worker_takes_no_job_more_and_gives_back_those_it_never_sent ... ok
+test wire::jobs::tests::a_worker_until_idle_runs_what_is_due_and_then_its_stream_ends ... ok
+test wire::jobs::tests::a_client_that_read_its_answer_finds_its_stream_ended ... ok
+test wire::jobs::tests::what_a_handler_reports_shows_while_its_job_runs ... ok
+test wire::locks::tests::a_lease_outlives_its_connection_and_its_request_asked_again_answers_it ... ok
+test wire::locks::tests::a_cancelled_hold_leaves_the_line_and_is_answered_cancelled ... ok
+test wire::locks::tests::a_semaphore_held_over_the_wire_has_no_fence_and_names_are_checked ... ok
+test wire::jobs::tests::writes_of_jobs_in_flight_hold_no_thread_of_the_session ... ok
+test wire::locks::tests::a_hold_answers_once_the_key_is_given_and_a_hold_that_would_not_wait_says_it_is_held ... ok
+test wire::metrics::tests::a_clients_last_data_ends_its_instruments_with_the_last_answer ... ok
+test wire::msgpack::tests::every_refused_vector_is_refused ... ok
+test wire::msgpack::tests::every_value_vector_decodes_and_encodes_canonically ... ok
+test wire::metrics::tests::a_page_holds_what_a_body_holds_and_says_where_the_rest_starts ... ok
+test wire::metrics::tests::a_read_connection_reads_metrics_and_neither_ingests_nor_counts ... ok
+test wire::metrics::tests::an_aggregate_and_the_newest_samples_answer_over_the_wire ... ok
+test wire::jobs::tests::the_server_sends_a_worker_no_more_than_the_credit_its_client_granted ... ok
+test wire::metrics::tests::an_instruments_batch_sent_again_on_another_connection_counts_once ... ok
+test wire::metrics::tests::a_read_comes_back_in_parts_each_value_bit_for_bit ... ok
+test wire::metrics::tests::what_a_store_holds_and_its_removal_over_the_wire ... ok
+test wire::records::tests::a_poll_from_no_cursor_finds_nothing_packed_yet_and_gives_a_cursor ... ok
+test wire::records::tests::a_list_is_appended_whole_or_not_at_all_and_a_refused_event_names_its_place ... ok
+test wire::records::tests::a_query_reads_by_what_events_hold_and_counts_and_aggregates_them ... ok
+test wire::records::tests::a_read_connection_reads_and_gives_no_stream_a_keep_nor_appends ... ok
+test wire::records::tests::a_tail_sends_the_events_appended_after_it_that_its_query_finds_until_cancelled ... ok
+test wire::records::tests::an_appended_event_comes_back_whole_its_fields_spelled_as_they_were_written ... ok
+test wire::records::tests::a_writers_pieces_become_events_however_its_lines_were_cut ... ok
+test wire::records::tests::every_stream_says_what_it_keeps_and_the_keys_its_events_hold ... ok
+test wire::records::tests::a_tail_slower_than_the_writers_says_how_many_left_the_hold_before_it_read_them ... ok
+test wire::session::tests::every_method_runs_as_the_shape_its_schema_line_says ... ok
+test wire::records::tests::what_no_longer_reads_is_listed_and_dropped_and_what_still_reads_is_refused ... ok
+test wire::search::tests::a_read_connection_opens_an_index_only_as_it_is_and_writes_none ... ok
+test wire::search::tests::a_refusal_over_the_wire_names_what_failed ... ok
+test wire::session::tests::a_read_goes_to_the_workers_while_they_have_reads_of_its_connection ... ok
+test wire::sql::tests::a_client_says_how_far_a_databases_commits_go_and_one_open_keeps_what_it_has ... ok
+test wire::search::tests::a_table_s_index_opens_in_its_database_and_its_hits_carry_their_rows ... ok
+test wire::search::tests::an_index_sets_reads_searches_and_deletes_documents_over_the_wire ... ok
+test wire::search::tests::an_index_is_listed_and_dropped_over_the_wire ... ok
+test wire::sql::tests::a_client_opens_a_database_writes_it_and_reads_its_rows ... ok
+test wire::sql::tests::a_connection_that_writes_attaches_no_file_and_ends_no_transaction ... ok
+test wire::sql::tests::a_read_connection_queries_on_a_reader_and_changes_nothing ... ok
+test wire::sql::tests::a_row_larger_than_a_message_is_limit_by_columns_as_by_rows ... ok
+test wire::sql::tests::a_bucket_and_a_queue_opened_from_a_database_write_inside_its_transactions ... ok
+test wire::sql::tests::a_transaction_holds_its_calls_until_its_last_data_commits_or_rolls_back ... ok
+test wire::sql::tests::a_statements_columns_hold_what_its_rows_hold ... ok
+test wire::workers::tests::a_thread_that_lingers_takes_the_next_job_with_no_wake_and_no_thread_more ... ok
+test wire::workers::tests::jobs_queued_for_sleeping_threads_wake_them_one_through_another ... ok
+test wire::workers::tests::the_jobs_behind_one_that_blocks_its_thread_get_a_thread_of_their_own ... ok
+test wire::workers::tests::a_thread_sleeps_once_no_job_comes_within_the_linger ... ok
+test wire::sql::tests::rows_written_as_they_are_read_are_the_message_its_codec_writes ... ok
+test wire::sql::tests::writes_through_a_query_in_flight_hold_no_thread_of_the_session ... ok
+test wire::sql::tests::a_transaction_whose_client_stalls_or_cancels_is_rolled_back_by_the_server ... ok
+test wire::channels::tests::a_client_that_grants_no_credit_falls_behind_and_is_told_how_many_it_missed ... ok
+test wire::sql::tests::a_download_holds_the_stores_memory_until_its_last_part_is_sent ... ok
+test wire::sql::tests::columns_past_one_message_come_in_parts_of_the_same_rows_within_the_clients_credit ... ok
+test wire::sql::tests::rows_past_one_message_come_in_parts_within_the_clients_credit ... ok
+test search::table_index::tests::through_a_long_mix_of_writes_a_search_answers_what_an_index_made_afresh_of_the_rows_would ... ok
+test replication::node_tests::a_log_whose_tail_a_crash_took_is_mended_from_the_wal_at_any_byte ... ok
+test search::index::tests::searches_by_a_vector_and_by_both_answer_what_scoring_every_document_answers ... ok
+test sqlite::capture::tests::the_wal_is_checkpointed_only_after_its_commits_are_synced_and_starts_over ... ok
+test search::index::tests::a_filtered_search_answers_what_scoring_every_document_it_passes_answers ... ok
+test search::index::tests::through_a_long_mix_the_file_stays_near_a_fresh_build_of_the_same_documents ... ok
+test search::index::tests::a_search_answers_what_scoring_every_document_answers_under_sets_deletes_packing_and_purging ... ok
+
+test result: ok. 1036 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 57.21s
+
+     Running unittests src\main.rs (target\debug\deps\tinystore-47f5bb398ce97c0c.exe)
+
+running 45 tests
+test args::tests::a_clock_is_a_private_servers ... ok
+test args::tests::a_sidecar_stays_thirty_seconds_unless_told ... ok
+test args::tests::a_remote_server_needs_its_tokens_and_a_tls_address_its_certificate ... ok
+test args::tests::spans_and_times_read_as_the_sdks_write_them ... ok
+test args::tests::durability_is_full_or_os_and_each_engines_own_unless_said ... ok
+test args::tests::the_disk_a_store_keeps_free_is_the_stores_own_unless_said ... ok
+test asked::tests::a_reading_commands_directory_is_its_first_word_dir_or_the_current_one ... ok
+test client::tests::a_secret_reads_as_serve_spells_it ... ok
+test client::tests::a_messages_fields_are_found_past_the_others ... ok
+test files::tests::a_size_reads_as_a_person_reads_one ... ok
+test asked::tests::spans_read_as_people_write_them ... ok
+test args::tests::the_encryption_key_is_the_stores_own_file_unless_one_is_named ... ok
+test help::tests::a_long_line_breaks_at_spaces_within_its_width ... ok
+test help::tests::a_commands_help_shows_its_flags_but_the_sdks_own ... ok
+test lines::tests::a_files_time_is_utc_to_the_millisecond ... ok
+test help::tests::the_help_groups_every_command_and_lines_up_what_each_does ... ok
+test lines::tests::an_unset_or_unknown_level_logs_info ... ok
+test lines::tests::a_terminal_shows_colours_unless_someone_said_otherwise ... ok
+test lines::tests::a_files_line_is_one_json_object_with_its_fields_as_they_were_given ... ok
+test banner::tests::a_banner_says_what_is_on_what_is_off_and_how_to_turn_it_on ... ok
+test local::tests::random_bytes_are_spelled_as_serve_spells_them ... ok
+test local::tests::the_proof_is_the_hmac_of_the_challenge ... ok
+test logs::tests::following_prints_each_line_once_and_two_alike_twice ... ok
+test remote::tests::a_token_admits_its_capability_and_nothing_else_admits ... ok
+test remote::tests::a_tokens_file_refuses_what_is_not_a_token ... ok
+test remote::tests::an_address_is_read_and_its_endpoint_written_with_the_port_taken ... ok
+test search::tests::a_line_says_an_index_its_documents_and_a_rebuild_under_way ... ok
+test status::tests::a_nodes_file_says_whether_it_writes_or_copies_it ... ok
+test status::tests::an_age_reads_as_a_person_says_it ... ok
+test token::tests::a_tokens_line_is_one_the_server_reads ... ok
+test lines::tests::every_labelled_event_is_one_the_server_or_the_library_logs ... ok
+test lines::tests::a_persons_terminal_names_a_known_event_by_its_word ... ok
+test asked::tests::words_and_flags_are_read_against_the_commands_help ... ok
+test files::tests::a_stores_files_are_its_engines_with_their_wals ... ok
+test tests::a_misspelt_command_is_told_its_nearest_and_a_word_far_from_any_none ... ok
+test node_config::tests::a_nodes_file_reads_as_written_and_a_misspelt_setting_is_named ... ok
+test args::tests::a_node_is_its_flags_and_its_config_file ... ok
+test node_config::tests::a_path_in_a_nodes_file_is_read_from_the_files_directory ... ok
+test args::tests::a_misspelt_flag_is_told_its_nearest_and_every_flag_named_is_one ... ok
+test logs::tests::a_line_prints_as_the_loggers_pretty_line ... ok
+test sql::tests::a_database_the_store_does_not_hold_is_named_with_those_it_does ... ok
+test status::tests::a_store_no_server_holds_shows_its_files_and_says_it_is_not_served ... ok
+test sql::tests::a_rows_columns_keep_their_order_and_their_values_their_kinds ... ok
+test mcp::tests::an_agent_lists_the_tools_and_reads_a_value_beside_the_program_that_holds_it ... ok
+test search::tests::list_reads_beside_and_drop_drops_a_stores_index ... ok
+
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\backup.rs (target\debug\deps\backup-955d1bd0e60e018c.exe)
+
+running 2 tests
+test backup_reads_beside_a_program_that_holds_the_directory ... ok
+test backup_writes_a_zip_that_restore_takes_back_into_an_empty_directory ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests\serve.rs (target\debug\deps\serve-1772cdcdcc710aff.exe)
+
+running 8 tests
+test a_mistake_in_the_tokens_leaves_no_files_behind ... ok
+test a_private_child_answers_hello_and_leaves_when_its_stdin_ends ... ok
+test a_server_started_with_a_durability_opens_its_store_with_it_and_says_so ... ok
+test a_remote_client_is_admitted_by_its_token_and_may_do_what_its_line_says ... ok
+test a_tls_server_answers_over_its_certificate ... ok
+test a_local_server_publishes_serve_proves_itself_stops_and_holds_its_directory_meanwhile ... ok
+test status_finds_a_running_server_and_stop_stops_it_its_serve_gone ... ok
+test a_connection_that_says_no_hello_ends_with_the_handshakes_time ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.07s
+
+     Running unittests src\lib.rs (target\debug\deps\tinystore_ffi-f2fc7e7e34b73939.exe)
+
+running 4 tests
+test tests::a_send_writes_what_is_ready_into_the_hosts_bytes ... ok
+test tests::what_does_not_fit_comes_with_the_next_read_in_order ... ok
+test tests::a_send_given_no_room_leaves_every_frame_to_the_read ... ok
+test tests::a_store_that_does_not_open_says_why_in_the_hosts_bytes ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\protocol-5d842199b59a69cc.exe)
+
+running 18 tests
+test golang::tests::a_run_of_rows_is_padded_as_gofmt_pads_it_and_a_comment_begins_another ... ok
+test format::tests::comments_and_blank_lines_stay_as_they_were ... ok
+test syntax::tests::a_message_left_open_names_itself ... ok
+test format::tests::a_run_of_methods_keeps_its_columns_past_a_methods_doc ... ok
+test python::tests::a_comment_breaks_within_the_lints_width ... ok
+test schema::tests::a_schema_reads_its_messages_fields_and_methods ... ok
+test schema::tests::a_name_the_schema_does_not_declare_is_refused ... ok
+test schema::tests::a_schema_without_the_failure_its_refusals_are_is_refused ... ok
+test agreement_tests::every_snippet_is_what_the_parser_reads_and_offers_every_type ... ok
+test syntax::tests::a_line_is_what_its_first_word_says ... ok
+test syntax::tests::a_line_that_is_not_the_languages_says_why ... ok
+test names::tests::a_name_is_spelled_as_each_language_spells_it ... ok
+test agreement_tests::the_reference_shows_every_word_and_its_examples_are_laid_out ... ok
+test agreement_tests::the_grammar_colours_the_words_the_parser_reads ... ok
+test schema::tests::a_field_past_one_byte_or_a_value_past_eight_levels_is_refused ... ok
+test format::tests::methods_line_up_their_answers_and_fields_their_comments ... ok
+test syntax::tests::a_type_and_an_answer_print_as_they_are_written ... ok
+test vectors::tests::a_vector_is_canonical_messagepack ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests tinystore
+
+running 35 tests
+test crates\tinystore\src\backup\mod.rs - backup (line 17) - compile ... ok
+test crates\tinystore\src\blobs\mod.rs - blobs (line 5) - compile ... ok
+test crates\tinystore\src\channels\mod.rs - channels (line 7) - compile ... ok
+test crates\tinystore\src\console\mod.rs - console::logger (line 117) - compile ... ok
+test crates\tinystore\src\kv\locks\mod.rs - kv::locks (line 7) - compile ... ok
+test crates\tinystore\src\inside.rs - inside::Database::search_index (line 51) - compile ... ok
+test crates\tinystore\src\metrics\buckets.rs - metrics::buckets::Buckets (line 24) - compile ... ok
+test crates\tinystore\src\metrics\describe.rs - metrics::describe (line 4) - compile ... ok
+test crates\tinystore\src\metrics\listing.rs - metrics::listing (line 5) - compile ... ok
+test crates\tinystore\src\kv\config\mod.rs - kv::config (line 8) - compile ... ok
+test crates\tinystore\src\error.rs - error::Error::constraint (line 203) - compile ... ok
+test crates\tinystore\src\metrics\aggregate.rs - metrics::aggregate (line 4) - compile ... ok
+test crates\tinystore\src\jobs\mod.rs - jobs (line 6) - compile ... ok
+test crates\tinystore\src\metrics\instruments.rs - metrics::instruments (line 4) - compile ... ok
+test crates\tinystore\src\kv\bucket.rs - kv::bucket::BucketBuilder<V>::encrypted (line 106) - compile ... ok
+test crates\tinystore\src\kv\mod.rs - kv (line 6) - compile ... ok
+test crates\tinystore\src\metrics\mod.rs - metrics (line 5) - compile ... ok
+test crates\tinystore\src\metrics\query.rs - metrics::query (line 6) - compile ... ok
+test crates\tinystore\src\metrics\query.rs - metrics::query::Query::explain (line 285) - compile ... ok
+test crates\tinystore\src\metrics\recorder.rs - metrics::recorder (line 4) - compile ... ok
+test crates\tinystore\src\records\events.rs - records::events::Events::event (line 78) - compile ... ok
+test crates\tinystore\src\records\lines.rs - records::lines::Events::lines (line 42) - compile ... ok
+test crates\tinystore\src\records\mod.rs - records (line 4) - compile ... ok
+test crates\tinystore\src\records\mod.rs - records::Store::logger (line 63) - compile ... ok
+test crates\tinystore\src\search\mod.rs - search (line 9) - compile ... ok
+test crates\tinystore\src\sql\database.rs - sql::database::Store::database (line 22) - compile ... ok
+test crates\tinystore\src\sql\migrations.rs - sql::migrations::Migrations (line 15) - compile ... ok
+test crates\tinystore\src\sql\mod.rs - sql (line 7) - compile ... ok
+test crates\tinystore\src\sql\query.rs - sql::query::Query<'r,T>::include (line 311) - compile ... ok
+test crates\tinystore\src\sql\statement.rs - sql::statement::Sql (line 11) - compile ... ok
+test crates\tinystore\src\sql\tx.rs - sql::tx::Tx<'t>::with (line 52) - compile ... ok
+test crates\tinystore\src\transaction.rs - transaction (line 6) - compile ... ok
+test crates\tinystore\src\sql\query.rs - sql::query::Query (line 150) - compile ... ok
+test crates\tinystore\src\metrics\series.rs - metrics::series::Series (line 56) ... ok
+test crates\tinystore\src\typos.rs - typos (line 9) ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 2.16s; merged doctests compilation took 1.97s
+cargo test -p tinystore --lib --locked --features replication-tls replication::link_tests::nodes_linked
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src\lib.rs (target\debug\deps\tinystore-f426f319a6b5e1c3.exe)
+
+running 1 test
+test replication::link_tests::nodes_linked_through_tls_copy_and_pass_writes_on_and_a_stranger_s_certificate_links_none ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1045 filtered out; finished in 1.43s
+
+cargo run --locked -p tinystore-protocol -- --check
+   Compiling tinystore-protocol v0.0.0 (D:\dev\projects\tinystore\crates\protocol)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running `target\debug\protocol.exe --check`
+go vet .
+go test .
+ok  	github.com/tinyshed/tinystore/internal/wire	0.478s
+uv run pytest tests/test_protocol.py --noconftest -q
+........................................................................ [ 10%]
+........................................................................ [ 21%]
+........................................................................ [ 32%]
+........................................................................ [ 42%]
+........................................................................ [ 53%]
+........................................................................ [ 64%]
+........................................................................ [ 74%]
+........................................................................ [ 85%]
+........................................................................ [ 96%]
+..........................                                               [100%]
+674 passed in 0.37s
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+    Finished `release` profile [optimized] target(s) in 0.09s
+bun install --frozen-lockfile
+bun install v1.4.2 (744846f84)
+
+Checked 8 installs across 35 packages (no changes) [3.00ms]
+bun test test/pipe.test.ts test/kv.test.ts test/jobs.test.ts test/sql.test.ts test/blobs.test.ts test/queries.test.ts test/clock.test.ts test/direct.test.ts test/durability.test.ts test/encrypted.test.ts test/protocol.test.ts test/console.test.ts test/events.test.ts test/logger.test.ts test/background.test.ts test/metrics.test.ts test/config.test.ts test/backup.test.ts test/locks.test.ts test/channels.test.ts test/search.test.ts test/node.test.ts
+bun test v1.4.2 (744846f84)
+{"time":"2026-10-17T22:37:00.037Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-17T22:37:00.150Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-17T22:37:00.264Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-17T22:37:00.418Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-10-17T22:37:13.196Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+{"time":"2026-10-17T22:37:13.196Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+{"time":"2026-10-17T22:37:13.367Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-17T22:37:13.448Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-17T22:37:13.528Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-17T22:37:13.629Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-10-17T22:37:13.675Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.675Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-17T22:37:13.677Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.677Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-17T22:37:13.681Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.681Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-17T22:37:13.684Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.684Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-17T22:37:13.689Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.689Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-10-17T22:37:13.724Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-10-17T22:37:13.724Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-10-17T22:37:13.724Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+{"time":"2026-10-17T22:37:13.779Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-10-17T22:37:13.805Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-10-17T22:37:13.805Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+
+ 1145 pass
+ 1 skip
+ 0 fail
+ 217360 expect() calls
+Ran 1146 tests across 22 files. [31.16s]
+bun install --frozen-lockfile
+bun install v1.4.2 (744846f84)
+
+Checked 8 installs across 35 packages (no changes) [3.00ms]
+bun run check
+$ biome check . && tsc --noEmit
+test\console.test.ts:25:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    23 │ 	const slash = String.fromCharCode(92)
+    24 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     23  23 │     const slash = String.fromCharCode(92)
+     24  24 │     const uri = 'postgres://ann:hunter2@db/app'
+     25     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         25 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+  
+
+test\console.test.ts:27:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    26 │ 	const unicode = uri
+  > 27 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    28 │ 		.replaceAll('/', slash + 'u002f')
+    29 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const escaped = uri.replaceAll('/', slash + '/')
+     26  26 │     const unicode = uri
+     27     │ - → → .replaceAll(':',·slash·+·'u003a')
+         27 │ + → → .replaceAll(':',·`${slash}u003a`)
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29  29 │       .replaceAll('@', slash + 'u0040')
+  
+
+test\console.test.ts:28:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    26 │ 	const unicode = uri
+    27 │ 		.replaceAll(':', slash + 'u003a')
+  > 28 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    29 │ 		.replaceAll('@', slash + 'u0040')
+    30 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     26  26 │     const unicode = uri
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28     │ - → → .replaceAll('/',·slash·+·'u002f')
+         28 │ + → → .replaceAll('/',·`${slash}u002f`)
+     29  29 │       .replaceAll('@', slash + 'u0040')
+     30  30 │     for (const value of [escaped, unicode]) {
+  
+
+test\console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 		.replaceAll(':', slash + 'u003a')
+    28 │ 		.replaceAll('/', slash + 'u002f')
+  > 29 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 	for (const value of [escaped, unicode]) {
+    31 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │       .replaceAll(':', slash + 'u003a')
+     28  28 │       .replaceAll('/', slash + 'u002f')
+     29     │ - → → .replaceAll('@',·slash·+·'u0040')
+         29 │ + → → .replaceAll('@',·`${slash}u0040`)
+     30  30 │     for (const value of [escaped, unicode]) {
+     31  31 │       const json = quote + value + quote
+  
+
+test\console.test.ts:33:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    31 │ 		const json = quote + value + quote
+    32 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 33 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    34 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    35 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     31  31 │       const json = quote + value + quote
+     32  32 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     33     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         33 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     34  34 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     35  35 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test\sql.test.ts:330:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    328 │ 			}
+    329 │ 			// no row was left unfilled between two parts
+  > 330 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    331 │ 		})
+    332 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+    328 328 │         }
+    329 329 │         // no row was left unfilled between two parts
+    330     │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+        330 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+    331 331 │       })
+    332 332 │   
+  
+
+Checked 76 files in 160ms. No fixes applied.
+Found 6 infos.
+docker run --rm -v "D:\dev\projects\tinystore:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+exit 0

@@ -1,0 +1,5 @@
+day, one number, increase      20.3 ms  decoded   72000
+day by hour, increase          21.5 ms  decoded   72000
+day by 4 hours, increase       20.5 ms  decoded   72000
+day by 5 min, increase         63.4 ms  decoded  864000
+C:\Users\risty\AppData\Local\Temp\ts-metrics-day-noisy-36280

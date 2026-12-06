@@ -1,0 +1,314 @@
+bun tools/quick.ts
+quick: 13 files changed, 6 steps
+
+> just sdk-check
+bun install --frozen-lockfile
+bun install v1.4.5 (a7733435c)
+
+Checked 53 installs across 80 packages (no changes) [5.00ms]
+bun run check
+$ biome check . && tsc --noEmit
+test\console.test.ts:27:38 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    25 │ 	const slash = String.fromCharCode(92)
+    26 │ 	const uri = 'postgres://ann:hunter2@db/app'
+  > 27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+       │ 	                                    ^^^^^^^^^^^
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  
+  i Unsafe fix: Use a template literal.
+  
+     25  25 │     const slash = String.fromCharCode(92)
+     26  26 │     const uri = 'postgres://ann:hunter2@db/app'
+     27     │ - → const·escaped·=·uri.replaceAll('/',·slash·+·'/')
+         27 │ + → const·escaped·=·uri.replaceAll('/',·`${slash}/`)
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+  
+
+test\console.test.ts:29:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    27 │ 	const escaped = uri.replaceAll('/', slash + '/')
+    28 │ 	const unicode = uri
+  > 29 │ 		.replaceAll(':', slash + 'u003a')
+       │ 		                 ^^^^^^^^^^^^^^^
+    30 │ 		.replaceAll('/', slash + 'u002f')
+    31 │ 		.replaceAll('@', slash + 'u0040')
+  
+  i Unsafe fix: Use a template literal.
+  
+     27  27 │     const escaped = uri.replaceAll('/', slash + '/')
+     28  28 │     const unicode = uri
+     29     │ - → → .replaceAll(':',·slash·+·'u003a')
+         29 │ + → → .replaceAll(':',·`${slash}u003a`)
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31  31 │       .replaceAll('@', slash + 'u0040')
+  
+
+test\console.test.ts:30:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    28 │ 	const unicode = uri
+    29 │ 		.replaceAll(':', slash + 'u003a')
+  > 30 │ 		.replaceAll('/', slash + 'u002f')
+       │ 		                 ^^^^^^^^^^^^^^^
+    31 │ 		.replaceAll('@', slash + 'u0040')
+    32 │ 	for (const value of [escaped, unicode]) {
+  
+  i Unsafe fix: Use a template literal.
+  
+     28  28 │     const unicode = uri
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30     │ - → → .replaceAll('/',·slash·+·'u002f')
+         30 │ + → → .replaceAll('/',·`${slash}u002f`)
+     31  31 │       .replaceAll('@', slash + 'u0040')
+     32  32 │     for (const value of [escaped, unicode]) {
+  
+
+test\console.test.ts:31:20 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    29 │ 		.replaceAll(':', slash + 'u003a')
+    30 │ 		.replaceAll('/', slash + 'u002f')
+  > 31 │ 		.replaceAll('@', slash + 'u0040')
+       │ 		                 ^^^^^^^^^^^^^^^
+    32 │ 	for (const value of [escaped, unicode]) {
+    33 │ 		const json = quote + value + quote
+  
+  i Unsafe fix: Use a template literal.
+  
+     29  29 │       .replaceAll(':', slash + 'u003a')
+     30  30 │       .replaceAll('/', slash + 'u002f')
+     31     │ - → → .replaceAll('@',·slash·+·'u0040')
+         31 │ + → → .replaceAll('@',·`${slash}u0040`)
+     32  32 │     for (const value of [escaped, unicode]) {
+     33  33 │       const json = quote + value + quote
+  
+
+test\console.test.ts:35:18 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    33 │ 		const json = quote + value + quote
+    34 │ 		expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+  > 35 │ 		const nested = '{"source":' + json + ',"n":9007199254740993}'
+       │ 		               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    36 │ 		expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+    37 │ 		expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+  i Unsafe fix: Use a template literal.
+  
+     33  33 │       const json = quote + value + quote
+     34  34 │       expect(JSON.parse(hideUrlPasswords(json))).toBe('postgres://ann:[redacted]@db/app')
+     35     │ - → → const·nested·=·'{"source":'·+·json·+·',"n":9007199254740993}'
+         35 │ + → → const·nested·=·`{"source":${json},"n":9007199254740993}`
+     36  36 │       expect(hideUrlPasswords(nested)).not.toContain('hunter2')
+     37  37 │       expect(hideUrlPasswords(nested)).toContain('9007199254740993')
+  
+
+test\sql.test.ts:406:11 lint/complexity/useIndexOf  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Prefer Array#indexOf() over Array#findIndex() when looking for the index of an item.
+  
+    404 │ 			}
+    405 │ 			// no row was left unfilled between two parts
+  > 406 │ 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
+        │ 			       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    407 │ 		})
+    408 │ 
+  
+  i This callback only tests for equality against a single value. This value can be passed directly to indexOf() instead.
+  
+  i Unsafe fix: Replace Array#findIndex() with Array#indexOf()
+  
+     404  404 │         }
+     405  405 │         // no row was left unfilled between two parts
+     406      │ - → → → expect(columns.half.findIndex(half·=>·half·===·undefined)).toBe(-1)
+          406 │ + → → → expect(columns.half.indexOf(undefined)).toBe(-1)
+     407  407 │       })
+     408  408 │   
+  
+
+Checked 88 files in 205ms. No fixes applied.
+Found 6 infos.
+
+> just sdk-python-check
+uv run --frozen ruff check src tests
+All checks passed!
+uv run --frozen ruff format --check src tests
+66 files already formatted
+uv run --frozen pyright
+0 errors, 0 warnings, 0 informations
+
+> cargo clippy -p tinystore-cli --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Checking tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.50s
+
+> cargo test -p tinystore-cli --locked --bin tinystore
+   Compiling tinystore-cli v0.0.0 (D:\dev\projects\tinystore\crates\cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.21s
+     Running unittests src\main.rs (target\debug\deps\tinystore-59d112cbce1040e9.exe)
+
+running 67 tests
+test args::tests::a_sidecar_stays_thirty_seconds_unless_told ... ok
+test args::tests::a_remote_server_needs_its_tokens_and_a_tls_address_its_certificate ... ok
+test args::tests::spans_and_times_read_as_the_sdks_write_them ... ok
+test args::tests::a_clock_is_a_private_servers ... ok
+test args::tests::the_disk_a_store_keeps_free_is_the_stores_own_unless_said ... ok
+test args::tests::durability_is_full_or_os_and_each_engines_own_unless_said ... ok
+test asked::tests::a_reading_commands_directory_is_its_first_word_dir_or_the_current_one ... ok
+test args::tests::the_encryption_key_is_the_stores_own_file_unless_one_is_named ... ok
+test args::tests::the_series_a_store_holds_are_the_stores_own_unless_said ... ok
+test complete::tests::commands_verbs_flags_and_values_come_from_the_help ... ok
+test events::tests::stdins_lines_are_counted_as_they_pass_the_last_one_open_too ... ok
+test events::tests::a_field_is_text_unless_it_says_json ... ok
+test frames_out::tests::a_write_polled_without_waiting_hands_its_bytes_over_and_never_blocks ... ok
+test help::tests::a_long_line_breaks_at_spaces_within_its_width ... ok
+test frames_out::tests::a_write_that_fails_gives_its_error_to_every_later_call ... ok
+test help::tests::a_commands_help_shows_its_flags_but_the_sdks_own ... ok
+test help::tests::every_word_a_command_takes_says_what_it_stands_for ... ok
+test banner::tests::a_banner_says_what_is_on_what_is_off_and_how_to_turn_it_on ... ok
+test help::tests::the_help_groups_every_command_and_lines_up_what_each_does ... ok
+test lines::tests::a_files_time_is_utc_to_the_millisecond ... ok
+test lines::tests::a_files_line_is_one_json_object_with_its_fields_as_they_were_given ... ok
+test lines::tests::an_unset_or_unknown_level_logs_info ... ok
+test lines::tests::stderr_shows_from_log_console_level_else_warnings_when_quiet_else_what_is_logged ... ok
+test lines::tests::every_labelled_event_is_one_the_server_or_the_library_logs ... ok
+test lines::tests::a_persons_terminal_names_a_known_event_by_its_word ... ok
+test logs::tests::following_prints_each_line_once_and_two_alike_twice ... ok
+test asked::tests::words_and_flags_are_read_against_the_commands_help ... ok
+test help::tests::the_sites_copy_of_the_help_is_the_help ... ok
+test metrics::tests::a_condition_reads_as_a_shell_writes_it ... ok
+test connection::tests::a_connection_whose_writer_failed_ends_at_once_though_its_client_says_nothing_more ... ok
+test connection::tests::a_client_that_closes_its_side_while_it_listens_ends_its_connection_at_once ... ok
+test metrics::tests::a_label_is_a_name_and_its_value ... ok
+test metrics::tests::a_texts_samples_are_its_lines_that_are_no_comment ... ok
+test metrics::tests::a_number_reads_as_prometheus_prints_it ... ok
+test metrics::tests::an_op_is_a_word_or_a_rank ... ok
+test on_disk::tests::a_size_reads_as_a_person_reads_one ... ok
+test node_config::tests::a_nodes_file_reads_as_written_and_a_misspelt_setting_is_named ... ok
+test reach::tests::a_write_whose_outcome_is_unknown_goes_again_only_when_a_second_send_writes_nothing_more ... ok
+test remote::tests::a_token_admits_its_capability_and_nothing_else_admits ... ok
+test remote::tests::a_tokens_file_refuses_what_is_not_a_token ... ok
+test remote::tests::an_address_is_read_and_its_endpoint_written_with_the_port_taken ... ok
+test search::tests::a_line_says_an_index_its_documents_and_a_rebuild_under_way ... ok
+test args::tests::a_node_is_its_flags_and_its_config_file ... ok
+test args::tests::a_misspelt_flag_is_told_its_nearest_and_every_flag_named_is_one ... ok
+test status::tests::a_nodes_file_says_whether_it_writes_or_copies_it ... ok
+test node_config::tests::a_path_in_a_nodes_file_is_read_from_the_files_directory ... ok
+test status::tests::an_age_reads_as_a_person_says_it ... ok
+test on_disk::tests::a_stores_files_are_its_engines_with_their_wals ... ok
+test tests::a_misspelt_command_is_told_its_nearest_and_a_word_far_from_any_none ... ok
+test token::tests::a_tokens_line_is_one_the_server_reads ... ok
+test window::tests::a_clock_shows_milliseconds_only_when_it_has_them ... ok
+test window::tests::a_time_says_its_offset_or_takes_this_machines_zone ... ok
+test logs::tests::a_line_prints_as_the_loggers_pretty_line ... ok
+test logs::tests::events_list_prints_a_stored_events_name_and_values_so_too ... ok
+test logs::tests::logs_prints_a_stored_messages_control_characters_as_their_escapes_and_its_colours_only_where_it_paints ... ok
+● C:\Users\risty\AppData\Local\Temp\.tmpizeXPl  1 index
+  posts  1 documents · opened 2026-11-23 23:07:28 UTC
+test status::tests::a_store_no_server_holds_shows_its_files_and_says_it_is_not_served ... ok
+test mcp::tests::an_agent_lists_the_tools_and_reads_a_value_beside_the_program_that_holds_it ... ok
+test mcp::tests::a_bucket_and_a_queue_a_program_opened_from_its_database_are_read_with_that_database ... ok
+● C:\Users\risty\AppData\Local\Temp\.tmpizeXPl  dropped posts
+test search::tests::list_reads_beside_and_drop_drops_a_stores_index ... ok
+test frames_out::tests::a_write_that_takes_nothing_is_tried_again_and_the_frames_arrive_whole_and_in_order ... ok
+test complete::tests::names_come_from_the_store_read_beside_it ... ok
+test connection::tests::a_client_that_leaves_while_its_calls_wait_for_it_to_read_ends_its_connection_at_once ... ok
+test client::tests::a_server_that_takes_the_connection_and_never_answers_is_said_within_the_wait ... ok
+test connection::tests::a_client_held_at_the_pipes_bound_that_leaves_ends_its_connection ... ok
+test connection::tests::a_client_that_sends_and_never_reads_is_read_no_further_than_the_pipes_bound ... ok
+test status::tests::a_status_without_names_lists_them_as_before ... ok
+test status::tests::names_say_what_each_bucket_stream_and_index_holds_the_heaviest_first ... ok
+
+test result: ok. 67 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.03s
+
+
+> just sdk
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+    Finished `release` profile [optimized] target(s) in 0.16s
+bun install --frozen-lockfile
+bun install v1.4.5 (a7733435c)
+
+Checked 53 installs across 80 packages (no changes) [4.00ms]
+bun test test/pipe.test.ts test/kv.test.ts test/jobs.test.ts test/sql.test.ts test/blobs.test.ts test/cache.test.ts test/get-or-create.test.ts test/directory.test.ts test/queries.test.ts test/session.test.ts test/clock.test.ts test/direct.test.ts test/durability.test.ts test/encrypted.test.ts test/protocol.test.ts test/console.test.ts test/events.test.ts test/logger.test.ts test/background.test.ts test/metrics.test.ts test/config.test.ts test/backup.test.ts test/locks.test.ts test/channels.test.ts test/search.test.ts test/node.test.ts test/open.test.ts test/values.test.ts test/limits.test.ts
+bun test v1.4.5 (a7733435c)
+{"time":"2026-11-23T23:07:42.226Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-23T23:07:42.425Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-23T23:07:42.650Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-23T23:07:42.871Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"busy","dropped":3,"buffer":2}
+{"time":"2026-11-23T23:07:58.942Z","level":"WARN","stream":"tinystore","msg":"log lines dropped","logger":"burst","dropped":1,"buffer":4}
+{"time":"2026-11-23T23:07:58.945Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"records flush failing","error":"the server is gone","failures":1}
+{"time":"2026-11-23T23:08:00.408Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-23T23:08:01.892Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-23T23:08:03.336Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-23T23:08:04.884Z","level":"WARN","stream":"tinystore","msg":"metrics instrument refused","instrument":"taken","error":"metrics taken: taken: a counter, where the name's series are gauges: a name has one kind while it has series: invalid"}
+{"time":"2026-11-23T23:08:04.931Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.931Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-23T23:08:04.933Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.933Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-23T23:08:04.937Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.937Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-23T23:08:04.940Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.940Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-23T23:08:04.945Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.945Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+{"time":"2026-11-23T23:08:04.970Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: cut","failures":1}
+{"time":"2026-11-23T23:08:04.970Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the store is down","failures":2}
+{"time":"2026-11-23T23:08:04.970Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":2}
+{"time":"2026-11-23T23:08:04.996Z","level":"WARN","stream":"tinystore","msg":"background work failed","work":"metrics instruments","error":"the connection ended: restarted","failures":1}
+{"time":"2026-11-23T23:08:05.013Z","level":"WARN","stream":"tinystore","msg":"metrics instruments dropped what a store that started again may have counted","batches":1,"changes":1}
+{"time":"2026-11-23T23:08:05.013Z","level":"INFO","stream":"tinystore","msg":"background work recovered","work":"metrics instruments","failures":1}
+
+ 1691 pass
+ 5 skip
+ 0 fail
+ 262481 expect() calls
+Ran 1696 tests across 29 files. [58.46s]
+
+> just sdk-python
+cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+    Finished `release` profile [optimized] target(s) in 0.31s
+cargo build --release --locked -p tinystore-ffi --features python
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+   Compiling tinystore-ffi v0.0.0 (D:\dev\projects\tinystore\crates\ffi)
+    Finished `release` profile [optimized] target(s) in 42.01s
+cp target/release/tinystore_ffi.dll sdk/python/src/tinystore/_core.pyd
+uv run --frozen pytest -q
+........................................................................ [  3%]
+........................................................................ [  7%]
+........................................................................ [ 11%]
+..............................................sss....................... [ 15%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 27%]
+........................................................................ [ 31%]
+........................................................................ [ 35%]
+........................................................................ [ 38%]
+........................................................................ [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 54%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+........................................................................ [ 73%]
+........................................................................ [ 77%]
+........................................................................ [ 81%]
+........................................................................ [ 85%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 97%]
+..................................................                       [100%]
+1847 passed, 3 skipped in 97.05s (0:01:37)
+
+quick: every step passed in 223 s; CI runs every lint set

@@ -1,0 +1,127 @@
+bun tools/quick.ts
+quick: 6 files changed, 6 steps
+
+> cargo fmt --all --check
+
+
+> just contracts
+bun tools/contracts.ts
+contracts: 285 held, 273 named by 1594 tests, 2 untested
+
+> cargo clippy -p tinystore --all-features --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.13s
+
+> cargo clippy -p tinystore --no-default-features --features kv,replication --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.35s
+
+> cargo clippy -p tinystore --no-default-features --features kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication,async --all-targets --locked -- -D warnings
+    Checking tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.11s
+
+> cargo test -p tinystore --all-features --lib --locked -- replication::
+   Compiling tinystore v0.0.0 (D:\dev\projects\tinystore\crates\tinystore)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.64s
+     Running unittests src\lib.rs (target\debug\deps\tinystore-057fef72254650a2.exe)
+
+running 94 tests
+test replication::copy_tests::a_migration_its_home_has_not_shipped_yet_is_unavailable_on_a_copy ... ok
+test replication::copy_tests::a_node_never_vacuums_a_file_it_logs ... ok
+test replication::copy_tests::a_copy_is_not_made_of_a_file_the_store_wrote_nor_from_a_log_begun_on_a_file_with_pages ... ok
+test replication::copy_tests::a_copy_refuses_an_entry_that_does_not_follow_and_takes_one_it_has_as_nothing ... ok
+test replication::copy_tests::a_copy_killed_between_a_commit_and_its_position_names_what_its_file_holds_and_writes_none_of_it_again ... ok
+test replication::copy_tests::a_copy_whose_last_position_a_power_loss_took_names_what_its_file_holds ... ok
+test replication::copy_tests::a_copy_promoted_with_commits_it_cannot_name_begins_its_log_again_past_them ... ok
+test replication::link_tests::a_copy_s_rate_limits_and_quotas_are_decided_at_their_home ... ok
+test replication::copy_tests::a_node_gives_its_records_pages_back_in_a_commit_its_log_and_a_copy_take_as_any ... ok
+test replication::link_tests::a_copy_checked_against_its_home_is_its_home_page_for_page_and_a_page_changed_beside_it_is_found ... ok
+test replication::link_tests::a_copy_checked_while_its_home_writes_is_checked_at_the_point_the_home_answered ... ok
+test replication::copy_tests::a_copy_names_a_commit_its_file_holds_only_for_the_entry_that_commit_is ... ok
+test replication::link_tests::a_copy_whose_position_no_longer_reads_opens_and_is_taken_again_from_a_snapshot ... ok
+test replication::link_tests::a_bucket_and_a_queue_kept_in_a_database_s_file_pass_a_copy_s_writes_to_its_home ... ok
+test replication::link_tests::a_document_set_on_a_copy_is_indexed_at_its_home_and_found_on_the_copy ... ok
+test replication::link_tests::a_file_a_home_makes_after_a_node_linked_reaches_the_node_with_no_wait_for_its_next_ask ... ok
+test replication::link_tests::a_file_written_on_a_copy_is_kept_at_its_home_and_reads_back_on_the_copy ... ok
+test replication::link_tests::a_file_too_large_to_keep_inline_reaches_a_copy_of_a_copy ... ok
+test replication::copy_tests::a_reader_of_a_copy_never_sees_half_a_commit ... ok
+test replication::link_tests::a_job_added_on_a_copy_runs_at_its_home ... ok
+test replication::link_tests::a_link_that_begins_with_no_hello_but_a_gibibyte_is_closed_before_the_node_holds_it ... ok
+test replication::link_tests::a_database_left_out_of_backups_is_each_nodes_own_and_no_copy_takes_it ... ok
+test replication::link_tests::a_copy_promoted_once_its_home_stopped_moves_the_route_the_catalog_names ... ok
+test replication::link_tests::a_log_opened_as_its_node_stops_waits_for_no_lease ... ok
+test replication::link_tests::a_large_file_reaches_a_copy_before_the_commit_that_names_it ... ok
+test replication::copy_tests::a_copy_is_its_home_at_each_commit_and_its_engines_read_it_and_write_nothing ... ok
+test replication::copy_tests::a_copy_takes_what_its_home_writes_next_its_caches_following ... ok
+test replication::link_tests::a_node_holds_a_bounded_number_of_links_that_said_no_hello_yet ... ok
+test replication::link_tests::a_judged_home_counts_its_lease_from_the_ask_its_witness_answered_not_from_a_later_one ... ok
+test replication::link_tests::a_node_asked_says_the_files_it_serves_and_an_address_with_no_node_says_none ... ok
+test replication::link_tests::a_node_that_says_insecure_serves_beyond_this_machine ... ignored, listens on every interface, which Windows' firewall asks about
+test replication::link_tests::a_node_that_serves_beyond_this_machine_takes_tls_or_says_insecure ... ok
+test replication::link_tests::a_live_move_hands_a_file_s_home_over_and_loses_no_commit ... ok
+test replication::link_tests::a_copy_promoted_once_its_home_stopped_is_the_home_the_nodes_behind_it_go_on_from ... ok
+test replication::link_tests::a_judged_home_s_transaction_that_outlasts_its_lease_commits_nothing ... ok
+test replication::link_tests::a_link_cut_goes_on_from_its_position_and_a_node_reads_its_copy_while_cut ... ok
+test replication::link_tests::a_schedule_a_copy_opens_is_kept_and_run_at_its_home ... ok
+test replication::link_tests::a_node_with_another_token_takes_nothing ... ok
+test replication::link_tests::a_node_three_links_away_holds_the_home_s_files_and_follows_its_writes ... ok
+test replication::link_tests::a_step_its_home_ran_after_the_copy_s_snapshot_reaches_the_copy_before_its_engine_opens ... ok
+test replication::link_tests::a_node_that_stops_refuses_at_once_the_writes_waiting_for_a_lease ... ok
+test replication::link_tests::a_judged_node_that_cannot_reach_its_witness_writes_nothing_not_even_a_file_born_on_it ... ok
+test replication::link_tests::a_synchronous_home_measures_its_waits_for_a_copy_and_how_far_behind_each_copy_is ... ok
+test replication::link_tests::a_synchronous_home_counts_what_a_copy_holds_of_its_own_entries_not_of_an_older_home_s ... ok
+test replication::link_tests::a_synchronous_node_a_witness_judges_names_the_copies_it_waits_for ... ok
+test replication::link_tests::a_synchronous_home_waits_for_the_copy_it_chose_and_counts_the_commits_none_held ... ok
+test replication::link_tests::a_node_takes_a_file_its_from_does_not_serve_straight_from_its_home_and_writes_it_there ... ok
+test replication::link_tests::a_synchronous_home_answers_a_write_once_a_copy_holds_it ... ok
+test replication::link_tests::a_synchronous_home_with_no_copy_does_its_own_work_and_says_of_each_write_that_no_copy_holds_it ... ok
+test replication::link_tests::an_encrypted_bucket_s_value_written_on_a_copy_crosses_the_link_sealed ... ok
+test replication::link_tests::a_write_on_a_copy_two_links_away_commits_at_its_home_and_reads_back_at_once ... ok
+test replication::link_tests::an_engine_opening_a_copy_a_snapshot_taken_again_replaces_reads_the_snapshot ... ok
+test replication::link_tests::a_node_s_status_says_which_files_it_writes_and_where_its_copies_stand ... ok
+test replication::link_tests::a_direct_link_takes_nothing_of_a_node_that_is_not_the_home_the_catalog_names ... ok
+test replication::link_tests::an_engine_opening_a_file_its_node_takes_over_waits_for_the_takeover_and_writes_the_file ... ok
+test replication::link_tests::an_old_home_back_without_its_demotion_hands_no_node_of_a_later_epoch_its_file ... ok
+test replication::link_tests::nodes_linked_through_tls_carry_a_snapshot_a_file_and_a_write_of_mebibytes ... ok
+test replication::link_tests::an_engine_opening_a_file_its_node_hands_over_opens_it_as_the_new_home_s_copy ... ok
+test replication::link_tests::a_link_whose_hello_trickles_in_is_closed_within_a_bound ... ok
+test replication::link_tests::a_copy_promoted_with_adds_still_queued_counts_them_itself_once ... ok
+test replication::link_tests::once_on_two_copies_runs_a_key_s_function_once_across_the_nodes ... ok
+test replication::message::tests::every_error_kind_crosses_a_link_by_its_name ... ok
+test replication::message::tests::every_message_reads_back_as_it_was_written ... ok
+test replication::link_tests::nodes_linked_through_tls_copy_and_pass_writes_on_and_a_stranger_s_certificate_links_none ... ok
+test replication::link_tests::a_counter_s_adds_on_a_copy_answer_at_once_and_reach_its_home_each_once ... ok
+test replication::node_tests::a_fence_kept_while_a_file_s_log_opens_refuses_its_writes ... ok
+test replication::node_tests::a_backup_or_a_check_of_a_file_no_engine_opened_leaves_the_wal_its_log_takes_from ... ok
+test replication::link_tests::a_move_its_new_home_never_claimed_is_called_off_and_a_later_move_goes_on_past_it ... ok
+test replication::node_tests::a_node_told_to_copy_a_file_that_is_each_nodes_own_is_refused_at_its_open ... ok
+test replication::node_tests::a_store_alone_keeps_no_log ... ok
+test replication::pack::tests::what_is_packed_unpacks_as_it_was_and_a_page_sent_again_costs_little ... ok
+test replication::stress_tests::every_answered_write_survives_restarts_moves_and_a_failover_and_every_copy_is_its_home ... ignored, a run of minutes, by hand
+test replication::tests::a_copy_s_append_that_fails_partway_leaves_a_log_that_reads_and_takes_the_entry_again ... ok
+test replication::link_tests::nodes_with_a_catalog_write_the_files_they_made_and_copy_the_others_with_no_list ... ok
+test replication::tests::a_copy_takes_a_file_s_log_whole_with_no_engine_open ... ok
+test replication::link_tests::a_node_cut_off_from_the_catalog_s_home_writes_its_files_and_makes_no_new_one ... ok
+test replication::tests::a_torn_tail_is_cut_and_damage_before_other_entries_is_corrupt ... ok
+test replication::node_tests::a_node_logs_every_file_and_each_log_rebuilds_its_file_across_restarts ... ok
+test replication::witness::tests::the_copy_of_the_latest_epoch_takes_a_lease_before_one_further_on_in_an_older ... ok
+test replication::transport::tests::a_tls_link_reads_messages_whose_records_end_anywhere_in_a_read ... ok
+test replication::link_tests::two_nodes_write_their_own_databases_and_copy_each_other_s ... ok
+test replication::link_tests::a_synchronous_home_s_lease_goes_only_to_a_copy_it_waited_for_once_every_one_stands ... ok
+test replication::link_tests::a_cut_between_a_home_and_its_witness_never_leaves_two_homes_taking_writes ... ok
+test replication::link_tests::a_witness_that_starts_again_keeps_each_lease_s_holder_and_its_home_writes_on ... ok
+test replication::tests::a_log_keeps_its_bounds_and_counts_on_past_the_segments_it_removed ... ok
+test replication::link_tests::a_snapshot_read_while_its_home_writes_becomes_the_home_s_file ... ok
+test replication::link_tests::nodes_linked_through_tls_close_a_link_whose_handshake_trickles_in_within_a_bound ... ok
+test replication::tests::a_log_keeps_the_segments_a_node_linked_now_has_not_applied_within_four_times_its_bytes ... ok
+test replication::link_tests::nodes_linked_through_tls_close_a_link_whose_hello_trickles_in_within_a_bound ... ok
+test replication::link_tests::an_old_home_whose_move_went_silent_stays_fenced_while_the_catalog_is_out_of_reach ... ok
+test replication::node_tests::a_log_whose_tail_a_crash_took_is_mended_from_the_wal_at_any_byte ... ok
+test replication::copy_tests::a_copy_syncs_its_log_before_the_position_it_checkpoints_its_file_at ... ok
+test replication::link_tests::an_old_home_started_again_after_a_crash_and_a_failover_becomes_a_copy ... ok
+test replication::node_tests::a_crash_after_the_wal_started_over_loses_nothing_its_log_had_not_synced ... ok
+
+test result: ok. 92 passed; 0 failed; 2 ignored; 0 measured; 2022 filtered out; finished in 27.93s
+
+
+quick: every step passed in 73 s; CI runs every lint set

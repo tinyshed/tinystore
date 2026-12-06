@@ -1,0 +1,870 @@
+=== #91 kv: a bucket can't say how many keys it holds, so retiring one is guesswork
+polylms moved sessions out of a `sessions` bucket into sql. the old bucket is only read now, to carry over old cookies, and should go once its keys expire. a bucket has `clear` but no count, so knowing when it is empty means walking `list` pages. the same question comes up for admin pages ("how many upload slots are open").
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const sessions = store.bucket('sessions')
+await sessions.set('a', 1)
+console.log(typeof (sessions as unknown as { count?: unknown }).count)
+```
+
+output:
+
+```
+undefined
+```
+
+## what i'd like
+
+`bucket.count()` (it may count expired keys not yet swept, said so), and the count per bucket in `tinystore status`, next to the sizes it shows already.
+
+
+=== #90 logger: with replaces a key, so a component path is kept by the app
+polylms names loggers by component: `moodle`, then `moodle.queue` inside it. `with({ component })` replaces the value, so our logger wrapper keeps the path itself (`named()`), and wraps non-Error throws by hand in `exception()` before logging them.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { logger } from '@tinyshed/tinystore'
+const log = logger()
+log.with({ component: 'moodle' }).with({ component: 'queue' }).info('waited')
+```
+
+output:
+
+```
+{"time":"2026-11-18T22:24:52.627Z","level":"INFO","stream":{"console":{}},"msg":"waited","component":"queue"}
+```
+
+## what i'd like
+
+`log.named('queue')` that appends to a dotted `component` (`moodle.queue`), and `log.error(msg, err)` taking `unknown`, wrapping a thrown string or object into the event's error fields.
+
+
+=== #89 testing: every test writes the same temp directory, open, close and rm
+polylms has 42 api test files; 32 of them start with the same lines: make a temp dir, open a store in it, close it after, remove the dir. one file does it twice. tests that need time to pass inject their own clock or write metrics with `Date.now() - 23 * 3600000`, though `open` takes a private clock, because nothing ties the clock to the temp store. seeding metrics splits `ingest` by hand to stay under 10 000 samples a call.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+const dir = await mkdtemp(join(tmpdir(), 'polylms-x-'))
+const store = await open(dir, { embedded: true })
+// ... test ...
+await store.close()
+await rm(dir, { recursive: true, force: true })
+```
+
+output:
+
+```
+(no error: these lines are in 32 files)
+```
+
+## what i'd like
+
+`await using store = await open.temp({ clock: true })` (or a `@tinyshed/tinystore/testing` entry): a private store in a temp directory, removed on dispose, with `store.clock.advance('1h')` documented next to it. and `ingest` splitting a big batch itself.
+
+
+=== #88 cli: an embedded store can't be written from the shell while its program runs
+polylms runs the store embedded in the api process. reading from the shell works next to it (`tinystore sql ./data app "select ..."`), writing doesn't: `--write`, `jobs add` and the like need the api stopped. the error points to a sidecar or `tinystore serve`, which is fair, but a sidecar is a second process to deploy for what is a one-off write by an operator. so each "do it now" an operator needs (run the night crawl, fill the review digests, forget a cached summary) is an admin http route with a token, written once per need.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+# api running with the store embedded in ./data
+bunx tinystore sql ./data polylms "select 1 as one"
+bunx tinystore jobs ./data add teacher-reviews '{"teacher":4353}'
+```
+
+output:
+
+```
+one
+1
+tinystore jobs add: a program holds ./data inside its own process, so no other process can write to it
+  open it in that program with a sidecar, or let `tinystore serve ./data` hold it
+```
+
+## what i'd like
+
+an embedded store listening on a local socket (unix socket or named pipe, only the same user) that the cli finds by the data directory, for the same calls a sidecar serves. off by default if it matters, `open(dir, { embedded: true, cli: true })`.
+
+
+=== #87 channels: nobody can ask how many listen on a topic, so "who watches this now" lives in one process
+polylms pushes changes to open pages through a channel (`live`), topic per course or page. "someone has this course open" decides how often we sync it from moodle (every 15 s while watched, every 5 min otherwise). a channel says nothing about its listeners, so `live.ts` keeps a ref-count map per topic in memory, with its own interval, and it would be wrong the day there are two processes.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const live = store.channel('live')
+console.log(Object.getOwnPropertyNames(Object.getPrototypeOf(live)).filter(n => n !== 'constructor'))
+```
+
+output:
+
+```
+["under","publish","subscribe","each"]
+```
+
+## what i'd like
+
+`channel.listeners(topic)` across processes, or hooks for the first subscriber and the last unsubscribe of a topic. presence is what most live features need next to messages.
+
+
+=== #86 time: ms() is in dist/time but not exported, so apps parse durations again
+polylms checks a few durations from config itself (a pass lifetime in seconds), and wrote its own `secondsOf('60d')`. `dist/time.d.ts` declares `ms()` and `spelled()`, but the package root exports only the types.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import * as tinystore from '@tinyshed/tinystore'
+console.log('ms' in tinystore)
+```
+
+output:
+
+```
+false
+```
+
+## what i'd like
+
+`ms` and `spelled` exported from the root, the same parser the store uses, so '60d' means one thing everywhere. a `duration()` config setting that gives milliseconds next to its text would remove most uses.
+
+
+=== #85 locks: a one-key semaphore still needs a key, and a permit doesn't say how long it waited
+polylms sends every server request to moodle through one semaphore so the university sees a steady stream from one ip: `semaphore('moodle', { limit: 24 })`, held with the constant key `'requests'`. we measure the wait ourselves around `hold` for a `moodle_queue` metric, in two clients. the cabinet client also has its own circuit breaker (after two timeouts in a row, refuse for 30 s), since every waiter would otherwise sit out its own 15 s timeout.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const moodle = store.semaphore('moodle', { limit: 2 })
+const queuedAt = performance.now()
+console.log(await moodle.hold('requests', async permit => ({ keys: Object.keys(permit), waited: performance.now() - queuedAt })))
+```
+
+output:
+
+```
+{ keys: [ "signal" ], waited: 22.18 }
+```
+
+## what i'd like
+
+`hold(fn)` without a key on a semaphore that has one; `permit.waitedMs`; and the semaphore's own metrics when the store measures itself (waiting now, wait time). a breaker is more of a wish: `breaker: { after: 2, for: '30s' }` on hold, refusing at once while open.
+
+
+=== #84 records: top counts values of a field, there is no "the slowest events" or top by the message
+polylms shows the slowest page opens of the last days in the admin page: the events carry `ms`. `top('ms')` counts how often each value occurs, so we read every `page-open` event of the span through `all()` and sort in js. and the most frequent client errors: `top` counts by a field, so the error text is copied from the message into a field of its own.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const pages = store.events('pages', { keep: '1d' })
+for (const ms of [120, 9000, 300]) await pages.append('page-open', { ms, path: `/p${ms}` })
+console.log(await pages.top('ms', { names: ['page-open'], since: '1h', limit: 2 }))
+```
+
+output:
+
+```
+[{"value":120,"count":1},{"value":300,"count":1}]
+```
+
+## what i'd like
+
+`list({ orderBy: 'ms', desc: true, limit })` over the span, or a `max`/`top` by a numeric field. and `top('message')` (or `top('$msg')`) for the built-in message.
+
+
+=== #83 records: one person's events can't be erased, so "delete my data" leaves a year of them
+polylms deletes everything about a student on request: sql rows, buckets, files. the events streams only append: `activity` keeps a year, `client-errors`, `key-calls` and `oauth-steps` keep 90 days, and each event carries the student's id. so the deletion writes an audit event and the rest stays until it expires. the stream api has no way to remove events.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const events = store.events('activity', { keep: '365d' })
+await events.append('page', { userId: 97516, path: '/grades' })
+console.log(Object.getOwnPropertyNames(Object.getPrototypeOf(events)).filter(n => n !== 'constructor'))
+```
+
+output:
+
+```
+["appending","append","appendLines","lines","ask","opened","follow"]
+```
+
+## what i'd like
+
+`events.erase({ where: { userId } })` for streams opened as erasable (`store.events('activity', { keep: '365d', erasable: true })`), so an audit stream keeps its append-only promise and an analytics stream can honour a deletion. it can be slow and rewrite blocks; it runs once per request.
+
+
+=== #82 records: a where with a list matches nothing, quietly, though a metrics where takes lists
+polylms aggregates api calls of one user by operation and wanted only the grading operations: `where: { op: ['grading.works', 'drafts.get'] }`. the answer was empty, no error. a where with one value works. metrics conditions take a value, a list, `{ not }` and `{ prefix }`; records take one value only, and a list is compared as a value, so it never matches. we now aggregate everything and filter in js, and the same for "only these teachers" with a set of user ids.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const events = store.events('repro', { keep: '30d' })
+await events.append('call', { userId: 1, op: 'review.list' })
+await events.append('call', { userId: 2, op: 'drafts.get' })
+await events.append('call', { userId: 3, op: 'courses.list' })
+console.log((await events.aggregate({ names: ['call'], since: '1d', by: ['op'], where: { op: 'review.list' } })).length)
+console.log((await events.aggregate({ names: ['call'], since: '1d', by: ['op'], where: { op: ['review.list', 'drafts.get'] } })).length)
+console.log((await events.list({ names: ['call'], since: '1d', where: { op: ['review.list', 'drafts.get'] } })).events.length)
+```
+
+output:
+
+```
+1
+0
+0
+```
+
+## what i'd like
+
+the metrics `Condition` in records' where: a list as "one of", `{ not }`, `{ prefix }`. failing that, a where whose value is a list refused with an error rather than matching nothing.
+
+
+=== #81 metrics: nothing warns when a label takes a value per user, until reading past a cap fails
+polylms labels a counter of api calls by user (`op_people`, `user: '97516'`) and one by key, and a timing per moodle function. 816 series of `moodle_call` over a day once went past a million samples and the admin page failed whole (paging fixed the read since). app names chosen by the client went into an events stream instead of a label for the same reason, and telemetry from the browser has an allowlist of label values.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const calls = store.metrics.counter('op_people', { keep: '90d' })
+for (let user = 1; user <= 5000; user++) calls.inc({ user: String(user), via: 'web' })
+await store.metrics.flush()
+console.log('ok')
+```
+
+output:
+
+```
+ok
+```
+
+## what i'd like
+
+a per-instrument bound on series (`maxSeries: 1000`) with values past it going into `other`, or at least a warning in the store's log the first time a name passes some number of series. a label that grows per user is easy to add and hard to notice.
+
+
+=== #80 metrics: one number for a range, several ops in one read, and pages that split a group
+small things around reading metrics that each polylms reader repeats:
+
+- a total for a range ("calls in 30 days"): we aggregate with `op: 'increase'` and sum the buckets, copied in three repositories.
+- p50 and p95 of the same timer: two aggregates over the same query, joined by a key we build from labels and time.
+- percentiles of series that differ in one label we don't care about (`cached: yes/no`): we merge them weighted by count, which isn't right for percentiles, because the server can't merge them for us.
+- paging: past a page, a group can come in parts with the same labels, so every reader collects all pages into an array and merges them.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const out = []
+for await (const group of await store.metrics.aggregate({ name: 'moodle_call', since: '1d', op: 'p50', by: ['fn'] })) out.push(group)
+const p95 = []
+for await (const group of await store.metrics.aggregate({ name: 'moodle_call', since: '1d', op: 'p95', by: ['fn'] })) p95.push(group)
+// then join out and p95 by `${JSON.stringify(labels)}|${at}`
+```
+
+output:
+
+```
+(no error: this is the code we keep for it)
+```
+
+## what i'd like
+
+- `op: 'total'` or a `total(query)` returning one value per group for the whole range.
+- `op: ['p50', 'p95', 'count']` in one read, each bucket carrying all of them.
+- `by` dropping a label merges its series on the server, histograms exactly (this may already be how `by` works for counters; for timers it wasn't clear from the doc).
+- `collect()` on the aggregate that reads every page and merges split groups.
+
+
+=== #79 metrics + records: an aggregate leaves empty buckets out, so every chart fills the gaps by hand
+polylms draws errors by hour for a day, api calls by hour and by moscow day, page opens by day. an aggregate gives only the buckets that have something, so an hour without errors is missing rather than 0, and a chart would draw a line straight across it. `activity.ts` builds the 24 hours itself and joins through a map, `keys.ts` does the same for counters, and for moscow days we compute the day key again from `row.at` with `Intl.DateTimeFormat`, though the server already bucketed by that calendar.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const events = store.events('repro', { keep: '30d' })
+await events.append('call', { op: 'a' })
+console.log((await events.aggregate({ names: ['call'], since: '6h', every: '1h' })).length)
+```
+
+output:
+
+```
+1
+```
+
+## what i'd like
+
+`fill: true` (or `fill: 0`) on records and metrics aggregates: a row for every bucket of the range, with count 0, aware of `calendar` and `timeZone`. and a local label on each bucket when a calendar is asked (`day: '2026-11-19'`), so the app doesn't redo the zone math.
+
+
+=== #78 metrics: a query names its series with name, a records query with names, and names on a metrics query fails as `Not` alone
+polylms reads both stores side by side for the same charts. records take `names: ['call']`, metrics take `name: 'op_calls'`. writing `names` on a metrics query by habit fails with an error about `Not`, which our query never used, so it took a while to see the field was wrong.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const calls = store.metrics.counter('calls', { keep: '1d' })
+calls.inc({ op: 'a' })
+await store.metrics.flush()
+for await (const g of await store.metrics.aggregate({ names: ['calls'], since: '1h', op: 'increase' } as never)) console.log(g)
+```
+
+output:
+
+```
+InvalidError: metrics: a query finds its series by a name, or a label's value, list or prefix: `Not` alone would read every series: invalid
+```
+
+## what i'd like
+
+an unknown field named in the error ("`names` is not a metrics query field; did you mean `name`?"), and ideally both queries accepting the same spelling: `names` on metrics as a list of series names, or `name` on records.
+
+
+=== #77 metrics: an increment can't be read back by the same process for 15 seconds without a flush
+polylms shows a developer page with how many calls their api keys made, and an admin page with spend on the language model. a counter is incremented on each call; the page reads `aggregate` a moment later and shows the old number. so every reader calls `store.metrics.flush()` first (with a comment explaining why), and four tests do too.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const calls = store.metrics.counter('calls', { keep: '1d' })
+calls.inc({ op: 'a' })
+const read = async () => { const out = []; for await (const g of await store.metrics.aggregate({ name: 'calls', since: '1h', op: 'increase' })) out.push(g); return out.length }
+console.log(await read())
+await store.metrics.flush()
+console.log(await read())
+```
+
+output:
+
+```
+0
+1
+```
+
+## what i'd like
+
+read-your-writes inside one process: `aggregate` adding the instruments' pending deltas, or `aggregate({ fresh: true })` flushing the instruments it reads before reading. the comment in our code wouldn't be needed, nor the flush in tests.
+
+
+=== #76 jobs: a schedule can't be run now, or run once if it never ran, so each app keeps its own flag and route
+polylms crawls every group's timetable at 03:30 moscow and syncs rosters at 04:30. after the first deploy nobody wants to wait for the night, and after a deploy an admin sometimes wants a run now. `Schedule` has `get`, `runDue`, `stop`, `cancel`. so we keep a `crawl_at` row to know whether the crawl ever ran, run it at start-up when it didn't, and have an admin http route that calls the handler directly, outside the schedule. the store is embedded, so `tinystore jobs` from a shell can't do it either.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const night = store.schedule('night', { cron: '30 3 * * *', timeZone: 'Europe/Moscow' }, async () => {})
+console.log(Object.getOwnPropertyNames(Object.getPrototypeOf(night)).filter(n => n !== 'constructor'))
+```
+
+output:
+
+```
+["get","runDue","stop","cancel"]
+```
+
+## what i'd like
+
+`schedule.trigger()`: one run now, under the schedule's own rules (one at a time, its run recorded). and `catchUp: 'once'` in `ScheduleOptions`: a schedule that has never run runs at start, one that missed its time while the program was down runs once.
+
+
+=== #75 jobs: a failed job keeps its whole value for a week, which is no place for a private message
+polylms sends a push with the start of a student's new message. through the queue a failed push would keep the message text for the queue's keep, a week, readable by anyone with the store. so these pushes skip the queue and its retries, and are sent straight from the watcher.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const pushes = store.queue<{ to: number; text: string }>('pushes', { keep: '7d', attempts: 1 })
+await pushes.add({ to: 1, text: 'Добрый день, перенесла консультацию на четверг' }, { id: 'p1' })
+const worker = pushes.work(async () => { throw new Error('push service 503') })
+await new Promise(r => setTimeout(r, 1500))
+await worker.stop()
+console.log((await pushes.get('p1'))?.value, (await pushes.get('p1'))?.state)
+```
+
+output:
+
+```
+{ to: 1, text: "Добрый день, перенесла консультацию на четверг" } failed
+```
+
+## what i'd like
+
+`keep` per add, and an option to drop the value of a job that failed for good (keep its id, state and error, not its value): `keepValue: false`.
+
+
+=== #74 jobs: a repeating job can't stop by itself, so each one checks a deadline it keeps elsewhere
+polylms polls a group's timetable for 14 days after one of its students was last seen, and a student's cabinet messages only while they have a device for pushes. a repeating job runs forever, so the job reads a `hot_until` from sql on every run and cancels itself when it has passed, and the message watcher cancels itself when there's no one to tell.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const polls = store.queue<{ group: string }>('polls')
+await polls.add({ group: '241-327' }, { id: 'group:241-327', every: '3m' })
+polls.work(async (value, job) => {
+	const until = await hotUntil(value.group) // our own column
+	if (Date.now() > until) return polls.cancel(job.id)
+	await poll(value.group)
+})
+```
+
+output:
+
+```
+(no error: this is the code we keep for it)
+```
+
+## what i'd like
+
+`every` with `until` (a time) and, better for this case, an idle repeat: `every: '3m', idle: '14d'`, which stops unless the job is touched (added or set again) within the idle span. the first case is a schedule with an end, the second is "keep polling while someone cares", which is most of our repeating jobs.
+
+## also
+
+a different interval by time of day: we poll every 3 minutes by day and every 30 at night (22 to 7 moscow), and the job works that out itself. `every: { day: '3m', night: '30m', from: '22:00', to: '07:00', timeZone }` or a cron per window.
+
+
+=== #73 jobs: dedupe is the queue's, so a job that should run once a day per key builds the day into its id
+polylms has several "once a day per thing" jobs: the night timetable crawl per group, the night roster sync per group, the catalog sync. `dedupe` is a queue option and counts from when the job finished, so none of them can say "once per moscow calendar day". we put the day in the id (`crawl:2026-11-19:241-327`, `roster:${day}:${group}`), with our own moscow-day helper.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const crawl = store.queue<{ group: string }>('schedule-fetch', { dedupe: '10m' })
+const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date())
+console.log(await crawl.add({ group: '241-327' }, { id: `crawl:${day}:241-327` }))
+console.log(await crawl.add({ group: '241-327' }, { id: `crawl:${day}:241-327` }))
+```
+
+output:
+
+```
+true
+false
+```
+
+## what i'd like
+
+`dedupe` per add, and a calendar form of it: `add(v, { id: 'crawl:241-327', dedupe: { calendar: 'day', timeZone: 'Europe/Moscow' } })`, the same calendar the records and metrics aggregates already speak.
+
+
+=== #72 jobs: a failed job keeps its id for the queue's keep, so the next add of that id adds nothing for a week
+polylms reads a course from moodle on demand with `add({ course }, { id: \`now:${course}\` })`, so that many "look now" requests in a row become one job. when moodle refused a course (its own bug, `invalidresponse`), the failed job held `now:<course>` for the queue's keep, a week, and every later "look now" for that course was dropped. now the id carries a 15-second window, `now:${course}:${Math.floor(Date.now() / 15000)}`, which is dedupe written by hand, and a failure still blocks its window.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const queue = store.queue<{ course: number }>('works', { keep: '7d', attempts: 1 })
+await queue.add({ course: 1 }, { id: 'now:1' })
+const worker = queue.work(async () => { throw new Error('moodle said invalidresponse') })
+await new Promise(r => setTimeout(r, 1500))
+await worker.stop()
+console.log((await queue.get('now:1'))?.state)
+console.log(await queue.add({ course: 1 }, { id: 'now:1' }))
+```
+
+output:
+
+```
+failed
+false
+```
+
+## what i'd like
+
+an add option that replaces a failed holder of the id, `replace: 'failed'` (and maybe `'done'`), keeping the failed one's record somewhere if keep is about inspection. or two separate keeps: how long a failed job is kept to look at, and whether it still owns its id.
+
+
+=== #71 jobs: add with the id of a repeating job keeps its old every, so a changed interval never reaches running jobs
+polylms polls a group's timetable with a repeating job per group, `add(..., { id: 'group:241-327', every: '3m' })`, called whenever a student of the group shows up. when we changed the interval in config, the jobs already there kept the old one: `add` returns false and changes nothing. `set` replaces the job, but it also moves its phase and resets its run, so calling it on every request would push the next run forever. so two places call `set` once on start and keep an in-memory set of ids already set, and one reads `queue.get(id)` before deciding.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const queue = store.queue<{ x: number }>('repeat')
+console.log(await queue.add({ x: 1 }, { id: 'group:1', every: '3m' }))
+console.log(await queue.add({ x: 2 }, { id: 'group:1', every: '1m' }))
+const job = await queue.get('group:1')
+console.log({ value: job?.value, repeat: job?.repeat })
+```
+
+output:
+
+```
+true
+false
+{ value: { x: 1 }, repeat: '@every 3m +98601ms' }
+```
+
+## what i'd like
+
+`ensure(id, value, { every })`: adds the job when missing; when present, changes its repeat or value only where they differ and keeps its phase and its next run when the repeat is the same. or `add` with `update: true` doing that. either is the call every "keep this repeating job alive" path wants, and it can be called on every request.
+
+
+=== #70 sql: upsert takes one row, so a batch of upserts is the full on conflict clause written by hand
+polylms writes moodle copies in batches: participants of a course, submissions of a course (17 columns), courses of a student. `Table.insert` takes a list, `upsert` takes one row. so `course-works.ts`, `courses.ts` and `university.ts` each spell out `insert ... on conflict (...) do update set a = excluded.a, b = excluded.b, ...` for every column and run it per row in a loop. a column added to the table and forgotten in that list is never updated, silently.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const db = await store.database('app', { migrations: './migrations' })
+const people = db.table<{ id: number; name: string }>('people')
+console.log(await people.upsert([{ id: 1, name: 'a' }, { id: 2, name: 'b' }] as never, { conflict: ['id'] } as never))
+```
+
+output:
+
+```
+TypeError: undefined is not an object (evaluating 'options.update.length')
+```
+
+## what i'd like
+
+`upsert(rows[], { conflict, update })` like `insert`'s list form, one statement or one batch. and `update: 'all'` for every column the row names but the key, so the list of columns isn't written twice.
+
+## also
+
+a merge we write a lot: "keep the stored value when the new one is empty" (`case when excluded.login <> '' then excluded.login else students.login end`, `coalesce(excluded.x, x)`). an upsert option for it (`keep: ['login']` when empty or null) would cover most of our hand-written ones.
+
+
+=== #69 sql: a transaction can't return a big read, so the rows it decides from are read outside it
+polylms keeps a copy of each moodle course's submissions and grades, and syncs it in a transaction: read the rows the course has, compare with what moodle sent, write the differences and an event per change, bump the course's version. a big course has 7 thousand submissions, and their read inside `tx` is refused. so `course-works.ts` reads the old rows before the transaction and decides inside it from a snapshot that may be stale. it's only safe because one job at a time handles a course; another writer would be lost silently. the same in `tasks.ts`.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const db = await store.database('app', { migrations: './migrations' })
+// migrations: create table big (id integer primary key, v text)
+for (let at = 0; at < 20000; at += 1000)
+	await db.batch(Array.from({ length: 1000 }, (_, i) => sql`insert into big (id, v) values (${at + i + 1}, ${'x'.repeat(200)})`))
+console.log((await db.all`select * from big`).length)
+console.log(await db.tx(async tx => (await tx.all`select * from big`).length))
+```
+
+output:
+
+```
+20000
+LimitError: rows past what one answer carries: read them outside the transaction, or fewer at a time: limit
+```
+
+## what i'd like
+
+a way to read many rows inside a transaction: `each` on `SqlTx` (its doc says a transaction has none), or `all` paging under the hood. the bound in `limits` too, by rows and bytes, so a repository can tell up front that a course will be too big.
+
+
+=== #68 search: an index whose definition changed has to get a new name by hand, and the old ones dropped by hand
+polylms's moodle catalog index has been through four shapes (fields, weights, layouts). since an index keeps the definition it was made with, each change meant a new name: `catalog-v4`. the version also has to go into the bucket that remembers the last sync and into the id of the sync job, and `dropOutdated` lists `store.indexes()` and drops anything named `catalog*` that isn't the current one. the same happened for courses moved to another database: the new indexes are `courses_search_v2` and `course_items_search_v2`, and every open calls `dropSearchIndex` on the old names with a `.catch(() => false)`.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const VERSION = 'v4'
+const name = `catalog-${VERSION}`
+const index = store.searchIndex(name, { fields: { name: 3, category: 1 }, layouts: ['ru', 'en'] })
+for (const info of await store.indexes()) if (info.name.startsWith('catalog') && info.name !== name) await store.dropSearchIndex(info.name)
+// and `catalog-${VERSION}` again in the sync job id and its state key
+```
+
+output:
+
+```
+(no error: this is the code we keep for it; until the new index is filled, search falls back to asking moodle)
+```
+
+## what i'd like
+
+an index that remembers a fingerprint of its options and, when they differ, rebuilds itself under the same name: in place for a table index (it can read the table again), and for a document index either an error that says the definition changed or a `rebuild: true` that empties it so the app refills it. the old shape keeps answering until the new one is ready, as a build-then-swap.
+
+## also
+
+a table index of a table dropped by a migration could go with it; today its name lingers until dropped by hand.
+
+
+=== #67 search: a table index needs a one-column primary key, so a composite key means rebuilding the table
+polylms keeps project tasks as `(space_id, n)`: "NW-6" is task 6 of space NW, numbered per space. a title index on that table refuses the composite key, so migration `0004_tasks_search` rebuilt the whole `tasks` table with a surrogate `id` column only for the index, and every write path had to learn it. the error also comes on the first search, not when the index is declared, so it showed up only after the migration had shipped.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const db = await store.database('app', { migrations: './migrations' })
+// migrations: create table tasks (space_id integer not null, n integer not null, title text not null, primary key (space_id, n))
+const index = await db.searchIndex('tasks_search', { table: 'tasks', fields: { title: 1 } })
+console.log(index.constructor.name)
+await db.exec`insert into tasks (space_id, n, title) values (1, 1, 'экран входа'), (2, 1, 'экран входа')`
+console.log(await index.search({ text: 'экран', limit: 10 }))
+```
+
+output:
+
+```
+TableIndex
+InvalidError: index tasks_search: table tasks has no primary key of one column: name a column of unique values with key(…): invalid
+```
+
+## what i'd like
+
+`key: ['space_id', 'n']` in `TableIndexOptions`, the hit's value carrying both. failing that, the check when `searchIndex` is called, so the mistake fails at start-up rather than at the first query a user types.
+
+## also
+
+the message says `key(…)`, which reads like a function; the option is `key: 'col'`.
+
+
+=== #66 search: a found has no total, and past 1000 hits a search can't even say more exist
+polylms's search page shows a chip per kind of result (courses, people, groups, rooms) and paging inside each. `Found` carries only `hits` (and `corrected`), so the chip can't say "students 340", only "there are some", and to know whether a next page exists we ask for one row more than we show. a search reaches its 1000th hit at most, so "how many teachers named Иванов" has no answer at all from the index.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const db = await store.database('app', { migrations: './migrations' })
+const index = await db.searchIndex('people_search', { table: 'people', fields: { name: 1 } })
+console.log(Object.keys(await index.search({ text: 'иванов', limit: 1 })))
+console.log((await index.search({ text: 'иванов', limit: 1001 })).hits.length)
+```
+
+output:
+
+```
+["hits"]
+LimitError: index people_search: a search reaches its 1000th hit at most, offset and limit together: limit
+```
+
+## what i'd like
+
+`total` on `Found`, exact or an estimate flagged as one (`total: 340, exact: false`), counted under the same `where`. with it, a `more` would be `offset + hits.length < total` instead of the extra row.
+
+
+=== #65 search: a where takes 100 values, so "among this teacher's students" can't be asked of the index
+polylms lets a teacher find a student of their own courses by name or the start of an email. a teacher has thousands of students (one has 2700), and the index holds every moodle account (140k). the natural query is `where: { id: [...myStudents] }`, but a where stops at 100 values. so `lms_users_search` keeps no filter at all: we search everything with `limit: 1000`, then keep our own students in js. a student ranked past 1000 among all the namesakes is never found, and short queries ("ива") hit exactly that.
+
+the same wall is coming for `where: { id: [...courseIds] }` on a person's own courses and `where: { space_id: [...spaceIds] }` on project tasks, both of which grow.
+
+## repro
+
+@tinyshed/tinystore 0.10.0, bun 1.4.2, windows 11, embedded store
+
+```ts
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { open, sql } from '@tinyshed/tinystore'
+
+const store = await open(await mkdtemp(join(tmpdir(), 'ts-')), { embedded: true })
+const db = await store.database('app', { migrations: './migrations' })
+// migrations: create table people (id integer primary key, name text not null)
+for (let i = 1; i <= 300; i++) await db.exec`insert into people (id, name) values (${i}, ${`Иванов ${i}`})`
+const index = await db.searchIndex('people_search', { table: 'people', fields: { name: 1 }, filters: ['id'] })
+const ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+
+console.log((await index.search({ text: 'иванов', where: { id: ids(100) }, limit: 1000 })).hits.length)
+console.log((await index.search({ text: 'иванов', where: { id: ids(101) }, limit: 1000 })).hits.length)
+```
+
+output:
+
+```
+100
+LimitError: index people_search: a filter of 1 conditions and 101 values, past 8 and 100: limit
+```
+
+## what i'd like
+
+for a table index, a where that names the rows by a subquery of the same database: `where: { id: sql\`select user_id from course_members where course_id in (...)\` }`. the database already knows the set, and it can be any size.
+
+failing that, a much larger value bound (10k), and the 100 and 8 in `limits` and in the doc of `Where`, so the wall is found before production.
+
+## also
+
+the error says "past 8 and 100" without saying which is which; "101 values, past 100" would read on its own.
+
+

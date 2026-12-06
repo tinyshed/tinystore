@@ -1,0 +1,110 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg.out' (creator: callgrind-3.24.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 8394308312
+Trigger: Program termination
+Profiled target:  /target/day-work/release/day-work noisy 3 (PID 406, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                     
+--------------------------------------------------------------------------------
+8,428,088,033 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                      file:function
+--------------------------------------------------------------------------------
+8,428,088,033 (100.0%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+8,428,088,033 (100.0%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+8,428,088,033 (100.0%)  /p/tinystore/.scratch/day/work/../../../../research/tinystore/metrics-day-bench/src/main.rs:day_work::main [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::engine::Engine>::aggregate [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /p/tinystore/crates/tinystore/src/metrics/query.rs:<<tinystore::metrics::query::Query>::once_checked<((tinystore::metrics::query::Asked, core::option::Option<tinystore::metrics::page::Paging>), tinystore::metrics::aggregate::Shape), tinystore::metrics::page::AggregatePage, <tinystore::metrics::query::Query>::checked_aggregate::{closure#0}, <tinystore::metrics::query::Query>::checked_aggregate::{closure#1}>::{closure#2} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+8,428,088,033 (100.0%)  /p/tinystore/crates/tinystore/src/metrics/query.rs:<tinystore::metrics::query::Query>::aggregate [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/boxed.rs:<tinystore::metrics::query::Query>::aggregate
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ops/function.rs:<<tinystore::metrics::query::Query>::once_checked<((tinystore::metrics::query::Asked, core::option::Option<tinystore::metrics::page::Paging>), tinystore::metrics::aggregate::Shape), tinystore::metrics::page::AggregatePage, <tinystore::metrics::query::Query>::checked_aggregate::{closure#0}, <tinystore::metrics::query::Query>::checked_aggregate::{closure#1}>::{closure#2} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0} [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ops/function.rs:std::rt::lang_start::<core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>::{closure#0}
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ops/function.rs:std::rt::lang_start_internal
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ops/function.rs:std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>, core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/rt.rs:std::rt::lang_start::<core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>::{closure#0} [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/rt.rs:std::rt::lang_start_internal [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/backtrace.rs:std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>, core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>> [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  ???:(below main) [/target/day-work/release/day-work]
+8,428,088,033 (100.0%)  ???:0x000000000001d300 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+8,428,088,033 (100.0%)  ???:main [/target/day-work/release/day-work]
+6,695,853,965 (79.45%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Counting>::groups [/target/day-work/release/day-work]
+6,619,282,415 (78.54%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Counting>::series [/target/day-work/release/day-work]
+3,138,279,435 (37.24%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::sample [/target/day-work/release/day-work]
+2,379,214,537 (28.23%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:tinystore::metrics::snapshot::decode_block [/target/day-work/release/day-work]
+1,721,009,156 (20.42%)  /p/tinystore/crates/tinystore/src/metrics/values.rs:tinystore::metrics::values::decode [/target/day-work/release/day-work]
+1,697,323,090 (20.14%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::engine::Engine>::take [/target/day-work/release/day-work]
+1,697,318,617 (20.14%)  /p/tinystore/crates/tinystore/src/sqlite/file.rs:<tinystore::metrics::engine::Engine>::take
+1,697,316,958 (20.14%)  /p/tinystore/crates/tinystore/src/sqlite/readers.rs:<tinystore::sqlite::readers::Readers>::read::<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, <tinystore::metrics::engine::Engine>::snapshot<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, <tinystore::metrics::engine::Engine>::take::{closure#0}>::{closure#0}> [/target/day-work/release/day-work]
+1,630,731,500 (19.35%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:tinystore::metrics::codec::decode_values_alone [/target/day-work/release/day-work]
+1,569,089,787 (18.62%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/result.rs:<tinystore::sqlite::readers::Readers>::read::<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, <tinystore::metrics::engine::Engine>::snapshot<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, <tinystore::metrics::engine::Engine>::take::{closure#0}>::{closure#0}>
+1,569,088,401 (18.62%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/adapters/mod.rs:core::iter::adapters::try_process::<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, tinystore::metrics::snapshot::Taken, core::result::Result<core::convert::Infallible, tinystore::error::Error>, <core::result::Result<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, tinystore::error::Error> as core::iter::traits::collect::FromIterator<core::result::Result<tinystore::metrics::snapshot::Taken, tinystore::error::Error>>>::from_iter<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>>::{closure#0}, alloc::vec::Vec<tinystore::metrics::snapshot::Taken>> [/target/day-work/release/day-work]
+1,569,087,708 (18.62%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/mod.rs:core::iter::adapters::try_process::<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, tinystore::metrics::snapshot::Taken, core::result::Result<core::convert::Infallible, tinystore::error::Error>, <core::result::Result<alloc::vec::Vec<tinystore::metrics::snapshot::Taken>, tinystore::error::Error> as core::iter::traits::collect::FromIterator<core::result::Result<tinystore::metrics::snapshot::Taken, tinystore::error::Error>>>::from_iter<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>>::{closure#0}, alloc::vec::Vec<tinystore::metrics::snapshot::Taken>>
+1,569,087,687 (18.62%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/in_place_collect.rs:<alloc::vec::Vec<tinystore::metrics::snapshot::Taken> as alloc::vec::spec_from_iter::SpecFromIter<tinystore::metrics::snapshot::Taken, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, core::result::Result<core::convert::Infallible, tinystore::error::Error>>>>::from_iter [/target/day-work/release/day-work]
+1,565,525,866 (18.58%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/adapters/map.rs:<alloc::vec::Vec<tinystore::metrics::snapshot::Taken> as alloc::vec::spec_from_iter::SpecFromIter<tinystore::metrics::snapshot::Taken, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, core::result::Result<core::convert::Infallible, tinystore::error::Error>>>>::from_iter
+1,565,412,298 (18.57%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/into_iter.rs:<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::adapters::map::map_try_fold<tinystore::metrics::matching::Found, core::result::Result<tinystore::metrics::snapshot::Taken, tinystore::error::Error>, (), core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}, <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, core::result::Result<core::convert::Infallible, tinystore::error::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<tinystore::metrics::snapshot::Taken, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>> [/target/day-work/release/day-work]
+1,564,189,573 (18.56%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::adapters::map::map_try_fold<tinystore::metrics::matching::Found, core::result::Result<tinystore::metrics::snapshot::Taken, tinystore::error::Error>, (), core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}, <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<tinystore::metrics::matching::Found>, <tinystore::metrics::engine::Engine>::take::{closure#0}::{closure#0}>, core::result::Result<core::convert::Infallible, tinystore::error::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<tinystore::metrics::snapshot::Taken, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<tinystore::metrics::snapshot::Taken>>>
+1,564,063,573 (18.56%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::series [/target/day-work/release/day-work]
+1,558,530,889 (18.49%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::fill [/target/day-work/release/day-work]
+1,464,026,274 (17.37%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:tinystore::metrics::codec::decode_values [/target/day-work/release/day-work]
+1,411,009,846 (16.74%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::blocks [/target/day-work/release/day-work]
+1,348,652,492 (16.00%)  /p/tinystore/crates/tinystore/src/metrics/bucket.rs:<tinystore::metrics::bucket::Open>::add [/target/day-work/release/day-work]
+1,005,817,779 (11.93%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/spec_from_iter.rs:tinystore::metrics::codec::decode_values
+1,005,763,293 (11.93%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/vec/spec_from_iter_nested.rs:<alloc::vec::Vec<u64> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u64, core::iter::adapters::map::Map<core::ops::range::Range<usize>, tinystore::metrics::codec::unpack_rice::{closure#0}>>>::from_iter [/target/day-work/release/day-work]
+  942,007,089 (11.18%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:<alloc::vec::Vec<u64> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u64, core::iter::adapters::map::Map<core::ops::range::Range<usize>, tinystore::metrics::codec::unpack_rice::{closure#0}>>>::from_iter
+  908,221,827 (10.78%)  /p/tinystore/crates/tinystore/src/compress/bits.rs:tinystore::compress::bits::read_rice [/target/day-work/release/day-work]
+  796,199,674 ( 9.45%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Counting>::join [/target/day-work/release/day-work]
+  754,375,003 ( 8.95%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::enter [/target/day-work/release/day-work]
+  733,555,690 ( 8.70%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::exact::Exact>::add_float [/target/day-work/release/day-work]
+  601,777,887 ( 7.14%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Joining>::join [/target/day-work/release/day-work]
+  467,421,609 ( 5.55%)  /p/tinystore/crates/tinystore/src/metrics/directory.rs:<tinystore::metrics::directory::Group>::decode [/target/day-work/release/day-work]
+  460,833,319 ( 5.47%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  441,640,658 ( 5.24%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3_step [/target/day-work/release/day-work]
+  432,403,200 ( 5.13%)  /p/tinystore/crates/tinystore/src/metrics/clock.rs:<tinystore::metrics::clock::Times>::fill [/target/day-work/release/day-work]
+  431,474,441 ( 5.12%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3VdbeExec [/target/day-work/release/day-work]
+  428,774,400 ( 5.09%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/traits/iterator.rs:<tinystore::metrics::clock::Times>::fill
+  428,256,000 ( 5.08%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/traits/iterator.rs:<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<usize, core::result::Result<(), tinystore::error::Error>, <tinystore::metrics::clock::Times>::walk<<tinystore::metrics::clock::Times>::fill::{closure#0}>::{closure#1}>::{closure#0}, core::result::Result<(), tinystore::error::Error>> [/target/day-work/release/day-work]
+  379,609,950 ( 4.50%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::clock [/target/day-work/release/day-work]
+  330,393,600 ( 3.92%)  /p/tinystore/crates/tinystore/src/metrics/clock.rs:<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<usize, core::result::Result<(), tinystore::error::Error>, <tinystore::metrics::clock::Times>::walk<<tinystore::metrics::clock::Times>::fill::{closure#0}>::{closure#1}>::{closure#0}, core::result::Result<(), tinystore::error::Error>>
+  316,567,768 ( 3.76%)  /p/tinystore/crates/tinystore/src/compress/frame.rs:<tinystore::compress::frame::Zstd>::expand [/target/day-work/release/day-work]
+  315,827,842 ( 3.75%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-0.14.4/src/bulk/decompressor.rs:<zstd::bulk::decompressor::Decompressor>::decompress [/target/day-work/release/day-work]
+  305,312,861 ( 3.62%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-safe-8.3.0/src/lib.rs:<zstd::bulk::decompressor::Decompressor>::decompress
+  304,672,925 ( 3.61%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/zstd_decompress.c:ZSTD_decompressDCtx [/target/day-work/release/day-work]
+  303,932,999 ( 3.61%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/zstd_decompress.c:ZSTD_decompressMultiFrame [/target/day-work/release/day-work]
+  295,718,079 ( 3.51%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/zstd_decompress_block.c:ZSTD_decompressBlock_internal [/target/day-work/release/day-work]
+  292,821,603 ( 3.47%)  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  281,806,996 ( 3.34%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::part [/target/day-work/release/day-work]
+  277,706,960 ( 3.30%)  /p/tinystore/crates/tinystore/src/metrics/counting.rs:<tinystore::metrics::counting::Fold>::check [/target/day-work/release/day-work]
+  275,938,474 ( 3.27%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::keep_clock [/target/day-work/release/day-work]
+  272,284,996 ( 3.23%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::payload [/target/day-work/release/day-work]
+  266,179,500 ( 3.16%)  /p/tinystore/crates/tinystore/src/metrics/clock.rs:tinystore::metrics::clock::decode [/target/day-work/release/day-work]
+  245,954,729 ( 2.92%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/row.rs:<rusqlite::row::Rows>::get_expected_row [/target/day-work/release/day-work]
+  244,535,978 ( 2.90%)  /p/tinystore/crates/tinystore/src/metrics/codec.rs:tinystore::metrics::codec::stream_of [/target/day-work/release/day-work]
+  243,300,809 ( 2.89%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/raw_statement.rs:<rusqlite::row::Rows>::get_expected_row
+  221,529,600 ( 2.63%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/ptr/mod.rs:tinystore::metrics::snapshot::decode_block
+  203,980,873 ( 2.42%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/statement.rs:<rusqlite::statement::Statement>::query_row::<alloc::vec::Vec<u8>, &[&dyn rusqlite::types::to_sql::ToSql], <tinystore::metrics::snapshot::Reading>::payload::{closure#0}::{closure#0}> [/target/day-work/release/day-work]
+  201,193,000 ( 2.39%)  /p/tinystore/crates/tinystore/src/metrics/snapshot.rs:<tinystore::metrics::snapshot::Reading>::group_rows [/target/day-work/release/day-work]
+  200,883,945 ( 2.38%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/row.rs:<rusqlite::row::Rows as fallible_streaming_iterator::FallibleStreamingIterator>::advance [/target/day-work/release/day-work]
+  199,702,230 ( 2.37%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/raw_statement.rs:<rusqlite::row::Rows as fallible_streaming_iterator::FallibleStreamingIterator>::advance
+  189,363,960 ( 2.25%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/iter/range.rs:tinystore::metrics::clock::decode
+  183,212,343 ( 2.17%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.1.3+zstd.1.5.7/zstd/lib/decompress/zstd_decompress_block.c:ZSTD_decompressSequences_bmi2.constprop.0 [/target/day-work/release/day-work]
+  178,159,752 ( 2.11%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::exact::Exact>::read [/target/day-work/release/day-work]
+  147,300,086 ( 1.75%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.38.2/sqlite3/sqlite3.c:sqlite3BtreeTableMoveto [/target/day-work/release/day-work]
+  143,714,613 ( 1.71%)  /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rusqlite-0.40.2/src/row.rs:<tinystore::metrics::snapshot::Reading>::group_rows
+  143,522,816 ( 1.70%)  /p/tinystore/crates/tinystore/src/metrics/summary.rs:<tinystore::metrics::bucket::Open>::add
+  135,018,976 ( 1.60%)  ???:__rustc::__rust_alloc [/target/day-work/release/day-work]
+  134,084,046 ( 1.59%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/alloc.rs:__rustc::__rdl_alloc [/target/day-work/release/day-work]
+  133,149,116 ( 1.58%)  /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/alloc/unix.rs:__rustc::__rdl_alloc
+  131,317,200 ( 1.56%)  /p/tinystore/crates/tinystore/src/metrics/exact.rs:<tinystore::metrics::counting::Joining>::join

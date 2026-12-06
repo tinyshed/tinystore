@@ -1,0 +1,7 @@
+cargo run --locked -p tinystore-protocol
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target\debug\protocol.exe`
+wrote crates/tinystore/src/wire/protocol.rs
+wrote sdk/js/src/wire/protocol.ts
+wrote sdk/python/src/tinystore/_wire/protocol.py
+wrote sdk/go/internal/wire/protocol.go

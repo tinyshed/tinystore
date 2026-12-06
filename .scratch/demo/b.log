@@ -1,0 +1,5 @@
+2026-10-17T00:32:58.102Z info  a node serves its files address=127.0.0.1:7445
+2026-10-17T00:32:58.104Z info  serving dir=D:\dev\projects\tinystore\.scratch\demo\b endpoints=["pipe:tinystore-4d0e6e761898929d"]
+2026-10-17T00:32:58.105Z info  a node is linked to the node it copies from=127.0.0.1:7444
+2026-10-17T00:33:03.323Z info  a node holds a whole copy of a file file=kv.db
+2026-10-17T00:33:03.331Z info  a node holds a whole copy of a file file=sql/app.db

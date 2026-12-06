@@ -1,0 +1,148 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 2.78kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/oven/bun:1.4.2-alpine
+#2 ...
+
+#3 [internal] load metadata for docker.io/library/alpine:3.22
+#3 DONE 2.4s
+
+#2 [internal] load metadata for docker.io/oven/bun:1.4.2-alpine
+#2 DONE 2.5s
+
+#4 [tinystore 1/7] FROM docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+#4 resolve docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 0.0s done
+#4 DONE 0.1s
+
+#5 [dependencies 1/5] FROM docker.io/oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f
+#5 resolve docker.io/oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f 0.0s done
+#5 sha256:b216aceff86f6de8a6d89c1f2fe6f9836cce4753f4ddb9e3721034514a1ef9b2 0B / 145B 0.2s
+#5 sha256:fc5ac4e6215149f9f224f1113bc7fc90636ac2d988e5984c30bf789c3fa6b746 0B / 3.66MB 0.1s
+#5 sha256:bfd10df2905c603069023451fbf585dc0a779104bc63784a69afa3cd16d856d4 0B / 185B 0.2s
+#5 sha256:adfaec35b0743e1bf814545feaa26fd2dcb7ef73797978ef9eba608268e1eb71 0B / 298B 0.2s
+#5 sha256:b216aceff86f6de8a6d89c1f2fe6f9836cce4753f4ddb9e3721034514a1ef9b2 145B / 145B 0.3s done
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 0B / 34.84MB 0.2s
+#5 sha256:bfd10df2905c603069023451fbf585dc0a779104bc63784a69afa3cd16d856d4 185B / 185B 0.5s done
+#5 sha256:adfaec35b0743e1bf814545feaa26fd2dcb7ef73797978ef9eba608268e1eb71 298B / 298B 0.5s done
+#5 sha256:f7ee36c9aa34bbb665f975c76e5c0d1607f0674b94c84cfb0061f87006ea5d10 0B / 3.79MB 0.2s
+#5 sha256:fc5ac4e6215149f9f224f1113bc7fc90636ac2d988e5984c30bf789c3fa6b746 1.05MB / 3.66MB 0.8s
+#5 sha256:fc5ac4e6215149f9f224f1113bc7fc90636ac2d988e5984c30bf789c3fa6b746 3.66MB / 3.66MB 0.9s done
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 2.10MB / 34.84MB 0.6s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 5.24MB / 34.84MB 0.8s
+#5 sha256:f7ee36c9aa34bbb665f975c76e5c0d1607f0674b94c84cfb0061f87006ea5d10 2.10MB / 3.79MB 0.5s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 8.39MB / 34.84MB 0.9s
+#5 sha256:f7ee36c9aa34bbb665f975c76e5c0d1607f0674b94c84cfb0061f87006ea5d10 3.79MB / 3.79MB 0.6s done
+#5 extracting sha256:f7ee36c9aa34bbb665f975c76e5c0d1607f0674b94c84cfb0061f87006ea5d10
+#5 extracting sha256:f7ee36c9aa34bbb665f975c76e5c0d1607f0674b94c84cfb0061f87006ea5d10 0.2s done
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 12.58MB / 34.84MB 1.1s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 14.68MB / 34.84MB 1.2s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 19.92MB / 34.84MB 1.4s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 23.07MB / 34.84MB 1.5s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 27.26MB / 34.84MB 1.7s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 31.46MB / 34.84MB 1.8s
+#5 sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 34.84MB / 34.84MB 1.9s done
+#5 extracting sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98
+#5 extracting sha256:d28b3003702bebbef1fed310357a0fec59c367dc94f32f02b6aa9601fd6ebb98 0.4s done
+#5 extracting sha256:adfaec35b0743e1bf814545feaa26fd2dcb7ef73797978ef9eba608268e1eb71 0.0s done
+#5 extracting sha256:bfd10df2905c603069023451fbf585dc0a779104bc63784a69afa3cd16d856d4 0.0s done
+#5 extracting sha256:fc5ac4e6215149f9f224f1113bc7fc90636ac2d988e5984c30bf789c3fa6b746 0.1s done
+#5 DONE 3.0s
+
+#6 [internal] load build context
+#6 transferring context: 44.33MB 2.9s
+#6 ...
+
+#5 [dependencies 1/5] FROM docker.io/oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f
+#5 extracting sha256:b216aceff86f6de8a6d89c1f2fe6f9836cce4753f4ddb9e3721034514a1ef9b2 0.0s done
+#5 DONE 3.1s
+
+#6 [internal] load build context
+#6 ...
+
+#7 [dependencies 2/5] WORKDIR /src/web
+#7 DONE 0.2s
+
+#6 [internal] load build context
+#6 transferring context: 65.22MB 4.1s done
+#6 DONE 4.3s
+
+#8 [tinystore 2/7] RUN apk add --no-cache curl gcc g++ make musl-dev perl
+#8 0.270 fetch https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz
+#8 0.626 fetch https://dl-cdn.alpinelinux.org/alpine/v3.22/community/x86_64/APKINDEX.tar.gz
+#8 1.040 (1/26) Installing brotli-libs (1.1.0-r2)
+#8 1.539 (2/26) Installing c-ares (1.34.8-r0)
+#8 1.593 (3/26) Installing libunistring (1.3-r0)
+#8 1.695 (4/26) Installing libidn2 (2.3.7-r0)
+#8 1.730 (5/26) Installing nghttp2-libs (1.69.0-r0)
+#8 1.761 (6/26) Installing libpsl (0.21.5-r3)
+#8 1.790 (7/26) Installing zstd-libs (1.5.7-r0)
+#8 1.879 (8/26) Installing libcurl (8.14.1-r4)
+#8 1.942 (9/26) Installing curl (8.14.1-r4)
+#8 1.980 (10/26) Installing libgcc (14.2.0-r6)
+#8 2.012 (11/26) Installing libstdc++ (14.2.0-r6)
+#8 2.089 (12/26) Installing libstdc++-dev (14.2.0-r6)
+#8 2.414 (13/26) Installing jansson (2.14.1-r0)
+#8 2.439 (14/26) Installing binutils (2.44-r3)
+#8 2.664 (15/26) Installing libgomp (14.2.0-r6)
+#8 2.699 (16/26) Installing libatomic (14.2.0-r6)
+#8 2.724 (17/26) Installing gmp (6.3.0-r3)
+#8 2.770 (18/26) Installing isl26 (0.26-r1)
+#8 2.835 (19/26) Installing mpfr4 (4.2.1_p1-r0)
+#8 2.884 (20/26) Installing mpc1 (1.3.1-r1)
+#8 2.911 (21/26) Installing gcc (14.2.0-r6)
+#8 ...
+
+#9 [dependencies 3/5] COPY sdk/js /src/sdk/js
+#9 DONE 0.1s
+
+#10 [dependencies 4/5] COPY web/package.json web/bun.lock ./
+#10 DONE 0.1s
+
+#11 [dependencies 5/5] RUN bun install --frozen-lockfile --production
+#11 0.240 bun install v1.4.2 (744846f84)
+#11 0.617 
+#11 0.618 $ svelte-kit sync || echo ''
+#11 0.619 
+#11 0.619 /bin/sh: svelte-kit: not found
+#11 0.619 
+#11 0.619 + @tinyshed/tinystore@../sdk/js
+#11 0.619 + zod@4.6.5
+#11 0.619 
+#11 0.619 2 packages installed [379.00ms]
+#11 DONE 0.7s
+
+#8 [tinystore 2/7] RUN apk add --no-cache curl gcc g++ make musl-dev perl
+#8 5.885 (22/26) Installing musl-dev (1.2.5-r12)
+#8 6.301 (23/26) Installing g++ (14.2.0-r6)
+#8 7.948 (24/26) Installing make (4.4.1-r3)
+#8 7.985 (25/26) Installing libbz2 (1.0.8-r6)
+#8 8.012 (26/26) Installing perl (5.40.4-r0)
+#8 9.381 Executing busybox-1.37.0-r20.trigger
+#8 9.388 OK: 275 MiB in 42 packages
+#8 DONE 9.5s
+
+#12 [tinystore 3/7] RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+#12 0.613 info: downloading installer
+#12 7.648 warn: curl: (35) TLS connect error: error:0A000126:SSL routines::unexpected eof while reading
+#12 7.649 error: command failed: downloader https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-musl/rustup-init /tmp/tmp.iOceHG/rustup-init x86_64-unknown-linux-musl
+#12 ERROR: process "/bin/sh -c curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none" did not complete successfully: exit code: 1
+------
+ > [tinystore 3/7] RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none:
+0.613 info: downloading installer
+7.648 warn: curl: (35) TLS connect error: error:0A000126:SSL routines::unexpected eof while reading
+7.649 error: command failed: downloader https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-musl/rustup-init /tmp/tmp.iOceHG/rustup-init x86_64-unknown-linux-musl
+------
+Dockerfile:13
+--------------------
+  11 |     RUN apk add --no-cache curl gcc g++ make musl-dev perl
+  12 |     # rust-toolchain.toml names the release; rustup installs it at the first cargo
+  13 | >>> RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+  14 |     ENV PATH=/root/.cargo/bin:$PATH
+  15 |     WORKDIR /src
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none" did not complete successfully: exit code: 1
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/n4wszj18end7924mnx7244x0v
