@@ -154,10 +154,12 @@ fn an_export_writes_every_event_of_the_range_as_list_prints_each_a_page_at_a_tim
 
 const MINUTE: jiff::SignedDuration = jiff::SignedDuration::from_mins(1);
 
-/// The time of each event a list printed for a person: its first word.
+/// The time of each event a list printed for a person: its first word, or
+/// its second after the date, which an event of another day in the zone
+/// has: an hour ago is yesterday there for an hour of every day.
 fn clocks(output: &Output) -> Vec<String> {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.lines().map(|line| line.split(' ').next().unwrap_or_default().to_owned()).collect()
+    text.lines().map(|line| line.split(' ').find(|word| word.contains(':')).unwrap_or_default().to_owned()).collect()
 }
 
 #[test]
