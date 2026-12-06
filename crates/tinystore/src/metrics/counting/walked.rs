@@ -39,6 +39,9 @@ const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis
 
 /// What a series found holds of the store's memory beside its labels.
 const SERIES_HELD: usize = size_of::<Found>() + size_of::<usize>();
+/// What an aggregate reserves for the series it finds before it finds one,
+/// waiting for it as long as the store's patience.
+const FOUND_FIRST: u64 = 64 << 10;
 
 /// The series an aggregate found, in the order it joins them: a group after
 /// another by name and labels, a timer's spread a member at a time.
@@ -131,7 +134,11 @@ impl Engine {
         shape: &Shape,
         begins: Option<&(String, Labels)>,
     ) -> Result<Finding> {
-        let mut held = self.memory.reserve_for_read(0, "metrics: an aggregate's series", PATIENCE)?;
+        // The first series found wait for the store's memory, as a read's room does, so that an aggregate
+        // asked while the memory is taken waits its turn; past them it holds what is free or fails.
+        let first = FOUND_FIRST.min(self.memory.limit() / 64);
+        let mut held = self.memory.reserve_for_read(first, "metrics: an aggregate's series", PATIENCE)?;
+        let mut found_hold = 0_u64;
         let mut groups: BTreeMap<(String, Labels), Vec<Found>> = BTreeMap::new();
         self.file.read(|connection| {
             let read_as = timer::read_as(connection, asked, Want::Buckets(shape))?;
@@ -143,14 +150,15 @@ impl Engine {
                     if begins.is_some_and(|begins| group < *begins) {
                         continue;
                     }
-                    held.grow((SERIES_HELD + series.kept.holds()) as u64, "metrics: an aggregate's series")?;
+                    found_hold += (SERIES_HELD + series.kept.holds()) as u64;
+                    held.grow(found_hold.saturating_sub(held.bytes()), "metrics: an aggregate's series")?;
                     groups.entry(group).or_default().push(series);
                 }
                 Ok(())
             })
         })?;
         // each walk of the series holds them from here on
-        let mut finding = Finding { groups: Vec::new(), series: Vec::new(), group_of: Vec::new(), held: held.bytes() };
+        let mut finding = Finding { groups: Vec::new(), series: Vec::new(), group_of: Vec::new(), held: found_hold };
         for (group, mut members) in groups {
             members.sort_by_cached_key(|series| shape.order_of(series));
             finding.group_of.extend(std::iter::repeat_n(finding.groups.len(), members.len()));
