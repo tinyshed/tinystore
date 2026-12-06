@@ -509,6 +509,30 @@ fn the_rows_of_a_table_index_s_hits_hold_the_store_s_memory_together() {
     assert_eq!((past.kind(), past.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{past}");
 }
 
+// contract: SRCH-17
+#[test]
+fn a_statement_s_rows_and_the_list_written_of_them_hold_the_store_s_memory_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options { memory: Some(1 << 20), background: false, ..Options::default() };
+    let store = Store::open(dir.path(), options).unwrap();
+    let db = store.database("app").migrations([("0001_articles.sql", ARTICLES)]).open().unwrap();
+    let articles = db.search_index::<IgnoredAny>("articles_search").table("articles");
+    let articles = articles.field("title", 1.0).filters(["done"]).open().unwrap();
+    search::maintain(&store).unwrap();
+    db.exec(sql!("insert into articles (id, title, done) values (100001, 'bread', 100001)")).unwrap();
+    let rows = |most: u32| {
+        sql!("with recursive n(i) as (select 100000 union all select i + 1 from n limit ?) select i from n", most)
+    };
+    for path in ["id", "done"] {
+        let found = |most| articles.search("bread").filter(search::is_in(path, rows(most))).run();
+        assert_eq!(found(6000).unwrap().hits.len(), 1, "{path}");
+        assert_eq!(store.memory().used(), 0, "the rows' memory is given back with the search");
+        // 18,000 rows of 32 bytes fit a store of 1 MiB; their list, held three times beside them, does not
+        let past = found(18_000).unwrap_err();
+        assert_eq!((past.kind(), past.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{path}: {past}");
+    }
+}
+
 // contract: ERR-05
 #[test]
 fn the_rows_of_a_table_index_s_hits_are_as_many_as_the_stores_memory_holds() {

@@ -499,6 +499,39 @@ pub(crate) enum Docs {
     Only(Vec<u32>),
 }
 
+/// How many times a statement's row holds its place in the list its
+/// documents are found by: as it is written, as it is bound to the statement
+/// that reads it, and as SQLite reads it there.
+const LIST_COPIES: u64 = 3;
+/// What the key or the document a statement's row finds holds, in a list
+/// that doubles as it grows.
+const FOUND_HELD: u64 = 16;
+
+/// The texts one statement finds keys or rows by, a JSON list written as it
+/// grows, `["i:1","t:news"]`: no list of the texts is kept beside it.
+#[derive(Default)]
+struct List {
+    json: Vec<u8>,
+}
+
+impl List {
+    /// Adds `text`, and says the bytes it added.
+    fn push(&mut self, text: &str) -> Result<u64> {
+        let before = self.json.len();
+        self.json.push(if before == 0 { b'[' } else { b',' });
+        serde_json::to_writer(&mut self.json, text).map_err(|_| Error::internal("a filter's value as JSON"))?;
+        Ok((self.json.len() - before) as u64)
+    }
+
+    fn json(mut self) -> Result<String> {
+        if self.json.is_empty() {
+            self.json.push(b'[');
+        }
+        self.json.push(b']');
+        String::from_utf8(self.json).map_err(|_| Error::internal("a filter's values as JSON"))
+    }
+}
+
 /// What a search reads its conditions' documents from.
 pub(crate) struct Reader<'a> {
     pub(crate) connection: &'a Connection,
@@ -542,10 +575,19 @@ impl Reader<'_> {
         }
     }
 
-    /// The documents that hold any of `terms` of the filter at `path`,
+    /// The documents that hold any of `terms` of the filter at `path`.
+    fn holding(&self, path: &str, terms: &[String]) -> Result<Vec<u32>> {
+        let mut list = List::default();
+        for term in terms {
+            list.push(self.as_kept(term))?;
+        }
+        self.listed(path, list)
+    }
+
+    /// The documents that hold any term of `list` of the filter at `path`,
     /// gathered from every key and then sorted once: joining each key's into
     /// the running list would copy that list once a value, n² for n values.
-    fn holding(&self, path: &str, terms: &[String]) -> Result<Vec<u32>> {
+    fn listed(&self, path: &str, list: List) -> Result<Vec<u32>> {
         let Some(filter) = self.settings.filter(path) else {
             let paths = self.settings.filters.iter().map(|filter| filter.path.as_str());
             let meant = meant(path, paths).map(|meant| format!("; did you mean {meant}?")).unwrap_or_default();
@@ -553,7 +595,7 @@ impl Reader<'_> {
         };
         let segments = segments::of_index(self.connection, self.index)?;
         let mut holding = Vec::new();
-        for key in self.keys(Part::filter(filter.number), terms)? {
+        for key in self.keys(Part::filter(filter.number), list)? {
             holding.extend(self.docs_of(key, &segments)?);
         }
         Ok(self.sorted(holding))
@@ -561,27 +603,36 @@ impl Reader<'_> {
 
     /// The documents whose `path` holds one of the values a statement's rows
     /// give, read in this snapshot: on the table's key by the rows' ids in
-    /// one statement, and on a filter as a list's values are.
+    /// one statement, and on a filter as a list's values are. The rows and
+    /// the list written of them are held of the store's memory until their
+    /// documents are found.
     fn among(&self, path: &str, rows: &Rows) -> Result<Vec<u32>> {
         let Some(table) = &self.settings.table else { return Err(Error::invalid(DOCUMENTS_HAVE_NO_TABLES)) };
         let within = |error: Error| error.within(format!("filter {path}: {}", rows.described));
         let mut held = self.memory.nothing();
         let values = (rows.read)(self.connection, &mut held).map_err(within)?;
-        if table.key == [path] {
-            return self.keyed(&values);
+        let on_key = table.key == [path];
+        let mut list = List::default();
+        for value in values {
+            let listed = if on_key {
+                // a key of no row passes none, and a null none
+                let Ok(id) = key_id(&value) else { continue };
+                list.push(&id)?
+            } else {
+                let Some(value) = value_of(value, path)? else { continue };
+                list.push(self.as_kept(&term(&value, path)?))?
+            };
+            held.grow(LIST_COPIES * listed + FOUND_HELD, "a where's statement's values").map_err(within)?;
         }
-        let values = values.into_iter().filter_map(|value| value_of(value, path).transpose());
-        let terms = values.map(|value| term(&value?, path)).collect::<Result<Vec<_>>>()?;
-        self.holding(path, &terms)
+        if on_key { self.keyed(list) } else { self.listed(path, list) }
     }
 
-    /// The documents of the rows keyed by `keys`; a key of no row passes none.
-    fn keyed(&self, keys: &[SqlValue]) -> Result<Vec<u32>> {
-        let ids: Vec<String> = keys.iter().filter_map(|key| key_id(key).ok()).collect();
-        let ids = Value::from(ids).to_string();
+    /// The documents of the rows whose ids `list` holds; an id of no row
+    /// passes none.
+    fn keyed(&self, list: List) -> Result<Vec<u32>> {
         let failed = |error| sql_error("find the rows of a where's statement", error);
         let mut select = self.connection.prepare_cached(FIND_IDS).map_err(failed)?;
-        let docs = select.query_map((self.index, ids), |row| row.get(0));
+        let docs = select.query_map((self.index, list.json()?), |row| row.get(0));
         Ok(self.sorted(docs.and_then(Iterator::collect).map_err(failed)?))
     }
 
@@ -603,12 +654,12 @@ impl Reader<'_> {
         }
     }
 
-    /// The keys of `part` the index holds of `terms`, in one statement.
-    fn keys(&self, part: Part, terms: &[String]) -> Result<Vec<i64>> {
-        let kept: Vec<&str> = terms.iter().map(|term| self.as_kept(term)).collect();
+    /// The keys of `part` the index holds of the terms of `list`, in one
+    /// statement.
+    fn keys(&self, part: Part, list: List) -> Result<Vec<i64>> {
         let failed = |error| sql_error("find a filter's values", error);
         let mut select = self.connection.prepare_cached(FIND_KEYS).map_err(failed)?;
-        let keys = select.query_map((self.index, part.0, Value::from(kept).to_string()), |row| row.get(0));
+        let keys = select.query_map((self.index, part.0, list.json()?), |row| row.get(0));
         keys.and_then(Iterator::collect).map_err(failed)
     }
 
