@@ -140,7 +140,7 @@ message metrics.ComparedGroups {
   2 next: str?          # on the last part of a page that has more, to a request that gave limit
 }
 
-# What a call would spend of each bound, and the bound it would stop at.
+# What a call would read, and the store's memory where its answer is more than that holds.
 message metrics.Plan {
   1 series: uint
   2 bytes: uint
@@ -149,7 +149,7 @@ message metrics.Plan {
 }
 
 message metrics.Exceeds {
-  1 limit: str          # series, bytes read, samples decoded or answer
+  1 limit: str          # store memory
   2 wanted: uint
   3 bound: uint
 }

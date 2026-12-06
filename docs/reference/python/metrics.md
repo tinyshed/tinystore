@@ -146,7 +146,7 @@ class Plan:
     exceeds: Exceeds | None
 ```
 
-What a read or an aggregate would spend of each bound, and the bound it would stop at.
+What a read or an aggregate would read, and the store's memory when its answer whole would pass it.
 
 ## NameInfo
 
@@ -251,9 +251,11 @@ cannot read is an InvalidError naming the line:
 async def read(**query: Unpack[SeriesQuery]) -> SeriesPage: ...
 ```
 
-The samples of each series the query finds, in its range: whole, or a LimitError naming its bound.
+The samples of each series the query finds, in its range, any number of them, read a few MB at a time.
 
-With limit, a page, which may hold fewer samples than limit and still have next.
+Without limit the whole answer, held of the store's memory while it is built, 32 bytes a sample: past
+it a LimitError naming store memory, never a smaller answer. With limit, a page, which may hold fewer
+samples than limit and still have next; the pages read more than the store's memory holds.
 
 ### Metrics.latest
 
@@ -262,6 +264,8 @@ async def latest(**query: Unpack[SeriesQuery]) -> list[Point]: ...
 ```
 
 The newest sample of each series the query finds, when it has one in the range.
+
+However many series: the store's memory alone refuses them, a LimitError naming store memory.
 
 ### Metrics.aggregate
 
@@ -279,7 +283,10 @@ With limit, a page, which ends between two whole buckets of a group.
 async def explain(**query: Unpack[AggregateQuery]) -> Plan: ...
 ```
 
-What a read, or an aggregate when given its op, would spend of each bound; it decodes no sample.
+What a read, or an aggregate when given its op, would read; it decodes no sample.
+
+exceeds names store memory when the call's answer whole would hold more than it: the call would raise a
+LimitError, and its pages answer.
 
 ### Metrics.compare
 
@@ -325,9 +332,9 @@ async def compare_groups(
 
 What compare finds, for each group of the series apart, as an aggregate groups them by labels.
 
-Without limit every group, or a LimitError naming its bound; with limit a page of that many groups at
-most and next while there is more. A group past the series one query finds is read in parts, for every
-op but a percentile.
+Without limit every group, held of the store's memory, or a LimitError naming store memory; with limit
+a page of that many groups at most and next while there is more. A group has any number of series, for
+every op, and each window is read on its own under one clock.
 
 ### Metrics.names
 

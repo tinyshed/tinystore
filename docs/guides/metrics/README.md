@@ -57,9 +57,11 @@ let p95 = stats.query().name("http_request_ms").since(Duration::from_hours(1)).e
 - An aggregate is exact whatever blocks the samples were packed into, and
   [buckets](aggregates.md#buckets-add-up-to-the-range) of any width add up to
   the range (MET-04).
-- A query is bounded before it starts, and fails `limit` rather than answer
-  less. Given `limit`, it answers [in pages](reading.md#read-a-long-range-in-pages)
-  that give exactly the whole answer while the data doesn't change (MET-17).
+- A query reads any number of series and samples. Its one bound is the
+  store's memory: an answer larger than it fails `limit`, naming `store
+  memory`, rather than answer less. Given `limit`, it answers
+  [in pages](reading.md#read-a-long-range-in-pages) that give exactly the
+  whole answer while the data doesn't change (MET-17).
 - Processes that count into one counter count into one total, and a send
   repeated after a lost connection counts once (MET-09).
 - An ingest sent again changes nothing, even after the store packed its

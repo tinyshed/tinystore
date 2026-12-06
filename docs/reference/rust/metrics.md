@@ -184,8 +184,8 @@ pub fn run(&self) -> Result<Compared>
 
 The newest window's `op` against the median of the earlier windows'.
 Each window is one aggregate of the query's series, merged as an
-aggregate without `by` merges them, all from one snapshot of the
-file, every bound of a query on them together. A window without a
+aggregate without `by` merges them, of any number of series, each
+window read on its own under the one clock. A window without a
 sample is left out of the median, and so is a partial one, as an
 aggregate marks its bucket: one retention cut short, or a `rate`'s or
 an `increase`'s whose step into its first sample began at a sample
@@ -220,15 +220,10 @@ What `run` finds, for each group of the query's series apart: those
 of a name that share the labels `by` keeps, or every label but those
 `without` leaves, in the order of their names and labels. A group
 without a sample in any window is left out. Without `limit` it is one
-page, whole, from one snapshot, and past a bound it is `limit`. With
-`limit` a page holds that many groups at most, whole, of as many
-series as one query finds together, each from one snapshot, and gives
-`next` while there is more; it stops before a group that would pass a
-bound, and a group that alone passes one is `limit`. A group of more
-series than one query finds is alone on its page and read in parts,
-each from a snapshot of its own, for every `op` but a percentile,
-which ranks every series of its group at once: such a group is
-`limit`, and the groups before it are not.
+page, whole, held of the store's memory, which alone refuses it,
+`limit`. With `limit` a page holds that many groups, fewer only on
+the last, and gives `next` while there is more. A group has any
+number of series, for every `op`.
 
 ## Compared
 
@@ -361,7 +356,7 @@ pub struct Plan {
 }
 ```
 
-What a call would spend of a query's bounds.
+What a call would read, and whether the store's memory holds its answer.
 
 ## Exposition
 
@@ -1308,11 +1303,13 @@ pub fn read(&self) -> Result<SeriesPage>
 ```
 
 The samples of each series the query finds, in its range: a series
-without one is left out. Without `limit` the page is the whole
-answer, and past a bound of a read it is a `limit` error, naming the
-bound, never fewer series or samples. With `limit` it is a page,
-which stops before what would pass `limit` or a bound and gives
-`next`; it may hold fewer samples than `limit` and still have one.
+without one is left out. It reads any number of series and samples,
+a few megabytes of them at a time. Without `limit` the page is the
+whole answer, held of the store's memory while it is built, 32 bytes
+a sample: past that it is a `limit` error naming `store memory`,
+never fewer series or samples. With `limit` it is a page, which stops
+before what would pass `limit` and gives `next`; it may hold fewer
+samples than `limit` and still have one.
 
 ### Query.aggregate
 
@@ -1354,7 +1351,8 @@ pub fn latest(&self) -> Result<Vec<Latest>>
 
 The newest sample of each series the query finds, when it has one in
 the range: a series that stopped writing leaves the answer rather
-than show its last value for ever.
+than show its last value for ever. It answers any number of series,
+held of the store's memory, which alone refuses them, `limit`.
 
 ### Query.explain
 
@@ -1363,8 +1361,8 @@ pub fn explain(&self, op: impl Into<Option<Op>>) -> Result<Plan>
 ```
 
 What `read`, or `aggregate` when given its `op`, would read, and the
-bound a read would stop at; no bound of a query stops an aggregate.
-It decodes no sample.
+store's memory where its answer whole is more than that holds: the
+call would fail `limit`, and its pages answer. It decodes no block.
 
 ```rust
 use tinystore::metrics::Op;
@@ -1741,8 +1739,9 @@ Only a gauge's: a counter's or a histogram's is `invalid`, since its
 increase is added across what the store packed. A sample outside the
 range is `invalid`, a range that begins before what the name keeps
 `too old`, and one that ends more than ten minutes ahead of the store's
-clock `too new`. It takes as many samples as one `ingest`, and what the
-range holds is bounded as a query is: past either is `limit`.
+clock `too new`. It takes as many samples as one `ingest`, `limit` past
+them, and what the range holds is held of the store's memory as it is
+read, which alone refuses a range too long, `limit`.
 
 ### Metrics.ingest
 
@@ -2220,9 +2219,9 @@ pub fn explain(
 ) -> impl Future<Output = Result<Plan>> + Send + 'static
 ```
 
-What `read`, or `aggregate` when given its `op`, would spend of each
-bound of a query, and the bound it would stop at. It decodes no
-sample.
+What `read`, or `aggregate` when given its `op`, would read, and the
+store's memory where its answer whole is more than that holds. It
+decodes no block.
 
 ### aio::metrics::Query.compare
 

@@ -114,7 +114,8 @@ let cpu = stats.query().name("cpu").since(Duration::from_mins(5)).latest()?;
 `latest` gives one sample a series, the newest in the range. A series without
 one is left out, so the range bounds how stale an answer may be: a host that
 went down leaves the answer rather than showing its last value for ever. It
-reads one small piece of each series, however long the range.
+answers every series the query finds, however many, and reads one small
+piece of each, however long the range.
 
 ## What a store holds
 
@@ -174,31 +175,27 @@ plan, err := metrics.Explain(ctx, store, metrics.Query{Name: "cpu", Since: 30 * 
 let plan = stats.query().name("cpu").since(Duration::from_hours(30 * 24)).every(Duration::from_hours(1)).explain(Op::Avg)?;
 ```
 
-A `read`, a `latest` and a comparison are bounded before they start: series,
-bytes read, samples decoded and the size of the answer are separate budgets.
-Without `limit`, one past a budget fails with a `limit` error that names it,
-never a smaller answer. An `aggregate` has none of them: it reads any number
-of series and samples, and only [the store's
-memory](../../handbook/inside/memory.md) bounds the answer it builds.
-`explain` says how many series, bytes and decoded samples a call would read,
-and in `exceeds` the bound a `read` would stop at, `answer` included.
+A `read`, a `latest`, a comparison and an `aggregate` read any number of
+series and samples. The store reads them a few megabytes at a time. The one
+bound they meet is [the store's memory](../../handbook/inside/memory.md),
+256 MiB unless `open` sets `memory`. A call whose whole answer is larger than
+the store's memory fails with a `limit` error that names `store memory`. It
+never gives a smaller answer instead. `explain` says how many series, bytes
+and decoded samples a call would read. It sets `exceeds` to `store memory`
+when the whole answer would be larger than the store's memory, with `wanted`
+the bytes the answer would hold and `bound` the store's memory.
 
-| Bound           | A read's limit  | An aggregate's     |
-|-----------------|-----------------|--------------------|
-| series          | 1,000           | none               |
-| bytes read      | 16 MiB          | none               |
-| samples decoded | 1,048,576       | none               |
-| an answer       | 100,000 samples | the store's memory |
-
-To read past these bounds, read in pages. A `read`'s pages go past every one
-of them. An `aggregate` needs pages only for an answer larger than the store's
-memory holds: see [aggregate in pages](aggregates.md#aggregate-in-pages).
+To read an answer larger than the store's memory, read in pages with
+`limit`: see [Read a long range in pages](#read-a-long-range-in-pages), and
+[aggregate in pages](aggregates.md#aggregate-in-pages) for an `aggregate`.
 
 ## Read a long range in pages
 
-Thirty days of one sample per second is 2.6 million samples per series, more
-than one read may answer. Give `limit`, and `read` returns a page of that many
-samples at most, with `next` when there is more:
+Thirty days of one sample per second is 2.6 million samples per series. A
+`read` without `limit` holds its whole answer in the store's memory while it
+builds it, 32 bytes per sample, so a few such series fill 256 MiB. Give
+`limit`, and `read` returns a page of that many samples at most, with `next`
+when there is more:
 
 ```ts
 const query = { name: 'ping_rtt_ms', since: '30d', limit: 10_000 }
@@ -239,12 +236,14 @@ for part in page.all() {
 ```
 
 - Without `limit`, `read` works as before: the whole answer, or a `limit`
-  error. With it, a page holds 1 to 100,000 samples.
+  error that names `store memory`. With it, a page holds 1 to 100,000
+  samples, and the pages together are the whole answer.
 - The answer goes series by series, each series' samples in time order. A
   long series is split across pages. Its last part on a page has
   `more: true`, and the next page starts with the rest of it.
-- A page can hold fewer samples than `limit` and still have `next`, when it
-  reached another bound first, but never none: it skips the series with no
+- A page can hold fewer samples than `limit` and still have `next`, since a
+  block the range cuts counts whole toward the page, but never none: it
+  skips the series with no
   samples in the range, however many come first. Only the last page has no
   `next`, and only the last can be empty.
 - Walking a page reads the pages after it one at a time, so only one page is

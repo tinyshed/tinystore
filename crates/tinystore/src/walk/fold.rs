@@ -214,7 +214,7 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
 /// The most one snapshot's room takes of a store's memory, a quarter: a
 /// store given less memory than a walk's room still answers, a snapshot at a
 /// time, and four walks hold their rooms at once.
-fn share(memory: &Memory) -> usize {
+pub(crate) fn share(memory: &Memory) -> usize {
     usize::try_from(memory.limit() / 4).unwrap_or(usize::MAX).max(1)
 }
 

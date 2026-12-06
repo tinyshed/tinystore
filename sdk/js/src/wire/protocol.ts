@@ -8791,7 +8791,7 @@ export const MetricsComparedGroups = message(
 export const MetricsExceeds = message(
 	'metrics.Exceeds',
 	{
-		/** series, bytes read, samples decoded or answer */
+		/** store memory */
 		limit: [1, str],
 		wanted: [2, uint],
 		bound: [3, uint],
@@ -15908,7 +15908,7 @@ export const ConfigGiven = message(
 )
 
 /**
- * What a call would spend of each bound, and the bound it would stop at.
+ * What a call would read, and the store's memory where its answer is more than that holds.
  */
 export const MetricsPlan = message(
 	'metrics.Plan',

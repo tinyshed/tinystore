@@ -7110,7 +7110,7 @@ def _read_metrics_exceeds(r: Reader) -> dict[str, Any]:
 MetricsExceeds = Message(
     "metrics.Exceeds",
     {
-        # series, bytes read, samples decoded or answer
+        # store memory
         "limit": (1, str_),
         "wanted": (2, uint),
         "bound": (3, uint),
@@ -13032,7 +13032,7 @@ def _read_metrics_plan(r: Reader) -> dict[str, Any]:
     return read
 
 
-# What a call would spend of each bound, and the bound it would stop at.
+# What a call would read, and the store's memory where its answer is more than that holds.
 MetricsPlan = Message(
     "metrics.Plan",
     {

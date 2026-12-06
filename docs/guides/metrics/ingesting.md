@@ -194,11 +194,12 @@ stats.replace(&revenue, day(3)..day(0))?; // the next run reads the same: nothin
 - The range must start inside what the name keeps and end at most ten minutes
   ahead of the store's clock. Otherwise the call fails with a too old or too
   new error.
-- One call takes 10,000 samples, fewer than an `ingest`, since it decodes
-  and cuts the blocks its range reaches. What the range
-  already holds is bounded as a [query](reading.md) is. Past either bound,
-  the call fails with a limit error, so replace a long range in several
-  calls.
+- One call takes 10,000 samples or 4 MiB, fewer than an `ingest`, because
+  it decodes and cuts the blocks its range reaches. What the range already
+  holds is held in [the store's memory](../../handbook/inside/memory.md)
+  while it is read. If you give too many samples, or the range is too long,
+  the call fails with a limit error (`replace samples`, `replace bytes` or
+  `store memory`), so replace a long range in several calls.
 
 ## A name's `keep`
 
@@ -309,7 +310,7 @@ of it.
 | What              | Limit                                                                      |
 |-------------------|----------------------------------------------------------------------------|
 | one `ingest`      | 100,000 samples or 32 MiB, one write                                       |
-| one `replace`     | 10,000 samples or 4 MiB, and its range read within a query's bounds        |
+| one `replace`     | 10,000 samples or 4 MiB, and what its range holds, the store's memory      |
 | one text          | 100,000 samples or 32 MiB, and 32 MiB of text from Bun, Node, Python or Go |
 | a series          | 128 labels with its name, 16 KiB; a label's value 4 KiB                    |
 | a sample's time   | from `keep` ago to ten minutes ahead                                       |

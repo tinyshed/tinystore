@@ -101,10 +101,11 @@ Each line has broken a fast path once:
   with it on one store that has every shape of data: `reading_whole` and
   the `varied` fixture of `records/count_tests.rs`. An aggregate by a key no
   event has is the slow path's count of spans.
-- **Or ask both paths in every test.** Metrics answers each aggregate
-  without `limit` twice under `cfg(test)`, by the walk and by the old path
-  of one snapshot, and compares them bit for bit (`held_to_at_once`): the
-  whole suite is then the comparison, 2362 tests of it.
+- **Or ask both paths in every test, while there are two.** Metrics
+  answered each aggregate without `limit` twice under `cfg(test)`, by the
+  walk and by the old path of one snapshot, and compared them bit for bit:
+  the whole suite was the comparison. The old path went, with its bounds,
+  once `read`, `latest` and the comparison had left it too.
 - **A test that asserts a bound's error is the promise changing.** Rewrite
   it to what the call answers now, and reword its contract in the same
   commit; never delete it.
@@ -152,6 +153,17 @@ Each line has broken a fast path once:
   together (`snapshot/walked.rs`), and a walk's cost says how many
   statements copied. Measure a small read against the release before, not
   the large one alone.
+- **A walk's order is not the file's.** An aggregate passes its series a
+  group after another, and their rows lie in the file by their ids: read in
+  the walk's order, each series' rows were a seek to another page, 1.6 µs a
+  series on a chart of 576. Read the rows of the series ahead in the file's
+  order, then hand them over in the walk's. And a call that needs no order
+  of its own, a `read`, finds its series in the snapshot that reads them, a
+  part at a time, with no read of its own to find them.
+- **Time the old path and the new in one build before guessing.** While the
+  old path was still a test's oracle, one `#[ignore]` test timed both on
+  the same store with a timer around each part, and showed in ten minutes
+  what two hypotheses had not: where the rows and the payloads cost more.
 
 - **A function a call no longer uses fails another feature set's lint.**
   The library is linted with each engine alone: code one engine uses sits

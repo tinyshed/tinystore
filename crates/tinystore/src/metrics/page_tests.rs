@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use super::{AggregatePage, Cursor, GroupPlace, Place, SeriesPage, Start};
-use crate::metrics::budget::Budget;
 use crate::metrics::fixture::{DAY, Fixture, HOUR, MINUTE, SECOND, fixture};
 use crate::metrics::{Aggregate, Op, Query, Series, Value, maintain};
 use crate::{ErrorKind, unix_millis};
@@ -105,14 +104,14 @@ fn a_page_stops_before_the_samples_it_may_decode_rather_than_fail() {
         maintain(&f.store).unwrap();
     }
     let query = f.metrics().query().name("ping_rtt_ms").since(30 * 24 * HOUR);
-    let whole = query.read().unwrap_err();
-    assert_eq!((whole.kind(), whole.fact("limit")), (ErrorKind::Limit, Some("samples decoded")));
+    let whole = query.read().unwrap();
+    let whole: Vec<usize> = whole.series.iter().map(|series| series.samples().len()).collect();
+    assert_eq!(whole, [1_100_000], "one call reads them all, a snapshot's room at a time");
     let (asked, paging) = query.clone().limit(10_000).paged(None).unwrap();
-    let mut budget = Budget::default();
-    let (taken, stopped) = f.engine().take_page(&asked, &paging.unwrap(), &mut budget).unwrap();
-    assert!(budget.decoded <= 10_000 + 240, "a page takes its samples and one block: {budget:?}");
-    assert!(budget.bytes < 1 << 20, "{budget:?}");
-    assert_eq!((taken.len(), stopped.is_some()), (1, true));
+    let ((series, next), counted) = f.engine().read_walked(&asked, paging.as_ref()).unwrap();
+    assert!(counted.decoded <= 10_000 + 240, "a page takes its samples and one block: {counted:?}");
+    assert!(counted.bytes < 1 << 20, "{counted:?}");
+    assert_eq!((series.len(), series[0].samples().len(), next.is_some()), (1, 10_000, true));
     let mut read = 0;
     for series in query.clone().limit(100_000).read().unwrap().all() {
         let series = series.unwrap();
@@ -145,9 +144,11 @@ fn a_page_goes_on_past_the_series_a_query_finds() {
         (0..1001).map(|host| Series::gauge("up").label("host", host).sample(now, f64::from(host))).collect();
     f.metrics().ingest(&series).unwrap();
     let query = f.metrics().query().name("up").since(HOUR);
-    assert_eq!(query.read().unwrap_err().fact("limit"), Some("series"));
+    assert_eq!(query.read().unwrap().series.len(), 1001, "a read whole passes the series one statement finds");
     let read = pages(&query, 100_000);
-    assert_eq!(read.iter().map(|page| page.series.len()).collect::<Vec<_>>(), [1000, 1]);
+    assert_eq!(read.iter().map(|page| page.series.len()).collect::<Vec<_>>(), [1001]);
+    let read = pages(&query, 400);
+    assert_eq!(read.iter().map(|page| page.series.len()).collect::<Vec<_>>(), [400, 400, 201]);
 }
 
 // contract: MET-22
@@ -156,7 +157,7 @@ fn a_read_goes_on_past_the_series_without_a_sample_in_its_range() {
     let f = fixture();
     dead_first(&f);
     let query = f.metrics().query().name("cpu").since(HOUR);
-    assert_eq!(query.read().unwrap_err().fact("limit"), Some("series"));
+    assert_eq!(query.read().unwrap().series.len(), 1, "a read whole passes them as a page does");
     let read = pages(&query, 10);
     let pods: Vec<&str> =
         read.iter().flat_map(|page| &page.series).map(|series| series.labels()["pod"].as_str()).collect();
@@ -180,9 +181,8 @@ fn a_window_between_two_samples_of_a_block_or_a_head_costs_a_page_nothing() {
     // a's block and b's head reach across the window with none of their samples inside it
     let query = f.metrics().query().name("cpu").from(first + 62 * MINUTE).to(first + 64 * MINUTE);
     let (asked, paging) = query.clone().limit(1).paged(None).unwrap();
-    let mut budget = Budget::default();
-    let (taken, stopped) = f.engine().take_page(&asked, &paging.unwrap(), &mut budget).unwrap();
-    assert_eq!((taken.len(), budget.decoded, stopped), (3, 1, None), "c's sample alone is decoded");
+    let ((series, next), counted) = f.engine().read_walked(&asked, paging.as_ref()).unwrap();
+    assert_eq!((series.len(), counted.decoded, next), (1, 1, None), "c's sample alone is decoded");
     let whole: Vec<Bits> = query.read().unwrap().series.iter().map(bits).collect();
     assert_eq!(whole.iter().map(|(series, _)| series.as_str()).collect::<Vec<_>>(), ["cpu{host=\"c\"}"]);
     assert_eq!(joined(&pages(&query, 1)), whole);

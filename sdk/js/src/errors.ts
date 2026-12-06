@@ -174,14 +174,6 @@ export const limits = Object.freeze({
 	textSamples: limit('text samples', 100_000),
 	/** One exporter's text, and the bytes of its samples. */
 	textBytes: limit('text bytes', 32 << 20),
-	/** The series one query finds. */
-	querySeries: limit('series', 1000),
-	/** What one query reads from the file. */
-	queryBytes: limit('bytes read', 16 << 20),
-	/** The samples one query decodes. */
-	querySamples: limit('samples decoded', 1 << 20),
-	/** The samples or buckets one query answers. */
-	queryAnswer: limit('answer', 100_000),
 	/** The documents of one `setMany`. */
 	setManyDocuments: limit('set_many documents', 1000),
 	/** The documents of one `setMany` as JSON. */

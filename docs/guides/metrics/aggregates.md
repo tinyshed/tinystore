@@ -349,9 +349,9 @@ than a block, and a gauge's percentile always, decode its samples.
 
 ## Aggregate in pages
 
-A year of one-minute buckets is 525,600 buckets per group, more than one
-aggregate may answer. Give `limit`, and `aggregate` returns a page of that many
-buckets at most, with `next` when there is more:
+A year of one-minute buckets is 525,600 buckets per group, and one call
+holds them all in the store's memory. Give `limit`, and `aggregate` returns a
+page of that many buckets at most, with `next` when there is more:
 
 ```ts
 const query = { name: 'requests_total', since: '365d', every: '1m', op: 'rate', limit: 10_000 } as const

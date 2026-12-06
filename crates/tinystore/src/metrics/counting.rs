@@ -3,10 +3,8 @@
 //! group at a time, so that the store's memory holds one group's sums.
 //!
 //! An aggregate walks its series, a snapshot's room of their bytes at a
-//! time, whole (`walked.rs`) or a page (`paged.rs`). A comparison still
-//! counts what one snapshot took of every series, within a query's bounds
-//! (`windows.rs`), and that path answers an aggregate too, in the suites
-//! alone, where the walk's answer is held to it.
+//! time, whole (`walked.rs`) or a page (`paged.rs`), and a comparison walks
+//! them once a window (`windows.rs`).
 //!
 //! A timer's percentile joins a member at a time, its `+Inf` first: a bound
 //! counts toward the group only where it counted as many samples as the
@@ -17,7 +15,6 @@ use std::collections::BTreeMap;
 use super::aggregate::{Aggregate, Bucket, Op, Shape};
 use super::bucket::{Joined, Open};
 use super::buckets::bound_of;
-use super::budget::Budget;
 use super::codec::Point;
 use super::directory::Block;
 use super::engine::Engine;
@@ -29,13 +26,10 @@ use super::page::{GroupPlace, Paging};
 use super::query::Asked;
 use super::read::PATIENCE;
 use super::series::{Kind, Labels};
-#[cfg(test)]
-use super::snapshot::Want;
-use super::snapshot::{Taken, TakenGroup, Window, decode_block};
+use super::snapshot::{Taken, Window};
 use super::timer::Part;
 use super::timestamp::rfc3339;
-use crate::compress::frame::Zstd;
-use crate::{Error, Reservation, Result};
+use crate::{Error, Result};
 
 /// What a bucket of a group holds of the store's memory while it is counted.
 const BUCKET_HELD: u64 = 512;
@@ -44,8 +38,8 @@ mod paged;
 mod walked;
 mod windows;
 
-pub(super) use walked::Cost;
 use walked::GroupCounted;
+pub(super) use walked::{Cost, Finding};
 
 impl Engine {
     /// The groups of an aggregate, whole; or those of a page, and the place
@@ -57,10 +51,7 @@ impl Engine {
         paging: Option<&Paging>,
     ) -> Result<(Vec<Aggregate>, Option<GroupPlace>)> {
         let Some(paging) = paging else {
-            let whole = self.aggregate_whole(asked, shape);
-            #[cfg(test)]
-            self.held_to_at_once(asked, shape, &whole);
-            return Ok((whole?.0, None));
+            return Ok((self.aggregate_whole(asked, shape)?.0, None));
         };
         let (groups, next, _) = self.aggregate_page(asked, shape, paging)?;
         Ok((groups, next))
@@ -87,181 +78,6 @@ impl Engine {
             groups.push(Aggregate { name, labels, buckets, more: false });
         }
         Ok((groups, cost))
-    }
-
-    /// The groups of an aggregate without pages as one snapshot of every
-    /// series it finds answers them, within the bounds of a query: what the
-    /// walk's answer is held to.
-    #[cfg(test)]
-    pub(super) fn aggregate_at_once(&self, asked: &Asked, shape: &Shape) -> Result<Vec<Aggregate>> {
-        let mut budget = Budget::default();
-        let taken = grouped(self.take(asked, Want::Buckets(shape), &mut budget)?, shape)?;
-        let mut held = self.memory.reserve_for_read(budget.bytes as u64, "metrics: an aggregate", PATIENCE)?;
-        let mut zstd = self.codecs.take();
-        let mut counting = Counting {
-            engine: self,
-            shape,
-            asked,
-            zstd: &mut zstd,
-            budget: &mut budget,
-            held: &mut held,
-            points: Vec::new(),
-        };
-        let answer = counting.groups(taken);
-        self.codecs.give_back(zstd);
-        answer
-    }
-
-    /// Holds a walk's answer to what one snapshot of every series answers,
-    /// bit for bit, wherever a query's bounds let one snapshot answer: every
-    /// test that asks an aggregate asks both.
-    #[cfg(test)]
-    fn held_to_at_once(&self, asked: &Asked, shape: &Shape, walked: &Result<(Vec<Aggregate>, Cost)>) {
-        match (walked, self.aggregate_at_once(asked, shape)) {
-            (Ok((walked, _)), Ok(at_once)) => {
-                assert_eq!(format!("{walked:?}"), format!("{at_once:?}"), "a walk answers as one snapshot does");
-            }
-            (Err(walked), Ok(_)) => panic!("a walk failed where one snapshot answers: {walked}"),
-            (_, Err(_)) => {}
-        }
-    }
-}
-
-impl Engine {
-    /// The groups of an aggregate without buckets over each of `ranges`, all
-    /// from one snapshot, as many lists as ranges: each range is the one
-    /// bucket of its groups, as a query of that range alone answers it.
-    pub(super) fn aggregate_ranges(
-        &self,
-        asked: &Asked,
-        shape: &Shape,
-        ranges: &[(i64, i64)],
-    ) -> Result<Vec<Vec<Aggregate>>> {
-        let mut budget = Budget::comparing(false);
-        let taken = self.take_ranges(asked, shape, ranges, &mut budget)?;
-        let mut held = self.memory.reserve_for_read(budget.bytes as u64, "metrics: a comparison", PATIENCE)?;
-        let mut zstd = self.codecs.take();
-        let mut answers = Vec::with_capacity(ranges.len());
-        let mut counted = Ok(());
-        for (range_taken, &(from, to)) in taken.into_iter().zip(ranges) {
-            let range = Asked { from, to, ..asked.clone() };
-            let mut counting = Counting {
-                engine: self,
-                shape,
-                asked: &range,
-                zstd: &mut zstd,
-                budget: &mut budget,
-                held: &mut held,
-                points: Vec::new(),
-            };
-            match grouped(range_taken, shape).and_then(|groups| counting.groups(groups)) {
-                Ok(groups) => answers.push(groups),
-                Err(error) => {
-                    counted = Err(error);
-                    break;
-                }
-            }
-        }
-        self.codecs.give_back(zstd);
-        counted.map(|()| answers)
-    }
-}
-
-/// What a snapshot took of an aggregate's series, by the group each falls
-/// in, the groups in the order of their names and labels.
-fn grouped(taken: Vec<Taken>, shape: &Shape) -> Result<Vec<TakenGroup>> {
-    let mut groups: BTreeMap<(String, Labels), Vec<Taken>> = BTreeMap::new();
-    for series in taken {
-        shape.check(&series.found)?;
-        let group = shape.group_of(&series.found).map_err(|error| error.within(&series.found.kept))?;
-        groups.entry(group).or_default().push(series);
-    }
-    let group = |((name, labels), members)| TakenGroup { name, labels, members };
-    Ok(groups.into_iter().map(group).collect())
-}
-
-/// One aggregate being answered from what a snapshot took.
-struct Counting<'a> {
-    engine: &'a Engine,
-    shape: &'a Shape,
-    asked: &'a Asked,
-    zstd: &'a mut Zstd,
-    budget: &'a mut Budget,
-    held: &'a mut Reservation,
-    /// The samples of the block or the head being counted.
-    points: Vec<Point>,
-}
-
-impl Counting<'_> {
-    /// Every group's buckets, in the order taken; one without a bucket is
-    /// left out.
-    fn groups(&mut self, groups: Vec<TakenGroup>) -> Result<Vec<Aggregate>> {
-        let mut answer = Vec::with_capacity(groups.len());
-        for TakenGroup { name, labels, members } in groups {
-            // what retention keeps of the group: where its name's keep begins, or the range
-            let kept = members.iter().map(|series| series.window).min_by_key(|window| window.from);
-            let buckets = self.group(members)?;
-            let Some(kept) = kept.filter(|_| !buckets.is_empty()) else { continue };
-            let held = buckets.len();
-            let buckets = self.shape.filled(buckets, (kept.from, kept.to), kept.cutoff, self.asked.now);
-            self.budget.take_answer(buckets.len() - held)?;
-            answer.push(Aggregate { name, labels, buckets, more: false });
-        }
-        Ok(answer)
-    }
-
-    /// One group's buckets: each series' counted exactly and joined, a
-    /// timer's spread a member at a time, its `+Inf` first.
-    fn group(&mut self, mut members: Vec<Taken>) -> Result<Vec<Bucket>> {
-        members.sort_by_cached_key(|series| self.shape.order_of(&series.found));
-        let mut joining = Joining::new(self.shape);
-        for series in &members {
-            crate::cancel::check(|| "an aggregate".to_owned())?;
-            let counted = joining.begin(&series.found).and_then(|()| self.series(series, &mut joining));
-            counted.map_err(|error| self.engine.met(&series.found, error))?;
-        }
-        let buckets = joining.answer()?;
-        self.held.shrink(self.budget.bytes as u64);
-        Ok(buckets)
-    }
-
-    /// Counts one series into its group's buckets: its blocks, whole from
-    /// their summaries or decoded, then its head.
-    fn series(&mut self, series: &Taken, joining: &mut Joining<'_>) -> Result<()> {
-        let mut fold = Buckets::new(self.shape, series, self.asked);
-        for part in &series.blocks {
-            if part.whole {
-                fold.block(&part.block)?;
-            } else {
-                self.points.clear();
-                decode_block(self.zstd, &part.block, &mut self.points)?;
-                fold.samples(&self.points)?;
-            }
-            self.join(&mut fold, joining)?;
-        }
-        self.points.clear();
-        series.decode_head(self.zstd, &mut self.points)?;
-        fold.samples(&self.points)?;
-        fold.close();
-        self.join(&mut fold, joining)
-    }
-
-    /// Adds a series' closed buckets to its group's: a bucket new to the
-    /// group counts against the answer's bound, and what each holds against
-    /// the store's memory.
-    fn join(&mut self, fold: &mut Buckets<'_>, joining: &mut Joining<'_>) -> Result<()> {
-        for bucket in fold.closed.drain(..) {
-            let mut more = 0;
-            if !joining.holds(bucket.at) {
-                self.budget.take_answer(1)?;
-                more += BUCKET_HELD;
-            }
-            more += joining.join(bucket)? as u64;
-            if more > 0 {
-                self.held.grow(more, "metrics: an aggregate's buckets")?;
-            }
-        }
-        Ok(())
     }
 }
 

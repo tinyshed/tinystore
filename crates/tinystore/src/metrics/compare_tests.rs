@@ -200,29 +200,29 @@ fn groups_compare_each_group_apart_as_run_compares_one() {
 
 // contract: MET-34, MET-20
 #[test]
-fn groups_go_past_the_series_one_query_finds_a_group_at_a_time() {
+fn a_comparison_and_its_groups_read_any_number_of_series() {
     let f = fixture();
     let now = f.now();
     let series: Vec<Series> = (0..2500).map(|host| host_calls(host, now)).collect();
     f.metrics().ingest(&series).unwrap();
     let query = || f.metrics().query().name("call_ms");
     let compare = |query: Query, op| query.compare(op, WINDOW).against(DAY).same_hour();
-    // one group of every series: `run` is `limit`, and its groups read it in parts
-    let refused = compare(query(), Op::Avg).run().unwrap_err();
-    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some("series")), "{refused}");
-    assert!(refused.to_string().contains("its `groups` a page at a time with `limit`"), "{refused}");
+    // one group of every series, past the series one statement finds: `run` answers it, and so do its groups
+    let whole = compare(query(), Op::Avg).run().unwrap();
+    assert_eq!((whole.value, whole.usual, whole.samples, whole.windows), (Some(1250.5), Some(2501.0), 2500, 1));
     let all = walked(|| compare(query().limit(10), Op::Avg), 10);
     assert_eq!(all.len(), 1);
     let (value, usual) = (all[0].value.unwrap(), all[0].usual.unwrap());
     assert_eq!((value, usual, all[0].samples, all[0].windows), (1250.5, 2501.0, 2500, 1));
     let sum = walked(|| compare(query().limit(10), Op::Sum), 10);
     assert_eq!((sum[0].value, sum[0].usual), (Some(3_126_250.0), Some(6_252_500.0)));
-    let ranked = compare(query().limit(10), Op::Percentile(50.0)).groups().unwrap_err();
-    assert_eq!((ranked.kind(), ranked.fact("limit")), (ErrorKind::Limit, Some("series")), "{ranked}");
-    // a group a host: pages of as many series as one query finds
+    // a percentile ranks every series of its group at once, whatever their number
+    let ranked = walked(|| compare(query().limit(10), Op::Percentile(50.0)), 10);
+    assert_eq!((ranked[0].value, ranked[0].usual, ranked[0].samples), (Some(1250.0), Some(2500.0), 2500));
+    // a group a host: a page holds its `limit` of groups
     let by_host = || query().by(&["host"]);
     for limit in [7, 1000, 5000] {
-        let hosts = walked(|| compare(by_host().limit(limit), Op::Avg), limit.min(1000));
+        let hosts = walked(|| compare(by_host().limit(limit), Op::Avg), limit);
         assert_eq!(hosts.len(), 2500, "limit {limit}");
         let each = hosts.iter().zip(1..).all(|(host, n)| host.value == Some(f64::from(n)) && host.ratio == Some(0.5));
         assert!(each, "limit {limit}");
@@ -249,15 +249,20 @@ fn a_timers_percentile_compares_its_estimate_only_when_asked() {
     assert_eq!((estimated.value, estimated.usual, estimated.windows), (Some(5.0), Some(5.0), 1), "{estimated:?}");
 }
 
-// contract: MET-33, MET-07
+// contract: ERR-05, MET-33, MET-07
 #[test]
-fn every_bound_of_a_query_holds_over_all_its_windows() {
-    let f = fixture();
+fn the_stores_memory_alone_refuses_a_comparison() {
+    let f = crate::metrics::fixture::fixture_of(1 << 20);
     let at = f.now() - MINUTE;
-    let many: Vec<Series> = (0..1001).map(|n| Series::gauge("call_ms").label("n", n).sample(at, 1.0)).collect();
-    f.metrics().ingest(&many).unwrap();
-    let error = f.metrics().query().name("call_ms").compare(Op::Avg, WINDOW).against(HOUR).run().unwrap_err();
-    assert_eq!((error.kind(), error.fact("limit")), (ErrorKind::Limit, Some("series")), "{error}");
+    let many: Vec<Series> = (0..12_000).map(|n| Series::gauge("call_ms").label("n", n).sample(at, 1.0)).collect();
+    many.chunks(300).for_each(|some| f.metrics().ingest(some).unwrap());
+    let compare = |query: Query| query.compare(Op::Avg, WINDOW).against(HOUR);
+    // 12,000 series found are more than a store of 1 MiB holds; a hundred of them it compares
+    let refused = compare(f.metrics().query().name("call_ms")).run().unwrap_err();
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{refused}");
+    let some = compare(f.metrics().query().name("call_ms").filter("n", crate::metrics::Prefix("29"))).run().unwrap();
+    assert_eq!((some.value, some.samples), (Some(1.0), 111));
+    assert_eq!(f.store.memory().used(), 0, "a comparison gives back what it held");
 }
 
 #[test]

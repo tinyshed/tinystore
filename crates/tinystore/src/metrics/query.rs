@@ -332,11 +332,13 @@ impl Query {
     }
 
     /// The samples of each series the query finds, in its range: a series
-    /// without one is left out. Without `limit` the page is the whole
-    /// answer, and past a bound of a read it is a `limit` error, naming the
-    /// bound, never fewer series or samples. With `limit` it is a page,
-    /// which stops before what would pass `limit` or a bound and gives
-    /// `next`; it may hold fewer samples than `limit` and still have one.
+    /// without one is left out. It reads any number of series and samples,
+    /// a few megabytes of them at a time. Without `limit` the page is the
+    /// whole answer, held of the store's memory while it is built, 32 bytes
+    /// a sample: past that it is a `limit` error naming `store memory`,
+    /// never fewer series or samples. With `limit` it is a page, which stops
+    /// before what would pass `limit` and gives `next`; it may hold fewer
+    /// samples than `limit` and still have one.
     pub fn read(&self) -> Result<SeriesPage> {
         self.checked_read().and_then(|read| read())
     }
@@ -457,7 +459,8 @@ impl Query {
 
     /// The newest sample of each series the query finds, when it has one in
     /// the range: a series that stopped writing leaves the answer rather
-    /// than show its last value for ever.
+    /// than show its last value for ever. It answers any number of series,
+    /// held of the store's memory, which alone refuses them, `limit`.
     pub fn latest(&self) -> Result<Vec<Latest>> {
         self.checked_latest().and_then(|latest| latest())
     }
@@ -470,8 +473,8 @@ impl Query {
     }
 
     /// What `read`, or `aggregate` when given its `op`, would read, and the
-    /// bound a read would stop at; no bound of a query stops an aggregate.
-    /// It decodes no sample.
+    /// store's memory where its answer whole is more than that holds: the
+    /// call would fail `limit`, and its pages answer. It decodes no block.
     ///
     /// ```no_run
     /// # use std::time::Duration;

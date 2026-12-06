@@ -103,18 +103,31 @@ fn a_range_is_its_start_to_its_end_excluded_or_now_included() {
 
 // contract: ERR-01, ERR-05, MET-07
 #[test]
-fn a_read_past_a_bound_is_a_limit_naming_it() {
-    let f = fixture();
+fn a_read_and_a_latest_answer_any_number_of_series_and_the_stores_memory_alone_refuses_them() {
+    let f = crate::metrics::fixture::fixture_of(2 << 20);
     let now = f.now();
-    let series: Vec<Series> = (0..1001).map(|n| Series::gauge("wide").label("n", n).sample(now, 1.0)).collect();
-    f.metrics().ingest(&series).unwrap();
-    let error = f.metrics().query().name("wide").read().unwrap_err();
-    assert_eq!(
-        (error.kind(), error.fact("limit"), error.fact("bound")),
-        (ErrorKind::Limit, Some("series"), Some("1000"))
-    );
-    let fits = f.metrics().query().name("wide").filter("n", Not("0")).read().unwrap().series;
-    assert_eq!(fits.len(), 1000);
+    let series: Vec<Series> = (0..2500).map(|n| Series::gauge("wide").label("n", n).sample(now, 1.0)).collect();
+    series.chunks(500).for_each(|some| f.metrics().ingest(some).unwrap());
+    let wide = f.metrics().query().name("wide");
+    assert_eq!(wide.read().unwrap().series.len(), 2500, "past the series one statement finds");
+    assert_eq!(wide.latest().unwrap().len(), 2500);
+    assert_eq!(wide.clone().filter("n", Not("0")).read().unwrap().series.len(), 2499);
+    // 80,000 samples of 32 bytes are more than all a store of 2 MiB has; pages of them it answers
+    let first = now - SECOND * 80_000;
+    for part in 0..4_u32 {
+        let mut long = Series::gauge("long");
+        long.extend((part * 20_000..(part + 1) * 20_000).map(|second| (first + SECOND * second, f64::from(second))));
+        f.metrics().ingest(&[long]).unwrap();
+    }
+    let long = f.metrics().query().name("long").since(24 * HOUR);
+    let refused = long.read().unwrap_err();
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{refused}");
+    let mut read = 0;
+    for series in long.clone().limit(5000).read().unwrap().all() {
+        read += series.unwrap().samples().len();
+    }
+    assert_eq!(read, 80_000);
+    assert_eq!(f.store.memory().used(), 0, "a read gives back what it held");
 }
 
 #[test]

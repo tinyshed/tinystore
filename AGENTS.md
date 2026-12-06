@@ -414,13 +414,14 @@ Whoever draws the chart can round, and nobody can unround.
 **The caller is told what it was given.** No silent downsampling, no range
 snapped to a coarser grid, no approximate answer dressed as an exact one.
 
-**A read is bounded before it starts, and the bound is not the answer's size.**
-Decoded samples, payload bytes and series are separate budgets of a `read`,
-a `latest` and a comparison, and exceeding one is a resource error rather
-than a quietly smaller answer. An aggregate has none of them: it walks its
-series a snapshot's room of bytes at a time, holds that room and one group's
-buckets of the store's memory, and what it reads is held to what it answers
-by a test at two sizes.
+**A read's one bound is the store's memory, and past it is an error, never a
+smaller answer.** A `read`, a `latest`, a comparison and an aggregate walk
+their series a snapshot's room of bytes at a time, and hold of the store's
+memory that room and what they answer: a read's samples, an aggregate's one
+group's buckets and its answer. What they read is counted, each count apart,
+bytes copied, samples decoded, statements that copied payloads, and a test
+holds a call to what it costs; a page stops at its `limit`, by no bound of
+work.
 
 **A sealed frontier is kept, and the compactor seals a prefix rather than a
 selection.** `sealed_before` is stored per series and only sealing moves it,
@@ -456,8 +457,9 @@ needs the value it reset from.
 
 **What a query sees of a series is its blocks and its head from one
 snapshot**, since the compactor writes a block and removes what it packed in
-one transaction. An aggregate's series may come from several snapshots, a
-room of bytes each, its range and its clock fixed before the first.
+one transaction. A call's series may come from several snapshots, a room of
+bytes each, and a comparison's windows each from their own, the range and
+the clock fixed before the first.
 
 **Nothing scans every series.** Postings are in the first version, and finding
 due work is an index over one value per series rather than one per sample.

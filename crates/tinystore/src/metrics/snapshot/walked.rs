@@ -11,13 +11,22 @@
 //! series whose blocks all are, with no head in its window, is answered with
 //! no sample of it read. Any other has the payloads of the blocks it decodes
 //! copied, and a statement a series cost a chart of a day a third of its
-//! time: a snapshot reads its series' rows some series ahead, and copies
-//! their payloads in one statement.
+//! time: a snapshot reads its series' rows some series ahead, in the order
+//! of their ids, which is the order the file keeps them in, and copies their
+//! payloads in one statement.
+//!
+//! ```text
+//! the walk's order      c7  a2  a9  c1  b4 …       a group after another
+//! their rows, read      a2  a9  b4  c1  c7 …       as the file keeps them
+//! their payloads        one statement for as many as fill what is read ahead
+//! handed to the walk    c7  a2  a9  c1  b4 …
+//! ```
 //!
 //! No bound of a query ends a walk: it holds one snapshot's room of the
 //! store's memory whatever it reads, and counts what it read.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -42,11 +51,13 @@ const HEAD_FROM: &str = "select max(head_start, ?2) from series_state
     where series_id = ?1 and head_count > 0 and head_end >= ?2";
 
 /// The series whose rows a snapshot reads before it copies their payloads,
-/// and the bytes of samples they copy, at most: one more series may pass the
-/// bytes. A walk holds [`AHEAD`] beside its room, since what is read ahead
-/// is not the walk's until it takes it.
-const SERIES_AHEAD: usize = 256;
-pub(in crate::metrics) const AHEAD: usize = 64 << 10;
+/// at most, and at first, before the walk knows what a series copies.
+const SERIES_AHEAD: usize = 1024;
+const SERIES_AHEAD_FIRST: usize = 64;
+/// The bytes of samples one statement copies ahead of the walk, at most: one
+/// more series may pass them. A walk holds what it reads ahead beside its
+/// room, since that is not the walk's until it takes it.
+pub(in crate::metrics) const AHEAD: usize = 1 << 20;
 
 /// The series of a call in the order it joins them, over a stretch of its
 /// range.
@@ -58,6 +69,9 @@ pub(in crate::metrics) struct Walked<'a> {
     /// Where a page goes on in the range, and where it ends: each series is
     /// read from the first, never before its own window, up to the second.
     stretch: (i64, i64),
+    /// The bytes of samples one snapshot of the walk takes, and those one
+    /// statement copies ahead of it.
+    room: (usize, usize),
     /// What the snapshots read so far.
     counted: RefCell<Budget>,
     /// A series whose bytes no longer read, to suspend once the walk ended.
@@ -72,10 +86,8 @@ pub(in crate::metrics) struct Member {
 }
 
 impl Weighs for Member {
-    /// The samples' bytes copied: its head and the payloads it decodes.
     fn bytes(&self) -> usize {
-        let payloads = self.taken.blocks.iter().filter(|part| !part.whole).map(|part| part.block.body.len());
-        payloads.sum::<usize>() + self.taken.head.as_ref().map_or(0, |head| head.bytes.len())
+        self.taken.bytes()
     }
 }
 
@@ -86,6 +98,7 @@ impl<'a> Walked<'a> {
         want: Want<'a>,
         series: &'a [Found],
         stretch: (i64, i64),
+        room: (usize, usize),
     ) -> Walked<'a> {
         Walked {
             engine,
@@ -93,9 +106,16 @@ impl<'a> Walked<'a> {
             want,
             series,
             stretch,
-            counted: RefCell::new(Budget::walking()),
+            room,
+            counted: RefCell::new(Budget::default()),
             met: RefCell::new(None),
         }
+    }
+
+    /// The walk of a plan: it counts what the call would read, and leaves
+    /// every payload in the file.
+    pub(in crate::metrics) fn planning(self) -> Walked<'a> {
+        Walked { counted: RefCell::new(Budget::planning()), ..self }
     }
 
     /// What the walk read: the bytes it copied, directories and clocks among
@@ -123,15 +143,20 @@ impl<'a> Walked<'a> {
         let (mut counted, mut met) = (self.counted.borrow_mut(), self.met.borrow_mut());
         let mut reading =
             Reading { connection: snapshot, zstd, budget: &mut counted, clocks: Vec::new(), met: &mut met };
-        let mut next = first;
-        while next < self.series.len() {
-            let mut ahead = self.ahead(&mut reading, &mut next)?;
-            reading.bodies(ahead.iter_mut().map(|(_, member)| &mut member.taken).collect())?;
-            for (before, member) in ahead {
+        let (mut next, mut ahead) = (first, Ahead::default());
+        while next < self.series.len() || !ahead.read.is_empty() {
+            if ahead.read.is_empty() {
+                self.rows_ahead(&mut reading, &mut next, &mut ahead)?;
+            }
+            let mut copied = ahead.next_to_copy(self.room);
+            reading.bodies(copied.iter_mut().map(|(_, member)| &mut member.taken).collect())?;
+            let mut copied = copied.into_iter();
+            while let Some((spent, member)) = copied.next() {
                 let mut read = |member: Member| -> Result<Member> { Ok(member) };
                 if !each(Stretch { place: member.at, kept: member, read: &mut read })? {
                     // the walk took neither this series nor those read after it: the next snapshot counts them
-                    *reading.budget = before;
+                    let left = std::iter::once(spent).chain(copied.map(|(spent, _)| spent));
+                    left.chain(ahead.read.iter().map(|(spent, _)| *spent)).for_each(|spent| spent.back(reading.budget));
                     return Ok(());
                 }
             }
@@ -139,21 +164,97 @@ impl<'a> Walked<'a> {
         Ok(())
     }
 
-    /// The series from `next` on whose payloads one statement copies, each
-    /// with what the walk had counted before it: their rows read, as many
-    /// series as copy [`AHEAD`] bytes of samples together.
-    fn ahead(&self, reading: &mut Reading<'_, '_>, next: &mut usize) -> Result<Vec<(Budget, Member)>> {
-        let (mut members, mut bytes) = (Vec::new(), 0);
-        while *next < self.series.len() && members.len() < SERIES_AHEAD && bytes < AHEAD {
-            let (at, before) = (*next, *reading.budget);
-            *next += 1;
+    /// Reads the rows of the series the walk passes next, in the order of
+    /// their ids: as many as the room the snapshot has left holds, by what
+    /// the series before them copied.
+    fn rows_ahead(&self, reading: &mut Reading<'_, '_>, next: &mut usize, ahead: &mut Ahead<Member>) -> Result<()> {
+        let left = self.room.0.saturating_sub(ahead.bytes);
+        let most = match ahead.bytes.checked_div(ahead.series) {
+            None => SERIES_AHEAD_FIRST,
+            Some(each) => (left / each.max(1) + 1).min(SERIES_AHEAD),
+        };
+        let end = self.series.len().min(*next + most);
+        let mut wanted: Vec<usize> = (*next..end).collect();
+        *next = end;
+        wanted.sort_unstable_by_key(|at| self.series[*at].id);
+        let mut read = Vec::with_capacity(wanted.len());
+        for at in wanted {
+            let before = *reading.budget;
             let found = &self.series[at];
             if let Some(taken) = reading.walked(self.engine, found, self.asked, self.stretch, self.want)? {
-                bytes += taken.copies();
-                members.push((before, Member { at, taken }));
+                read.push((Spent::since(&before, reading.budget), Member { at, taken }));
             }
         }
-        Ok(members)
+        read.sort_unstable_by_key(|(_, member)| member.at);
+        ahead.read.extend(read);
+        Ok(())
+    }
+}
+
+/// What a snapshot read ahead of its walk, each series a `T`.
+pub(super) struct Ahead<T> {
+    /// The series whose rows are read and whose payloads are not copied, in
+    /// the walk's order, each with what its rows cost.
+    pub(super) read: VecDeque<(Spent, T)>,
+    /// The series whose payloads this snapshot copied, and their bytes.
+    series: usize,
+    bytes: usize,
+}
+
+impl<T> Default for Ahead<T> {
+    fn default() -> Ahead<T> {
+        Ahead { read: VecDeque::new(), series: 0, bytes: 0 }
+    }
+}
+
+impl AsMut<Taken> for Member {
+    fn as_mut(&mut self) -> &mut Taken {
+        &mut self.taken
+    }
+}
+
+impl AsMut<Taken> for Taken {
+    fn as_mut(&mut self) -> &mut Taken {
+        self
+    }
+}
+
+impl<T: AsMut<Taken>> Ahead<T> {
+    /// The next series whose payloads one statement copies: as many as copy
+    /// what a statement reads ahead, or what the snapshot's room has left
+    /// when that is less, and one at least.
+    pub(super) fn next_to_copy(&mut self, (room, ahead): (usize, usize)) -> Vec<(Spent, T)> {
+        let most = ahead.min(room.saturating_sub(self.bytes));
+        let (mut copied, mut bytes) = (Vec::new(), 0);
+        while let Some((spent, mut member)) = self.read.pop_front() {
+            bytes += member.as_mut().copies();
+            copied.push((spent, member));
+            if bytes >= most {
+                break;
+            }
+        }
+        self.series += copied.len();
+        self.bytes += bytes;
+        copied
+    }
+}
+
+/// What reading a series' rows cost the walk's count.
+#[derive(Clone, Copy)]
+pub(super) struct Spent {
+    bytes: usize,
+    decoded: usize,
+}
+
+impl Spent {
+    pub(super) fn since(before: &Budget, now: &Budget) -> Spent {
+        Spent { bytes: now.bytes - before.bytes, decoded: now.decoded - before.decoded }
+    }
+
+    /// Takes it back from `counted`, of a series the walk did not take.
+    pub(super) fn back(self, counted: &mut Budget) {
+        counted.bytes -= self.bytes;
+        counted.decoded -= self.decoded;
     }
 }
 
@@ -224,7 +325,7 @@ impl Reading<'_, '_> {
     ) -> Result<Option<Taken>> {
         let mut taken = Taken::of(engine, found.clone(), asked, at);
         (taken.window.to, taken.until) = (to, to);
-        let state = self.state_if_kept(found.id, taken.window, asked.now, self.budget.bytes_left() as i64);
+        let state = self.state_if_kept(found.id, taken.window, asked.now, super::ANY);
         let filled = state.and_then(|state| match state {
             Some(state) => self.fill_of(&mut taken, state, want).map(|()| true),
             None if query_one(self.connection, HELD, [found.id], "find a series")? => {

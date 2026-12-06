@@ -108,8 +108,9 @@ impl Metrics {
     /// increase is added across what the store packed. A sample outside the
     /// range is `invalid`, a range that begins before what the name keeps
     /// `too old`, and one that ends more than ten minutes ahead of the store's
-    /// clock `too new`. It takes as many samples as one `ingest`, and what the
-    /// range holds is bounded as a query is: past either is `limit`.
+    /// clock `too new`. It takes as many samples as one `ingest`, `limit` past
+    /// them, and what the range holds is held of the store's memory as it is
+    /// read, which alone refuses a range too long, `limit`.
     pub fn replace(&self, series: &Series, range: Range<SystemTime>) -> Result<()> {
         self.engine.replace(series, range)
     }
@@ -159,11 +160,14 @@ impl Engine {
         let keeps = self.names.foreseen(&BTreeMap::from([(series.name(), given.keep)]));
         let keep = keeps.get(series.name()).copied().unwrap_or(KEEP);
         within_keep(given.stretch, keep, self.now()).map_err(named)?;
-        let mut budget = Budget::replacing();
+        // what the stretch holds is read before the write's memory is reserved: this read holds its own
+        let mut reading = self.memory.reserve_for_read(0, REPLACE, PATIENCE)?;
+        let mut reads = Reads { counted: Budget::default(), held: Some(&mut reading) };
         let mut zstd = self.codecs.take();
         let held =
-            self.file.read(|connection| Held::read(connection, &mut zstd, &given.kept, given.stretch, &mut budget));
+            self.file.read(|connection| Held::read(connection, &mut zstd, &given.kept, given.stretch, &mut reads));
         self.codecs.give_back(zstd);
+        let budget = reads.counted;
         let already = match held.map_err(named)? {
             Some(held) => held.holds_exactly(given.stretch, &given.points),
             None => given.points.is_empty(),
@@ -296,8 +300,9 @@ fn within_keep(stretch: Stretch, keep: Duration, now: i64) -> Result<()> {
 /// and what its stretch holds read again and replaced, unless it is already
 /// the samples given.
 fn rewrite(tx: &Tx<'_>, zstd: &mut Zstd, max_series: i64, batch: &Batch, stretch: Stretch) -> Result<bool> {
-    let mut budget = Budget::replacing();
-    let held = match Held::read(tx, zstd, &batch.kept, stretch, &mut budget)? {
+    // the write's memory is reserved whole before it begins
+    let mut reads = Reads { counted: Budget::default(), held: None };
+    let held = match Held::read(tx, zstd, &batch.kept, stretch, &mut reads)? {
         Some(held) if held.holds_exactly(stretch, &batch.points) => return Ok(false),
         Some(held) => held,
         None if batch.points.is_empty() => return Ok(false),
@@ -309,6 +314,31 @@ fn rewrite(tx: &Tx<'_>, zstd: &mut Zstd, max_series: i64, batch: &Batch, stretch
         }
     };
     held.replace(tx, zstd, batch, stretch)
+}
+
+/// What a replace read of its stretch, counted, and held of the store's
+/// memory as it is read where the read has a reservation: the read before
+/// the write holds its own, which alone refuses a stretch too long, and the
+/// write's is reserved whole before it begins.
+struct Reads<'a> {
+    counted: Budget,
+    held: Option<&'a mut Reservation>,
+}
+
+impl Reads<'_> {
+    fn bytes(&mut self, bytes: usize) -> Result<()> {
+        self.counted.take_bytes(bytes);
+        self.hold(bytes)
+    }
+
+    fn decoded(&mut self, samples: usize) -> Result<()> {
+        self.counted.take_decoded(samples);
+        self.hold(samples.saturating_mul(SAMPLE_HELD))
+    }
+
+    fn hold(&mut self, bytes: usize) -> Result<()> {
+        self.held.as_mut().map_or(Ok(()), |held| held.grow(bytes as u64, REPLACE))
+    }
 }
 
 /// What a series holds of a stretch, read by a snapshot or by the write.
@@ -339,7 +369,7 @@ impl Held {
         zstd: &mut Zstd,
         kept: &Kept,
         stretch: Stretch,
-        budget: &mut Budget,
+        reads: &mut Reads<'_>,
     ) -> Result<Option<Held>> {
         let found = connection
             .prepare_cached(FIND)
@@ -356,10 +386,10 @@ impl Held {
             return Err(Error::new(ErrorKind::Suspended, format!("it stopped taking samples: {failure}")));
         }
         if let Some(packed) = stretch.packed(held.state.sealed_before) {
-            held.read_blocks(connection, zstd, packed, budget)?;
+            held.read_blocks(connection, zstd, packed, reads)?;
         }
         if held.state.sealed_before.is_none_or(|sealed| stretch.to > sealed) {
-            held.read_head(zstd, budget)?;
+            held.read_head(zstd, reads)?;
         }
         Ok(Some(held))
     }
@@ -371,18 +401,18 @@ impl Held {
         connection: &Connection,
         zstd: &mut Zstd,
         packed: Stretch,
-        budget: &mut Budget,
+        reads: &mut Reads<'_>,
     ) -> Result<()> {
         for (row_id, row) in group_rows(connection, self.id, packed)? {
-            budget.take_bytes(row.directory.len())?;
-            let (length, body) = clock::load(connection, row.clock, budget.bytes_left())?;
-            budget.take_bytes(length)?;
+            reads.bytes(row.directory.len())?;
+            let (length, body) = clock::load(connection, row.clock, i64::MAX as usize)?;
+            reads.bytes(length)?;
             let times = clock::decode(&body.ok_or_else(|| Error::corrupt("a clock past its length"))?)?;
             let group = Group::decode(zstd, &row, times)?;
             for (slot, block) in group.blocks.iter().enumerate() {
                 if group.is_live(slot) && packed.reaches(block) {
-                    budget.take_decoded(block.times.count)?;
-                    decode_reached(connection, zstd, block, budget, &mut self.packed)?;
+                    reads.decoded(block.times.count)?;
+                    decode_reached(connection, zstd, block, reads, &mut self.packed)?;
                 }
             }
             self.groups.push((row_id, group));
@@ -390,12 +420,12 @@ impl Held {
         Ok(())
     }
 
-    fn read_head(&mut self, zstd: &mut Zstd, budget: &mut Budget) -> Result<()> {
+    fn read_head(&mut self, zstd: &mut Zstd, reads: &mut Reads<'_>) -> Result<()> {
         match (&self.state.head, self.state.extent.count) {
             (None, 0) => Ok(()),
             (Some(bytes), count) if count > 0 => {
-                budget.take_bytes(bytes.len())?;
-                budget.take_decoded(count)?;
+                reads.bytes(bytes.len())?;
+                reads.decoded(count)?;
                 let chunks = head::parse(self.id, self.state.extent, bytes)?;
                 head::decode(zstd, &chunks, i64::MIN, i64::MAX, &mut self.head)
             }
@@ -537,13 +567,13 @@ fn decode_reached(
     connection: &Connection,
     zstd: &mut Zstd,
     block: &Block,
-    budget: &mut Budget,
+    reads: &mut Reads<'_>,
     out: &mut Vec<Point>,
 ) -> Result<()> {
     if !block.external() {
         return decode_block(zstd, block, out);
     }
-    budget.take_bytes(block.body_len)?;
+    reads.bytes(block.body_len)?;
     let read = connection
         .prepare_cached(PAYLOAD)
         .and_then(|mut select| select.query_row(params![block.payload], |row| row.get::<_, Vec<u8>>(0)).optional());

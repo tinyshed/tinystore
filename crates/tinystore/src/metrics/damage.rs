@@ -16,7 +16,6 @@ use std::fmt;
 use rusqlite::params;
 
 use super::Metrics;
-use super::budget::Budget;
 use super::engine::{Engine, execute};
 use super::matching::{Found, Row, labelled};
 use super::publish::SUSPEND;
@@ -97,7 +96,7 @@ impl Engine {
                 .query_map(params![MOST_DAMAGED], |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?)));
             let rows: Vec<(Row, Option<String>)> = rows.and_then(Iterator::collect).map_err(failed)?;
             let (rows, failures): (Vec<Row>, Vec<Option<String>>) = rows.into_iter().unzip();
-            Ok((labelled(connection, rows, &mut Budget::default())?, failures))
+            Ok((labelled(connection, rows)?, failures))
         })?;
         let damaged = found.into_iter().zip(failures).map(|(found, failure)| Damage {
             name: found.kept.name().to_owned(),

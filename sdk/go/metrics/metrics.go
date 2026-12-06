@@ -452,9 +452,11 @@ func (p SeriesPage) All(ctx context.Context) iter.Seq2[Series, error] {
 	}
 }
 
-// Read is the samples of each series the query finds, in its range: without
-// Limit whole, or a Limit error naming its bound, never fewer; with Limit a
-// page, which may hold fewer samples than Limit and still have Next.
+// Read is the samples of each series the query finds, however many, in its
+// range: without Limit whole, held in the store's memory while it is built,
+// 32 bytes a sample, or a Limit error naming store memory, never fewer; with
+// Limit a page, which may hold fewer samples than Limit and still have Next,
+// the way to read more than the store's memory holds.
 func Read(ctx context.Context, store *tinystore.Store, q Query) (SeriesPage, error) {
 	if err := q.plain("Read"); err != nil {
 		return SeriesPage{}, err
@@ -671,7 +673,7 @@ func (p AggregatePage) All(ctx context.Context) iter.Seq2[Group, error] {
 
 // Aggregate is the buckets of each group of the series the query finds,
 // each one exact value of its Op, rounded once: without Limit whole, or a
-// Limit error naming its bound; with Limit a page, which ends between two
+// Limit error naming store memory; with Limit a page, which ends between two
 // whole buckets of a group.
 func Aggregate(ctx context.Context, store *tinystore.Store, q Query) (AggregatePage, error) {
 	if q.Op == "" {
@@ -730,22 +732,24 @@ func bucketOf(bucket wire.MetricsBucket) Bucket {
 	return out
 }
 
-// Exceeds is the bound a call would stop at, as its Limit error names it.
+// Exceeds is the bound a call would stop at, as its Limit error names it:
+// Wanted is the bytes its answer would hold, Bound the store's memory.
 type Exceeds struct {
-	// Limit is series, bytes read, samples decoded or answer.
+	// Limit is store memory.
 	Limit         string
 	Wanted, Bound int64
 }
 
-// Plan is what a read or an aggregate would spend of each bound.
+// Plan is what a read or an aggregate would read.
 type Plan struct {
 	Series, Bytes, Decoded int64
-	// Exceeds is nil when the call fits every bound.
+	// Exceeds is nil when the call's answer whole fits the store's memory.
 	Exceeds *Exceeds
 }
 
-// Explain is what Read, or Aggregate when given an Op, would spend of each
-// bound; it decodes no sample.
+// Explain is what Read, or Aggregate when given an Op, would read, and
+// whether its answer whole is more than the store's memory holds; it decodes
+// no sample.
 func Explain(ctx context.Context, store *tinystore.Store, q Query) (Plan, error) {
 	asked, err := q.aggregate()
 	if err != nil {
@@ -867,9 +871,9 @@ func (p ComparePage) All(ctx context.Context) iter.Seq2[ComparedGroup, error] {
 
 // CompareGroups is what Compare finds, for each group of the series apart,
 // as an aggregate groups them By labels. Without Limit it is every group, or
-// a Limit error naming its bound; with Limit a page of that many groups at
-// most, and Next while there is more. A group past the series one query
-// finds is read in parts, for every Op but a percentile.
+// a Limit error naming store memory; with Limit a page of that many groups at
+// most, and Next while there is more. A group may hold any number of series,
+// for every Op, a percentile too.
 func CompareGroups(ctx context.Context, store *tinystore.Store, c Comparison) (ComparePage, error) {
 	asked, err := c.asked()
 	if err != nil {

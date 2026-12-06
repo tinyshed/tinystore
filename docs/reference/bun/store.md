@@ -762,14 +762,6 @@ const limits: Readonly<{
     textSamples: Limit
     /** One exporter's text, and the bytes of its samples. */
     textBytes: Limit
-    /** The series one query finds. */
-    querySeries: Limit
-    /** What one query reads from the file. */
-    queryBytes: Limit
-    /** The samples one query decodes. */
-    querySamples: Limit
-    /** The samples or buckets one query answers. */
-    queryAnswer: Limit
     /** The documents of one `setMany`. */
     setManyDocuments: Limit
     /** The documents of one `setMany` as JSON. */

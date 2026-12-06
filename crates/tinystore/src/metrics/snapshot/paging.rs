@@ -1,128 +1,25 @@
-//! What a page of a read takes of one snapshot: its series one after
-//! another, each part of a series copied only once the page reaches it, and
-//! where the page stopped. It stops before the part that would pass its
-//! `limit` or a bound, and passes over a part whose samples its window falls
-//! between.
+//! What a page of a read takes of a series: each part of it copied only
+//! once the page reaches it, and where the page stopped. It stops before the
+//! part that would pass its `limit`, and passes over a part whose samples
+//! its window falls between.
 //!
 //! And the groups a page of a comparison holds, chosen from every series its
 //! query finds.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 
-use super::chosen::{Choice, Chosen};
-use super::{GROUPS, HEAD, Holds, Reading, State, Taken, TakenHead, Want, Window};
-use crate::metrics::aggregate::Shape;
-use crate::metrics::budget::Budget;
-use crate::metrics::clock::{self, Times};
+use super::{ANY, GROUPS, HEAD, Reading, State, Taken, TakenHead, Window};
+use crate::metrics::clock::Times;
 use crate::metrics::directory::{Group, Row};
-use crate::metrics::engine::Engine;
 use crate::metrics::head::{self, Chunk};
-use crate::metrics::labels;
-use crate::metrics::matching::{self, Found};
-use crate::metrics::page::{Paging, Place};
-use crate::metrics::query::Asked;
-use crate::metrics::series::Labels;
 use crate::sqlite::sql_error;
 use crate::{Error, Result};
 
-/// One group of an aggregate as a snapshot took it: its series.
-#[derive(Debug)]
-pub(in crate::metrics) struct TakenGroup {
-    pub(in crate::metrics) name: String,
-    pub(in crate::metrics) labels: Labels,
-    pub(in crate::metrics) members: Vec<Taken>,
-}
-
-impl Holds for (Vec<Taken>, Option<Place>) {
-    fn taken(&mut self) -> Vec<&mut Taken> {
-        self.0.iter_mut().collect()
-    }
-}
-
-impl Engine {
-    /// What a page of a read takes, as [`Engine::take`] takes a read's, and
-    /// where it stopped: the place the next page begins, none when it took
-    /// the rest of the range.
-    pub(in crate::metrics) fn take_page(
-        &self,
-        asked: &Asked,
-        paging: &Paging,
-        budget: &mut Budget,
-    ) -> Result<(Vec<Taken>, Option<Place>)> {
-        let from = paging.series_from();
-        self.snapshot(asked, Want::Samples, budget, |reading, asked| {
-            let (found, beyond) = matching::find_from(reading.connection, asked, from.series, reading.budget)?;
-            reading.page(self, found, asked, paging.limit, from).map(|(taken, stopped)| {
-                let past = beyond.map(|series| Place { series, at: i64::MIN });
-                (taken, stopped.or(past))
-            })
-        })
-    }
-}
-
-/// The groups of a comparison's page, from every series its query finds:
-/// each is checked against the `op`, and those of groups before the one
-/// where the page begins are left out.
-pub(super) fn chosen(
-    connection: &Connection,
-    asked: &Asked,
-    shape: &Shape,
-    paging: &Paging,
-    most: usize,
-) -> Result<Choice<(String, Labels), Found>> {
-    let begins = paging.group_from().map(|place| &place.group);
-    let mut chosen = Chosen::new(most);
-    matching::find_every(connection, asked, |found| {
-        for series in found {
-            shape.check(&series)?;
-            let group = shape.group_of(&series).map_err(|error| error.within(&series.kept))?;
-            if begins.is_none_or(|begins| group >= *begins) {
-                chosen.add(group, series);
-            }
-        }
-        Ok(())
-    })?;
-    Ok(chosen.choice())
-}
-
-/// A group as Prometheus prints a series: `rpc_ms{fn="lookup"}`.
-pub(super) fn named((name, labels): &(String, Labels)) -> String {
-    let mut named = String::new();
-    labels::format(&mut named, name, labels.iter()).ok();
-    named
-}
-
 impl Reading<'_, '_> {
-    /// The series of a read's page in the order of their ids, each taken as
-    /// far as the page has room; and where it stopped, before the part that
-    /// would pass `limit` or a bound of the query.
-    fn page(
-        &mut self,
-        engine: &Engine,
-        found: Vec<Found>,
-        asked: &Asked,
-        limit: usize,
-        from: Place,
-    ) -> Result<(Vec<Taken>, Option<Place>)> {
-        let mut taken = Vec::with_capacity(found.len());
-        for found in found {
-            let at = if found.id == from.series { from.at } else { i64::MIN };
-            let mut series = Taken::of(engine, found, asked, at);
-            let stopped = self.fill_lazily(&mut series, asked.now, limit);
-            let stopped = stopped.map_err(|error| self.met(&series.found, error))?;
-            let id = series.found.id;
-            taken.push(series);
-            if let Some(at) = stopped {
-                return Ok((taken, Some(Place { series: id, at })));
-            }
-        }
-        Ok((taken, None))
-    }
-
     /// A series' blocks and head a page takes, while it has decoded fewer
     /// samples than `limit`, and the time it stopped at when it could not
     /// take them all.
-    fn fill_lazily(&mut self, taken: &mut Taken, now: i64, limit: usize) -> Result<Option<i64>> {
+    pub(super) fn fill_lazily(&mut self, taken: &mut Taken, now: i64, limit: usize) -> Result<Option<i64>> {
         let (id, window) = (taken.found.id, taken.window);
         let state = self.state(id, window, now, -1)?;
         taken.trimmed = state.trimmed;
@@ -139,27 +36,10 @@ impl Reading<'_, '_> {
         Ok(stopped)
     }
 
-    /// Whether a page lets a series take a part of these costs: while what
-    /// it decoded is under `limit`, and always within the query's bounds.
-    fn admits(&self, limit: usize, bytes: usize, decoded: usize) -> bool {
-        self.budget.decoded < limit && self.budget.fits(bytes, decoded)
-    }
-
-    /// Whether a page lets a series take a group: its directory, and its
-    /// clock, read here when it fits what the query has left and paid as
-    /// long as it is, so that one that does not fit ends the page and never
-    /// fails it. A clock the snapshot holds decoded costs nothing more.
-    fn admits_group(&mut self, limit: usize, directory: usize, clock: i64) -> Result<bool> {
-        if !self.admits(limit, directory, 0) {
-            return Ok(false);
-        }
-        if self.clocks.iter().any(|(kept, _)| *kept == clock) {
-            return Ok(true);
-        }
-        let left = self.budget.bytes_left().saturating_sub(directory);
-        let (length, body) = clock::load(self.connection, clock, left)?;
-        let Some(body) = body else { return Ok(false) };
-        self.keep_clock(clock, length, &body).map(|_| true)
+    /// Whether a page lets a series take a part more: while what it decoded
+    /// is under `limit`.
+    fn admits(&self, limit: usize) -> bool {
+        self.budget.decoded < limit
     }
 
     /// The live blocks of a series in its window, as [`Reading::blocks`]
@@ -170,7 +50,7 @@ impl Reading<'_, '_> {
         let connection = self.connection;
         let failed = |error| sql_error("read a series' groups", error);
         let mut select = connection.prepare_cached(GROUPS).map_err(failed)?;
-        let room_left = self.budget.bytes_left() as i64;
+        let room_left = ANY;
         let mut rows = select.query(params![id, window.from, window.to, window.cutoff, room_left]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             let start: i64 = row.get(0).map_err(failed)?;
@@ -178,10 +58,10 @@ impl Reading<'_, '_> {
                 break;
             }
             let length = usize::try_from(row.get::<_, i64>(3).map_err(failed)?).unwrap_or(usize::MAX);
-            if !self.admits_group(limit, length, row.get(2).map_err(failed)?)? {
+            if !self.admits(limit) {
                 return Ok(Some(start.max(window.from)));
             }
-            self.budget.take_bytes(length)?;
+            self.budget.take_bytes(length);
             let directory: Option<Vec<u8>> = row.get(4).map_err(failed)?;
             let directory = directory.ok_or_else(|| Error::corrupt("a group's directory past its length"))?;
             let (end, clock) = (row.get(1).map_err(failed)?, row.get(2).map_err(failed)?);
@@ -205,8 +85,7 @@ impl Reading<'_, '_> {
             if group.live >> slot & 1 == 0 || outside || falls_between(&block.times, window)? {
                 continue;
             }
-            let bytes = if block.external() { block.body_len } else { 0 };
-            if !self.admits(limit, bytes, block.times.count) {
+            if !self.admits(limit) {
                 return Ok(Some(block.times.start.max(window.from)));
             }
             taken.blocks.push(self.part(block, false)?);
@@ -222,10 +101,10 @@ impl Reading<'_, '_> {
         if extent.count == 0 || extent.end < window.from || extent.start >= window.to {
             return Ok(None);
         }
-        if !self.admits(limit, state.head_len, 0) {
+        if !self.admits(limit) {
             return Ok(Some(extent.start.max(window.from)));
         }
-        self.budget.take_bytes(state.head_len)?;
+        self.budget.take_bytes(state.head_len);
         let bytes = self.head_bytes(id, state.head_len)?;
         let chunks = head::parse(id, extent, &bytes)?;
         let mut stopped = None;
@@ -234,11 +113,11 @@ impl Reading<'_, '_> {
                 // the one chunk the window touches: the head holds none of a read's samples
                 return Ok(None);
             }
-            if !self.admits(limit, 0, chunk.head.count) {
+            if !self.admits(limit) {
                 stopped = Some(chunk.head.start.max(window.from));
                 break;
             }
-            self.budget.take_decoded(chunk.head.count)?;
+            self.budget.take_decoded(chunk.head.count);
         }
         drop(chunks);
         taken.head = Some(TakenHead { extent, bytes, from: window.from });

@@ -1,8 +1,8 @@
 //! Pages of a read or an aggregate. Given `limit`, a call answers at most
 //! that many samples or buckets and `next`, the place the page after it
-//! begins; it stops before whatever would pass a bound of a query, before
-//! the snapshot copies it, so that a range of any length reads a page at a
-//! time.
+//! begins; a read's page stops before the part that would pass its `limit`,
+//! before the snapshot copies it, so that a range of any length reads a page
+//! at a time.
 //!
 //! ```text
 //! series by id   s1 ─────────────────   s2 ─────────────────   s3 ──────

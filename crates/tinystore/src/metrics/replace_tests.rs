@@ -365,6 +365,26 @@ fn a_replace_is_bounded_and_its_stretch_lies_inside_what_the_name_keeps() {
     assert_eq!(read(&f), days(&f, &(2..=10).rev().map(|back| (back, 1000.0)).collect::<Vec<_>>()));
 }
 
+// contract: MET-19, ERR-05
+#[test]
+fn what_a_replaces_range_holds_is_held_of_the_stores_memory_which_alone_refuses_it() {
+    let f = crate::metrics::fixture::fixture_of(2 << 20);
+    let first = f.now() - SECOND * 80_000;
+    for part in 0..4_u32 {
+        let mut load = Series::gauge("load");
+        load.extend((part * 20_000..(part + 1) * 20_000).map(|second| (first + SECOND * second, f64::from(second))));
+        f.metrics().ingest(&[load]).unwrap();
+    }
+    // 80,000 samples of 32 bytes are more than all a store of 2 MiB has; an hour of them it replaces
+    let refused = f.metrics().replace(&Series::gauge("load"), first..f.now()).unwrap_err();
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{refused}");
+    assert_eq!(f.store.memory().used(), 0, "a replace refused gives back what it held");
+    let hour = first..first + HOUR;
+    f.metrics().replace(&Series::gauge("load").sample(first, 7.0), hour.clone()).unwrap();
+    let left = f.metrics().query().name("load").from(hour.start).to(hour.end).read().unwrap();
+    assert_eq!(left.series[0].samples().len(), 1, "the hour holds the one sample given");
+}
+
 // contract: MET-19
 #[test]
 fn a_series_the_store_lacks_is_written_and_one_left_with_nothing_goes() {

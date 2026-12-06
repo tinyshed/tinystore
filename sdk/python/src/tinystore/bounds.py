@@ -68,14 +68,6 @@ TEXT_SAMPLES = Limit("text samples", 100_000)
 """The samples of one exporter's text."""
 TEXT_BYTES = Limit("text bytes", 32 << 20)
 """One exporter's text, and the bytes of its samples."""
-QUERY_SERIES = Limit("series", 1000)
-"""The series one query finds."""
-QUERY_BYTES = Limit("bytes read", 16 << 20)
-"""What one query reads from the file."""
-QUERY_SAMPLES = Limit("samples decoded", 1 << 20)
-"""The samples one query decodes."""
-QUERY_ANSWER = Limit("answer", 100_000)
-"""The samples or buckets one query answers."""
 SET_MANY_DOCUMENTS = Limit("set_many documents", 1000)
 """The documents of one ``set_many``."""
 SET_MANY_BYTES = Limit("set_many bytes", 16 << 20)

@@ -453,14 +453,6 @@ var (
 	TextSamples = Limit{"text samples", 100_000}
 	// TextBytes is one exporter's text, and the bytes of its samples.
 	TextBytes = Limit{"text bytes", 32 << 20}
-	// QuerySeries is the series one query finds.
-	QuerySeries = Limit{"series", 1000}
-	// QueryBytes is what one query reads from the file.
-	QueryBytes = Limit{"bytes read", 16 << 20}
-	// QuerySamples is the samples one query decodes.
-	QuerySamples = Limit{"samples decoded", 1 << 20}
-	// QueryAnswer is the samples or buckets one query answers.
-	QueryAnswer = Limit{"answer", 100_000}
 	// SetManyDocuments is the documents of one SetMany.
 	SetManyDocuments = Limit{"set_many documents", 1000}
 	// SetManyBytes is the documents of one SetMany as JSON.

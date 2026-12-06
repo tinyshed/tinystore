@@ -2,9 +2,8 @@
 
 `compare` tells you whether a call is slower than usual. It computes the
 `op` over the newest window and compares it with the median of the same `op`
-over the windows before it. It does this in one call that reads one
-snapshot. Your program keeps no baseline of its own, and nothing is
-refreshed or cached.
+over the windows before it. It does this in one call, under one clock. Your
+program keeps no baseline of its own, and nothing is refreshed or cached.
 
 ```ts
 const now = await store.metrics.compare({
@@ -67,16 +66,14 @@ let now = store
   most, and `against` must be a day at least.
 - Each window is one aggregate of the series that the query finds, merged
   the way an aggregate without `by` merges them. So a window that lies
-  inside one packed block is answered from the block's summary. The query's
-  bounds apply to all the windows together. For example, past 1000 series
-  the call fails with `limit`. The way past it is
-  [`compareGroups` with `limit`](#each-group-a-page-at-a-time), which reads
-  a group of any size in parts.
+  inside one packed block is answered from the block's summary. The query
+  can find any number of series. Each window is read on its own pass, and
+  every pass uses the same clock. The windows are not promised to come from
+  one snapshot.
 - Each window reads the blocks it reaches on its own. If a packed block
-  spans several windows, it is decoded once per window, and its samples
-  count against the query's bounds each time. So minute windows over blocks
-  of several hours read each block dozens of times, and reach `limit`
-  sooner than one aggregate over the same span would. A window as long as a
+  spans several windows, it is decoded once per window. So minute windows
+  over blocks of several hours read each block dozens of times, and take
+  longer than one aggregate over the same span would. A window as long as a
   block reads each block about once. So does `sameHour`, because its
   windows lie a day apart.
 
@@ -155,22 +152,17 @@ for host in hosts.groups()?.all() {
 }
 ```
 
-- Without `limit` you get every group in one answer, read from one
-  snapshot. Past a bound, such as 1000 series, it fails with `limit`.
-- With `limit`, a page holds at most that many groups, and at most 1000
-  series between them. Each page is read from one snapshot, and `next`
-  points at the page after it. Walking the page (`for await`, `async for`,
-  `All`, `all()`) reads the pages one at a time. The pages compare the same
-  windows, since they keep the first page's clock. A page that is not the
-  last always holds a group.
-- A page stops before a group whose windows would pass a bound of a query.
-  A group that passes one on its own fails with `limit`.
-- A group of more than 1000 series is alone on its page and is read in
-  parts of 1000 series, each part from its own snapshot. This works for
-  every `op` but a percentile, which needs all of a group's samples at
-  once, so such a group fails with `limit`. So
-  `compareGroups({ name, op: 'avg', …, limit: 10 })` without `by` is the way
-  to compare one name of 5000 series as a whole.
+- Without `limit` you get every group in one answer, however many series
+  the query finds. If the whole answer is larger than the store's memory,
+  it fails with a `limit` error that names `store memory`.
+- With `limit`, a page holds `limit` groups, and `next` points at the page
+  after it. Walking the page (`for await`, `async for`, `All`, `all()`)
+  reads the pages one at a time. The pages compare the same windows,
+  because they keep the first page's clock. A page that is not the last
+  always holds a group.
+- A group can have any number of series, for every `op`, a percentile too.
+  So `compareGroups({ name, op: 'p99', …, limit: 10 })` without `by`
+  compares one name of 5000 series as a whole.
 
 ## Alerting with what exists
 

@@ -1,44 +1,48 @@
-//! `explain`: what a `read` or an `aggregate` would spend, and the bound a
-//! read would stop at; an aggregate stops at none, since it reads any number
-//! of series and samples and its answer is the store's memory to hold. It takes of one snapshot what the call would read, the series,
-//! their directories and their heads, and leaves every block's payload in
-//! the file, so that what a plan says is what the call spends. What the call
-//! would answer it counts from the times alone: a block's from its clock,
-//! and a head's chunk decoded only where the range or a bucket cuts it.
+//! `explain`: what a `read` or an `aggregate` would read, and whether the
+//! store's memory holds its answer, the one bound either meets. It walks
+//! what the call would walk, the series, their directories and their heads,
+//! and leaves every block's payload in the file, so that what a plan says
+//! is what the call reads. What the call would answer it counts from the
+//! times alone: a block's from its clock, and a head's chunk decoded only
+//! where the range or a bucket cuts it.
 //!
 //! ```text
 //! 30 days of 15-second samples, 40 series, every 1h
 //!   avg    series 40, decoded 960         whole hours answer from their summaries
-//!   read   series 40, decoded 6,912,000   exceeds: samples decoded, 1,048,576
+//!   read   series 40, decoded 6,912,000   exceeds: store memory, by a store of 128 MiB
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
-use super::aggregate::Shape;
-use super::budget::Budget;
+use super::aggregate::{Bucket, Shape};
 use super::codec::Point;
+use super::counting::Finding;
 use super::engine::Engine;
 use super::head;
 use super::query::Asked;
-use super::series::Labels;
-use super::snapshot::{Taken, Want};
+use super::read::{SAMPLE_HELD, SERIES_HELD};
+use super::snapshot::{Member, Sampled, Taken, Walked, Want};
+use crate::Result;
 use crate::compress::frame::Zstd;
-use crate::{ErrorKind, Result};
+use crate::limits::STORE_MEMORY;
+use crate::walk::fold::{Fold, Keeps, Source, run};
 
-/// What a call would spend of a query's bounds.
+/// What a call would read, and whether the store's memory holds its answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Plan {
     /// The series the query finds.
     pub series: u64,
-    /// The bytes the call reads from the file: labels, directories, clocks,
-    /// heads, and the payloads of the blocks it decodes.
+    /// The bytes the call reads from the file: directories, clocks, heads,
+    /// and the payloads of the blocks it decodes.
     pub bytes: u64,
     /// The samples the call decodes; a block answered from its summary
     /// decodes none.
     pub decoded: u64,
-    /// The bound the call would stop at; none when it fits them all, and
-    /// for an aggregate, which no bound of a query stops.
+    /// The store's memory, when the call's answer whole is more than it
+    /// holds: the call would fail `limit`, and its pages, with `limit`,
+    /// would answer.
     pub exceeds: Option<Exceeds>,
 }
 
@@ -46,64 +50,149 @@ pub struct Plan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Exceeds {
-    /// `series`, `bytes read`, `samples decoded` or `answer`.
+    /// `store memory`.
     pub limit: &'static str,
-    /// What the call would want of it: every sample it would decode or a
-    /// read would answer, or what it had asked for where a plan stops
-    /// counting, at the series it finds, the bytes it reads and the buckets
-    /// an aggregate answers.
+    /// The bytes the call's answer would hold.
     pub wanted: u64,
+    /// The store's memory.
     pub bound: u64,
 }
 
 impl Engine {
     /// The plan of a read, or of the aggregate of `shape`.
     pub(super) fn explain(&self, asked: &Asked, shape: Option<&Shape>) -> Result<Plan> {
-        let mut budget = if shape.is_some() { Budget::planning_a_walk() } else { Budget::planning() };
-        let want = shape.map_or(Want::Samples, Want::Buckets);
-        match self.take(asked, want, &mut budget) {
-            Ok(taken) => {
-                let checked = |shape: &Shape| taken.iter().try_for_each(|series| shape.check(&series.found));
-                shape.map_or(Ok(()), checked)?;
-                // the call counts its answer once it has decoded: past an earlier bound it never does
-                if budget.passed().is_none() {
-                    let mut zstd = self.codecs.take();
-                    let answered = answer(&mut zstd, &taken, asked, shape, &mut budget);
-                    self.codecs.give_back(zstd);
-                    answered?;
-                }
-            }
-            // the bound the plan stopped at is its answer, not its failure
-            Err(error) if error.kind() == ErrorKind::Limit && budget.passed().is_some() => {}
-            Err(error) => return Err(error),
-        }
-        let exceeds =
-            budget.passed().map(|(limit, wanted, bound)| Exceeds { limit, wanted: wanted as u64, bound: bound as u64 });
-        Ok(Plan { series: budget.series as u64, bytes: budget.bytes as u64, decoded: budget.decoded as u64, exceeds })
+        let Some(shape) = shape else { return self.explain_read(asked) };
+        let finding = self.found_groups(asked, shape, None)?;
+        let (bytes, room) = self.walk_room(finding.held());
+        let stretch = (i64::MIN, asked.to);
+        let source = Walked::new(self, asked, Want::Buckets(shape), &finding.series, stretch, bytes).planning();
+        let planned = Buckets { asked, shape, finding: &finding, zstd: self.zstd(), group: None, answered: 0 };
+        let walked = run(&source, planned, room, &self.memory, "metrics: a plan");
+        source.suspend_met();
+        let (buckets, _) = walked?;
+        let (series, read) = (finding.series.len() as u64, source.counted());
+        Ok(self.plan(series, (read.bytes, read.decoded), buckets.saturating_mul(Bucket::HELD)))
+    }
+
+    fn explain_read(&self, asked: &Asked) -> Result<Plan> {
+        let (bytes, room) = self.walk_room(0);
+        let source = Sampled::new(self, asked, Want::Samples, None, bytes).planning();
+        let planned = Samples { zstd: self.zstd(), series: 0, held: 0 };
+        let walked = run(&source, planned, room, &self.memory, "metrics: a plan");
+        source.suspend_met();
+        let ((series, held), _) = walked?;
+        let read = source.counted();
+        Ok(self.plan(series, (read.bytes, read.decoded), held))
+    }
+
+    /// A zstd context of the engine's, given back when a plan's fold ends.
+    fn zstd(&self) -> Scratch<'_> {
+        Scratch { engine: self, zstd: RefCell::new(Some(self.codecs.take())) }
+    }
+
+    fn plan(&self, series: u64, (bytes, decoded): (usize, usize), held: u64) -> Plan {
+        let bound = self.memory.limit();
+        let exceeds = (held > bound).then_some(Exceeds { limit: STORE_MEMORY.name, wanted: held, bound });
+        Plan { series, bytes: bytes as u64, decoded: decoded as u64, exceeds }
     }
 }
 
-/// Counts against the answer's bound what the call would answer: a read's
-/// samples in each series' window, or an aggregate's buckets in each group,
-/// up to the first past the bound, since a group's buckets are held to be
-/// counted.
-fn answer(zstd: &mut Zstd, taken: &[Taken], asked: &Asked, shape: Option<&Shape>, budget: &mut Budget) -> Result<()> {
-    let Some(shape) = shape else {
-        return taken.iter().try_for_each(|series| budget.take_answer(samples_answered(zstd, series)?));
-    };
-    let mut groups: BTreeMap<(String, Labels), BTreeSet<i64>> = BTreeMap::new();
-    for series in taken {
-        let buckets = groups.entry(shape.group_of(&series.found)?).or_default();
-        for bucket in buckets_answered(zstd, series, asked, shape)? {
-            if buckets.insert(bucket) {
-                budget.take_answer(1)?;
-            }
-            if budget.passed().is_some() {
-                return Ok(());
-            }
+/// A zstd context a plan decodes a head's cut chunk with.
+struct Scratch<'a> {
+    engine: &'a Engine,
+    zstd: RefCell<Option<Zstd>>,
+}
+
+impl Scratch<'_> {
+    fn with<T>(&self, run: impl FnOnce(&mut Zstd) -> T) -> T {
+        let mut zstd = self.zstd.borrow_mut();
+        run(zstd.get_or_insert_with(|| self.engine.codecs.take()))
+    }
+}
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        if let Some(zstd) = self.zstd.get_mut().take() {
+            self.engine.codecs.give_back(zstd);
         }
     }
-    Ok(())
+}
+
+/// A read's plan: the series that answer a sample, and what their samples
+/// and labels would hold of the store's memory.
+struct Samples<'a> {
+    zstd: Scratch<'a>,
+    series: u64,
+    held: u64,
+}
+
+impl Fold<Sampled<'_>> for Samples<'_> {
+    /// What a series would hold in the answer; none when it answers no
+    /// sample.
+    type State = Option<u64>;
+    type Answer = (u64, u64);
+
+    fn kept(&self, _: &Taken) -> Option<Option<u64>> {
+        None
+    }
+
+    fn fold(&self, piece: Taken) -> Result<Option<u64>> {
+        let samples = self.zstd.with(|zstd| samples_answered(zstd, &piece))? as u64;
+        let labels = piece.found.kept.bytes() as u64;
+        Ok((samples > 0).then_some(SERIES_HELD + labels + SAMPLE_HELD * samples))
+    }
+
+    fn join(&mut self, state: Option<u64>, _: &mut Keeps<'_>) -> Result<()> {
+        crate::cancel::check(|| "a plan".to_owned())?;
+        self.series += 1;
+        self.held += state.unwrap_or(0);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(u64, u64)> {
+        Ok((self.series, self.held))
+    }
+}
+
+/// An aggregate's plan: the buckets its groups would answer, a group's
+/// counted while its series pass, as the walk joins them.
+struct Buckets<'a> {
+    asked: &'a Asked,
+    shape: &'a Shape,
+    finding: &'a Finding,
+    zstd: Scratch<'a>,
+    /// The group whose series are passing, and the buckets they open.
+    group: Option<(usize, BTreeSet<i64>)>,
+    answered: u64,
+}
+
+impl<'a> Fold<Walked<'a>> for Buckets<'a> {
+    /// A series' place among those found, and where its buckets begin.
+    type State = (usize, Vec<i64>);
+    type Answer = u64;
+
+    fn kept(&self, _: &<Walked<'a> as Source>::Kept) -> Option<(usize, Vec<i64>)> {
+        None
+    }
+
+    fn fold(&self, piece: Member) -> Result<(usize, Vec<i64>)> {
+        let buckets = self.zstd.with(|zstd| buckets_answered(zstd, &piece.taken, self.asked, self.shape))?;
+        Ok((piece.at, buckets))
+    }
+
+    fn join(&mut self, (at, buckets): (usize, Vec<i64>), _: &mut Keeps<'_>) -> Result<()> {
+        crate::cancel::check(|| "a plan".to_owned())?;
+        let group = self.finding.group_at(at);
+        if self.group.as_ref().is_some_and(|(open, _)| *open != group) {
+            self.answered += self.group.take().map_or(0, |(_, opened)| opened.len() as u64);
+        }
+        self.group.get_or_insert_with(|| (group, BTreeSet::new())).1.extend(buckets);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<u64> {
+        Ok(self.answered + self.group.map_or(0, |(_, opened)| opened.len() as u64))
+    }
 }
 
 /// The samples of a series in its window: a block or a head's chunk inside

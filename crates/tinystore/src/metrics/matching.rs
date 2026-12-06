@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
 
-use super::budget::Budget;
 use super::labels::{Kept, decode_ids};
 use super::query::{Asked, Condition};
 use super::series::Kind;
@@ -36,35 +35,29 @@ enum Set {
     Prefix { label: String, prefix: String },
 }
 
+/// The series whose labels one statement reads together, for a call that
+/// passes every series a query finds.
+const AT_ONCE: usize = 1000;
+
 const PAIRS: &str =
     "select id, posting_count from label_values where name = ?1 and value in (select value from json_each(?2))";
 const PREFIX_COUNT: &str = "select coalesce(sum(posting_count), 0) from label_values
     where name = ?1 and value >= ?2 and (?3 is null or value < ?3)";
 const LABELS: &str = "select id, name, value from label_values where id in (select value from json_each(?1))";
 
-/// The series that meet every condition, in the order of their ids; past
-/// the series a query finds, `limit`.
-pub(super) fn find(connection: &Connection, asked: &Asked, budget: &mut Budget) -> Result<Vec<Found>> {
-    let Some((finding, leaving)) = sets(connection, asked)? else { return Ok(Vec::new()) };
-    let (rows, beyond) = series_of(connection, &finding, &leaving, i64::MIN, budget)?;
-    if beyond.is_some() {
-        budget.take_series()?;
-    }
-    labelled(connection, rows, budget)
-}
-
 /// The series that meet every condition from the id `from` on, in the order
-/// of their ids, as many as a query finds, and the id of the next one when
-/// there are more: a page goes on from it.
-pub(super) fn find_from(
+/// of their ids, `most` of them at most, and the id of the next one when
+/// there are more: a walk finds its series a part at a time, whatever their
+/// number.
+pub(super) fn find_part(
     connection: &Connection,
     asked: &Asked,
     from: i64,
-    budget: &mut Budget,
+    most: usize,
 ) -> Result<(Vec<Found>, Option<i64>)> {
     let Some((finding, leaving)) = sets(connection, asked)? else { return Ok((Vec::new(), None)) };
-    let (rows, beyond) = series_of(connection, &finding, &leaving, from, budget)?;
-    Ok((labelled(connection, rows, budget)?, beyond))
+    let (rows, beyond) = series_within(connection, &finding, &leaving, from, most)?;
+    Ok((labelled(connection, rows)?, beyond))
 }
 
 /// Every series that meets every condition, in the order of their ids,
@@ -80,19 +73,18 @@ pub(super) fn find_every(
     if finding.is_empty() {
         return Ok(());
     }
-    let at_once = Budget::default().series_limit();
     let (sql, values) = statement(&finding, &leaving, i64::MIN, i64::MAX);
     let failed = |error| sql_error("match series", error);
     let mut select = connection.prepare_cached(&sql).map_err(failed)?;
     let mut rows = select.query(params_from_iter(values)).map_err(failed)?;
-    let mut batch = Vec::with_capacity(at_once);
+    let mut batch = Vec::with_capacity(AT_ONCE);
     while let Some(row) = rows.next().map_err(failed)? {
         batch.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?, row.get(2).map_err(failed)?));
-        if batch.len() == at_once {
-            take(labelled(connection, std::mem::take(&mut batch), &mut Budget::default())?)?;
+        if batch.len() == AT_ONCE {
+            take(labelled(connection, std::mem::take(&mut batch))?)?;
         }
     }
-    if batch.is_empty() { Ok(()) } else { take(labelled(connection, batch, &mut Budget::default())?) }
+    if batch.is_empty() { Ok(()) } else { take(labelled(connection, batch)?) }
 }
 
 /// The sets that find series, the smallest first, and those that leave
@@ -169,32 +161,29 @@ fn membership(set: &Set, alias: &str, values: &mut Vec<Value>) -> String {
 pub(super) type Row = (i64, Option<String>, Vec<u8>);
 
 /// The series of the postings every finding set holds and no leaving set
-/// does, from the id `from` on, as many as the budget's count, and the id of
-/// the one after them when there is one.
-fn series_of(
+/// does, from the id `from` on, `most` of them at most, and the id of the one
+/// after them when there is one.
+fn series_within(
     connection: &Connection,
     finding: &[Set],
     leaving: &[Set],
     from: i64,
-    budget: &mut Budget,
+    most: usize,
 ) -> Result<(Vec<Row>, Option<i64>)> {
     if finding.is_empty() {
         return Ok((Vec::new(), None));
     }
-    let (sql, values) = statement(finding, leaving, from, budget.series_limit() as i64 + 1);
+    let (sql, values) = statement(finding, leaving, from, most as i64 + 1);
     let failed = |error| sql_error("match series", error);
     let mut select = connection.prepare_cached(&sql).map_err(failed)?;
     let mut rows = select.query(params_from_iter(values)).map_err(failed)?;
     let mut matched = Vec::new();
     while let Some(row) = rows.next().map_err(failed)? {
         let id = row.get(0).map_err(failed)?;
-        if matched.len() == budget.series_limit() {
+        if matched.len() == most {
             return Ok((matched, Some(id)));
         }
-        budget.take_series()?;
-        let ids: Vec<u8> = row.get(2).map_err(failed)?;
-        budget.take_bytes(ids.len())?;
-        matched.push((id, row.get(1).map_err(failed)?, ids));
+        matched.push((id, row.get(1).map_err(failed)?, row.get(2).map_err(failed)?));
     }
     Ok((matched, None))
 }
@@ -223,7 +212,7 @@ fn statement(finding: &[Set], leaving: &[Set], from: i64, most: i64) -> (String,
 
 /// Each series' labels, read from the dictionary in one statement for the
 /// whole match rather than one a series.
-pub(super) fn labelled(connection: &Connection, rows: Vec<Row>, budget: &mut Budget) -> Result<Vec<Found>> {
+pub(super) fn labelled(connection: &Connection, rows: Vec<Row>) -> Result<Vec<Found>> {
     let mut ids = Vec::with_capacity(rows.len());
     for (_, _, label_ids) in &rows {
         ids.push(decode_ids(label_ids)?);
@@ -234,7 +223,6 @@ pub(super) fn labelled(connection: &Connection, rows: Vec<Row>, budget: &mut Bud
     let mut select = connection.prepare_cached(LABELS).map_err(failed)?;
     let pairs = select.query_map(params![wanted], |row| Ok((row.get::<_, i64>(0)?, (row.get(1)?, row.get(2)?))));
     let dictionary: BTreeMap<i64, (String, String)> = pairs.and_then(Iterator::collect).map_err(failed)?;
-    budget.take_bytes(dictionary.values().map(|(name, value)| name.len() + value.len()).sum())?;
     let mut found = Vec::with_capacity(rows.len());
     for ((id, kind, _), label_ids) in rows.into_iter().zip(ids) {
         let pairs = label_ids.iter().map(|label| dictionary.get(label).cloned());

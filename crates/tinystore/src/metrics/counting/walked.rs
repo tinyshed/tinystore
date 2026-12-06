@@ -31,7 +31,7 @@ use crate::metrics::read::PATIENCE;
 use crate::metrics::series::Labels;
 use crate::metrics::snapshot::{AHEAD, Member, Taken, Walked, Want, Window, decode_block};
 use crate::metrics::timer;
-use crate::walk::fold::{Counted, Fold, Keeps, Room, run};
+use crate::walk::fold::{Counted, Fold, Keeps, Room, run, share};
 
 /// What one snapshot of a walk copies of samples before the next: a week of
 /// a thousand series a minute apart is two or three of them.
@@ -55,6 +55,16 @@ pub(in crate::metrics) struct Finding {
 impl Finding {
     /// The series of the groups from `first` up to `end`, which lie
     /// together, and where the first of them lies among the series.
+    /// The group a series falls in, by the series' place among them.
+    pub(in crate::metrics) fn group_at(&self, series: usize) -> usize {
+        self.group_of[series]
+    }
+
+    /// What the series hold of memory, which a walk of them reserves.
+    pub(in crate::metrics) fn held(&self) -> u64 {
+        self.held
+    }
+
     pub(in crate::metrics) fn members(&self, first: usize, end: usize) -> (usize, &[Found]) {
         let from = self.group_of.partition_point(|of| *of < first);
         let to = self.group_of.partition_point(|of| *of < end);
@@ -102,6 +112,16 @@ impl Cost {
 }
 
 impl Engine {
+    /// What a walk of series takes: the bytes of samples one snapshot of it
+    /// copies and those one statement copies ahead of it, the less the less
+    /// memory the store has; and the room the walk reserves for them, with
+    /// what its caller holds `beside`.
+    pub(in crate::metrics) fn walk_room(&self, beside: u64) -> ((usize, usize), Room) {
+        let bytes = ROOM.bytes.min(share(&self.memory));
+        let ahead = AHEAD.min(bytes / 4);
+        ((bytes, ahead), Room { beside: beside + ahead as u64, ..ROOM })
+    }
+
     /// Every series an aggregate finds, from one read of the file, in the
     /// order their groups join them; with `begins`, those of the groups from
     /// it on, where a page begins. Each is checked against the `op`.
@@ -151,11 +171,11 @@ impl Engine {
         (first, series): (usize, &[Found]),
         stretch: (i64, i64),
     ) -> Result<(Vec<GroupCounted>, Cost)> {
-        let source = Walked::new(self, asked, Want::Buckets(shape), series, stretch);
+        let (bytes, room) = self.walk_room(finding.held);
+        let source = Walked::new(self, asked, Want::Buckets(shape), series, stretch, bytes);
         let scratch = RefCell::new((Some(self.codecs.take()), Vec::new()));
         let groups =
             Groups { engine: self, shape, asked, finding, first, scratch, open: None, done: Vec::new(), answered: 0 };
-        let room = Room { beside: finding.held + AHEAD as u64, ..ROOM };
         let walked = run(&source, groups, room, &self.memory, "metrics: an aggregate");
         source.suspend_met();
         let (done, counted) = walked?;

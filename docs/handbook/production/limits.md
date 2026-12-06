@@ -108,20 +108,20 @@ of repeating them.
 
 ## Records and metrics
 
-| What                           | Limit or default                           |
-|--------------------------------|--------------------------------------------|
-| a stream's `keep`              | 14 days                                    |
-| a logger's buffer              | 1,024 lines, written every second          |
-| a page of events               | 1,000, at most 10,000                      |
-| a list in a records `where`    | 1 to 1,000 values, each at most 4 KiB      |
-| a `top` or a `largest`         | 10 answers, at most 1,000                  |
-| a name's `keep` in metrics     | 30 days                                    |
-| instruments' writes            | 15 seconds, `flush`, a read, and close     |
-| sets of labels per instrument  | 2,000 between two sends, then `__overflow` |
-| series in a store              | 100,000                                    |
-| buckets of an aggregate        | 100,000, past it a page at a time          |
-| series of a metrics query      | 1,000, past it a page at a time            |
-| earlier windows of a `compare` | 1,000                                      |
+| What                           | Limit or default                                           |
+|--------------------------------|------------------------------------------------------------|
+| a stream's `keep`              | 14 days                                                    |
+| a logger's buffer              | 1,024 lines, written every second                          |
+| a page of events               | 1,000, at most 10,000                                      |
+| a list in a records `where`    | 1 to 1,000 values, each at most 4 KiB                      |
+| a `top` or a `largest`         | 10 answers, at most 1,000                                  |
+| a name's `keep` in metrics     | 30 days                                                    |
+| instruments' writes            | 15 seconds, `flush`, a read, and close                     |
+| sets of labels per instrument  | 2,000 between two sends, then `__overflow`                 |
+| series in a store              | 100,000                                                    |
+| an aggregate's answer          | the store's memory; a page, 1 to 100,000 buckets           |
+| a metrics query's answer       | the store's memory; a page of a read, 1 to 100,000 samples |
+| earlier windows of a `compare` | 1,000                                                      |
 
 ## Nodes
 
@@ -244,10 +244,6 @@ Each constant has the name below in its language's case:
 | `REPLACE_BYTES`      | `replace bytes`      | 4 MiB     | the samples of one `replace` with the series' labels            |
 | `TEXT_SAMPLES`       | `text samples`       | 100,000   | the samples of one exporter's text                              |
 | `TEXT_BYTES`         | `text bytes`         | 32 MiB    | one exporter's text                                             |
-| `QUERY_SERIES`       | `series`             | 1,000     | the series a metrics read or comparison finds                   |
-| `QUERY_BYTES`        | `bytes read`         | 16 MiB    | what a metrics read or comparison reads from the file           |
-| `QUERY_SAMPLES`      | `samples decoded`    | 1,048,576 | the samples a metrics read or comparison decodes                |
-| `QUERY_ANSWER`       | `answer`             | 100,000   | the samples a metrics read answers, the most a page asks        |
 | `SET_MANY_DOCUMENTS` | `set_many documents` | 1,000     | the documents of one `setMany`                                  |
 | `SET_MANY_BYTES`     | `set_many bytes`     | 16 MiB    | the documents of one `setMany` as JSON                          |
 | `DOCUMENT_BYTES`     | `document bytes`     | 1 MiB     | one document as JSON, or a table's row as its index reads it    |

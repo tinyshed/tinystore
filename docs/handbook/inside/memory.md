@@ -43,7 +43,9 @@ yourself (contract STORE-05).
 
 Long work is not held in memory. A metrics aggregate over millions of samples
 reads a few megabytes of them at a time and keeps only its buckets, so the
-budget bounds what a call holds, never how much it reads.
+budget bounds what a call holds, never how much it reads. A metrics `read`,
+`latest` and `compare` read the same way, any number of series and samples,
+and hold only their answer.
 
 ## Some calls have a bound of their own
 

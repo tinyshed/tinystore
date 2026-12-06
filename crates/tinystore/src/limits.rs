@@ -155,20 +155,6 @@ pub const TEXT_SAMPLES: Limit = Limit::of("text samples", 100_000, Kind::Item);
 /// One exporter's text, and the bytes of its samples.
 #[cfg(feature = "metrics")]
 pub const TEXT_BYTES: Limit = Limit::of("text bytes", 32 << 20, Kind::Item);
-/// The series a read, a `latest` or a comparison finds; an aggregate reads
-/// any number.
-#[cfg(feature = "metrics")]
-pub const QUERY_SERIES: Limit = Limit::of("series", 1000, Kind::Work);
-/// What a read or a comparison reads from the file: labels, directories,
-/// payloads, heads.
-#[cfg(feature = "metrics")]
-pub const QUERY_BYTES: Limit = Limit::of("bytes read", 16 << 20, Kind::Work);
-/// The samples a read or a comparison decodes.
-#[cfg(feature = "metrics")]
-pub const QUERY_SAMPLES: Limit = Limit::of("samples decoded", 1 << 20, Kind::Work);
-/// The samples one read answers, and the most a page asks.
-#[cfg(feature = "metrics")]
-pub const QUERY_ANSWER: Limit = Limit::of("answer", 100_000, Kind::Answer);
 
 /// The documents of one `set_many`.
 #[cfg(feature = "search")]
@@ -320,10 +306,6 @@ const ALL: &[Limit] = &[
     REPLACE_BYTES,
     TEXT_SAMPLES,
     TEXT_BYTES,
-    QUERY_SERIES,
-    QUERY_BYTES,
-    QUERY_SAMPLES,
-    QUERY_ANSWER,
     SET_MANY_DOCUMENTS,
     SET_MANY_BYTES,
     DOCUMENT_BYTES,
@@ -437,7 +419,7 @@ mod tests {
         feature = "replication",
         feature = "wire"
     ))]
-    const LEAVING: &[&str] = &["mirror rows", "series", "bytes read", "samples decoded", "answer"];
+    const LEAVING: &[&str] = &["mirror rows"];
 
     #[test]
     #[cfg(all(
@@ -503,10 +485,6 @@ mod tests {
         (REPLACE_BYTES, "split: shorter ranges, each replaced whole"),
         (TEXT_SAMPLES, "item: one exporter's scrape"),
         (TEXT_BYTES, "item: one exporter's scrape"),
-        (QUERY_SERIES, "page: read, and compare's groups a group at a time; an aggregate meets none; latest later"),
-        (QUERY_BYTES, "page: read with limit; an aggregate meets none"),
-        (QUERY_SAMPLES, "page: read with limit; an aggregate meets none"),
-        (QUERY_ANSWER, "page: read with limit; an aggregate meets none, its answer the store's memory to hold"),
         (SET_MANY_DOCUMENTS, "split: set_many calls, each whole"),
         (SET_MANY_BYTES, "split: set_many calls, each whole"),
         (DOCUMENT_BYTES, "item: one document"),

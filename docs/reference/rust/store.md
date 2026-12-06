@@ -968,40 +968,6 @@ pub const TEXT_BYTES: Limit
 
 One exporter's text, and the bytes of its samples.
 
-## QUERY_SERIES
-
-```rust
-pub const QUERY_SERIES: Limit
-```
-
-The series a read, a `latest` or a comparison finds; an aggregate reads
-any number.
-
-## QUERY_BYTES
-
-```rust
-pub const QUERY_BYTES: Limit
-```
-
-What a read or a comparison reads from the file: labels, directories,
-payloads, heads.
-
-## QUERY_SAMPLES
-
-```rust
-pub const QUERY_SAMPLES: Limit
-```
-
-The samples a read or a comparison decodes.
-
-## QUERY_ANSWER
-
-```rust
-pub const QUERY_ANSWER: Limit
-```
-
-The samples one read answers, and the most a page asks.
-
 ## SET_MANY_DOCUMENTS
 
 ```rust

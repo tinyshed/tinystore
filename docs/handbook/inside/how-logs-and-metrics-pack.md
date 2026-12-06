@@ -119,10 +119,10 @@ bucket's edge cuts.
 - **Retention clips a read before a summary is used**, so a block that is
   half expired is decoded, not answered from a summary that still counts the
   expired half.
-- **A query is bounded before it starts**: the series it finds, the bytes it
-  reads, the samples it decodes and the answer each have a
-  [budget](../production/limits.md#bounds-by-name), and passing one is a
-  `limit` error, never a quietly smaller answer.
+- **A query's one bound is the store's memory.** It reads any number of
+  series and samples, a few megabytes at a time. An answer larger than
+  [the store's memory](memory.md) is a `limit` error that names
+  `store memory`, never a quietly smaller answer.
 
 ## Why this design?
 

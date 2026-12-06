@@ -106,7 +106,7 @@ export interface Query {
 	from?: Time | undefined
 	/** the range's end, excluded; now, a sample taken now in the range, unless given */
 	to?: Time | undefined
-	/** a page of read or aggregate: this many samples or buckets at most, 100,000 at most; without it, the whole answer or a limit error */
+	/** a page of read or aggregate: this many samples or buckets at most, 100,000 at most; without it, the whole answer or a limit error naming store memory */
 	limit?: number | undefined
 	/** the page after the one whose next this is, read with the same query and limit */
 	after?: string | undefined
@@ -248,7 +248,7 @@ export interface CompareGroupsQuery extends CompareQuery {
 	by?: readonly string[] | undefined
 	/** the labels a group leaves out, keeping every other; [] keeps every series apart */
 	without?: readonly string[] | undefined
-	/** a page of this many groups at most; without it, every group, or a limit error */
+	/** a page of this many groups at most; without it, every group, or a limit error naming store memory */
 	limit?: number | undefined
 	/** the page after the one whose next this is, asked with the same query and limit */
 	after?: string | undefined
@@ -345,16 +345,18 @@ export interface Newest {
 	value: number
 }
 
-/** What a read or an aggregate would spend of each bound, and the bound it would stop at. */
+/** What a read or an aggregate would read, and the store's memory when its answer whole would hold more. */
 export interface Plan {
 	series: number
 	bytes: number
 	decoded: number
 	exceeds:
 		| {
-				/** series, bytes read, samples decoded or answer */
+				/** store memory */
 				limit: string
+				/** the bytes the answer whole would hold */
 				wanted: number
+				/** the store's memory */
 				bound: number
 		  }
 		| undefined
@@ -451,7 +453,9 @@ export class Metrics {
 	 * whether the store had packed them or not: a time given takes its value, a time not there
 	 * before is added, and a time the series does not give goes. One write: a read sees the
 	 * range as it was or as it is now, never half, and the same samples sent again write
-	 * nothing. A counter's or a histogram's is an InvalidError.
+	 * nothing. What the range holds is held of the store's memory as it is read: a range
+	 * longer than that holds is a LimitError naming store memory. A counter's or a
+	 * histogram's is an InvalidError.
 	 *
 	 *     // the last three days read again from the shop's database, a refund taken off yesterday
 	 *     await store.metrics.replace(
@@ -509,9 +513,12 @@ export class Metrics {
 	}
 
 	/**
-	 * The samples of each series the query finds, in its range: without limit
-	 * the whole answer, or a limit error naming its bound; with limit a page,
-	 * which may hold fewer samples than limit and still have next.
+	 * The samples of each series the query finds, in its range, any number of
+	 * them, read a few megabytes at a time: without limit the whole answer,
+	 * held of the store's memory while it is built, 32 bytes a sample, or a
+	 * limit error naming store memory past it; with limit a page, which may
+	 * hold fewer samples than limit and still have next, and pages read more
+	 * than the store's memory holds.
 	 */
 	async read(query: Query): Promise<SeriesPage> {
 		checked('read', query, queryFields)
@@ -553,7 +560,7 @@ export class Metrics {
 		)
 	}
 
-	/** The newest sample of each series the query finds, when it has one in the range. */
+	/** The newest sample of each series the query finds, however many, when it has one in the range. */
 	async latest(query: Query): Promise<Newest[]> {
 		checked('latest', query, queryFields)
 		await this.#counted(query)
@@ -614,7 +621,11 @@ export class Metrics {
 		)
 	}
 
-	/** What a read, or an aggregate when given its op, would spend of each bound; it decodes no sample. */
+	/**
+	 * What a read, or an aggregate when given its op, would read, and exceeds when its answer
+	 * whole would hold more than the store's memory: the call would fail, and its pages answer.
+	 * It decodes no block.
+	 */
 	async explain(query: Query & Partial<Omit<AggregateQuery, keyof Query>>): Promise<Plan> {
 		checked('explain', query, aggregateFields)
 		const asked =
@@ -648,9 +659,9 @@ export class Metrics {
 	/**
 	 * What compare finds, for each group of the series apart, as an aggregate groups them:
 	 * `{ name: 'rpc_ms', by: ['host'], op: 'avg', window: '15m', against: '1d', limit: 100 }`.
-	 * Without limit every group, or a limit error naming its bound; with limit a page of that
-	 * many groups at most and next while there is more. A group past the series one query
-	 * finds is read in parts, for every op but a percentile.
+	 * Without limit every group, or a limit error naming store memory; with limit a page of
+	 * that many groups at most and next while there is more. A group may hold any number of
+	 * series, for every op, a percentile too.
 	 */
 	async compareGroups(query: CompareGroupsQuery): Promise<ComparePage> {
 		refuseUnknown('metrics compareGroups', query, compareGroupsFields)

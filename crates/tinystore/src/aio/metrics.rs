@@ -399,9 +399,9 @@ impl Query {
         checked_then_read(&self.pool, "metrics: the newest samples", move || query.checked_latest())
     }
 
-    /// What `read`, or `aggregate` when given its `op`, would spend of each
-    /// bound of a query, and the bound it would stop at. It decodes no
-    /// sample.
+    /// What `read`, or `aggregate` when given its `op`, would read, and the
+    /// store's memory where its answer whole is more than that holds. It
+    /// decodes no block.
     pub fn explain(&self, op: impl Into<Option<Op>>) -> impl Future<Output = Result<Plan>> + Send + 'static {
         let (query, op) = (self.blocking.clone(), op.into());
         checked_then_read(&self.pool, "metrics: a plan", move || query.checked_explain(op))

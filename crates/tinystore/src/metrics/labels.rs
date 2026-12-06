@@ -8,6 +8,7 @@
 //! ```
 
 use std::fmt;
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -37,9 +38,10 @@ pub(super) const MOST_NAME_BYTES: usize = 256;
 pub(super) const MOST_VALUE_BYTES: usize = 4 << 10;
 
 /// A series' labels as the store keeps them: its name among them, in the
-/// order of their names' bytes.
+/// order of their names' bytes. They are shared, not copied, by each call
+/// that passes the series on: a walk of a thousand series cloned each one's.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(super) struct Kept(Vec<(String, String)>);
+pub(super) struct Kept(Arc<[(String, String)]>);
 
 impl Kept {
     /// The labels of the series `name` with `labels`, checked against every
@@ -63,7 +65,7 @@ impl Kept {
         if !named {
             pairs.push((NAME.to_owned(), name.to_owned()));
         }
-        let kept = Kept(pairs);
+        let kept = Kept(pairs.into());
         kept.check()?;
         Ok(kept)
     }
@@ -78,7 +80,7 @@ impl Kept {
             labels.iter().map(|(label, value)| (label.clone(), value.clone())).collect();
         pairs.push((NAME.to_owned(), name.to_owned()));
         pairs.sort_unstable();
-        let kept = Kept(pairs);
+        let kept = Kept(pairs.into());
         kept.check()?;
         Ok(kept)
     }
@@ -86,7 +88,7 @@ impl Kept {
     /// The series of `name` an instrument counts into past its sets of
     /// labels: `__overflow` its one label, the store's own.
     pub(super) fn overflow(name: &str) -> Kept {
-        Kept(vec![(NAME.to_owned(), name.to_owned()), (OVERFLOW.to_owned(), "true".to_owned())])
+        Kept([(NAME.to_owned(), name.to_owned()), (OVERFLOW.to_owned(), "true".to_owned())].into())
     }
 
     /// The same labels under another name, and one label more: the series a
@@ -97,7 +99,7 @@ impl Kept {
         pairs.push((NAME.to_owned(), name.to_owned()));
         pairs.extend(more.map(|(label, value)| (label.to_owned(), value.to_owned())));
         pairs.sort_unstable();
-        let kept = Kept(pairs);
+        let kept = Kept(pairs.into());
         kept.check()?;
         Ok(kept)
     }
@@ -105,7 +107,7 @@ impl Kept {
     /// Labels read back from the dictionary, which must still be a series'.
     pub(super) fn read(mut pairs: Vec<(String, String)>) -> Result<Kept> {
         pairs.sort_unstable();
-        let kept = Kept(pairs);
+        let kept = Kept(pairs.into());
         kept.check()
             .map_err(|error| Error::corrupt(format!("a series' labels in the dictionary: {}", error.what())))?;
         if kept.name().is_empty() {
@@ -160,14 +162,14 @@ impl Kept {
     /// What it holds of the heap: its pairs, and their names' and values'
     /// bytes.
     pub(super) fn holds(&self) -> usize {
-        self.0.capacity() * size_of::<(String, String)>() + self.bytes()
+        self.0.len() * size_of::<(String, String)>() + self.bytes()
     }
 
     /// The SHA-256 of the pairs, each name and value behind its length: two
     /// series with one identity are one series.
     pub(super) fn identity(&self) -> [u8; 32] {
         let mut canonical = Vec::with_capacity(self.bytes() + 4 * self.0.len());
-        for (label, value) in &self.0 {
+        for (label, value) in self.0.iter() {
             put_count(&mut canonical, label.len() as u64);
             canonical.extend_from_slice(label.as_bytes());
             put_count(&mut canonical, value.len() as u64);

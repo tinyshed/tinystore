@@ -8216,7 +8216,7 @@ impl Message for MetricsComparedGroups {
     }
 }
 
-/// What a call would spend of each bound, and the bound it would stop at.
+/// What a call would read, and the store's memory where its answer is more than that holds.
 #[cfg(feature = "metrics")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MetricsPlan {
@@ -8285,7 +8285,7 @@ impl Message for MetricsPlan {
 #[cfg(feature = "metrics")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MetricsExceeds {
-    /// Series, bytes read, samples decoded or answer.
+    /// Store memory.
     pub(crate) limit: String,
     pub(crate) wanted: u64,
     pub(crate) bound: u64,

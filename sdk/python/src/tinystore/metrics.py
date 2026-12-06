@@ -306,9 +306,11 @@ class Point:
 @dataclass(frozen=True, slots=True)
 class Exceeds:
     limit: str
-    """series, bytes read, samples decoded or answer"""
+    """store memory, which the call's answer whole would pass"""
     wanted: int
+    """the bytes the answer would hold"""
     bound: int
+    """the store's memory"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +364,7 @@ class ComparePage:
 
 @dataclass(frozen=True, slots=True)
 class Plan:
-    """What a read or an aggregate would spend of each bound, and the bound it would stop at."""
+    """What a read or an aggregate would read, and the store's memory when its answer whole would pass it."""
 
     series: int
     bytes: int
@@ -506,9 +508,11 @@ class Metrics:
         await self._link.run("write", attempt)
 
     async def read(self, **query: Unpack[SeriesQuery]) -> SeriesPage:
-        """The samples of each series the query finds, in its range: whole, or a LimitError naming its bound.
+        """The samples of each series the query finds, in its range, any number of them, read a few MB at a time.
 
-        With limit, a page, which may hold fewer samples than limit and still have next.
+        Without limit the whole answer, held of the store's memory while it is built, 32 bytes a sample: past
+        it a LimitError naming store memory, never a smaller answer. With limit, a page, which may hold fewer
+        samples than limit and still have next; the pages read more than the store's memory holds.
         """
         _checked("read", query, _QUERY_FIELDS)
         await self._counted(query)
@@ -535,7 +539,10 @@ class Metrics:
         return SeriesPage(series, parts[-1].get("next") if parts else None, read_on)
 
     async def latest(self, **query: Unpack[SeriesQuery]) -> list[Point]:
-        """The newest sample of each series the query finds, when it has one in the range."""
+        """The newest sample of each series the query finds, when it has one in the range.
+
+        However many series: the store's memory alone refuses them, a LimitError naming store memory.
+        """
         _checked("latest", query, _QUERY_FIELDS)
         await self._counted(query)
         parts = await self._download("metrics.latest", MetricsQuery.encode(_query_of(query)))
@@ -575,7 +582,11 @@ class Metrics:
         return AggregatePage(groups, parts[-1].get("next") if parts else None, read_on)
 
     async def explain(self, **query: Unpack[AggregateQuery]) -> Plan:
-        """What a read, or an aggregate when given its op, would spend of each bound; it decodes no sample."""
+        """What a read, or an aggregate when given its op, would read; it decodes no sample.
+
+        exceeds names store memory when the call's answer whole would hold more than it: the call would raise a
+        LimitError, and its pages answer.
+        """
         _checked("explain", query, _AGGREGATE_FIELDS)
         asked = _aggregate_of(query) if "op" in query else {"query": _query_of(query)}
         plan = MetricsPlan.decode(await self._read("metrics.explain", MetricsAggregateAsked.encode(asked)))
@@ -639,9 +650,9 @@ class Metrics:
     ) -> ComparePage:
         """What compare finds, for each group of the series apart, as an aggregate groups them by labels.
 
-        Without limit every group, or a LimitError naming its bound; with limit a page of that many groups at
-        most and next while there is more. A group past the series one query finds is read in parts, for every
-        op but a percentile.
+        Without limit every group, held of the store's memory, or a LimitError naming store memory; with limit
+        a page of that many groups at most and next while there is more. A group has any number of series, for
+        every op, and each window is read on its own under one clock.
         """
         query: dict[str, Any] = {"name": name, "where": where or {}}
         if limit is not None:

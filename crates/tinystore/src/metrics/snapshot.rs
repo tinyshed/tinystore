@@ -1,15 +1,17 @@
-//! One snapshot of the file, copied: the series a query finds and the bytes
-//! their ranges touch.
+//! What a snapshot of the file copies of a series: its state, its head and
+//! the directories of the blocks its range touches, then their payloads. A
+//! walk passes the series a call finds through it, a snapshot's room of
+//! bytes at a time (`walked.rs`, `sampled.rs`).
 //!
 //! ```text
-//! find the series ─► copy their directories, clocks, payloads and heads ─► reserve the store's memory ─► decode
-//! └────────────────── one read of the file ────────────────┘   └────────────── after it ──────────────┘
+//! a series' rows ─► its directories, clocks and head ─► the payloads, a statement for many ─► decode
+//! └──────────────────────── one read of the file ───────────────────────┘   └── after it ──┘
 //! ```
 //!
 //! A read transaction covers copying bytes, never decoding samples, so that a
 //! heavy query is not itself a long reader: the write-ahead log's size is the
-//! age of the oldest one. Every row's bytes are paid for before they are
-//! copied, and what a call does not need is not copied: a block an aggregate
+//! age of the oldest one. Every row's bytes are counted as they are copied,
+//! and what a call does not need is not copied: a block an aggregate
 //! answers from its summary keeps its body in the file, and `latest` takes
 //! one chunk of a head or one block's directory. The bodies of the blocks it
 //! decodes are copied last, a statement for many of them in the order of
@@ -33,14 +35,12 @@ use crate::compress::frame::Zstd;
 use crate::sqlite::sql_error;
 use crate::{Error, ErrorKind, Result};
 
-mod chosen;
 mod paging;
+mod sampled;
 mod walked;
-mod windows;
 
-pub(super) use paging::TakenGroup;
+pub(super) use sampled::Sampled;
 pub(super) use walked::{AHEAD, Member, Walked};
-pub(super) use windows::{GroupWindows, WindowsTaken};
 
 /// The decoded clocks a snapshot keeps, since series written together share
 /// theirs. Series written a second apart for a minute have sixty between
@@ -153,81 +153,40 @@ const PAYLOADS: &str = "select id, body from payloads where id in (select value 
 /// The ids one statement of [`PAYLOADS`] is given at most, so that its array
 /// stays small whatever a query copies.
 const PAYLOADS_AT_ONCE: usize = 1024;
+/// What a statement is given as the most a row's bytes may be to be copied:
+/// any row, since no bound of a call's own stops one.
+const ANY: i64 = i64::MAX;
+/// The series one part of an exposition takes.
+const PART: usize = 1000;
 const HEAD: &str = "select body from heads where series_id = ?1 and length(body) <= ?2";
 
 impl Engine {
-    /// Copies what a call needs out of one snapshot of the file: the series
-    /// its query finds, and of each the bytes the call takes.
-    pub(super) fn take(&self, asked: &Asked, want: Want<'_>, budget: &mut Budget) -> Result<Vec<Taken>> {
-        self.snapshot(asked, want, budget, |reading, asked| {
-            let found = matching::find(reading.connection, asked, reading.budget)?;
-            found.into_iter().map(|series| reading.series(self, series, asked, want)).collect()
-        })
-    }
-
-    /// `take` of the series the query finds from the id `from` on, as many
-    /// as a query finds, and the id the next of them are found from when
-    /// there are more: an exposition goes past that bound this way, a
-    /// snapshot a part.
+    /// What `want` takes of the series the query finds from the id `from`
+    /// on, [`PART`] of them at most, out of one snapshot of the file, and
+    /// the id the next of them are found from when there are more: an
+    /// exposition reads a name of any count of series this way, a snapshot
+    /// a part. What it read is counted on `counted`. A series whose bytes no
+    /// longer read is suspended once the snapshot has ended, since a
+    /// suspension writes.
     pub(super) fn take_from(
         &self,
         asked: &Asked,
         want: Want<'_>,
         from: i64,
-        budget: &mut Budget,
+        counted: &mut Budget,
     ) -> Result<(Vec<Taken>, Option<i64>)> {
-        self.snapshot(asked, want, budget, |reading, asked| {
-            let (found, next) = matching::find_from(reading.connection, asked, from, reading.budget)?;
-            let taken = found.into_iter().map(|series| reading.series(self, series, asked, want));
-            Ok((taken.collect::<Result<Vec<_>>>()?, next))
-        })
-    }
-
-    /// What an aggregate takes over each of `ranges`, out of one snapshot of
-    /// the file: each range's as a query of that range alone takes it. The
-    /// series are found once and paid for once, and what every range copies
-    /// and decodes is paid for on the one budget.
-    pub(super) fn take_ranges(
-        &self,
-        asked: &Asked,
-        shape: &Shape,
-        ranges: &[(i64, i64)],
-        budget: &mut Budget,
-    ) -> Result<Vec<Vec<Taken>>> {
-        let want = Want::Buckets(shape);
-        self.snapshot(asked, want, budget, |reading, asked| {
-            let found = matching::find(reading.connection, asked, reading.budget)?;
-            let mut taken = Vec::with_capacity(ranges.len());
-            for &(from, to) in ranges {
-                crate::cancel::check(|| "a comparison".to_owned())?;
-                let range = Asked { from, to, ..asked.clone() };
-                let series = found.iter().map(|series| reading.series(self, series.clone(), &range, want));
-                taken.push(series.collect::<Result<Vec<_>>>()?);
-            }
-            Ok(taken)
-        })
-    }
-
-    /// `read` run on one snapshot of the file, the query read as a timer's
-    /// series when it names one, and the bodies of the blocks it took copied
-    /// in the same snapshot. A series whose bytes no longer read is suspended
-    /// once the snapshot has ended, since a suspension writes.
-    fn snapshot<T: Holds>(
-        &self,
-        asked: &Asked,
-        want: Want<'_>,
-        budget: &mut Budget,
-        read: impl FnOnce(&mut Reading<'_, '_>, &Asked) -> Result<T>,
-    ) -> Result<T> {
         let mut zstd = self.codecs.take();
         let mut met = None;
         let taken = self.file.read(|connection| {
             let read_as = timer::read_as(connection, asked, want)?;
             let asked = read_as.as_ref().unwrap_or(asked);
-            let mut reading = Reading { connection, zstd: &mut zstd, budget, clocks: Vec::new(), met: &mut met };
-            let mut taken = read(&mut reading, asked)?;
-            reading.bodies(taken.taken())?;
-            Ok(taken)
+            let mut reading =
+                Reading { connection, zstd: &mut zstd, budget: counted, clocks: Vec::new(), met: &mut met };
+            let (found, next) = matching::find_part(connection, asked, from, PART)?;
+            let taken = found.into_iter().map(|series| reading.series(self, series, asked, want));
+            let mut taken = taken.collect::<Result<Vec<_>>>()?;
+            reading.bodies(taken.iter_mut().collect())?;
+            Ok((taken, next))
         });
         self.codecs.give_back(zstd);
         if let Some((id, failure)) = met {
@@ -236,29 +195,18 @@ impl Engine {
         }
         taken
     }
-}
 
-/// What a snapshot hands back: the series it took, whose blocks' bodies it
-/// copies once they are all known.
-pub(super) trait Holds {
-    fn taken(&mut self) -> Vec<&mut Taken>;
-}
-
-impl Holds for Vec<Taken> {
-    fn taken(&mut self) -> Vec<&mut Taken> {
-        self.iter_mut().collect()
-    }
-}
-
-impl Holds for (Vec<Taken>, Option<i64>) {
-    fn taken(&mut self) -> Vec<&mut Taken> {
-        self.0.iter_mut().collect()
-    }
-}
-
-impl Holds for Vec<Vec<Taken>> {
-    fn taken(&mut self) -> Vec<&mut Taken> {
-        self.iter_mut().flatten().collect()
+    /// What `want` takes of every series the query finds, a part after
+    /// another: a test reads what a call's rows say of its series from it.
+    #[cfg(test)]
+    pub(super) fn take(&self, asked: &Asked, want: Want<'_>, counted: &mut Budget) -> Result<Vec<Taken>> {
+        let (mut taken, mut from) = (Vec::new(), i64::MIN);
+        loop {
+            let (part, next) = self.take_from(asked, want, from, counted)?;
+            taken.extend(part);
+            let Some(next) = next else { return Ok(taken) };
+            from = next;
+        }
     }
 }
 
@@ -301,7 +249,7 @@ impl Reading<'_, '_> {
     /// A series' state, and the head and blocks of it the call takes.
     fn fill(&mut self, taken: &mut Taken, now: i64, want: Want<'_>) -> Result<()> {
         let (id, window) = (taken.found.id, taken.window);
-        let state = self.state(id, window, now, self.budget.bytes_left() as i64)?;
+        let state = self.state(id, window, now, ANY)?;
         self.fill_of(taken, state, want)
     }
 
@@ -361,7 +309,7 @@ impl Reading<'_, '_> {
         if extent.count == 0 || extent.end < window.from || extent.start >= window.to {
             return Ok(None);
         }
-        self.budget.take_bytes(state.head_len)?;
+        self.budget.take_bytes(state.head_len);
         let bytes = state.head.ok_or_else(|| Error::corrupt("a head its state says it has"))?;
         let chunks = head::parse(found.id, extent, &bytes)?;
         let from = match want {
@@ -369,7 +317,7 @@ impl Reading<'_, '_> {
             Want::Samples | Want::Buckets(_) => window.from,
             Want::Newest => from_the_newest_chunk(&chunks, window),
         };
-        self.budget.take_decoded(head::samples_within(&chunks, from, window.to))?;
+        self.budget.take_decoded(head::samples_within(&chunks, from, window.to));
         Ok(Some(TakenHead { extent, bytes, from }))
     }
 
@@ -431,10 +379,10 @@ impl Reading<'_, '_> {
 
     fn part(&mut self, block: Block, whole: bool) -> Result<Part> {
         if !whole {
-            self.budget.take_decoded(block.times.count)?;
+            self.budget.take_decoded(block.times.count);
             // its body is copied with the others, by Reading::bodies
             if block.external() {
-                self.budget.take_bytes(block.body_len)?;
+                self.budget.take_bytes(block.body_len);
             }
         }
         Ok(Part { block, whole })
@@ -480,12 +428,12 @@ impl Reading<'_, '_> {
     fn group_rows(&mut self, sql: &'static str, id: i64, window: Window) -> Result<Vec<Row>> {
         let failed = |error| sql_error("read a series' groups", error);
         let mut select = self.connection.prepare_cached(sql).map_err(failed)?;
-        let room = self.budget.bytes_left() as i64;
+        let room = ANY;
         let mut rows = select.query(params![id, window.from, window.to, window.cutoff, room]).map_err(failed)?;
         let mut found = Vec::new();
         while let Some(row) = rows.next().map_err(failed)? {
             let length: i64 = row.get(3).map_err(failed)?;
-            self.budget.take_bytes(usize::try_from(length).unwrap_or(usize::MAX))?;
+            self.budget.take_bytes(usize::try_from(length).unwrap_or(usize::MAX));
             let directory: Option<Vec<u8>> = row.get(4).map_err(failed)?;
             let directory = directory.ok_or_else(|| Error::corrupt("a group's directory past its length"))?;
             let (start, end) = (row.get(0).map_err(failed)?, row.get(1).map_err(failed)?);
@@ -499,14 +447,14 @@ impl Reading<'_, '_> {
         if let Some((_, times)) = self.clocks.iter().find(|(kept, _)| *kept == id) {
             return Ok(times.clone());
         }
-        let (length, body) = clock::load(self.connection, id, self.budget.bytes_left())?;
+        let (length, body) = clock::load(self.connection, id, ANY as usize)?;
         self.keep_clock(id, length, &body.ok_or_else(|| Error::corrupt("a clock past its length"))?)
     }
 
     /// Pays for a clock read from the file and keeps it decoded, in place of
     /// the oldest kept when they are [`KEPT_CLOCKS`].
     fn keep_clock(&mut self, id: i64, length: usize, body: &[u8]) -> Result<Vec<Times>> {
-        self.budget.take_bytes(length)?;
+        self.budget.take_bytes(length);
         let times = clock::decode(body)?;
         if self.clocks.len() == KEPT_CLOCKS {
             self.clocks.remove(0);

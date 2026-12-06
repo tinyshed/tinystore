@@ -9550,7 +9550,7 @@ func (m MetricsComparedGroups) IsZero() bool {
 
 // MetricsPlan is the schema's metrics.Plan.
 //
-// What a call would spend of each bound, and the bound it would stop at.
+// What a call would read, and the store's memory where its answer is more than that holds.
 type MetricsPlan struct {
 	Series  uint64          `wire:"1,series"`
 	Bytes   uint64          `wire:"2,bytes"`
@@ -9616,7 +9616,7 @@ func (m MetricsPlan) IsZero() bool {
 
 // MetricsExceeds is the schema's metrics.Exceeds.
 type MetricsExceeds struct {
-	// series, bytes read, samples decoded or answer
+	// store memory
 	Limit  string `wire:"1,limit"`
 	Wanted uint64 `wire:"2,wanted"`
 	Bound  uint64 `wire:"3,bound"`
