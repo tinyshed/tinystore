@@ -31,7 +31,7 @@ use crate::jobs::{
     Lease, Queue, QueueBuilder, Quiet, Remote, RemoteWork, Report, Row, Seen, State, Subscription, Which, keep_encoded,
     kept, read_value, run_now_then, start_remote,
 };
-use crate::limits::{ANSWER_BYTES, Limit, PROGRESS_BYTES};
+use crate::limits::{ANSWER_BYTES, PROGRESS_BYTES};
 use crate::{Calendar, Error, ErrorKind, Store, Transaction, unix_millis};
 
 /// A job's value as the wire carries it.
@@ -1255,7 +1255,7 @@ impl Watching {
 fn within(encoded: Vec<u8>, max_body: usize) -> Answered {
     if encoded.len() > max_body {
         let refused = format!("an answer of {} bytes, past the {max_body} this connection agreed", encoded.len());
-        let agreed = Limit { bound: max_body as u64, ..ANSWER_BYTES };
+        let agreed = ANSWER_BYTES.at(max_body as u64);
         return Err(Failure::from(agreed.refuse(encoded.len() as u64, refused)));
     }
     Ok(encoded)

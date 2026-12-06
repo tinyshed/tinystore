@@ -46,7 +46,7 @@ use std::sync::atomic::Ordering;
 #[cfg(doc)]
 use super::OUTPUT_MOST;
 use super::{Input, OUTPUT_LOW, Shared, method_name};
-use crate::limits::{Limit, REQUEST_BYTES};
+use crate::limits::REQUEST_BYTES;
 use crate::sync::lock;
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::Failure;
@@ -260,13 +260,13 @@ fn past_the_message(joined: &Joining, others: u64, most: u64) -> Failure {
     let (called, alone) = (method_name(joined.method), joined.wanted);
     if others == 0 || alone > most {
         let said = format!("{called}: a request of {alone} bytes, past the {most} a message holds");
-        return Failure::from(Limit { bound: most, ..REQUEST_BYTES }.refuse(alone, said));
+        return Failure::from(REQUEST_BYTES.at(most).refuse(alone, said));
     }
     let said = format!(
         "{called}: a request of {alone} bytes beside the {others} this connection joins already, past the {most} \
          its messages hold at once"
     );
-    Failure::from(Limit { bound: most, ..REQUEST_BYTES }.refuse(alone + others, said))
+    Failure::from(REQUEST_BYTES.at(most).refuse(alone + others, said))
 }
 
 #[cfg(test)]

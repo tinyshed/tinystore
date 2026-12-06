@@ -38,7 +38,7 @@ use super::pack::{CONTEXT_KEY, FIELD_KEY, NAME_KEY};
 use super::repair::Part;
 use super::segment::Schema;
 use super::tail::Tail;
-use crate::limits::Limit;
+use crate::limits::EVENTS_AT_ONE_TIME;
 use crate::sqlite::sql_error;
 use crate::{Error, Result, unix_nanos};
 use rusqlite::{Connection, OptionalExtension, Rows, ToSql, params};
@@ -1146,7 +1146,7 @@ fn whole<T>(found: &[T], limit: usize, at: impl Fn(&T) -> i64) -> Result<Option<
         // arrival in `next` would page them, at the cost of a second order in
         // every read, which no such program has asked for.
         let at_once = found.iter().take_while(|event| at(event) == at(&found[0])).count();
-        let page = Limit { name: "page events", bound: limit as u64 };
+        let page = EVENTS_AT_ONE_TIME.at(limit as u64);
         let refused = format!("more events at one time than a page of {limit} holds");
         return Err(page.refuse(at_once as u64, refused));
     }

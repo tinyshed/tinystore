@@ -22,7 +22,7 @@ use super::summary::{Summary, Sums};
 use crate::compress::checksum::Crc32;
 use crate::compress::frame::Zstd;
 use crate::compress::varint::{Reader, put_count};
-use crate::limits::Limit;
+use crate::limits::DIRECTORY_BYTES;
 use crate::{Error, Result};
 
 /// The directory's format: 1 until v0.1.0, since nothing before it is kept.
@@ -31,8 +31,7 @@ const HEADER: usize = 10;
 /// A body this long or shorter lives in its directory.
 pub(super) const INLINE: usize = 16;
 /// What a directory row holds at most.
-pub(super) const MOST_BYTES: usize = 8192;
-const DIRECTORY_BYTES: Limit = Limit { name: "directory bytes", bound: MOST_BYTES as u64 };
+pub(super) const MOST_BYTES: usize = DIRECTORY_BYTES.bound as usize;
 /// What a directory's entries take at most before zstd as packing fills
 /// them, which leaves room for its header and its checksum whatever zstd
 /// makes of them.

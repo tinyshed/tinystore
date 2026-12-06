@@ -26,7 +26,7 @@ use super::frame::{self, Frame, Kind};
 use super::message::kind_of;
 use super::protocol::{self as wire, Empty, Failure, GoAway, Hello, method};
 use super::session::method_name;
-use crate::limits::{Limit, REQUEST_BYTES};
+use crate::limits::REQUEST_BYTES;
 use crate::{Error, ErrorKind, Result};
 
 /// The protocol this client speaks.
@@ -458,7 +458,7 @@ impl<S: Read + Write> Client<S> {
         if body.len() > most {
             let refused =
                 format!("{}: a request of {} bytes, past the {most} {holding}", method_name(called), body.len());
-            let agreed = Limit { bound: most as u64, ..REQUEST_BYTES };
+            let agreed = REQUEST_BYTES.at(most as u64);
             return Err(agreed.refuse(body.len() as u64, refused));
         }
         self.last_stream = self.last_stream.checked_add(1).unwrap_or(1);

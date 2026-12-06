@@ -27,7 +27,7 @@ use super::score::Part;
 use super::segments;
 use super::settings::Settings;
 use super::vectors::{self, Vector};
-use crate::limits::Limit;
+use crate::limits::DOCUMENT_NUMBERS;
 use crate::sqlite::{Tx, sql_error};
 use crate::sync::lock;
 use crate::{Error, Result};
@@ -53,8 +53,7 @@ const JOIN_INDEX: &str = "update _tinystore_search_indexes set next_doc = ?2, do
     words_version = words_version + ?4, vectors = vectors + ?5 where id = ?1";
 
 /// The last number an index gives: past it, [`END`](super::execute::END).
-const LAST_DOC: i64 = u32::MAX as i64 - 1;
-const DOCUMENT_NUMBERS: Limit = Limit { name: "document numbers", bound: LAST_DOC as u64 };
+const LAST_DOC: i64 = DOCUMENT_NUMBERS.bound as i64;
 
 /// A document ready to set: its id, its value as JSON, its words, its
 /// aliases and its vector, if it has one.

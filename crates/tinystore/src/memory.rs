@@ -4,18 +4,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::cancel::{self, Given};
-use crate::limits::Limit;
+use crate::limits::{self, Limit};
 #[cfg(feature = "async")]
 use crate::timer::{self, Rang, Timer};
 use crate::{Error, Result};
-
-/// What a `Limit` of the store's memory names in its `limit` fact when one
-/// call passes the whole budget. Its `wanted` is what the call would have
-/// held, and its `bound` the budget.
-pub(crate) const STORE_MEMORY: &str = "store memory";
-/// The `limit` fact of calls that together pass what is free now: `wanted`
-/// is what every call would have held.
-pub(crate) const STORE_MEMORY_NOW: &str = "store memory, now";
 
 /// The bytes a store's work may hold at once.
 ///
@@ -371,7 +363,7 @@ impl Memory {
             return Ok(());
         }
         let refused = format!("{what}: {bytes} bytes is more than the store's memory, {} bytes", self.limit);
-        Err(self.budget(STORE_MEMORY).refuse(bytes, refused))
+        Err(self.budget(limits::STORE_MEMORY).refuse(bytes, refused))
     }
 
     /// A call that does not fit beside what is held and what the waiters
@@ -386,12 +378,12 @@ impl Memory {
             "{what}: {bytes} bytes do not fit in the store's memory, {used} of {} bytes in use{waited}",
             self.limit
         );
-        self.budget(STORE_MEMORY_NOW).refuse(used.saturating_add(ahead).saturating_add(bytes), refused)
+        self.budget(limits::STORE_MEMORY_NOW).refuse(used.saturating_add(ahead).saturating_add(bytes), refused)
     }
 
     /// The store's memory as a bound, by `name`.
-    fn budget(&self, name: &'static str) -> Limit {
-        Limit { name, bound: self.limit }
+    fn budget(&self, named: Limit) -> Limit {
+        named.at(self.limit)
     }
 
     fn reservation(self: &Arc<Self>, bytes: u64) -> Reservation {
@@ -629,14 +621,14 @@ mod tests {
         let now = rows.grow(20, "rows").unwrap_err();
         assert_eq!(
             (now.kind(), now.fact("limit"), now.fact("wanted")),
-            (ErrorKind::Limit, Some(STORE_MEMORY_NOW), Some("110"))
+            (ErrorKind::Limit, Some(limits::STORE_MEMORY_NOW.name), Some("110"))
         );
         assert_eq!(rows.bytes(), 60, "a growth refused keeps what was held");
         drop(other);
         let whole = rows.grow(41, "rows").unwrap_err();
         assert_eq!(
             (whole.fact("limit"), whole.fact("wanted"), whole.fact("bound")),
-            (Some(STORE_MEMORY), Some("101"), Some("100"))
+            (Some(limits::STORE_MEMORY.name), Some("101"), Some("100"))
         );
         rows.grow(40, "rows").unwrap();
         drop(rows);
@@ -791,7 +783,10 @@ mod tests {
         let _waiting = wait_for(&memory, "an upload", 50, Duration::from_millis(20), &answers);
         let (name, reserved, on) = answered.recv_timeout(Duration::from_secs(10)).unwrap();
         let error = reserved.unwrap_err();
-        assert_eq!((name, error.kind(), error.fact("limit")), ("an upload", ErrorKind::Limit, Some(STORE_MEMORY_NOW)));
+        assert_eq!(
+            (name, error.kind(), error.fact("limit")),
+            ("an upload", ErrorKind::Limit, Some(limits::STORE_MEMORY_NOW.name))
+        );
         assert_eq!(on.as_deref(), Some("tinystore-timer"));
         // the line is empty again: a reservation that fits takes its bytes at once
         drop(held);
@@ -839,7 +834,7 @@ mod tests {
         assert_eq!(reserved.unwrap(), 40);
         assert_eq!(on, thread::current().name().map(str::to_owned));
         let too_large = wait_for(&memory, "an upload", 101, Duration::from_secs(30), &answers);
-        assert_eq!(answered.try_recv().unwrap().1.unwrap_err().fact("limit"), Some(STORE_MEMORY));
+        assert_eq!(answered.try_recv().unwrap().1.unwrap_err().fact("limit"), Some(limits::STORE_MEMORY.name));
         drop(too_large);
     }
 

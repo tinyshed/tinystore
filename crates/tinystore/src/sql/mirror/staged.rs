@@ -34,7 +34,7 @@ use rusqlite::Connection;
 
 use super::list::{Fits, Found, Given, Listed, Mode, Running, Shape, mirror_on};
 use super::{refuse_on_a_copy, table};
-use crate::limits::{Limit, MIRROR_ROWS};
+use crate::limits::{MIRROR_IDLE_MILLIS as IDLE_HELD, MIRROR_ROWS};
 use crate::sql::database::Database;
 use crate::sql::rows::Held;
 use crate::sql::values::Value;
@@ -43,9 +43,7 @@ use crate::sync::lock;
 use crate::{Error, Result};
 
 /// How long a run waits for its next call.
-pub(crate) const IDLE: Duration = Duration::from_secs(5 * 60);
-/// [`IDLE`] as a refusal names it, in milliseconds.
-const IDLE_HELD: Limit = Limit { name: "mirror run idle millis", bound: IDLE.as_millis() as u64 };
+pub(crate) const IDLE: Duration = Duration::from_millis(IDLE_HELD.bound);
 
 /// Numbers every run's table in the process, so that two never meet.
 static RUNS: AtomicU64 = AtomicU64::new(1);

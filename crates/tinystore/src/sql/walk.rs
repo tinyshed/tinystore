@@ -28,16 +28,15 @@ use super::query::{Direction, read_on};
 use super::rows::{Held, failure, named_columns};
 use super::statement::Sql;
 use super::values::Value;
-use crate::limits::Limit;
 use crate::pool::Pool;
 use crate::sqlite::given;
 use crate::{Error, Result};
 
 /// How long a walk holds one snapshot at most, by the store's clock, as
 /// `docs/handbook/production/limits.md` says of one `each` read.
-pub(crate) const BOUND: Duration = Duration::from_secs(5);
+pub(crate) const BOUND: Duration = Duration::from_millis(HELD.bound);
 /// [`BOUND`] as a refusal names it, in milliseconds.
-pub(crate) const HELD: Limit = Limit { name: "snapshot millis", bound: BOUND.as_millis() as u64 };
+pub(crate) use crate::limits::SNAPSHOT_MILLIS as HELD;
 
 /// The parts a walk keeps read ahead of its program: one for the program to
 /// take while the next is read.

@@ -20,7 +20,7 @@ pub(crate) fn room(dir: &Path, keep_free: u64, coming: u64) -> crate::Result<()>
     let refused = format!(
         "{coming} bytes more, where the disk has {free} free, would leave it less than the {keep_free} the store keeps"
     );
-    let space = crate::limits::Limit { name: "disk space", bound: free.saturating_sub(keep_free) };
+    let space = crate::limits::DISK_SPACE.at(free.saturating_sub(keep_free));
     Err(space.refuse(coming, refused))
 }
 

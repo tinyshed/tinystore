@@ -12,7 +12,7 @@ use super::disk::{being_removed, read_at};
 use super::files::Files;
 use super::info::{FileInfo, FileRow, file_columns};
 use super::uses::{Seen, ceiled};
-use crate::limits::Limit;
+use crate::limits::FILE_BYTES;
 use crate::sqlite::sql_error;
 use crate::{Error, Result};
 
@@ -250,7 +250,7 @@ impl StoredFile {
     /// memory, so a large file is read as a stream.
     pub fn read_all(&mut self) -> Result<Vec<u8>> {
         let size = usize::try_from(self.info.size).map_err(|_| {
-            let memory = Limit { name: "file bytes", bound: usize::MAX as u64 };
+            let memory = FILE_BYTES.at(usize::MAX as u64);
             memory.refuse(self.info.size, "a file past this machine's memory").within(&self.label)
         })?;
         let mut bytes = vec![0; size];

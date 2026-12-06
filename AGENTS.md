@@ -507,7 +507,10 @@ and `just contracts` fails when a MUST is named by no test.
 A change that makes or moves a promise changes that file in the same commit.
 A bound a call meets is a `Limit` in `limits.rs`, and its line in `WAYS`
 says how a caller goes on past it or why it is owed no way; a test fails on
-one without.
+one without. A `Limit` is made in that file alone, each with its kind, so an
+engine bounds no call by itself; a bound on a call's work, on what it holds
+by a constant of its own or on what its answer holds is of a kind none is
+added to, and a test holds the list of those there are, which only shrinks.
 
 CI on Linux, macOS and Windows is the gate, and a red run is real. `just
 quick` runs what a change reaches before each commit; `just check` runs all

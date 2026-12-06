@@ -19,7 +19,7 @@ use super::protocol::{
 };
 use super::{Route, codec, msgpack};
 use crate::engine::SharedFile;
-use crate::limits::{ANSWER_BYTES, Limit};
+use crate::limits::{ANSWER_BYTES, ROW_BYTES};
 use crate::sql::{
     Answer, Columns, Database, Direction, Done, End, First, Found, Given, Held, Keep, Kept, Key, Listed, Migrations,
     Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write, is_query,
@@ -642,7 +642,7 @@ fn past_a_message(weight: usize, bound: usize) -> Failure {
 
 fn row_past_a_message(weight: usize, bound: usize) -> Error {
     let refused = format!("a row of {weight} bytes, past the {bound} one message of this connection carries");
-    Limit { name: "row bytes", bound: bound as u64 }.refuse(weight as u64, refused)
+    ROW_BYTES.at(bound as u64).refuse(weight as u64, refused)
 }
 
 /// What a row of a packed column takes of a message: its eight bytes, and
@@ -1023,7 +1023,7 @@ impl Txing {
 }
 
 fn past_bound() -> Error {
-    let held = Limit { bound: TX_BOUND.as_millis() as u64, ..TX_HELD };
+    let held = TX_HELD;
     held.run_out(format!("a transaction held the writer past its {TX_BOUND:?}, and rolled back"))
 }
 
@@ -1079,7 +1079,7 @@ fn rows_past_one_answer(parts: &VecDeque<SqlRows>, bound: usize) -> Failure {
     let carried = if bound.is_multiple_of(1 << 20) { format!("{} MiB", bound >> 20) } else { format!("{bound} bytes") };
     let refused =
         format!("rows past what one answer of this client carries, {carried}: a client of 0.11 reads them whole");
-    Failure::from(Limit { bound: bound as u64, ..ANSWER_BYTES }.refuse(wanted, refused))
+    Failure::from(ANSWER_BYTES.at(bound as u64).refuse(wanted, refused))
 }
 
 /// A batch's write: a statement, or a call of another engine, which has no

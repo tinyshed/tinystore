@@ -192,7 +192,7 @@ fn a_statements_values_are_bounded_in_bytes_and_held_of_the_stores_memory() {
     let many = "with recursive n(x) as (select 1 union all select x + 1 from n where x < 5000) \
         select printf('%d%.*c', x, 1000, 'x') from n";
     let held = events.list().since(DAY).filter("userId", db.statement(many)).count().unwrap_err();
-    assert_eq!(held.fact("limit"), Some(crate::memory::STORE_MEMORY), "{held}");
+    assert_eq!(held.fact("limit"), Some(crate::limits::STORE_MEMORY.name), "{held}");
     let few = many.replace("5000", "100");
     assert_eq!(events.list().since(DAY).filter("userId", db.statement(few.as_str())).count().unwrap(), 0);
 }

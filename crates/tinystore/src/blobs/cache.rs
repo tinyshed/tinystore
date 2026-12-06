@@ -19,7 +19,7 @@ use rusqlite::{OptionalExtension, params};
 use super::change::Change;
 use super::engine::{Blobs, rows_of};
 use super::files::{Files, Writing};
-use crate::limits::Limit;
+use crate::limits::SET_BYTES;
 use crate::sqlite::{Tx, own_work, sql_error};
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Result};
@@ -84,9 +84,6 @@ pub(crate) const EVICT_AT_ONCE: usize = 10_000;
 
 /// Rows one look at the lowest ranks reads.
 const LOWEST_AT_ONCE: usize = 1000;
-
-/// A set's sizes together, as a `limit` error names the bound.
-const SET_BYTES: &str = "set bytes";
 
 const SELECT_TOTAL: &str = "select size, max_size, when_full from _tinystore_blobs_sets where id = ?1";
 const SELECT_LOWEST: &str = "select path, size from _tinystore_blobs_files where set_id = ?1 and path <> ?2
@@ -175,7 +172,7 @@ impl Change<'_, '_> {
                 let (path, size) = written;
                 if size > most {
                     let refused = format!("a file of {size} bytes, past the set's ceiling of {most}");
-                    return Err(Limit { name: SET_BYTES, bound: ceiling.max_size }.refuse(size as u64, refused));
+                    return Err(SET_BYTES.at(ceiling.max_size).refuse(size as u64, refused));
                 }
                 let (evicted, freed) = self.evict(counted.set, path, total.size - most)?;
                 let after = total.size - freed;
@@ -234,7 +231,7 @@ impl Change<'_, '_> {
 /// A set past its ceiling, `size` bytes large.
 fn past_the_ceiling(size: i64, max_size: u64) -> Error {
     let refused = format!("a set of {size} bytes, past its ceiling of {max_size}");
-    Limit { name: SET_BYTES, bound: max_size }.refuse(size.unsigned_abs(), refused)
+    SET_BYTES.at(max_size).refuse(size.unsigned_abs(), refused)
 }
 
 /// The ceiling a set keeps, read on `connection`.

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{MutexGuard, PoisonError};
 
 use super::{CONNECTION_CREDIT, IN_FLIGHT, OUTPUT_LOW, OpenStream, STREAM_CREDIT, Shared};
-use crate::limits::{ANSWER_BYTES, Limit};
+use crate::limits::ANSWER_BYTES;
 use crate::sync::lock;
 use crate::wire::codec::Message;
 use crate::wire::frame::{Frame, Kind};
@@ -205,7 +205,7 @@ impl Shared {
         match answered {
             Ok(body) if body.len() > most => {
                 let refused = format!("an answer of {} bytes, past the {most} {}", body.len(), self.holding(most));
-                Err(Failure::from(Limit { bound: most as u64, ..ANSWER_BYTES }.refuse(body.len() as u64, refused)))
+                Err(Failure::from(ANSWER_BYTES.at(most as u64).refuse(body.len() as u64, refused)))
             }
             answered => answered,
         }

@@ -16,7 +16,7 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visit
 use super::included::literal_rows;
 use super::values::Value;
 use super::walk::Part;
-use crate::limits::{Limit, ROWS_BYTES};
+use crate::limits::ROWS_BYTES;
 use crate::{Error, Memory, Reservation, Result};
 
 /// Values a call reads at most, in bytes, before it is `limit`: past them a
@@ -419,7 +419,7 @@ impl Decoding {
 /// The `limit` of a call's rows past their bound, with its facts.
 fn past_bound(size: usize, bytes: usize) -> Error {
     let refused = format!("its rows pass {} MiB: read them a page at a time, or one at a time", bytes >> 20);
-    Limit { bound: bytes as u64, ..ROWS_BYTES }.refuse(size as u64, refused)
+    ROWS_BYTES.at(bytes as u64).refuse(size as u64, refused)
 }
 
 /// A statement's failure as the error a caller acts on: a unique or primary

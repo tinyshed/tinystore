@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::{Handles, Link, Queried, part_bound, replace_mode, unit_named, value_of};
-use crate::limits::{ANSWER_BYTES, Limit};
+use crate::limits::{ANSWER_BYTES, Limit, MIRROR_RUNS};
 use crate::sql::{Fits, Found, Held, Listed, Shape, Staged, Value, row_bytes};
 use crate::sync::lock;
 use crate::wire::Answered;
@@ -15,7 +15,7 @@ use crate::wire::codec::{Cell, Message};
 use crate::wire::protocol::{Empty, Failure, Handle, SqlAdd, SqlBegin, SqlDiff, SqlRows, SqlRun};
 
 /// The runs one connection holds at once: past them a begin is `limit`.
-const AT_ONCE: Limit = Limit { name: "mirror runs", bound: 64 };
+const AT_ONCE: Limit = MIRROR_RUNS;
 
 /// A connection's runs by the handle each begin answered.
 #[derive(Default)]
@@ -100,7 +100,7 @@ pub(crate) fn commit(
         Err(failure) => return done(Err(failure)),
     };
     let bound = part_bound(link);
-    let answer = Fits::Parts(Limit { bound: bound as u64, ..ANSWER_BYTES });
+    let answer = Fits::Parts(ANSWER_BYTES.at(bound as u64));
     run.commit_then(Some(answer), move |found| {
         done(found.map_err(Failure::from).map(|found| diff_parts(found, bound)));
     });

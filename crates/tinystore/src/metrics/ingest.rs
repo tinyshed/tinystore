@@ -58,7 +58,7 @@ pub(super) const ONE_TEXT: Bound = Bound { samples: TEXT_SAMPLES, bytes: TEXT_BY
 pub(super) const SAMPLE_BYTES: usize = 16;
 /// A series' version, which every write moves: past it the series takes no
 /// write more.
-pub(super) const VERSIONS: Limit = Limit { name: "series versions", bound: i64::MAX as u64 };
+pub(super) use crate::limits::SERIES_VERSIONS as VERSIONS;
 use crate::memory::PATIENCE;
 
 /// What a series of a call holds of the heap beside its labels and its

@@ -29,12 +29,10 @@ use super::ingest::{VERSIONS, ready};
 use super::pack::{Candidate, Packed, Staged, mask};
 use super::retention::{Due, expire_series, expires};
 use crate::compress::frame::Zstd;
-use crate::limits::Limit;
+use crate::limits::PAYLOAD_IDS;
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Result};
 
-/// The ids of the payloads every series' blocks share.
-const PAYLOAD_IDS: Limit = Limit { name: "payload ids", bound: i64::MAX as u64 };
 const SAVEPOINT: &str = "savepoint metrics_series";
 const RELEASE: &str = "release metrics_series";
 const ROLLBACK_TO: &str = "rollback to metrics_series";

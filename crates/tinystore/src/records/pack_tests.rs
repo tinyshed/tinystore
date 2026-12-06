@@ -285,7 +285,7 @@ fn a_head_packing_cannot_hold_waits_and_the_other_heads_are_packed() {
     store.events("web").open().unwrap().append("click", &()).unwrap();
     clock.set(store.now() + HOUR).unwrap();
     let error = maintain(&store).unwrap_err();
-    assert_eq!(error.fact("limit"), Some(crate::memory::STORE_MEMORY), "{error}");
+    assert_eq!(error.fact("limit"), Some(crate::limits::STORE_MEMORY.name), "{error}");
     let web = store.events("web").open().unwrap();
     assert_eq!(names(&web.list().page().unwrap().events), ["click"]);
     let segments = Records::of(&store).unwrap().file.read(|connection| {

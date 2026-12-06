@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use super::values::Kept;
 use crate::Result;
-use crate::limits::Limit;
+use crate::limits::WAITING_JOBS;
 use crate::sqlite::sql_error;
 
 /// A due job whose group has no room is parked: its next moves `PARKED_BY`
@@ -482,7 +482,7 @@ pub(crate) fn check_room(c: &Connection, queue: i64, max_waiting: u64) -> Result
         .map_err(|error| sql_error("the jobs a queue holds", error))?;
     let waiting = u64::try_from(waiting).unwrap_or(0);
     if waiting >= max_waiting {
-        let held = Limit { name: "waiting jobs", bound: max_waiting };
+        let held = WAITING_JOBS.at(max_waiting);
         return Err(held.refuse(waiting + 1, format!("the queue holds {waiting} jobs, its max_waiting")));
     }
     Ok(())

@@ -18,7 +18,7 @@ use super::engine::{execute, query_one};
 use super::ingest::Batch;
 use super::labels::encode_ids;
 use super::series::Kind;
-use crate::limits::Limit;
+use crate::limits::STORE_SERIES;
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, Result};
 
@@ -116,7 +116,7 @@ impl Registering {
         }
         let max_series = self.max_series;
         let refused = format!("a series past the {max_series} a store holds, its max_series");
-        let held = Limit { name: "series in a store", bound: max_series as u64 };
+        let held = STORE_SERIES.at(max_series as u64);
         Err(held.refuse((count + 1) as u64, refused))
     }
 

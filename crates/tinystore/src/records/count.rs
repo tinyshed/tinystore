@@ -24,7 +24,7 @@ use super::event::{Event, Fields};
 use super::events::AllEvents;
 use super::read::{EVENT_HELD, List};
 use crate::calendar::{Calendar, LocalDate, Zoned};
-use crate::limits::{AGGREGATE_ROWS, COUNT_BYTES, Limit, SUM_RANGE};
+use crate::limits::{AGGREGATE_ROWS, COUNT_BYTES, SUM_RANGE};
 use crate::sqlite::sql_error;
 use crate::{Error, Reservation, Result, unix_nanos};
 
@@ -520,7 +520,7 @@ impl Held {
         self.bytes += if new { json.len() + HELD_EACH } else { 0 };
         if self.bytes > self.most {
             let refused = format!("past the {} bytes of different values one count holds", self.most);
-            return Err(Limit { bound: self.most as u64, ..COUNT_BYTES }.refuse(self.bytes as u64, refused));
+            return Err(COUNT_BYTES.at(self.most as u64).refuse(self.bytes as u64, refused));
         }
         Ok(())
     }

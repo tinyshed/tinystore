@@ -27,7 +27,7 @@ use crate::{Error, ErrorKind, Result, Store};
 
 pub(crate) use super::engine::FILE_IN_STORE as FILE;
 /// The bytes a copy's upload gathers at most, before its home takes them.
-pub(crate) const GATHERED: u64 = 256 << 20;
+pub(crate) const GATHERED: u64 = crate::limits::FILE_BYTES_ON_A_COPY.bound;
 
 /// A call on a copy's set of files.
 pub(crate) enum Call<'a> {

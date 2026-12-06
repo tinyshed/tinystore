@@ -273,7 +273,7 @@ fn field_names_hold_the_heads_they_read_of_the_stores_memory() {
     }
     // 1,100 events waiting, which a read holds a KiB each of while it parses them
     let error = api.list().field_names().unwrap_err();
-    assert_eq!(error.fact("limit"), Some(crate::memory::STORE_MEMORY), "{error}");
+    assert_eq!(error.fact("limit"), Some(crate::limits::STORE_MEMORY.name), "{error}");
     assert_eq!(api.list().since(MINUTE).limit(1).field_names_prefix("n").unwrap_err().kind(), ErrorKind::Limit);
 }
 
