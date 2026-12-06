@@ -283,9 +283,6 @@ pub(crate) const FILE_BYTES: Limit = Limit::of("file bytes", i64::MAX as u64, Ki
 /// What a set of files holds, its `max_size`.
 #[cfg(feature = "blobs")]
 pub(crate) const SET_BYTES: Limit = Limit::of("set bytes", u64::MAX, Kind::Option);
-/// What a copy's upload gathers before its home takes the file.
-#[cfg(all(feature = "blobs", feature = "replication"))]
-pub(crate) const FILE_BYTES_ON_A_COPY: Limit = Limit::of("file bytes on a copy", 256 << 20, Kind::Memory);
 
 /// The room one body's lists may take of the store's memory as they are read.
 #[cfg(feature = "wire")]
@@ -376,7 +373,6 @@ const INNER: &[Limit] = &[
     DOCUMENT_NUMBERS,
     FILE_BYTES,
     SET_BYTES,
-    FILE_BYTES_ON_A_COPY,
     BODY_MEMORY,
 ];
 
@@ -441,8 +437,7 @@ mod tests {
         feature = "replication",
         feature = "wire"
     ))]
-    const LEAVING: &[&str] =
-        &["mirror rows", "series", "bytes read", "samples decoded", "answer", "file bytes on a copy"];
+    const LEAVING: &[&str] = &["mirror rows", "series", "bytes read", "samples decoded", "answer"];
 
     #[test]
     #[cfg(all(

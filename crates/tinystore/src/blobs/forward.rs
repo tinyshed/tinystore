@@ -1,7 +1,7 @@
 //! A write on a copy of blobs.db, passed to the file's home: the set by its
 //! name and bounds, the call, and a file's bytes whole, run there on the same
-//! set. A copy's upload gathers its bytes in memory, a bound at most, since
-//! the ids its own files would take are its home's to give.
+//! set. A copy's upload gathers its bytes in memory, held of the store's,
+//! since the ids its own files would take are its home's to give.
 //!
 //! ```text
 //! name, ttl and max_file_size     the set's, each a u8 saying it is there
@@ -26,8 +26,6 @@ use crate::replication::{In, Out};
 use crate::{Error, ErrorKind, Result, Store};
 
 pub(crate) use super::engine::FILE_IN_STORE as FILE;
-/// The bytes a copy's upload gathers at most, before its home takes them.
-pub(crate) const GATHERED: u64 = crate::limits::FILE_BYTES_ON_A_COPY.bound;
 
 /// A call on a copy's set of files.
 pub(crate) enum Call<'a> {

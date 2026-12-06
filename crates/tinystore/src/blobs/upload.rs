@@ -59,7 +59,11 @@ pub struct Upload {
     /// `written` when the disk was last asked for room.
     roomed: u64,
     ended: bool,
-    _reserved: Reservation,
+    #[cfg_attr(
+        not(feature = "replication"),
+        expect(dead_code, reason = "held until the upload is dropped; a copy alone grows it")
+    )]
+    reserved: Reservation,
 }
 
 impl std::fmt::Debug for Upload {
@@ -104,7 +108,7 @@ impl Upload {
             on_disk: 0,
             roomed: 0,
             ended: false,
-            _reserved: reserved,
+            reserved,
         };
         if let (Some(declared), Some(most)) = (upload.options.size, upload.files.max_file_size)
             && declared > most
@@ -283,16 +287,13 @@ impl Upload {
         Ok((self.hash.clone().finalize().to_vec(), size))
     }
 
-    /// Gathers a copy's bytes, which go to its home whole at the commit.
+    /// Gathers a copy's bytes, which go to its home whole at the commit:
+    /// held of the store's memory twice, here and in the message that
+    /// carries them home, and the store's memory alone refuses them.
     #[cfg(feature = "replication")]
     fn gather(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.written > super::forward::GATHERED {
-            let refused = format!(
-                "a file past {} MiB written on a copy, whose home takes it whole: write it at the home",
-                super::forward::GATHERED >> 20
-            );
-            return Err(crate::limits::FILE_BYTES_ON_A_COPY.refuse(self.written, refused));
-        }
+        let held = self.reserved.grow(2 * bytes.len() as u64, "blobs: a file written on a copy");
+        held.map_err(|error| self.files.fail(&self.path, error))?;
         self.buffer.extend_from_slice(bytes);
         Ok(())
     }

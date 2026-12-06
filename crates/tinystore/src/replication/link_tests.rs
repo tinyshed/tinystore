@@ -812,6 +812,29 @@ fn a_node_s_status_says_which_files_it_writes_and_where_its_copies_stand() {
     assert_eq!(links(home_dir.path()).unwrap(), None, "a node that stopped says no links");
 }
 
+// contract: ERR-05
+#[test]
+fn a_file_written_on_a_copy_is_held_of_its_stores_memory_which_alone_refuses_it() {
+    let (home_dir, copy_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (home, address) = serving(home_dir.path());
+    let home_files = home.files("docs").open().unwrap();
+    home_files.put("seed.txt", b"planted").unwrap();
+    let node = Node { from: vec![address], ..Node::default() };
+    let options = Options { node: Some(node), memory: Some(8 << 20), background: false, ..Options::default() };
+    let copy = Store::open(copy_dir.path(), options).unwrap();
+    let files = copy.files("docs").open().unwrap();
+    files.put("fits.bin", vec![7u8; 1 << 20]).unwrap();
+    assert_eq!(home_files.head("fits.bin").unwrap().unwrap().size, 1 << 20);
+    // its bytes are held twice until its home has them, here and in the message that carries them
+    let refused = files.put("past.bin", vec![7u8; 6 << 20]).unwrap_err();
+    assert_eq!(refused.kind(), crate::ErrorKind::Limit, "{refused}");
+    assert!(refused.fact("limit").is_some_and(|limit| limit.starts_with("store memory")), "{refused}");
+    assert!(home_files.head("past.bin").unwrap().is_none());
+    eventually("the upload's memory is given back", || copy.memory().used() == 0);
+    copy.close().unwrap();
+    home.close().unwrap();
+}
+
 // contract: REPL-06
 #[test]
 fn a_file_written_on_a_copy_is_kept_at_its_home_and_reads_back_on_the_copy() {
