@@ -562,7 +562,11 @@ pub(crate) const METRICS_AGGREGATE: Command = Command {
     takes: "[dir] aggregate <name> --op <op>",
     does: "a metric's samples in buckets: max, rate, p95 and more",
     flags: &[
-        flag("--op", "<op>", "count, sum, avg, min, max, increase, rate, delta, first, last, or p95 and any rank"),
+        flag(
+            "--op",
+            "<op>",
+            "count, sum, avg, min, max, increase, rate, delta, first, last, or p95 and any rank; a counter's is              increase when absent",
+        ),
         flag("--every", "<span>", "a bucket a span, as 1m; one bucket for the range when absent"),
         flag("--by", "<label>", "a group a value of the label; again for more"),
         WHERE,
@@ -675,6 +679,57 @@ pub(crate) const EVENTS_LIST: Command = Command {
     more: "It reads beside the program or server that holds the directory, and prints each event as logs does.",
 };
 
+pub(crate) const EVENTS_COUNT: Command = Command {
+    name: "events count",
+    takes: "[dir] count <stream>",
+    does: "how many events a stream holds, by a field and by a span of time",
+    flags: &[
+        flag("--by", "<field>", "a row a value of the field; again for more"),
+        flag("--every", "<span>", "a row a span, as 1h; one row for the range when absent"),
+        flag("--stats", "<field>", "the sum, least, most and mean of the field's numbers; again for more"),
+        flag("--where", "<field=text|field:=json>", "events whose field holds the value; again for more"),
+        flag("--level", "<level>", "trace, debug, info, warn or error, and above"),
+        SINCE,
+        FROM,
+        TO,
+        flag("--json", "", "one JSON object a row, the time in UTC"),
+        TZ,
+    ],
+    examples: &[
+        "tinystore events ./data count activity --by event --since 7d",
+        "tinystore events ./data count http --by route --every 1h --stats ms --where status:=500",
+    ],
+    more: "It reads beside the program or server that holds the directory, and counts every event of the range, \
+           however many: an answer of more rows than the store's memory holds is refused, and a shorter range or \
+           fewer fields answers.",
+};
+
+pub(crate) const EVENTS_SESSIONS: Command = Command {
+    name: "events sessions",
+    takes: "[dir] sessions <stream>",
+    does: "the visits a stream's events make: events of one value no further apart than a pause",
+    flags: &[
+        flag("--by", "<field>", "the field whose values each have their sessions; again for more"),
+        flag("--gap", "<span>", "a pause longer than this ends a session, as 30m"),
+        flag("--max", "<span>", "a session lasts this long at most, then the next begins"),
+        flag("--first", "<count>", "only the first sessions of each value, as --first 1"),
+        flag("--events", "<count>", "print this many of each session's first events; none by default"),
+        flag("--where", "<field=text|field:=json>", "events whose field holds the value; again for more"),
+        flag("--level", "<level>", "trace, debug, info, warn or error, and above"),
+        SINCE,
+        FROM,
+        TO,
+        flag("--json", "", "one JSON object a session, its times in UTC"),
+        TZ,
+    ],
+    examples: &[
+        "tinystore events ./data sessions activity --by userId --gap 30m --since 7d",
+        "tinystore events ./data sessions activity --by userId --gap 30m --first 1 --events 10",
+    ],
+    more: "It reads beside the program or server that holds the directory, as an SDK's sessions does. A session \
+           that begins or ends within a pause of the range's edge may go on outside it, and says so.",
+};
+
 pub(crate) const EVENTS_APPEND: Command = Command {
     name: "events append",
     takes: "<dir> append <stream> [name] [field=text|field:=json]...",
@@ -782,6 +837,8 @@ pub(crate) const GROUPS: [(&str, &[&Command]); 5] = [
             &METRICS_EXPORT,
             &EVENTS_LIST,
             &EVENTS_EXPORT,
+            &EVENTS_COUNT,
+            &EVENTS_SESSIONS,
         ],
     ),
     (

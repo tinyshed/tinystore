@@ -1,14 +1,17 @@
 //! `tinystore events`: a store's streams of events from a shell. `append`
 //! writes one event given in words, or another program's output on stdin, a
 //! line an event, through the server that holds the directory or a sidecar
-//! it starts; `list` reads a page of a stream beside whoever holds it, and
-//! `export` every event of its range.
+//! it starts; `list` reads a page of a stream beside whoever holds it,
+//! `export` every event of its range, `count` how many there are, by a field
+//! and by the hour, and `sessions` the visits they make.
 //!
 //! ```text
 //! tinystore events ./data append audit role.changed user:=42 role=admin
 //! my-worker 2>&1 | tinystore events ./data append worker
 //! tinystore events ./data list audit --since 1h --where user:=42
 //! tinystore events ./data export audit --since 7d > audit.jsonl
+//! tinystore events ./data count activity --by event --every 1h --since 1d
+//! tinystore events ./data sessions activity --by userId --gap 30m --since 7d
 //! ```
 
 use std::io::{IsTerminal as _, Read};
@@ -19,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tinystore::client::Event;
 use tinystore::mcp::logs::json;
-use tinystore::records::{AllEvents, List};
+use tinystore::records::{Aggregate, AllEvents, List, Number, Row, Session, Sessions};
 use tinystore::{ErrorKind, Store};
 
 use crate::asked::{self, Asked, Done, Refused, Verb, failed, wrong};
@@ -27,10 +30,12 @@ use crate::logs::{Printer, level_named};
 use crate::window::{self, Window};
 use crate::{exported, help, reach};
 
-const VERBS: [Verb; 3] = [
+const VERBS: [Verb; 5] = [
     Verb { word: "append", command: &help::EVENTS_APPEND, run: append },
     Verb { word: "list", command: &help::EVENTS_LIST, run: list },
     Verb { word: "export", command: &help::EVENTS_EXPORT, run: export },
+    Verb { word: "count", command: &help::EVENTS_COUNT, run: count },
+    Verb { word: "sessions", command: &help::EVENTS_SESSIONS, run: sessions },
 ];
 
 /// The events a page of `list` holds unless `--limit` says.
@@ -199,6 +204,197 @@ fn export(asked: Asked) -> Done {
         Ok(())
     })?;
     asked::say("events export", format!("wrote {} of {stream}", counted(count, "event")));
+    Ok(())
+}
+
+/// How many events a stream's range holds: a row a value of each `--by`
+/// field and a span of `--every`, with a field's numbers summed by `--stats`.
+fn count(asked: Asked) -> Done {
+    let (dir, rest) = asked.placed("events", "count", true)?;
+    let [stream] = &rest[..] else {
+        return Err(wrong("count takes a stream: count activity --by event"));
+    };
+    let window = Window::asked(&asked, LAST_HOUR)?;
+    let (by, stats) = (asked.values("--by"), asked.values("--stats"));
+    let every = asked.value("--every").map(asked::span).transpose().map_err(wrong)?;
+    let mut counted = Aggregate::new().by(by.iter().map(String::as_str)).stats(stats.iter().map(String::as_str));
+    if let Some(every) = every {
+        counted = counted.every(every);
+    }
+    let (_store, all) = match beside(&dir, stream)? {
+        Ok(held) => held,
+        Err(none) => return outln!("{none}"),
+    };
+    let rows = ranged(&asked, &all, stream, window)?.aggregate(&counted)?;
+    if asked.has("--json") {
+        return rows.iter().try_for_each(|row| outln!("{}", row_json(row, every.is_some())));
+    }
+    let grouped = if by.is_empty() { String::new() } else { format!(" by {}", by.join(", ")) };
+    let spans = every.map_or_else(String::new, |every| format!(" every {}", window::span_text(every)));
+    outln!("{stream} count{grouped}{spans}   {}", window.shown())?;
+    if rows.is_empty() {
+        return outln!("  no events");
+    }
+    let dated = !window.one_day();
+    let lines: Vec<Vec<String>> =
+        rows.iter().map(|row| row_cells(row, every.is_some(), dated, (&by, &stats))).collect();
+    table(&lines)
+}
+
+/// The visits a stream's events make: for each value of the `--by` fields,
+/// the events no further apart than `--gap`.
+fn sessions(asked: Asked) -> Done {
+    let (dir, rest) = asked.placed("events", "sessions", true)?;
+    let [stream] = &rest[..] else {
+        return Err(wrong("sessions takes a stream: sessions activity --by userId --gap 30m"));
+    };
+    let by = asked.values("--by");
+    if by.is_empty() {
+        return Err(wrong("--by: the field whose values each have their sessions, as --by userId"));
+    }
+    let gap = asked.value("--gap").ok_or_else(|| wrong("--gap: how long a pause ends a session, as --gap 30m"))?;
+    let mut cut = Sessions::by(by.iter().map(String::as_str)).gap(asked::span(gap).map_err(wrong)?);
+    if let Some(max) = asked.value("--max") {
+        cut = cut.max(asked::span(max).map_err(wrong)?);
+    }
+    if asked.has("--first") {
+        cut = cut.first_sessions(asked.count("--first", 1)?);
+    }
+    let events = asked.count("--events", 0)?;
+    cut = cut.max_events(events);
+    let window = Window::asked(&asked, LAST_HOUR)?;
+    let (_store, all) = match beside(&dir, stream)? {
+        Ok(held) => held,
+        Err(none) => return outln!("{none}"),
+    };
+    let found = ranged(&asked, &all, stream, window)?.sessions(&cut)?;
+    if asked.has("--json") {
+        return found.iter().try_for_each(|session| outln!("{}", session_json(session)));
+    }
+    outln!("{stream} sessions by {}, a pause of {gap} ends one   {}", by.join(", "), window.shown())?;
+    if found.is_empty() {
+        return outln!("  no events");
+    }
+    let dated = !window.one_day();
+    let lines: Vec<Vec<String>> = found.iter().map(|session| session_cells(session, &by, dated)).collect();
+    if events == 0 {
+        return table(&lines);
+    }
+    // a session's line, then its first events under it, as logs prints them
+    let printer = Printer::new(false);
+    for (session, line) in found.iter().zip(lines) {
+        outln!("{}", line.join("  "))?;
+        session.events.iter().try_for_each(|event| printer.print(event))?;
+    }
+    Ok(())
+}
+
+/// A stream's events of the window, narrowed as `--where` and `--level` ask.
+fn ranged(asked: &Asked, all: &AllEvents, stream: &str, window: Window) -> Result<List, Refused> {
+    let mut read = all.list().streams([stream]).from(window.from);
+    if let Some(to) = window.to {
+        read = read.to(to);
+    }
+    narrowed(asked, read)
+}
+
+/// A row of a count as a table's cells: its span, its values of `by`, its
+/// count and each field's sum, least, most and mean.
+fn row_cells(row: &Row, timed: bool, dated: bool, (by, stats): (&[String], &[String])) -> Vec<String> {
+    let mut cells = Vec::new();
+    if timed {
+        cells.push(window::clock(row.at, dated));
+    }
+    cells.extend(by.iter().map(|key| row.by.get(key).map_or_else(String::new, shown_value)));
+    cells.push(row.count.to_string());
+    for key in stats {
+        let field = row.stats.get(key).map(|field| {
+            let (sum, min, max) = (number(field.sum), number(field.min), number(field.max));
+            format!("{key} sum {sum} min {min} max {max} avg {}", rounded(field.avg))
+        });
+        cells.push(field.unwrap_or_else(|| format!("{key} no numbers")));
+    }
+    cells
+}
+
+fn row_json(row: &Row, timed: bool) -> Value {
+    let mut line = json!({ "count": row.count });
+    if timed {
+        line["time"] = json!(window::utc(row.at));
+    }
+    if !row.by.is_empty() {
+        line["by"] = json!(row.by);
+    }
+    for (key, field) in &row.stats {
+        line["stats"][key] = json!({
+            "samples": field.samples, "sum": number_json(field.sum), "min": number_json(field.min),
+            "max": number_json(field.max), "avg": field.avg,
+        });
+    }
+    line
+}
+
+/// A session as a table's cells: its values of `by`, when it began and
+/// ended, and its events; one that may go on outside the range says so.
+fn session_cells(session: &Session, by: &[String], dated: bool) -> Vec<String> {
+    let mut cells: Vec<String> =
+        by.iter().map(|key| session.by.get(key).map_or_else(String::new, shown_value)).collect();
+    cells.push(format!("{} to {}", window::clock(session.from, dated), window::clock(session.to, dated)));
+    cells.push(counted(session.count, "event"));
+    if session.partial {
+        cells.push("may go on outside the range".to_owned());
+    }
+    cells
+}
+
+fn session_json(session: &Session) -> Value {
+    // each event as list --json prints it, an object inside the session's
+    let events = session.events.iter().map(|event| serde_json::from_str(&json(event)).unwrap_or(Value::Null));
+    json!({
+        "by": session.by, "from": window::utc(session.from), "to": window::utc(session.to),
+        "count": session.count, "partial": session.partial, "events": events.collect::<Vec<Value>>(),
+    })
+}
+
+/// A field's value as a table shows it: text bare, anything else as JSON.
+fn shown_value(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+}
+
+fn number(number: Number) -> String {
+    match number {
+        Number::Integer(whole) => whole.to_string(),
+        Number::Float(float) => float.to_string(),
+    }
+}
+
+/// A mean as a table shows it, three decimals at most: `--json` keeps it whole.
+fn rounded(mean: f64) -> String {
+    let shown = format!("{mean:.3}");
+    shown.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// A number as JSON keeps it: an integer past what JSON's numbers hold as
+/// its digits, in text.
+fn number_json(number: Number) -> Value {
+    match number {
+        Number::Integer(whole) => i64::try_from(whole).map_or_else(|_| json!(whole.to_string()), |whole| json!(whole)),
+        Number::Float(float) => json!(float),
+    }
+}
+
+/// Rows of cells in columns, each as wide as its widest cell, a row's last
+/// cell left as it is.
+fn table(rows: &[Vec<String>]) -> Done {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width = |column: usize| rows.iter().filter_map(|row| row.get(column)).map(|cell| cell.chars().count()).max();
+    let widths: Vec<usize> = (0..columns).map(|column| width(column).unwrap_or(0)).collect();
+    for row in rows {
+        let cells = row.iter().enumerate().map(|(column, cell)| {
+            if column + 1 == row.len() { cell.clone() } else { format!("{cell:<width$}", width = widths[column]) }
+        });
+        outln!("  {}", cells.collect::<Vec<_>>().join("  "))?;
+    }
     Ok(())
 }
 

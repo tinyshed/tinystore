@@ -39,6 +39,7 @@ tinystore kv ./data set flags beta on --ttl 1h
 |         | `search list [dir]`                   | the store's search indexes; `drop <dir> <name>` drops one                |
 |         | `metrics [dir] read <name>`           | a metric's samples; also `names`, `aggregate` and `export`               |
 |         | `events [dir] list <stream>`          | a stream's events; `export <stream>` writes a range as JSON lines        |
+|         | `events [dir] count <stream>`         | how many events, by a field and a span; `sessions` cuts them into visits |
 | Write   | `kv <dir> set <bucket> <key> <v>`     | set a key's value; `delete` deletes one                                  |
 |         | `jobs <dir> add <queue> <json>`       | add a job; `cancel <queue> <id>` cancels one                             |
 |         | `files <dir> put <set> <path> <f>`    | write a local file; `delete <set> <path>` deletes one                    |
@@ -233,7 +234,7 @@ tinystore metrics ./data read ping_rtt_ms --since 30d --json --after "$next"
 | [lock](lock.md)                        | a command run while it holds a key                          |
 | [config](config.md)                    | a config explained, its live settings changed               |
 | [metrics](metrics.md)                  | names, samples, aggregates, export, ingest, replace, delete |
-| [events](events.md)                    | an event or a program's output appended, listed, exported   |
+| [events](events.md)                    | events appended, listed, exported, counted, cut in sessions |
 | [Backup and restore](backup.md)        | the zip, the key, a restore that checks every byte          |
 | [Nodes](nodes.md)                      | `node status`, `promote`, `demote`, the witness             |
 | [AI agents](mcp.md)                    | `tinystore mcp`, its tools that read and those that write   |

@@ -193,6 +193,39 @@ fn a_metric_is_named_read_and_aggregated_from_a_shell() {
     assert!(said(&table).contains("finland") && said(&table).contains("45"), "{}", said(&table));
 }
 
+// contract: CLI-10
+#[test]
+fn a_counter_is_aggregated_by_what_it_grew_and_its_read_says_its_samples_are_totals() {
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    filled(&data);
+    let store = Store::open(&data, Options::default()).unwrap();
+    // a counter that restarts: 3, 5, then 1 after its program began again, 4 in all
+    let start = SystemTime::now() - Duration::from_secs(60);
+    let calls = [3.0, 5.0, 1.0].iter().enumerate().fold(Series::counter("calls_total"), |series, (at, total)| {
+        series.sample(start + Duration::from_secs(at as u64 * 15), *total)
+    });
+    store.metrics().unwrap().ingest(&[calls]).unwrap();
+    store.close().unwrap();
+    let grew = tinystore(&[&"metrics", &data, &"aggregate", &"calls_total", &"--json"]);
+    assert!(grew.status.success(), "{}", said(&grew));
+    assert_eq!(json_lines(&grew)[0]["value"], json!(3.0), "its increase, a restart no drop: {}", said(&grew));
+    let named = tinystore(&[&"metrics", &data, &"aggregate", &"calls_total"]);
+    assert!(String::from_utf8_lossy(&named.stdout).contains("calls_total increase"), "{}", said(&named));
+    let gauge = tinystore(&[&"metrics", &data, &"aggregate", &"ping_rtt_ms"]);
+    assert!(
+        !gauge.status.success() && said(&gauge).contains("--op: "),
+        "a gauge has no op of its own: {}",
+        said(&gauge)
+    );
+    let read = tinystore(&[&"metrics", &data, &"read", &"calls_total"]);
+    let note = "a counter's samples are its totals since its program started";
+    assert!(String::from_utf8_lossy(&read.stderr).contains(note), "{}", said(&read));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains(note), "stdout is the samples alone");
+    let other = tinystore(&[&"metrics", &data, &"read", &"ping_rtt_ms"]);
+    assert!(!said(&other).contains(note), "a gauge's samples are what they say");
+}
+
 // contract: CLI-01
 #[test]
 fn a_read_and_an_aggregate_print_a_page_and_where_the_next_one_begins() {

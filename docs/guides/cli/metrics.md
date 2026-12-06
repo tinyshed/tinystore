@@ -62,6 +62,9 @@ ping_rtt_ms{target="poland"}   26 Oct 14:32–14:33 Europe/Moscow · 46 samples
   for a prefix. Give `--where` again for more labels.
 - `--gaps 5s` marks every place where a series had no sample for longer than
   five seconds. Without it, `read` guesses nothing about a series' step.
+- A counter's samples are its running total since its program started, and
+  a restart drops it back to zero. So don't add them up. `read` says so on
+  stderr when it prints a counter, and `aggregate` answers what it grew by.
 - `read` prints a page of 1000 samples at most, and `--limit` takes up to
   100,000. The next page, read with `--after` as [Pages](README.md#pages)
   says, covers the same range as the first, even with `--since`.
@@ -89,7 +92,9 @@ ping_rtt_ms max every 10m   26 Oct 13:40–14:40 Europe/Moscow
 ```
 
 - `--op` takes any of the [ops](../metrics/aggregates.md#ops), such as `max`,
-  `increase` or `p95`.
+  `increase` or `p95`. For a counter you can leave it out: the command then
+  answers `increase`, what the counter grew by in each bucket, with a
+  restart handled as an SDK handles it.
 - `--every 10m` makes a bucket every ten minutes. Without it, the range is
   one bucket.
 - `--by target` makes a group, a column, per value of the label.

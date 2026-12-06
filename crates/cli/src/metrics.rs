@@ -22,7 +22,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
-use tinystore::metrics::{Aggregate, Condition, Labels, Metrics, Not, Op, Prefix, Query, Series, Value};
+use tinystore::metrics::{Aggregate, Condition, Kind, Labels, Metrics, Not, Op, Prefix, Query, Series, Value};
 use tinystore::{ErrorKind, Store};
 
 use crate::asked::{self, Asked, Done, Refused, Verb, failed, wrong};
@@ -131,6 +131,10 @@ fn read(asked: Asked) -> Done {
         return json_samples(&page.series, page.next.as_deref());
     }
     shown_samples(&page.series, window, gaps)?;
+    if page.series.iter().any(|series| series.kind() == Kind::Counter) {
+        let grew = format!("aggregate {name} --op increase");
+        asked::say("metrics read", format!("a counter's samples are its totals since its program started; {grew}"));
+    }
     read_on("metrics read", &format!("{most} samples"), page.next.as_deref())
 }
 
@@ -169,6 +173,12 @@ fn export(asked: Asked) -> Done {
         asked::say("metrics export", format!("left out {}: {why}", counted(written.skipped, "series")));
     }
     Ok(())
+}
+
+/// The kind of the metric `name`, none when the store holds no such name.
+fn kind_named(metrics: &Metrics, name: &str) -> Result<Option<Kind>, Refused> {
+    let page = metrics.names().prefix(name).limit(1).page()?;
+    Ok(page.names.into_iter().find(|info| info.name == name).map(|info| info.kind))
 }
 
 /// A query read a page of `most` at a time, from `--after` on when given.
@@ -239,12 +249,17 @@ fn aggregate(asked: Asked) -> Done {
     let [name] = &rest[..] else {
         return Err(wrong("aggregate takes a metric's name: aggregate ping_rtt_ms --op max"));
     };
-    let word = asked.value("--op").ok_or_else(|| wrong(format!("--op: {OPS}")))?;
-    let op = op_of(word)?;
     let window = Window::asked(&asked, LAST_HOUR)?;
     let (_store, Some(metrics)) = beside(&dir)? else {
         return outln!("{} holds no metrics yet", dir.display());
     };
+    let word = match asked.value("--op") {
+        Some(word) => word,
+        // what a counter grew by is what its numbers are asked for: its samples are totals since a start
+        None if kind_named(&metrics, name)? == Some(Kind::Counter) => "increase",
+        None => return Err(wrong(format!("--op: {OPS}"))),
+    };
+    let op = op_of(word)?;
     let mut query = query_of(&metrics, name, &asked, window)?;
     let every = asked.value("--every").map(asked::span).transpose().map_err(wrong)?;
     if let Some(every) = every {

@@ -152,6 +152,75 @@ fn an_export_writes_every_event_of_the_range_as_list_prints_each_a_page_at_a_tim
     held.close().unwrap();
 }
 
+// contract: CLI-10
+#[test]
+fn a_count_groups_by_a_field_and_a_span_and_sessions_cut_the_visits_an_sdk_cuts() {
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    let held = Store::open(&data, Options::default()).unwrap();
+    let activity = held.events("activity").open().unwrap();
+    // two users: one opens a quiz and submits it, the other opens one and comes back an hour later
+    let start = std::time::SystemTime::now() - Duration::from_secs(3 * 3600);
+    let visits = [
+        (1, "quiz.opened", 0, 12),
+        (1, "quiz.submitted", 240, 30),
+        (2, "quiz.opened", 60, 8),
+        (2, "quiz.opened", 3900, 9),
+    ];
+    let events = visits.iter().map(|(user, name, after, ms)| {
+        let at = start + Duration::from_secs(*after);
+        tinystore::records::NewEvent::new(name).at(at).fields(&json!({ "userId": user, "ms": ms }))
+    });
+    activity.append_all(events).unwrap();
+    let run = |args: &[&str]| {
+        let mut words: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"events", &data];
+        words.extend(args.iter().map(|word| word as &dyn AsRef<std::ffi::OsStr>));
+        words.extend([&"--since" as &dyn AsRef<std::ffi::OsStr>, &"4h"]);
+        tinystore(&words, None)
+    };
+    let counted = run(&["count", "activity", "--by", "name", "--stats", "ms", "--json"]);
+    assert!(counted.status.success(), "{}", said(&counted));
+    let rows = json_lines(&counted.stdout);
+    let of =
+        |row: &serde_json::Value| (row["by"]["name"].clone(), row["count"].clone(), row["stats"]["ms"]["sum"].clone());
+    let expected = [(json!("quiz.opened"), json!(3), json!(29)), (json!("quiz.submitted"), json!(1), json!(30))];
+    assert_eq!(rows.iter().map(of).collect::<Vec<_>>(), expected, "as an SDK's aggregate answers");
+    let table = run(&["count", "activity", "--by", "userId"]);
+    let shown = String::from_utf8_lossy(&table.stdout).into_owned();
+    assert!(
+        shown.contains("activity count by userId") && shown.contains("  1  2") && shown.contains("  2  2"),
+        "{shown}"
+    );
+    let hours = json_lines(&run(&["count", "activity", "--every", "1h", "--json"]).stdout);
+    assert_eq!(hours.iter().map(|row| row["count"].as_u64().unwrap()).sum::<u64>(), 4);
+    assert!(hours.len() >= 2 && hours.iter().all(|row| row["time"].is_string()), "{hours:?}");
+    // a pause of half an hour ends a visit: the second user came twice
+    let cut =
+        json_lines(&run(&["sessions", "activity", "--by", "userId", "--gap", "30m", "--events", "1", "--json"]).stdout);
+    let visit = |session: &serde_json::Value| (session["by"]["userId"].clone(), session["count"].clone());
+    assert_eq!(
+        cut.iter().map(visit).collect::<Vec<_>>(),
+        [(json!(1), json!(2)), (json!(2), json!(1)), (json!(2), json!(1))]
+    );
+    assert_eq!(cut[0]["events"][0]["event"], json!("quiz.opened"), "its first event, as list --json prints it");
+    let first =
+        json_lines(&run(&["sessions", "activity", "--by", "userId", "--gap", "30m", "--first", "1", "--json"]).stdout);
+    assert_eq!(first.len(), 2, "the first visit of each");
+    let people = run(&["sessions", "activity", "--by", "userId", "--gap", "30m"]);
+    assert!(String::from_utf8_lossy(&people.stdout).contains("2 events"), "{}", said(&people));
+    for (args, why) in [
+        (&["sessions", "activity", "--gap", "30m"][..], "--by"),
+        (&["sessions", "activity", "--by", "userId"][..], "--gap"),
+        (&["count"][..], "count takes a stream"),
+    ] {
+        let refused = run(args);
+        assert!(!refused.status.success() && said(&refused).contains(why), "{}", said(&refused));
+    }
+    let missing = run(&["count", "nothing"]);
+    assert!(missing.status.success() && said(&missing).contains("holds no stream nothing"), "{}", said(&missing));
+    held.close().unwrap();
+}
+
 const MINUTE: jiff::SignedDuration = jiff::SignedDuration::from_mins(1);
 
 /// The time of each event a list printed for a person: its first word, or

@@ -384,7 +384,7 @@
       ],
       "flags": [
         {
-          "means": "count, sum, avg, min, max, increase, rate, delta, first, last, or p95 and any rank",
+          "means": "count, sum, avg, min, max, increase, rate, delta, first, last, or p95 and any rank; a counter's is              increase when absent",
           "name": "--op",
           "value": "<op>"
         },
@@ -583,6 +583,142 @@
       "more": "It reads beside the program or server that holds the directory, a page at a time until the range ends, and prints each event as list --json does, then says on stderr how many it wrote.",
       "name": "events export",
       "takes": "[dir] export <stream>"
+    },
+    {
+      "does": "how many events a stream holds, by a field and by a span of time",
+      "examples": [
+        "tinystore events ./data count activity --by event --since 7d",
+        "tinystore events ./data count http --by route --every 1h --stats ms --where status:=500"
+      ],
+      "flags": [
+        {
+          "means": "a row a value of the field; again for more",
+          "name": "--by",
+          "value": "<field>"
+        },
+        {
+          "means": "a row a span, as 1h; one row for the range when absent",
+          "name": "--every",
+          "value": "<span>"
+        },
+        {
+          "means": "the sum, least, most and mean of the field's numbers; again for more",
+          "name": "--stats",
+          "value": "<field>"
+        },
+        {
+          "means": "events whose field holds the value; again for more",
+          "name": "--where",
+          "value": "<field=text|field:=json>"
+        },
+        {
+          "means": "trace, debug, info, warn or error, and above",
+          "name": "--level",
+          "value": "<level>"
+        },
+        {
+          "means": "the last span, as 15m, 1h or 2d; the last hour by default",
+          "name": "--since",
+          "value": "<span>"
+        },
+        {
+          "means": "from a time: 14:30 today, 2026-10-25T03:00, or one with its offset",
+          "name": "--from",
+          "value": "<time>"
+        },
+        {
+          "means": "up to a time, now by default",
+          "name": "--to",
+          "value": "<time>"
+        },
+        {
+          "means": "one JSON object a row, the time in UTC",
+          "name": "--json",
+          "value": ""
+        },
+        {
+          "means": "times in this zone, as Asia/Tokyo, utc or local; TINYSTORE_TZ when absent; JSON stays UTC",
+          "name": "--tz",
+          "value": "<zone>"
+        }
+      ],
+      "group": "Look",
+      "more": "It reads beside the program or server that holds the directory, and counts every event of the range, however many: an answer of more rows than the store's memory holds is refused, and a shorter range or fewer fields answers.",
+      "name": "events count",
+      "takes": "[dir] count <stream>"
+    },
+    {
+      "does": "the visits a stream's events make: events of one value no further apart than a pause",
+      "examples": [
+        "tinystore events ./data sessions activity --by userId --gap 30m --since 7d",
+        "tinystore events ./data sessions activity --by userId --gap 30m --first 1 --events 10"
+      ],
+      "flags": [
+        {
+          "means": "the field whose values each have their sessions; again for more",
+          "name": "--by",
+          "value": "<field>"
+        },
+        {
+          "means": "a pause longer than this ends a session, as 30m",
+          "name": "--gap",
+          "value": "<span>"
+        },
+        {
+          "means": "a session lasts this long at most, then the next begins",
+          "name": "--max",
+          "value": "<span>"
+        },
+        {
+          "means": "only the first sessions of each value, as --first 1",
+          "name": "--first",
+          "value": "<count>"
+        },
+        {
+          "means": "print this many of each session's first events; none by default",
+          "name": "--events",
+          "value": "<count>"
+        },
+        {
+          "means": "events whose field holds the value; again for more",
+          "name": "--where",
+          "value": "<field=text|field:=json>"
+        },
+        {
+          "means": "trace, debug, info, warn or error, and above",
+          "name": "--level",
+          "value": "<level>"
+        },
+        {
+          "means": "the last span, as 15m, 1h or 2d; the last hour by default",
+          "name": "--since",
+          "value": "<span>"
+        },
+        {
+          "means": "from a time: 14:30 today, 2026-10-25T03:00, or one with its offset",
+          "name": "--from",
+          "value": "<time>"
+        },
+        {
+          "means": "up to a time, now by default",
+          "name": "--to",
+          "value": "<time>"
+        },
+        {
+          "means": "one JSON object a session, its times in UTC",
+          "name": "--json",
+          "value": ""
+        },
+        {
+          "means": "times in this zone, as Asia/Tokyo, utc or local; TINYSTORE_TZ when absent; JSON stays UTC",
+          "name": "--tz",
+          "value": "<zone>"
+        }
+      ],
+      "group": "Look",
+      "more": "It reads beside the program or server that holds the directory, as an SDK's sessions does. A session that begins or ends within a pause of the range's edge may go on outside it, and says so.",
+      "name": "events sessions",
+      "takes": "[dir] sessions <stream>"
     },
     {
       "does": "set a key's value",
