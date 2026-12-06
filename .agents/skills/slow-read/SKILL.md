@@ -36,6 +36,20 @@ A `Source` is written once a storage, a `Fold` once a call. A source calls
 back with each stretch: a statement's rows borrow their statement, so it
 cannot return them.
 
+**A stretch is what must come from one snapshot.** In records it is a row.
+In metrics it is a whole series, `metrics/snapshot/walked.rs`: packing or a
+`replace` between two snapshots of one series would repeat a sample or read
+as damage, and a read that meets damage suspends the series, which writes.
+What is found before the walk, a query's series, may be gone by its
+snapshot: pass it over, never fail it.
+
+**A page of a computed answer is a walk of its own stretch of the range**,
+`metrics/counting/paged.rs`: one item more than the page has left, then
+twice the stretch before, so that dense data is read once and sparse data
+no more than twice. Cut a group only where the walk met an item past the
+page: a group that says `more` with nothing after it has the next group
+joined into it by whoever walks the pages.
+
 ## The order in which a read is made cheap
 
 Take the first step that applies, measure, and only then the next. Each was
@@ -87,6 +101,13 @@ Each line has broken a fast path once:
   with it on one store that has every shape of data: `reading_whole` and
   the `varied` fixture of `records/count_tests.rs`. An aggregate by a key no
   event has is the slow path's count of spans.
+- **Or ask both paths in every test.** Metrics answers each aggregate
+  without `limit` twice under `cfg(test)`, by the walk and by the old path
+  of one snapshot, and compares them bit for bit (`held_to_at_once`): the
+  whole suite is then the comparison, 2362 tests of it.
+- **A test that asserts a bound's error is the promise changing.** Rewrite
+  it to what the call answers now, and reword its contract in the same
+  commit; never delete it.
 - **Cost is a test, at two sizes.** `walk::fold::run` counts the stretches
   answered from rows, those read and their bytes. Assert them at four
   blocks and at sixteen: what was not asked must cost nothing, and a range
@@ -112,6 +133,16 @@ Each line has broken a fast path once:
   command, as AGENTS.md's Measurements has it.
 
 ## Traps
+
+- **A walk reserves its room before it reads**, and a store may be given a
+  megabyte: `run` takes a quarter of the store's memory at most. A walk
+  that reserved its 4 MiB whole failed every count on such a store, and no
+  test opened one. Open a store with `memory: Some(1 << 20)` in a test of
+  each new walk.
+- **A packed series keeps a head** in metrics' fixtures, and their blocks
+  are an hour each: to test that no sample is read, end the range where the
+  first head begins, and to test a block cut, ask a width an hour is no
+  multiple of.
 
 - **A function a call no longer uses fails another feature set's lint.**
   The library is linted with each engine alone: code one engine uses sits
