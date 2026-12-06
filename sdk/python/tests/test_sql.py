@@ -556,6 +556,49 @@ async def test_a_page_reads_after_the_last_row_of_the_one_before_and_only_its_ow
         await other.list(limit=2, after=first.next)
 
 
+# contract: SQL-27
+async def test_pages_by_an_order_rows_share_give_every_row_once_and_a_unique_order_skips_none_past_a_row_gone(
+    store: tinystore.Store,
+) -> None:
+    shop = await store.database(
+        "shop",
+        migrations={"0001_orders.sql": "create table orders (id integer primary key, shipped_at integer, weight)"},
+    )
+    # shipped_at: two nulls, five of 10, one of 20, three of 30; weight: an integer and the real that equals it
+    await shop.exec(
+        "insert into orders values (1, null, 1), (2, null, 1.0), (3, 10, 1), (4, 10, 1.0), (5, 10, 2),"
+        " (6, 10, 2.0), (7, 10, 2), (8, 20, 3), (9, 30, 3.0), (10, 30, 4), (11, 30, 4.5)"
+    )
+    orders = shop.table("orders")
+
+    async def paged(query: Any, limit: int) -> tuple[list[int], int]:
+        ids: list[int] = []
+        pages = 0
+        after = None
+        while True:
+            page = await query.list(limit=limit, after=after)
+            ids.extend(row["id"] for row in page.rows)
+            pages += 1
+            if page.next is None:
+                return ids, pages
+            after = page.next
+
+    for column in ("shipped_at", "weight"):
+        for direction in ("asc", "desc"):
+            query = orders.order_by(column, direction)
+            whole = [row["id"] for row in await query.all()]
+            for limit in range(1, 13):
+                ids, pages = await paged(query, limit)
+                assert ids == whole, f"{column} {direction}, pages of {limit}"
+                assert pages == -(-11 // limit), "a page has a next only when a row follows it"
+    # by a unique column a page starts past its cursor's row, though that row is gone
+    by_id = orders.order_by("id", "asc")
+    first = await by_id.list(limit=2)
+    await shop.exec("delete from orders where id = 2")
+    second = await by_id.list(limit=2, after=first.next)
+    assert [row["id"] for row in second.rows] == [3, 4]
+
+
 async def test_pages_read_on_past_a_null_and_an_infinity_in_their_order(store: tinystore.Store) -> None:
     shop = await store.database(
         "shop",

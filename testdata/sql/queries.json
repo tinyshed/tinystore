@@ -1,5 +1,5 @@
 {
-  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version}, are the columns it marks a deleted row in and counts a row's versions in; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in.",
+  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}, which reads one row more than its limit: the row says whether another page follows. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version}, are the columns it marks a deleted row in and counts a row's versions in; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in.",
   "queries": [
     {
       "name": "equal values in the order of their names, a group of alternatives, an order and a limit",
@@ -727,7 +727,7 @@
       "text": "select * from \"orders\" where \"user_id\" = ? order by \"id\" desc limit cast(? as integer)",
       "values": [
         7,
-        20
+        21
       ]
     },
     {

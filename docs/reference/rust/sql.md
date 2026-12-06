@@ -1113,9 +1113,12 @@ for order in db.table::<Order>("orders").order_by("id", Direction::Asc).each()? 
 pub fn list(&self, limit: u64, after: Option<&str>) -> Result<Page<T>>
 ```
 
-A page after the last row of the one before, by the query's order,
-which ends in a unique column so that no row is read twice or skipped;
-`next` reads the next page, and only of this query.
+A page after the last row of the one before, by the query's order;
+`next` reads the next page, and only of this query, and is none when
+no row follows the page. By an order that ends in a unique column,
+`created_at` then `id`, no row is read twice or skipped whatever is
+written between two pages; by one whose last column rows share, every
+row still comes once while none of those rows is written between them.
 
 ## Table
 

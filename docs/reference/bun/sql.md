@@ -576,7 +576,7 @@ interface RowPage<T> {
 }
 ```
 
-A page of a query's rows, and the cursor that reads the next; none after the last.
+A page of a query's rows, and the cursor that reads the next; none when no row follows it.
 
 ## Query
 
@@ -749,9 +749,12 @@ list(options?: {
     }): Promise<RowPage<T>>
 ```
 
-A page after the last row of the one before, by the query's order,
-which ends in a unique column so that no row is read twice or skipped.
-`next` reads the next page, and only of this query.
+A page after the last row of the one before, by the query's order. An
+order that ends in a unique column, `created_at` then `id`, never repeats
+or hides a row whatever is written between two pages; an order whose
+last column rows share still gives every row once, as long as none of
+those rows is written between the pages. `next` reads the next page, and
+only of this query; it is undefined when no row follows the page.
 
     const first = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50 })
     const second = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50, after: first.next })

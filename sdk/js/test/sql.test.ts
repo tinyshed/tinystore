@@ -917,6 +917,50 @@ for (const way of ways) {
 			])
 		})
 
+		// contract: SQL-27
+		test('pages by an order rows share give every row once, and a unique order skips none past a row gone', async () => {
+			const parcels = await store.database('parcels', {
+				migrations: {
+					'0001_orders.sql':
+						'create table orders (id integer primary key, shipped_at integer, weight)',
+				},
+			})
+			// shipped_at: two nulls, five of 10, one of 20, three of 30; weight: an integer and the real that equals it
+			await parcels.exec`insert into orders values (1, null, 1), (2, null, 1.0), (3, 10, 1), (4, 10, 1.0), (5, 10, 2),
+				(6, 10, 2.0), (7, 10, 2), (8, 20, 3), (9, 30, 3.0), (10, 30, 4), (11, 30, 4.5)`
+			const orders = parcels.table<{ id: number }>('orders')
+			const paged = async (query: Query<{ id: number }>, limit: number) => {
+				const ids: number[] = []
+				let pages = 0
+				let after: string | undefined
+				do {
+					const page = await query.list({ limit, after })
+					ids.push(...page.rows.map(row => Number(row.id)))
+					pages++
+					after = page.next
+				} while (after !== undefined)
+				return { ids, pages }
+			}
+			for (const column of ['shipped_at', 'weight']) {
+				for (const direction of ['asc', 'desc'] as const) {
+					const query = orders.orderBy(column, direction)
+					const whole = (await query.all()).map(row => Number(row.id))
+					for (let limit = 1; limit <= 12; limit++) {
+						const { ids, pages } = await paged(query, limit)
+						expect(ids, `${column} ${direction}, pages of ${limit}`).toEqual(whole)
+						// a page has a next only when a row follows it
+						expect(pages).toBe(Math.ceil(11 / limit))
+					}
+				}
+			}
+			// by a unique column a page starts past its cursor's row, though that row is gone
+			const byId = orders.orderBy('id', 'asc')
+			const first = await byId.list({ limit: 2 })
+			await parcels.exec`delete from orders where id = 2`
+			const second = await byId.list({ limit: 2, after: first.next })
+			expect(second.rows.map(row => Number(row.id))).toEqual([3, 4])
+		})
+
 		test('a join reads its first table, a query in a piece is a subquery, and a plan explains it', async () => {
 			const library = await store.database('library', {
 				migrations: {

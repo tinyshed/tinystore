@@ -400,6 +400,52 @@ fn a_page_reads_after_the_last_row_of_the_one_before_and_only_its_own_query() {
     assert_eq!(query.list(2, Some(&forged)).unwrap_err().kind(), ErrorKind::Invalid);
 }
 
+// contract: SQL-27
+#[test]
+fn pages_by_an_order_rows_share_give_every_row_once_and_a_unique_order_skips_none_past_a_row_gone() {
+    let f = fixture();
+    let orders = "create table orders (id integer primary key, shipped_at integer, weight)";
+    let db = f.store.database("shop").migrations([("0001_orders.sql", orders)]).open().unwrap();
+    // shipped_at: two nulls, five of 10, one of 20, three of 30; weight: an integer and the real that equals it
+    let rows = "insert into orders values (1, null, 1), (2, null, 1.0), (3, 10, 1), (4, 10, 1.0), (5, 10, 2),
+        (6, 10, 2.0), (7, 10, 2), (8, 20, 3), (9, 30, 3.0), (10, 30, 4), (11, 30, 4.5)";
+    db.exec(rows).unwrap();
+    #[derive(Debug, Deserialize)]
+    struct Order {
+        id: i64,
+    }
+    let orders = db.table::<Order>("orders");
+    let paged = |query: &super::Query<'_, Order>, limit: u64| {
+        let (mut ids, mut pages, mut after) = (Vec::new(), 0, None);
+        loop {
+            let page = query.list(limit, after.as_deref()).unwrap();
+            ids.extend(page.rows.iter().map(|order| order.id));
+            pages += 1;
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return (ids, pages),
+            }
+        }
+    };
+    let whole = |query: &super::Query<'_, Order>| query.all().unwrap().iter().map(|order| order.id).collect::<Vec<_>>();
+    for column in ["shipped_at", "weight"] {
+        for direction in [Direction::Asc, Direction::Desc] {
+            let query = orders.order_by(column, direction);
+            for limit in 1..=12 {
+                let (ids, pages) = paged(&query, limit);
+                assert_eq!(ids, whole(&query), "{column} {direction:?}, pages of {limit}");
+                assert_eq!(pages, 11_u64.div_ceil(limit), "a page has a next only when a row follows it");
+            }
+        }
+    }
+    // by a unique column a page starts past its cursor's row, though that row is gone
+    let by_id = orders.order_by("id", Direction::Asc);
+    let first = by_id.list(2, None).unwrap();
+    db.exec("delete from orders where id = 2").unwrap();
+    let second = by_id.list(2, first.next.as_deref()).unwrap();
+    assert_eq!(second.rows.iter().map(|order| order.id).collect::<Vec<_>>(), [3, 4]);
+}
+
 // contract: SQL-09
 #[test]
 fn a_page_refuses_a_limit_or_an_offset_its_list_would_drop() {

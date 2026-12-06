@@ -76,7 +76,7 @@ export interface UpsertOptions<T> {
 	where?: Condition | undefined
 }
 
-/** A page of a query's rows, and the cursor that reads the next; none after the last. */
+/** A page of a query's rows, and the cursor that reads the next; none when no row follows it. */
 export interface RowPage<T> {
 	rows: T[]
 	next?: string
@@ -316,9 +316,12 @@ export class Query<T = Row> implements Embeddable {
 	}
 
 	/**
-	 * A page after the last row of the one before, by the query's order,
-	 * which ends in a unique column so that no row is read twice or skipped.
-	 * `next` reads the next page, and only of this query.
+	 * A page after the last row of the one before, by the query's order. An
+	 * order that ends in a unique column, `created_at` then `id`, never repeats
+	 * or hides a row whatever is written between two pages; an order whose
+	 * last column rows share still gives every row once, as long as none of
+	 * those rows is written between the pages. `next` reads the next page, and
+	 * only of this query; it is undefined when no row follows the page.
 	 *
 	 *     const first = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50 })
 	 *     const second = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50, after: first.next })
@@ -341,31 +344,24 @@ export class Query<T = Row> implements Embeddable {
 		}
 		const limit = whole(options.limit ?? 100, 'a page limit')
 		const digest = digestOf(render(this.#parts))
-		let parts: Parts = { ...this.#parts, limit }
-		if (options.after !== undefined) {
-			const after = cursorOf(options.after, digest)
+		// One row more than the page's: whether it shares the last row's order
+		// says where the next page starts.
+		let parts: Parts = { ...this.#parts, limit: limit > 0 ? limit + 1 : 0 }
+		const after = options.after === undefined ? undefined : cursorOf(options.after, digest)
+		if (after !== undefined) {
 			parts = {
 				...parts,
-				conditions: [...parts.conditions, { piece: keyset(order, after), bare: true }],
+				conditions: [
+					...parts.conditions,
+					{ piece: keyset(order, after.values, after.given > 0), bare: true },
+				],
+				offset: after.given > 0 ? after.given : undefined,
 			}
 		}
 		const answered = await this.#source.runner.rows(render(parts), 'all')
-		const rows = await this.#rows(answered.columns, answered.rows)
-		if (answered.rows.length < limit) {
-			return { rows }
-		}
-		const last = answered.rows[answered.rows.length - 1]!
-		const values = order.map(each => {
-			const name = each.column!.split('.').pop()!
-			const at = answered.columns.indexOf(name)
-			if (at < 0) {
-				throw new InvalidError(
-					`the page is ordered by ${each.column}, which its rows lack: select it`,
-				)
-			}
-			return last[at] ?? null
-		})
-		return { rows, next: cursorText(values, digest) }
+		const next = nextCursor(order, answered, limit, after)
+		const rows = await this.#rows(answered.columns, answered.rows.slice(0, limit))
+		return next === undefined ? { rows } : { rows, next: cursorText(next, digest) }
 	}
 
 	/** SQLite's plan for the query, a line a step. */
@@ -1206,22 +1202,100 @@ function walkOrder(order: Parts['order']): Ordered[] | undefined {
 }
 
 /**
- * The condition that starts a page after a row's order values. SQLite orders
- * a null before every value, first in ascending order and last in descending,
- * and a comparison with a null is never true: equal is `is`, and past a null
- * is every value ascending and nothing descending.
+ * Where a page ends: its last row's order values. When the row after it
+ * shares them, an order that ends in no unique column, `given` counts the
+ * rows of those values the pages gave so far, and the next page reads from
+ * the first of them and skips as many; otherwise it is 0, and the next page
+ * reads the rows past those values.
+ *
+ *     order by views, pages of 2      views  1 1 | 1 2 | 2 3
+ *     the first page's cursor         values [1], given 2: a third row of 1 follows
+ *     the second page's cursor        values [2], given 1: a second row of 2 follows
  */
-function keyset(order: Parts['order'], after: readonly SqlValue[]): Sql {
+interface Cursor {
+	values: SqlValue[]
+	given: number
+}
+
+/**
+ * The cursor of the page after a page's rows, which the statement read one
+ * more of than the page holds: none when no row follows the page.
+ */
+function nextCursor(
+	order: Parts['order'],
+	answered: { columns: string[]; rows: SqlValue[][] },
+	limit: number,
+	after: Cursor | undefined,
+): Cursor | undefined {
+	const columns =
+		answered.rows.length === 0 ? [] : order.map(each => placeOf(each.column!, answered.columns))
+	if (limit === 0 || answered.rows.length <= limit) {
+		return undefined
+	}
+	const valuesOf = (row: number) => columns.map(at => answered.rows[row]![at] ?? null)
+	const tie = (a: number, b: number) => sameValues(valuesOf(a), valuesOf(b))
+	const last = limit - 1
+	const values = valuesOf(last)
+	if (!tie(last, limit)) {
+		return { values, given: 0 }
+	}
+	let run = 1
+	while (run < limit && tie(last - run, last)) {
+		run++
+	}
+	// A page that begins and ends among the rows its cursor's values name adds to what was given of them.
+	const before =
+		after !== undefined && run === limit && sameValues(after.values, values) ? after.given : 0
+	return { values, given: before + run }
+}
+
+/** Where an order's column stands in a page's rows. */
+function placeOf(column: string, columns: readonly string[]): number {
+	const at = columns.indexOf(column.split('.').pop()!)
+	if (at < 0) {
+		throw new InvalidError(`the page is ordered by ${column}, which its rows lack: select it`)
+	}
+	return at
+}
+
+function sameValues(a: readonly SqlValue[], b: readonly SqlValue[]): boolean {
+	return a.length === b.length && a.every((value, at) => sameValue(value, b[at]!))
+}
+
+/**
+ * Whether SQLite orders two values as one: an integer and the real that is
+ * exactly it are, as `1 is 1.0`, and a bigint and the number of its value.
+ */
+function sameValue(a: SqlValue, b: SqlValue): boolean {
+	if (a instanceof Uint8Array && b instanceof Uint8Array) {
+		return Buffer.from(a).equals(b)
+	}
+	const numeric = (value: SqlValue) => typeof value === 'number' || typeof value === 'bigint'
+	// biome-ignore lint/suspicious/noDoubleEquals: == alone compares a bigint with a number by value
+	return numeric(a) && numeric(b) ? a == b : a === b
+}
+
+/**
+ * The condition that starts a page after a row's order values, or `at` them,
+ * the rows that share them too. SQLite orders a null before every value,
+ * first in ascending order and last in descending, and a comparison with a
+ * null is never true: equal is `is`, and past a null is every value ascending
+ * and nothing descending.
+ *
+ *     after   ("views" > ? or ("views" is ? and "id" > ?))
+ *     at      ("views" > ? or ("views" is ? and "id" > ?) or ("views" is ? and "id" is ?))
+ */
+function keyset(order: Parts['order'], after: readonly SqlValue[], at = false): Sql {
 	const alternatives: string[] = []
 	const values: SqlArg[] = []
-	order.forEach((each, at) => {
+	order.forEach((each, place) => {
 		const column = each.piece.text
-		const value = after[at] ?? null
+		const value = after[place] ?? null
 		if (value === null && each.direction === 'desc') {
 			return
 		}
-		const equal = order.slice(0, at).map(earlier => `${earlier.piece.text} is ?`)
-		values.push(...after.slice(0, at))
+		const equal = order.slice(0, place).map(earlier => `${earlier.piece.text} is ?`)
+		values.push(...after.slice(0, place))
 		let past = `${column} is not null`
 		if (value !== null) {
 			past = each.direction === 'asc' ? `${column} > ?` : `(${column} < ? or ${column} is null)`
@@ -1229,6 +1303,11 @@ function keyset(order: Parts['order'], after: readonly SqlValue[]): Sql {
 		}
 		alternatives.push(equal.length === 0 ? past : `(${[...equal, past].join(' and ')})`)
 	})
+	if (at) {
+		const equal = order.map(each => `${each.piece.text} is ?`)
+		alternatives.push(equal.length === 1 ? equal[0]! : `(${equal.join(' and ')})`)
+		values.push(...order.map((_, place) => after[place] ?? null))
+	}
 	return new Sql(alternatives.length === 0 ? '0' : `(${alternatives.join(' or ')})`, values)
 }
 
@@ -1243,9 +1322,14 @@ function digestOf(statement: Sql): string {
 	return hash.toString(36)
 }
 
-/** A cursor of order values: a bigint, and an infinity JSON has no number for, as their text. */
-function cursorText(values: readonly SqlValue[], digest: string): string {
-	const json = JSON.stringify({ q: digest, v: values }, (_, v) => {
+/**
+ * A cursor as a page's `next` carries it: the query's digest `q`, the order
+ * values `v`, a bigint and an infinity JSON has no number for as their text,
+ * and, when rows share them, how many were given, `g`.
+ */
+function cursorText(cursor: Cursor, digest: string): string {
+	const read = { q: digest, v: cursor.values, ...(cursor.given > 0 ? { g: cursor.given } : {}) }
+	const json = JSON.stringify(read, (_, v) => {
 		if (typeof v === 'bigint') {
 			return { n: String(v) }
 		}
@@ -1254,8 +1338,8 @@ function cursorText(values: readonly SqlValue[], digest: string): string {
 	return Buffer.from(json).toString('base64url')
 }
 
-function cursorOf(cursor: string, digest: string): SqlValue[] {
-	let read: { q?: string; v?: unknown[] }
+function cursorOf(cursor: string, digest: string): Cursor {
+	let read: { q?: string; v?: unknown[]; g?: unknown }
 	try {
 		read = JSON.parse(Buffer.from(cursor, 'base64url').toString())
 	} catch {
@@ -1266,7 +1350,11 @@ function cursorOf(cursor: string, digest: string): SqlValue[] {
 			"a cursor of another query: a page's next reads only the query that made it",
 		)
 	}
-	return read.v.map(v => {
+	const given = read.g ?? 0
+	if (read.g !== undefined && !(Number.isSafeInteger(given) && (given as number) > 0)) {
+		throw new InvalidError('a cursor that is not one: pass the next of a page')
+	}
+	const values = read.v.map(v => {
 		if (typeof v === 'object' && v !== null && 'n' in v) {
 			return BigInt((v as { n: string }).n)
 		}
@@ -1274,6 +1362,7 @@ function cursorOf(cursor: string, digest: string): SqlValue[] {
 			? Number((v as { r: string }).r)
 			: (v as SqlValue)
 	})
+	return { values, given: given as number }
 }
 
 /** An insert of rows of the same columns, the first row's. */

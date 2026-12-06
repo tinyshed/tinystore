@@ -760,7 +760,7 @@ class RowPage[T]:
     next: str | None
 ```
 
-A page of a query's rows, and the cursor that reads the next; None after the last.
+A page of a query's rows, and the cursor that reads the next; None when no row follows.
 
 ## Query
 
@@ -944,8 +944,11 @@ async def list(*, limit: int = 100, after: str | None = None) -> RowPage[T]: ...
 
 A page after the last row of the one before, by the query's order.
 
-The order ends in a unique column so that no row is read twice or
-skipped; next reads the next page, and only of this query.
+An order that ends in a unique column, ``created_at`` then ``id``,
+never repeats or hides a row whatever is written between two pages; an
+order whose last column rows share still gives every row once, as long
+as none of those rows is written between the pages. next reads the
+next page, and only of this query; it is None when no row follows.
 
 ### Query.explain
 

@@ -1,6 +1,7 @@
 package sqldb
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +43,7 @@ type Order struct {
 // Set is the columns an update sets: values, or pieces of SQL.
 type Set map[string]any
 
-// Page is a page of a query's rows, and the cursor that reads the next: "" after the last.
+// Page is a page of a query's rows, and the cursor that reads the next: "" when no row follows.
 type Page[T any] struct {
 	Rows []T
 	Next string
@@ -512,9 +514,12 @@ func After(next string) ListOption { return afterOption(next) }
 
 func (a afterOption) list(o *listOptions) { o.after = string(a) }
 
-// List is a page after the last row of the one before, by the query's order,
-// which ends in a unique column so that no row is read twice or skipped;
-// Next reads the next page, and only of this query.
+// List is a page after the last row of the one before, by the query's order.
+// An order that ends in a unique column, created_at then id, never repeats or
+// hides a row whatever is written between two pages; an order whose last
+// column rows share still gives every row once, as long as none of those rows
+// is written between the pages. Next reads the next page, and only of this
+// query; it is "" when no row follows the page.
 func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error) {
 	o := listOptions{limit: 100}
 	for _, opt := range opts {
@@ -538,43 +543,143 @@ func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error
 		return Page[T]{}, core.Errorf(core.Invalid, "a page limit of %d: a whole number", o.limit)
 	}
 	digest := digestOf(render(q.parts))
+	// One row more than the page's: whether it shares the last row's order
+	// says where the next page starts.
 	limit := o.limit
+	if limit > 0 {
+		limit++
+	}
 	paged := q.parts.with(func(p *parts) { p.limit = &limit })
+	var after *cursor
 	if o.after != "" {
-		after, err := cursorOf(o.after, digest)
+		read, err := cursorOf(o.after, digest)
 		if err != nil {
 			return Page[T]{}, err
 		}
-		keyset := keysetOf(order, after)
+		after = &read
+		keyset := keysetOf(order, read.values, read.given > 0)
 		paged = paged.with(func(p *parts) { p.conditions = append(p.conditions, kept{keyset, true}) })
+		if read.given > 0 {
+			offset := read.given
+			paged = paged.with(func(p *parts) { p.offset = &offset })
+		}
 	}
 	got, err := q.runner.rows(ctx, render(paged), "all")
 	if err != nil {
 		return Page[T]{}, err
 	}
+	next, err := nextOf(got, order, o.limit, after)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	if int64(len(got.rows)) > o.limit {
+		got.rows = got.rows[:o.limit]
+	}
 	rows, err := q.read(got)
 	if err != nil {
 		return Page[T]{}, err
 	}
-	if int64(len(got.rows)) < limit {
+	if next == nil {
 		return Page[T]{Rows: rows}, nil
 	}
-	last := got.rows[len(got.rows)-1]
-	values := make([]any, len(order))
+	return Page[T]{rows, cursorText(*next, digest)}, nil
+}
+
+// cursor is where a page ends: its last row's order values. When the row
+// after it shares them, an order that ends in no unique column, given counts
+// the rows of those values the pages gave so far, and the next page reads
+// from the first of them and skips as many; otherwise it is 0, and the next
+// page reads the rows past those values.
+//
+//	order by views, pages of 2      views  1 1 | 1 2 | 2 3
+//	the first page's cursor         values [1], given 2: a third row of 1 follows
+//	the second page's cursor        values [2], given 1: a second row of 2 follows
+type cursor struct {
+	values []any
+	given  int64
+}
+
+// nextOf is the cursor of the page after the first limit of rows, which hold
+// one row more when one follows the page: nil when none does.
+func nextOf(got answered, order []ordered, limit int64, after *cursor) (*cursor, error) {
+	if len(got.rows) == 0 {
+		return nil, nil
+	}
+	places := make([]int, len(order))
 	for i, each := range order {
 		name := each.column[strings.LastIndex(each.column, ".")+1:]
-		at := -1
-		for j, column := range got.columns {
-			if column == name {
-				at = j
-			}
+		places[i] = slices.Index(got.columns, name)
+		if places[i] < 0 {
+			return nil, core.Errorf(core.Invalid, "the page is ordered by %s, which its rows lack: select it", each.column)
 		}
-		if at < 0 {
-			return Page[T]{}, core.Errorf(core.Invalid, "the page is ordered by %s, which its rows lack: select it", each.column)
-		}
-		values[i] = last[at]
 	}
-	return Page[T]{rows, cursorText(values, digest)}, nil
+	if limit == 0 || int64(len(got.rows)) <= limit {
+		return nil, nil
+	}
+	valuesOf := func(row []any) []any {
+		values := make([]any, len(places))
+		for i, at := range places {
+			values[i] = row[at]
+		}
+		return values
+	}
+	last := valuesOf(got.rows[limit-1])
+	if !sameValues(valuesOf(got.rows[limit]), last) {
+		return &cursor{values: last}, nil
+	}
+	run := int64(1)
+	for run < limit && sameValues(valuesOf(got.rows[limit-1-run]), last) {
+		run++
+	}
+	given := run
+	// A page that begins and ends among the rows its cursor's values name adds to what was given of them.
+	if after != nil && after.given > 0 && run == limit && sameValues(after.values, last) {
+		given += after.given
+	}
+	return &cursor{values: last, given: given}, nil
+}
+
+func sameValues(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !sameValue(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameValue is whether SQLite orders two values as one: bytes by their
+// content, and an integer and the real that is exactly it, as `1 is 1.0`.
+func sameValue(a, b any) bool {
+	x, xBytes := a.([]byte)
+	y, yBytes := b.([]byte)
+	if xBytes || yBytes {
+		return xBytes && yBytes && bytes.Equal(x, y)
+	}
+	return wholeOf(a) == wholeOf(b)
+}
+
+// wholeOf is a number as an int64 when it is one exactly, a real as itself
+// otherwise, and any other value as it is.
+func wholeOf(v any) any {
+	value := reflect.ValueOf(v)
+	switch value.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return value.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return int64(value.Uint())
+	case reflect.Float32, reflect.Float64:
+		number := value.Float()
+		// past int64's range a conversion is the platform's choice: no integer is that real
+		if number >= -(1<<63) && number < 1<<63 && float64(int64(number)) == number {
+			return int64(number)
+		}
+		return number
+	}
+	return v
 }
 
 // EditOption is how an Update or a Delete writes: IfVersion.
@@ -1308,11 +1413,15 @@ func walkOrder(order []ordered) []wire.SqlOrder {
 	return walked
 }
 
-// keysetOf is the condition that starts a page after a row's order values.
-// SQLite orders a null before every value, first in ascending order and last
-// in descending, and a comparison with a null is never true: equal is `is`,
-// and past a null is every value ascending and nothing descending.
-func keysetOf(order []ordered, after []any) Piece {
+// keysetOf is the condition that starts a page after a row's order values,
+// or at them, the rows that share them too. SQLite orders a null before every
+// value, first in ascending order and last in descending, and a comparison
+// with a null is never true: equal is `is`, and past a null is every value
+// ascending and nothing descending.
+//
+//	after   ("views" > ? or ("views" is ? and "id" > ?))
+//	at      ("views" > ? or ("views" is ? and "id" > ?) or ("views" is ? and "id" is ?))
+func keysetOf(order []ordered, after []any, at bool) Piece {
 	var alternatives []string
 	var values []any
 	for at, each := range order {
@@ -1343,6 +1452,22 @@ func keysetOf(order []ordered, after []any) Piece {
 			alternatives = append(alternatives, past)
 		} else {
 			alternatives = append(alternatives, "("+strings.Join(append(equal, past), " and ")+")")
+		}
+	}
+	if at {
+		var equal []string
+		for i, each := range order {
+			equal = append(equal, each.piece.text+" is ?")
+			var value any
+			if i < len(after) {
+				value = after[i]
+			}
+			values = append(values, value)
+		}
+		if len(equal) == 1 {
+			alternatives = append(alternatives, equal[0])
+		} else {
+			alternatives = append(alternatives, "("+strings.Join(equal, " and ")+")")
 		}
 	}
 	if len(alternatives) == 0 {
@@ -1394,37 +1519,56 @@ func pythonJSON(value any) string {
 	return out.String()
 }
 
-// cursorText is a page's cursor of its last row's order values: an infinity,
-// which JSON has no number for, as {"r": "+Inf"}.
-func cursorText(values []any, digest string) string {
-	items := make([]any, len(values))
-	for i, v := range values {
+// cursorText is a page's cursor: the query's digest q, its last row's order
+// values v, an infinity, which JSON has no number for, as {"r": "+Inf"}, and,
+// when rows share them, how many were given, g.
+func cursorText(at cursor, digest string) string {
+	items := make([]any, len(at.values))
+	for i, v := range at.values {
 		if f, ok := v.(float64); ok && math.IsInf(f, 0) {
 			items[i] = map[string]string{"r": strconv.FormatFloat(f, 'g', -1, 64)}
 			continue
 		}
 		items[i] = jsonable(v)
 	}
-	text, _ := json.Marshal(map[string]any{"q": digest, "v": items})
+	written := map[string]any{"q": digest, "v": items}
+	if at.given > 0 {
+		written["g"] = at.given
+	}
+	text, _ := json.Marshal(written)
 	return base64.RawURLEncoding.EncodeToString(text)
 }
 
-func cursorOf(cursor, digest string) ([]any, error) {
-	text, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(cursor, "="))
+func cursorOf(text, digest string) (cursor, error) {
+	notOne := core.Errorf(core.Invalid, "a cursor that is not one: pass the Next of a page")
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(text, "="))
 	var read struct {
-		Q string `json:"q"`
-		V []any  `json:"v"`
+		Q string          `json:"q"`
+		V []any           `json:"v"`
+		G json.RawMessage `json:"g"`
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(text)))
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.UseNumber()
 	if err != nil || decoder.Decode(&read) != nil {
-		return nil, core.Errorf(core.Invalid, "a cursor that is not one: pass the Next of a page")
+		return cursor{}, notOne
 	}
 	if read.Q != digest || read.V == nil {
-		return nil, core.Errorf(core.Invalid, "a cursor of another query: a page's Next reads only the query that made it")
+		return cursor{}, core.Errorf(core.Invalid, "a cursor of another query: a page's Next reads only the query that made it")
 	}
-	out := make([]any, len(read.V))
-	for i, v := range read.V {
+	var given int64
+	if read.G != nil {
+		given, err = strconv.ParseInt(string(read.G), 10, 64)
+		if err != nil || given <= 0 {
+			return cursor{}, notOne
+		}
+	}
+	values, err := cursorValuesOf(read.V)
+	return cursor{values: values, given: given}, err
+}
+
+func cursorValuesOf(items []any) ([]any, error) {
+	out := make([]any, len(items))
+	for i, v := range items {
 		switch item := v.(type) {
 		case map[string]any:
 			if r, ok := item["r"]; ok {

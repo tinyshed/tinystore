@@ -763,6 +763,65 @@ func TestPagesReadOnPastANullAndAnInfinityInTheirOrder(t *testing.T) {
 	})
 }
 
+// contract: SQL-27
+func TestPagesByAnOrderRowsShareGiveEveryRowOnceAndAUniqueOrderSkipsNonePastARowGone(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := ways.Must(sqldb.Open(ctx, store, "shop", sqldb.MigrationFiles(map[string]string{
+			"0001_orders.sql": "create table orders (id integer primary key, shipped_at integer, weight)",
+		})))
+		// shipped_at: two nulls, five of 10, one of 20, three of 30; weight: an integer and the real that equals it
+		ways.Must(db.Exec(ctx, `insert into orders values (1, null, 1), (2, null, 1.0), (3, 10, 1), (4, 10, 1.0), (5, 10, 2),
+			(6, 10, 2.0), (7, 10, 2), (8, 20, 3), (9, 30, 3.0), (10, 30, 4), (11, 30, 4.5)`))
+		type Order struct {
+			ID int64
+		}
+		orders := sqldb.OpenTable[Order](db, "orders")
+		ids := func(rows []Order) []int64 {
+			out := make([]int64, len(rows))
+			for i, row := range rows {
+				out[i] = row.ID
+			}
+			return out
+		}
+		paged := func(query *sqldb.Query[Order], limit int) ([]int64, int) {
+			var read []int64
+			opts := []sqldb.ListOption{sqldb.Limit(limit)}
+			for pages := 1; ; pages++ {
+				page := ways.Must(query.List(ctx, opts...))
+				read = append(read, ids(page.Rows)...)
+				if page.Next == "" {
+					return read, pages
+				}
+				opts = []sqldb.ListOption{sqldb.Limit(limit), sqldb.After(page.Next)}
+			}
+		}
+		for _, column := range []string{"shipped_at", "weight"} {
+			for _, direction := range []sqldb.Direction{sqldb.Asc, sqldb.Desc} {
+				query := orders.OrderBy(column, direction)
+				whole := ids(ways.Must(query.All(ctx)))
+				for limit := 1; limit <= 12; limit++ {
+					read, pages := paged(query, limit)
+					if !slices.Equal(read, whole) {
+						t.Fatalf("%s %s, pages of %d: read %v, want %v", column, direction, limit, read, whole)
+					}
+					if want := (11 + limit - 1) / limit; pages != want {
+						t.Fatalf("%s %s, pages of %d: %d pages, want %d: a page has a next only when a row follows it", column, direction, limit, pages, want)
+					}
+				}
+			}
+		}
+		// by a unique column a page starts past its cursor's row, though that row is gone
+		byID := orders.OrderBy("id", sqldb.Asc)
+		first := ways.Must(byID.List(ctx, sqldb.Limit(2)))
+		ways.Must(db.Exec(ctx, "delete from orders where id = 2"))
+		second := ways.Must(byID.List(ctx, sqldb.Limit(2), sqldb.After(first.Next)))
+		if got := ids(second.Rows); !slices.Equal(got, []int64{3, 4}) {
+			t.Fatalf("second page %v, want [3 4]", got)
+		}
+	})
+}
+
 type Post struct {
 	ID    int64
 	Title string

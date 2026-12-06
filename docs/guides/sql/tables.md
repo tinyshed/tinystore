@@ -244,10 +244,13 @@ let next = newest.list(50, page.next.as_deref())?; // page.next is None after th
 
 The next page starts after the last row of this one, by the query's order,
 so a row inserted while the user reads never appears twice and never pushes
-another out of view, as `offset` would. The order must end in a unique
-column: sort by `created_at`, then `id`. A column that holds nulls pages in
-SQLite's order, so its nulls come first in ascending order and last in
-descending order.
+another out of view, as `offset` would. That holds when the order ends in a
+unique column: sort by `created_at`, then `id`. By an order whose last
+column rows share, the pages still give every row once (contract SQL-27),
+as long as none of the rows that share a value is written between two
+pages. A column that holds nulls pages in SQLite's order, so its nulls come
+first in ascending order and last in descending order. `next` is empty when
+no row follows the page.
 
 `list` takes the page's limit itself. A query with a `limit` or an `offset`
 of its own is refused there, `invalid`, rather than read every row a page at
@@ -301,8 +304,8 @@ How a longer walk goes depends on its order:
 A walk that reads on sees the rows after the last one it gave as they are
 then: a row changed or added there since the walk began comes as it is now,
 and the rows before it are not read again. That is what `list` gives a page
-at a time, and the order must end in a unique column for the same reason:
-sort by `created_at`, then `id`.
+at a time. A walk's order must end in a unique column, since it keeps no
+count of the rows that share a value: sort by `created_at`, then `id`.
 
 Raw SQL has `each` too, from one snapshot, and fails `limit` past 5
 seconds: `db.each` in Rust, Bun and Node, Python, and `sqldb.Each` in Go.

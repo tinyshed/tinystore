@@ -50,7 +50,7 @@ _Sees = Literal["live", "all", "deleted"]
 
 @dataclass(frozen=True, slots=True)
 class RowPage[T]:
-    """A page of a query's rows, and the cursor that reads the next; None after the last."""
+    """A page of a query's rows, and the cursor that reads the next; None when no row follows."""
 
     rows: list[T]
     next: str | None
@@ -259,8 +259,11 @@ class Query[T]:
     async def list(self, *, limit: int = 100, after: str | None = None) -> RowPage[T]:
         """A page after the last row of the one before, by the query's order.
 
-        The order ends in a unique column so that no row is read twice or
-        skipped; next reads the next page, and only of this query.
+        An order that ends in a unique column, ``created_at`` then ``id``,
+        never repeats or hides a row whatever is written between two pages; an
+        order whose last column rows share still gives every row once, as long
+        as none of those rows is written between the pages. next reads the
+        next page, and only of this query; it is None when no row follows.
         """
         order = self._parts.order
         if not order or any(each.column is None for each in order):
@@ -271,23 +274,17 @@ class Query[T]:
             raise InvalidError("list after a limit or an offset: list pages the rows itself and takes its own limit")
         limit = _whole(limit, "a page limit")
         digest = _digest(_render(self._parts))
-        parts = replace(self._parts, limit=limit)
-        if after is not None:
-            keyset = _keyset(order, _cursor_of(after, digest))
+        # One row more than the page's: whether it shares the last row's order says where the next page starts.
+        parts = replace(self._parts, limit=limit + 1 if limit > 0 else 0)
+        cursor = _cursor_of(after, digest) if after is not None else None
+        if cursor is not None:
+            keyset = _keyset(order, cursor.values, at=cursor.given > 0)
             parts = replace(parts, conditions=(*parts.conditions, _Kept(keyset, True)))
+            parts = replace(parts, offset=cursor.given or None)
         answered = await self._runner.rows(_render(parts), "all")
-        rows = self._rows(answered)
-        if len(answered.rows) < limit:
-            return RowPage(rows, None)
-        last = answered.rows[-1]
-        values: list[SqlValue] = []
-        for each in order:
-            assert each.column is not None
-            name = each.column.split(".")[-1]
-            if name not in answered.columns:
-                raise InvalidError(f"the page is ordered by {each.column}, which its rows lack: select it")
-            values.append(last[answered.columns.index(name)])
-        return RowPage(rows, _cursor_text(values, digest))
+        following = _next_cursor(answered, order, limit, cursor)
+        rows = self._rows(replace(answered, rows=answered.rows[:limit]))
+        return RowPage(rows, None if following is None else _cursor_text(following, digest))
 
     async def explain(self) -> list[str]:
         """SQLite's plan for the query, a line a step."""
@@ -881,28 +878,92 @@ def _walk_order(order: Sequence[_Order]) -> list[Ordered] | None:
     return [{"column": (each.column or "").split(".")[-1], "descending": each.direction == "desc"} for each in order]
 
 
-def _keyset(order: Sequence[_Order], after: Sequence[SqlValue]) -> Sql:
-    """The condition that starts a page after a row's order values.
+@dataclass(frozen=True, slots=True)
+class _Cursor:
+    """Where a page ends: its last row's order values.
+
+    When the row after it shares them, an order that ends in no unique
+    column, ``given`` counts the rows of those values the pages gave so far,
+    and the next page reads from the first of them and skips as many;
+    otherwise it is 0, and the next page reads the rows past those values::
+
+        order by views, pages of 2      views  1 1 | 1 2 | 2 3
+        the first page's cursor         values [1], given 2: a third row of 1 follows
+        the second page's cursor        values [2], given 1: a second row of 2 follows
+    """
+
+    values: list[SqlValue]
+    given: int = 0
+
+
+def _next_cursor(answered: Answered, order: Sequence[_Order], limit: int, after: _Cursor | None) -> _Cursor | None:
+    """The cursor of the page after a page's rows and the one read after them: None when no row follows."""
+    ordered = _order_values(answered, order)
+    if limit == 0 or len(ordered) <= limit:
+        return None
+    last = limit - 1
+    values = ordered[last]
+    if not _same_values(ordered[limit], values):
+        return _Cursor(values)
+    run = 0
+    while run < limit and _same_values(ordered[last - run], values):
+        run += 1
+    # A page that begins and ends among the rows its cursor's values name adds to what was given of them.
+    before = after.given if after is not None and run == limit and _same_values(after.values, values) else 0
+    return _Cursor(values, before + run)
+
+
+def _order_values(answered: Answered, order: Sequence[_Order]) -> list[list[SqlValue]]:
+    """The values of the order's columns in each of the rows."""
+    if not answered.rows:
+        return []
+    places: list[int] = []
+    for each in order:
+        column = each.column or ""
+        name = column.split(".")[-1]
+        if name not in answered.columns:
+            raise InvalidError(f"the page is ordered by {column}, which its rows lack: select it")
+        places.append(answered.columns.index(name))
+    return [[row[place] for place in places] for row in answered.rows]
+
+
+def _same_values(a: Sequence[SqlValue], b: Sequence[SqlValue]) -> bool:
+    """Whether SQLite orders two rows' values as one: an integer and the real that is exactly it are, as ``1 is 1.0``.
+
+    Python's ``==`` says the same: it compares an int and a float exactly, and text never equals bytes.
+    """
+    return len(a) == len(b) and all(x == y for x, y in zip(a, b, strict=True))
+
+
+def _keyset(order: Sequence[_Order], after: Sequence[SqlValue], *, at: bool = False) -> Sql:
+    """The condition that starts a page after a row's order values, or ``at`` them, the rows that share them too.
 
     SQLite orders a null before every value, first in ascending order and last
     in descending, and a comparison with a null is never true: equal is `is`,
-    and past a null is every value ascending and nothing descending.
+    and past a null is every value ascending and nothing descending::
+
+        after   ("views" > ? or ("views" is ? and "id" > ?))
+        at      ("views" > ? or ("views" is ? and "id" > ?) or ("views" is ? and "id" is ?))
     """
     alternatives: list[str] = []
     values: list[SqlArg] = []
-    for at, each in enumerate(order):
+    for place, each in enumerate(order):
         column = each.piece.text
-        value = after[at] if at < len(after) else None
+        value = after[place] if place < len(after) else None
         if value is None and each.direction == "desc":
             continue
-        equal = [f"{earlier.piece.text} is ?" for earlier in order[:at]]
-        values.extend(after[:at])
+        equal = [f"{earlier.piece.text} is ?" for earlier in order[:place]]
+        values.extend(after[:place])
         if value is None:
             past = f"{column} is not null"
         else:
             past = f"{column} > ?" if each.direction == "asc" else f"({column} < ? or {column} is null)"
             values.append(value)
         alternatives.append(past if not equal else f"({' and '.join([*equal, past])})")
+    if at:
+        same = [f"{each.piece.text} is ?" for each in order]
+        alternatives.append(same[0] if len(same) == 1 else f"({' and '.join(same)})")
+        values.extend(after[place] if place < len(after) else None for place in range(len(order)))
     if not alternatives:
         return Sql("0", ())
     return Sql(f"({' or '.join(alternatives)})", tuple(values))
@@ -921,21 +982,33 @@ def _digest(statement: Sql) -> str:
     return format(hash_, "x")
 
 
-def _cursor_text(values: Sequence[SqlValue], digest: str) -> str:
-    text = json.dumps({"q": digest, "v": [_jsonable(v) for v in values]}, separators=(",", ":"))
+def _cursor_text(cursor: _Cursor, digest: str) -> str:
+    """A cursor as a page's next carries it.
+
+    The query's digest q, the order values v and, when rows share them, how many were given, g.
+    """
+    written: dict[str, Any] = {"q": digest, "v": [_jsonable(v) for v in cursor.values]}
+    if cursor.given > 0:
+        written["g"] = cursor.given
+    text = json.dumps(written, separators=(",", ":"))
     return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
 
 
-def _cursor_of(cursor: str, digest: str) -> list[SqlValue]:
+def _cursor_of(cursor: str, digest: str) -> _Cursor:
+    not_one = "a cursor that is not one: pass the next of a page"
     try:
         read = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     except (ValueError, TypeError):
-        raise InvalidError("a cursor that is not one: pass the next of a page") from None
+        raise InvalidError(not_one) from None
     kept = cast("dict[str, Any]", read) if isinstance(read, dict) else {}
     if kept.get("q") != digest or not isinstance(kept.get("v"), list):
         raise InvalidError("a cursor of another query: a page's next reads only the query that made it")
+    given = kept.get("g", 0)
+    if "g" in kept and (isinstance(given, bool) or not isinstance(given, int) or given <= 0):
+        raise InvalidError(not_one)
     items = cast("list[Any]", kept["v"])
-    return [bytes.fromhex(cast("dict[str, str]", v)["b"]) if isinstance(v, dict) else v for v in items]
+    values = [bytes.fromhex(cast("dict[str, str]", v)["b"]) if isinstance(v, dict) else v for v in items]
+    return _Cursor(values, given)
 
 
 def _insert_of(table: str, rows: Sequence[dict[str, Any]], version: str | None) -> Sql:

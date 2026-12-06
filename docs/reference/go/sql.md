@@ -441,7 +441,7 @@ type Page[T any] struct {
 }
 ```
 
-Page is a page of a query's rows, and the cursor that reads the next: "" after the last.
+Page is a page of a query's rows, and the cursor that reads the next: "" when no row follows.
 
 ## Piece
 
@@ -637,7 +637,7 @@ Limit is how many rows the query reads at most.
 func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error)
 ```
 
-List is a page after the last row of the one before, by the query's order, which ends in a unique column so that no row is read twice or skipped; Next reads the next page, and only of this query.
+List is a page after the last row of the one before, by the query's order. An order that ends in a unique column, created\_at then id, never repeats or hides a row whatever is written between two pages; an order whose last column rows share still gives every row once, as long as none of those rows is written between the pages. Next reads the next page, and only of this query; it is "" when no row follows the page.
 
 ### Query.Offset
 

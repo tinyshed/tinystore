@@ -316,6 +316,11 @@ impl Rows {
         self.columns.len()
     }
 
+    /// Keeps its first `rows` rows.
+    pub(crate) fn keep(&mut self, rows: usize) {
+        self.values.truncate(rows.saturating_mul(self.columns.len()));
+    }
+
     /// Each row as a `T`: a struct by its columns' names, a tuple by their
     /// order, or a single value when the row has one column.
     pub(crate) fn decode<T: DeserializeOwned>(self) -> Result<Vec<T>> {

@@ -700,9 +700,12 @@ impl<T: DeserializeOwned> Query<'_, T> {
         }
     }
 
-    /// A page after the last row of the one before, by the query's order,
-    /// which ends in a unique column so that no row is read twice or skipped;
-    /// `next` reads the next page, and only of this query.
+    /// A page after the last row of the one before, by the query's order;
+    /// `next` reads the next page, and only of this query, and is none when
+    /// no row follows the page. By an order that ends in a unique column,
+    /// `created_at` then `id`, no row is read twice or skipped whatever is
+    /// written between two pages; by one whose last column rows share, every
+    /// row still comes once while none of those rows is written between them.
     pub fn list(&self, limit: u64, after: Option<&str>) -> Result<Page<T>> {
         let (statement, paging) = self.parts.page_sql(limit, after)?;
         paging.page(self.runner.rows_of(&statement, Wanted::All)?)
@@ -883,16 +886,19 @@ impl Parts {
         }
         let digest = digest_of(&render(self)?);
         let mut parts = self.clone();
-        parts.limit = Some(limit);
-        if let Some(after) = after {
-            let values = cursor_of(after, &digest)?;
+        // One row more than the page's: whether it shares the last row's
+        // order says where the next page starts.
+        parts.limit = Some(limit.saturating_add(u64::from(limit > 0)));
+        let after = after.map(|after| cursor_of(after, &digest)).transpose()?;
+        if let Some(after) = &after {
             // A cursor is anyone's to send: one short of the order's values is no page's.
-            if values.len() != order.len() {
+            if after.values.len() != order.len() {
                 return Err(Error::invalid("a cursor that is not one: pass the next of a page"));
             }
-            parts.conditions.push(keyset(order, &values));
+            parts.conditions.push(keyset(order, &after.values, after.given > 0));
+            parts.offset = (after.given > 0).then_some(after.given);
         }
-        let paging = Paging { order: order.clone(), limit, digest, nested: self.nested() };
+        let paging = Paging { order: order.clone(), limit, digest, nested: self.nested(), after };
         Ok((render(&parts)?, paging))
     }
 
@@ -1089,23 +1095,111 @@ impl Parts {
     }
 }
 
-/// What makes a page of the rows a page's statement gave: the rows decoded,
-/// and the cursor of the next page from the last row's order values when the
-/// page is full.
+/// What makes a page of the rows a page's statement gave, which reads one
+/// row more than the page holds: the page's rows decoded, and the cursor of
+/// the next page when a row follows them.
 pub(crate) struct Paging {
     order: Vec<Order>,
     limit: u64,
     digest: String,
     nested: Vec<Nested>,
+    /// The cursor this page was read after.
+    after: Option<Cursor>,
+}
+
+/// Where a page ends: its last row's order values. When the row after it
+/// shares them, an order that ends in no unique column, `given` counts the
+/// rows of those values the pages gave so far, and the next page reads from
+/// the first of them and skips as many; otherwise it is 0, and the next page
+/// reads the rows past those values.
+///
+/// ```text
+/// order by views, pages of 2      views  1 1 | 1 2 | 2 3
+/// the first page's cursor         values [1], given 2: a third row of 1 follows
+/// the second page's cursor        values [2], given 1: a second row of 2 follows
+/// ```
+struct Cursor {
+    values: Vec<Value>,
+    given: u64,
 }
 
 impl Paging {
-    pub(crate) fn page<T: DeserializeOwned>(self, rows: Rows) -> Result<Page<T>> {
-        let last = last_order_values(&rows, &self.order)?;
-        let full = rows.len() as u64 == self.limit;
-        let decoded: Vec<T> = rows.nesting(self.nested).decode()?;
-        let next = if full && self.limit > 0 { last.map(|values| cursor_text(&values, &self.digest)) } else { None };
-        Ok(Page { rows: decoded, next })
+    pub(crate) fn page<T: DeserializeOwned>(self, mut rows: Rows) -> Result<Page<T>> {
+        let next = self.next(&rows)?;
+        rows.keep(usize::try_from(self.limit).unwrap_or(usize::MAX));
+        let next = next.map(|cursor| cursor_text(&cursor, &self.digest));
+        Ok(Page { rows: rows.nesting(self.nested).decode()?, next })
+    }
+
+    /// The cursor of the page after `rows`, the page's and the one read
+    /// after them: none when no row follows the page.
+    fn next(&self, rows: &Rows) -> Result<Option<Cursor>> {
+        let ordered = OrderValues::of(rows, &self.order)?;
+        let page = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        if page == 0 || rows.len() <= page {
+            return Ok(None);
+        }
+        let last = page - 1;
+        if !ordered.tie(last, page) {
+            return Ok(Some(Cursor { values: ordered.values(last), given: 0 }));
+        }
+        let run = (0..page).rev().take_while(|row| ordered.tie(*row, last)).count();
+        let values = ordered.values(last);
+        // A page that begins and ends among the rows its cursor's values name adds to what was given of them.
+        let before = self.after.as_ref().filter(|after| run == page && same_values(&after.values, &values));
+        let given = before.map_or(0, |after| after.given).saturating_add(run as u64);
+        Ok(Some(Cursor { values, given }))
+    }
+}
+
+/// The values of the order's columns in each of a page's rows.
+struct OrderValues<'a> {
+    rows: &'a Rows,
+    /// Where each of the order's columns stands in a row.
+    columns: Vec<usize>,
+}
+
+impl<'a> OrderValues<'a> {
+    fn of(rows: &'a Rows, order: &[Order]) -> Result<OrderValues<'a>> {
+        if rows.len() == 0 {
+            return Ok(OrderValues { rows, columns: Vec::new() });
+        }
+        let place = |each: &Order| {
+            let column = each.column.as_deref().unwrap_or_default();
+            let name = column.rsplit('.').next().unwrap_or(column);
+            rows.columns().iter().position(|have| have == name).ok_or_else(|| {
+                Error::invalid(format!("the page is ordered by {column}, which its rows lack: select it"))
+            })
+        };
+        Ok(OrderValues { rows, columns: order.iter().map(place).collect::<Result<_>>()? })
+    }
+
+    fn value(&self, row: usize, column: usize) -> &Value {
+        self.rows.value_at(row * self.rows.width() + column)
+    }
+
+    fn values(&self, row: usize) -> Vec<Value> {
+        self.columns.iter().map(|column| self.value(row, *column).clone()).collect()
+    }
+
+    /// Whether two rows share every value of the order.
+    fn tie(&self, a: usize, b: usize) -> bool {
+        self.columns.iter().all(|column| same_value(self.value(a, *column), self.value(b, *column)))
+    }
+}
+
+fn same_values(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+}
+
+/// Whether SQLite orders two values as one: an integer and the real that is
+/// exactly it are, as `1 is 1.0`.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Integer(whole), Value::Real(real)) | (Value::Real(real), Value::Integer(whole)) => {
+            *whole as f64 == *real && *real as i64 == *whole
+        }
+        (a, b) => a == b,
     }
 }
 
@@ -1122,7 +1216,7 @@ pub(crate) fn read_on(statement: &Sql, key: &[Key], after: &[Value]) -> Result<S
         Ok(Order { piece, column: Some(key.column.clone()), direction: key.direction })
     };
     let order = key.iter().map(ordered).collect::<Result<Vec<_>>>()?;
-    let past = keyset(&order, after);
+    let past = keyset(&order, after, false);
     let by: Vec<String> = order.iter().map(|each| format!("{} {}", each.piece.text(), each.direction.text())).collect();
     let text = format!("select * from ({}) where {} order by {}", statement.text(), past.text(), by.join(", "));
     let values = statement.values().iter().chain(past.values()).cloned().collect();
@@ -1182,25 +1276,6 @@ pub(crate) fn upsert_sql<T: Serialize>(parts: &Parts, rows: &[T], upsert: Upsert
 pub(crate) fn plan_of(rows: Rows) -> Result<Vec<String>> {
     let rows: Vec<(i64, i64, i64, String)> = rows.decode()?;
     Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
-}
-
-/// The values of the order's columns in the last of `rows`.
-fn last_order_values(rows: &Rows, order: &[Order]) -> Result<Option<Vec<Value>>> {
-    if rows.len() == 0 {
-        return Ok(None);
-    }
-    let width = rows.width();
-    let start = (rows.len() - 1) * width;
-    let mut values = Vec::with_capacity(order.len());
-    for each in order {
-        let column = each.column.as_deref().unwrap_or_default();
-        let name = column.rsplit('.').next().unwrap_or(column);
-        let at = rows.columns().iter().position(|have| have == name).ok_or_else(|| {
-            Error::invalid(format!("the page is ordered by {column}, which its rows lack: select it"))
-        })?;
-        values.push(rows.value_at(start + at).clone());
-    }
-    Ok(Some(values))
 }
 
 fn refuse(parts: &mut Parts, why: String) {
@@ -1412,11 +1487,17 @@ fn insert_of<T: Serialize>(parts: &Parts, rows: &[T]) -> Result<Sql> {
     Ok(Sql::piece(text, values, false))
 }
 
-/// The condition that starts a page after a row's order values. SQLite
-/// orders a null before every value, first in ascending order and last in
-/// descending, and a comparison with a null is never true: equal is `is`,
-/// and past a null is every value ascending and nothing descending.
-fn keyset(order: &[Order], after: &[Value]) -> Sql {
+/// The condition that starts a page after a row's order values, or `at`
+/// them, the rows that share them too. SQLite orders a null before every
+/// value, first in ascending order and last in descending, and a comparison
+/// with a null is never true: equal is `is`, and past a null is every value
+/// ascending and nothing descending.
+///
+/// ```text
+/// after   ("views" > ? or ("views" is ? and "id" > ?))
+/// at      ("views" > ? or ("views" is ? and "id" > ?) or ("views" is ? and "id" is ?))
+/// ```
+fn keyset(order: &[Order], after: &[Value], at: bool) -> Sql {
     let mut alternatives = Vec::with_capacity(order.len());
     let mut values = Vec::new();
     for (at, each) in order.iter().enumerate() {
@@ -1434,6 +1515,11 @@ fn keyset(order: &[Order], after: &[Value]) -> Sql {
         terms.push(past.0);
         values.extend(past.1);
         alternatives.push(if terms.len() == 1 { terms.remove(0) } else { format!("({})", terms.join(" and ")) });
+    }
+    if at {
+        let equal: Vec<String> = order.iter().map(|each| format!("{} is ?", each.piece.text())).collect();
+        alternatives.push(if equal.len() == 1 { equal.concat() } else { format!("({})", equal.join(" and ")) });
+        values.extend(order.iter().enumerate().map(|(at, _)| after.get(at).cloned().unwrap_or(Value::Null)));
     }
     if alternatives.is_empty() {
         return Sql::piece("0".to_owned(), Vec::new(), true);
@@ -1482,12 +1568,17 @@ fn value_of(json: &serde_json::Value) -> Option<Value> {
     })
 }
 
-fn cursor_text(values: &[Value], digest: &str) -> String {
-    let json = serde_json::json!({ "q": digest, "v": values.iter().map(json_of).collect::<Vec<_>>() });
+/// A cursor as a page's `next` carries it: the query's digest `q`, the order
+/// values `v` and, when rows share them, how many were given, `g`.
+fn cursor_text(cursor: &Cursor, digest: &str) -> String {
+    let mut json = serde_json::json!({ "q": digest, "v": cursor.values.iter().map(json_of).collect::<Vec<_>>() });
+    if cursor.given > 0 {
+        json["g"] = cursor.given.into();
+    }
     crate::text::hex(json.to_string().as_bytes())
 }
 
-fn cursor_of(cursor: &str, digest: &str) -> Result<Vec<Value>> {
+fn cursor_of(cursor: &str, digest: &str) -> Result<Cursor> {
     let not_one = || Error::invalid("a cursor that is not one: pass the next of a page");
     let bytes = (0..cursor.len())
         .step_by(2)
@@ -1499,5 +1590,10 @@ fn cursor_of(cursor: &str, digest: &str) -> Result<Vec<Value>> {
         return Err(Error::invalid("a cursor of another query: a page's next reads only the query that made it"));
     }
     let values = read.get("v").and_then(serde_json::Value::as_array).ok_or_else(not_one)?;
-    values.iter().map(value_of).collect::<Option<Vec<_>>>().ok_or_else(not_one)
+    let values = values.iter().map(value_of).collect::<Option<Vec<_>>>().ok_or_else(not_one)?;
+    let given = match read.get("g") {
+        Some(given) => given.as_u64().filter(|given| *given > 0).ok_or_else(not_one)?,
+        None => 0,
+    };
+    Ok(Cursor { values, given })
 }
