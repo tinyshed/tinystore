@@ -166,12 +166,13 @@ fn a_reader_takes_its_turn_on_the_pool_after_each_snapshot() {
     let (walk, reader) = fixture.walk(fixture.numbers(3, 1));
     // run here, as the wire runs a walk's first snapshot on the thread that asked
     reader.run();
-    assert_eq!(fixture.snapshots(), 1, "one snapshot on the thread that ran it, the next the pool's");
+    // No count of snapshots here: the pool may have taken the next already.
     let (parts, end) = taken(&walk);
     assert_eq!(parts, [0, 1, 2]);
     assert!(matches!(end, End::Done), "{end:?}");
     let threads = fixture.seen.threads.lock().unwrap();
-    assert_eq!(threads[0], std::thread::current().id());
+    assert_eq!(threads[0], std::thread::current().id(), "one snapshot on the thread that ran it");
+    assert_eq!(threads.len(), 3, "a snapshot a part");
     assert!(threads[1..].iter().all(|thread| *thread != threads[0]), "the snapshots after it ran on the pool");
 }
 
