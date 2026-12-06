@@ -88,11 +88,22 @@ pub(crate) struct Head {
     pub(crate) size: u32,
 }
 
-/// The entry's bytes, length to check, and its check.
+/// Whether `pages` are one entry's: a body [`decode`] reads back. A commit of
+/// more is written as no entry, since a reader would take it for damage.
+pub(crate) fn fits(pages: &[(u32, &[u8])]) -> bool {
+    body_of(pages) <= LARGEST
+}
+
+fn body_of(pages: &[(u32, &[u8])]) -> usize {
+    pages.iter().fold(FIXED, |bytes, (_, page)| bytes.saturating_add(4 + page.len()))
+}
+
+/// The entry's bytes, length to check, and its check, of pages that [`fits`]
+/// passed.
 pub(crate) fn encode(head: &Head, pages: &[(u32, &[u8])]) -> (Vec<u8>, [u8; CHECK]) {
-    let pages_bytes: usize = pages.iter().map(|(_, page)| 4 + page.len()).sum();
-    let mut bytes = Vec::with_capacity(4 + FIXED + pages_bytes + CHECK);
-    bytes.extend_from_slice(&u32::try_from(FIXED + pages_bytes).unwrap_or(u32::MAX).to_le_bytes());
+    let body = body_of(pages);
+    let mut bytes = Vec::with_capacity(4 + body + CHECK);
+    bytes.extend_from_slice(&u32::try_from(body).unwrap_or(u32::MAX).to_le_bytes());
     bytes.push(head.kind as u8);
     bytes.extend_from_slice(&head.sequence.to_le_bytes());
     bytes.extend_from_slice(&head.epoch.to_le_bytes());

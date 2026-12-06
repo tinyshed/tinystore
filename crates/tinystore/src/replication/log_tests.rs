@@ -42,6 +42,38 @@ fn a_log_keeps_its_bounds_and_counts_on_past_the_segments_it_removed() {
     assert_eq!(*sequences.last().unwrap(), 600 + 2, "a beginning, the table and each insert");
 }
 
+// contract: REPL-14
+#[test]
+fn a_commit_past_what_an_entry_holds_is_a_gap_the_log_reads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join(DIR).join("test.db");
+    let bounds = Bounds { segment: 64 << 10, keep: 256 << 10, keep_free: 0 };
+    let log = Log::open(logs.clone(), bounds, Arc::default()).unwrap();
+    let observer: &dyn crate::sqlite::Observe = &log;
+    let position = |frame| crate::sqlite::Position { checkpoints: 1, salts: [7, 9], frame };
+    let page = vec![5u8; 4096];
+    let commit = |frame, pages: u32| crate::sqlite::Commit {
+        position: position(frame),
+        page_size: 4096,
+        size: pages,
+        pages: (1..=pages).map(|number| (number, page.as_slice())).collect(),
+    };
+    observer.begin(position(0), 0).unwrap();
+    observer.committed(&commit(2, 2)).unwrap();
+    // 262,144 pages of 4 KiB with their numbers are past 1 GiB: one buffer stands for each, and none is copied
+    observer.committed(&commit(262_146, 262_144)).unwrap();
+    observer.committed(&commit(262_147, 1)).unwrap();
+    observer.sync().unwrap();
+    assert_eq!(observer.last(), Some(position(262_147)), "the log stands where the commits end");
+    let mut kinds = Vec::new();
+    Log::read(&logs, |entry| {
+        kinds.push((entry.sequence, entry.kind, entry.pages.len()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(kinds, [(1, Kind::Begin, 0), (2, Kind::Commit, 2), (3, Kind::Gap, 0), (4, Kind::Commit, 1)]);
+}
+
 // contract: REPL-04
 #[test]
 fn a_copy_takes_a_file_s_log_whole_with_no_engine_open() {

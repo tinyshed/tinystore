@@ -350,6 +350,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **REPL-11** A link beyond loopback MUST use TLS unless the node says `insecure`; a node whose token is wrong MUST take nothing.
 - **REPL-12** A counter's add on a copy MUST count once at its home however often it is sent.
 - **REPL-13** A node MUST copy no `records.db`, no `metrics.db` and no database of `local/`, which are each node's own; a node whose `files` name one MUST be refused at its open, naming the file.
+- **REPL-14** A commit past what one entry of a file's log holds, 1 GiB of its pages, MUST be kept by the file and written to its log as a gap, which the log and every copy read back: a copy MUST take that commit with the snapshot it starts again from, and never an entry it reads as damage.
 
 ## 6. Wire and SDKs
 

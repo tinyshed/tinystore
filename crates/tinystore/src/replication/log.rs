@@ -767,6 +767,17 @@ impl Observe for Log {
     }
 
     fn committed(&self, commit: &Commit<'_>) -> Result<()> {
+        if !entry::fits(&commit.pages) {
+            // An entry past its bound reads back as damage, in this log and in every copy's: the log says a gap
+            // where the commit ends, and a copy takes the commit with the snapshot it starts again from.
+            tracing::warn!(
+                target: "tinystore",
+                log = %self.dir.display(),
+                pages = commit.pages.len(),
+                "a commit past what one entry of the log holds: a copy of the file starts again from a snapshot"
+            );
+            return self.append(Kind::Gap, commit.position, 0, 0, &[]);
+        }
         self.append(Kind::Commit, commit.position, commit.page_size, commit.size, &commit.pages)
     }
 
