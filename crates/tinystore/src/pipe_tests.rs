@@ -587,6 +587,37 @@ fn a_pipes_store_holds_the_series_its_options_say_and_a_pipe_that_joins_it_asks_
     drop((first, same, unasked));
 }
 
+// contract: STORE-05
+#[test]
+fn a_pipes_store_holds_the_memory_its_options_say_and_a_pipe_that_joins_it_asks_for_the_same_or_nothing() {
+    use crate::wire::protocol::StoreOptions;
+
+    let asking = |bytes: u64| StoreOptions { memory: Some(bytes), ..StoreOptions::default() }.encode();
+    let dir = tempfile::tempdir().unwrap();
+    let first = Pipe::open(dir.path(), &asking(1 << 20), None).unwrap();
+    let (same, unasked) = (Pipe::open(dir.path(), &asking(1 << 20), None).unwrap(), Pipe::open(dir.path(), &[], None));
+    let refused = Pipe::open(dir.path(), &asking(7), None).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "pipe: the store is open with a memory of 1048576 bytes, and asked for 7: open it with 1048576 or without \
+         memory: invalid"
+    );
+    drop((first, same, unasked));
+    let none = tempfile::tempdir().unwrap();
+    assert_eq!(Pipe::open(none.path(), &asking(0), None).unwrap_err().kind(), crate::ErrorKind::Invalid);
+}
+
+// contract: STORE-05
+#[test]
+fn a_store_given_no_memory_holds_256_mib_and_one_given_none_to_work_in_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(dir.path(), crate::Options::default()).unwrap();
+    assert_eq!((store.memory().limit(), store.memory().bounded()), (256 << 20, true));
+    store.close().unwrap();
+    let none = crate::Options { memory: Some(0), ..crate::Options::default() };
+    assert_eq!(crate::Store::open(dir.path(), none).unwrap_err().kind(), crate::ErrorKind::Invalid);
+}
+
 #[test]
 fn a_pipes_store_opens_as_its_options_say_and_a_pipe_that_joins_it_asks_for_the_same_or_nothing() {
     use crate::wire::protocol::StoreOptions;

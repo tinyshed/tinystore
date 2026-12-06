@@ -119,6 +119,8 @@ class Started:
     """with self_metrics, the machine it runs on too"""
     max_series: int | None = None
     """the metrics series the store holds at most, when not the store's own 100,000"""
+    memory: int | None = None
+    """the bytes the store's work holds at once, when not the store's own 256 MiB"""
     cli: bool = False
     """with the core in this process, an endpoint that lets the command line write while the program runs"""
 
@@ -180,6 +182,8 @@ def _store_flags(started: Started) -> list[str]:
             flags.append("--no-system-metrics")
     if started.max_series is not None:
         flags += ["--max-series", str(started.max_series)]
+    if started.memory is not None:
+        flags += ["--memory", str(started.memory)]
     return flags
 
 
@@ -227,6 +231,7 @@ def in_process(
         self_metrics=started.self_metrics,
         without_system=started.self_metrics and not started.system_metrics,
         max_series=started.max_series,
+        memory=started.memory,
         clock=None if clock is None else unix_ms(clock, "a clock's start"),
         cli=started.cli,
     )

@@ -33,7 +33,7 @@ from ._connection import (
 from ._time import Duration, ms, spelled
 from ._values import json_values, values_of
 from .backup import Backup, backup
-from .blobs import Files, FilesOptions, Size, WhenFull, open_files
+from .blobs import Files, FilesOptions, Size, WhenFull, bytes_of, open_files
 from .channels import Channel
 from .clock import Clock
 from .config import Config
@@ -795,6 +795,7 @@ async def open(
     older_encryption_keys: Sequence[str | os.PathLike[str]] = (),
     self_metrics: bool | SelfMetrics = False,
     max_series: int | None = None,
+    memory: Size | None = None,
 ) -> Store:
     """Opens the store in a directory, and returns once it answers.
 
@@ -839,6 +840,10 @@ async def open(
     - ``max_series``: the metrics series the store holds at most, a new
       series past them a LimitError; 100,000 unless given. A sidecar found
       running keeps its own.
+    - ``memory``: what the store's work holds at once, in bytes or as
+      ``"1GiB"``: a call that alone wants more is a LimitError naming
+      ``store memory``. 256 MiB unless given; a sidecar found running keeps
+      its own.
     """
     return await opened_as(
         Store,
@@ -855,6 +860,7 @@ async def open(
         older_encryption_keys=older_encryption_keys,
         self_metrics=self_metrics,
         max_series=max_series,
+        memory=memory,
     )
 
 
@@ -874,6 +880,7 @@ async def opened_as[S: Store](
     older_encryption_keys: Sequence[str | os.PathLike[str]] = (),
     self_metrics: bool | SelfMetrics = False,
     max_series: int | None = None,
+    memory: Size | None = None,
 ) -> S:
     """Opens as ``open`` does, the store made by ``made``: a test's, which removes its directory at close."""
     where = _directory(directory)
@@ -886,6 +893,7 @@ async def opened_as[S: Store](
         idle=idle,
         self_metrics=self_metrics,
         max_series=max_series,
+        memory=_memory(memory),
     )
     dial = _dial(where, started, private=private, embedded=embedded, library=library, binary=binary, clock=clock)
     link = Link(asking(dial, where, durability))
@@ -913,6 +921,16 @@ def _check_open(
         raise InvalidError("a clock is a private or an embedded store's: a shared sidecar runs on the system's time")
 
 
+def _memory(memory: Size | None) -> int | None:
+    """The bytes open's memory says, refused when no store works in them, before anything starts."""
+    if memory is None:
+        return None
+    held = bytes_of(memory)
+    if held == 0:
+        raise InvalidError("open: a memory of 0 bytes, which holds no work")
+    return held
+
+
 def _started(
     *,
     cli: bool,
@@ -922,6 +940,7 @@ def _started(
     idle: Duration | None,
     self_metrics: bool | SelfMetrics,
     max_series: int | None,
+    memory: int | None,
 ) -> Started:
     """What a server or a core that open starts is started with, as open's options say."""
     key = None if encryption_key_file is None else str(encryption_key_file)
@@ -933,6 +952,7 @@ def _started(
         self_metrics=self_metrics is not False,
         system_metrics=isinstance(self_metrics, bool) or self_metrics.get("system", True),
         max_series=max_series,
+        memory=memory,
         cli=cli,
     )
 

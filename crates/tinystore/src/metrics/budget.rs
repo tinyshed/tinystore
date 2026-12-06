@@ -42,8 +42,8 @@ pub(super) struct Budget {
     /// A comparison's, whose windows are its buckets: its refusal asks for
     /// fewer windows, or for its groups a page at a time.
     comparing: bool,
-    /// A walk's, which counts what it reads and is refused none of it: a
-    /// walk holds a snapshot's room of the store's memory, whatever it reads.
+    /// A walk's, which counts what it reads and is refused nothing: a walk
+    /// holds a snapshot's room of the store's memory, whatever it reads.
     walking: bool,
 }
 
@@ -69,8 +69,8 @@ impl Budget {
         Budget { planning: true, ..Budget::default() }
     }
 
-    /// The budget of an aggregate's plan: what its walk would read, which
-    /// nothing bounds, and the buckets it would answer, which notes theirs.
+    /// The budget of an aggregate's plan: what its walk would read and
+    /// answer, counted, which no bound of a query stops.
     pub(super) fn planning_a_walk() -> Budget {
         Budget { planning: true, walking: true, ..Budget::default() }
     }
@@ -172,7 +172,7 @@ impl Budget {
     /// and the bound, by the names every SDK reads.
     fn take(&mut self, spent: usize, more: usize, bound: &'static Limit) -> Result<usize> {
         let wanted = spent.saturating_add(more);
-        if wanted <= most(bound) || (self.walking && *bound != ANSWER) {
+        if wanted <= most(bound) || self.walking {
             return Ok(wanted);
         }
         if self.planning {

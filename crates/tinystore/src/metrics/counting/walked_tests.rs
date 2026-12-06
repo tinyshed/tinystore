@@ -103,3 +103,20 @@ fn a_series_whose_blocks_lie_whole_in_their_buckets_is_answered_with_no_sample_r
         assert!(cut.decoded > 0 && cut.decoded <= hosts as usize * 720, "{cut:?}");
     }
 }
+
+// contract: MET-21
+#[test]
+fn a_page_passes_a_stretch_without_samples_by_its_rows_and_joins_no_more_than_it_answers() {
+    let mut decoded = Vec::new();
+    for days in [2, 20] {
+        let f = fixture();
+        packed(&f, 4, 3);
+        // the range begins days before the first sample: thousands of empty minutes come first
+        let query = f.metrics().query().name("requests_total").since(HOUR * 24 * days).every(MINUTE);
+        let (costs, buckets) = pages(&query, Op::Increase, 10);
+        assert_eq!((costs.len(), buckets), (18, 180), "every page full, the empty days on none");
+        decoded.push(costs.iter().map(|cost| cost.decoded).collect::<Vec<_>>());
+        assert!(costs.iter().all(|cost| cost.snapshots <= 2), "a stretch or two a page: {costs:?}");
+    }
+    assert_eq!(decoded[0], decoded[1], "what a page reads is its buckets', however long the empty stretch before");
+}

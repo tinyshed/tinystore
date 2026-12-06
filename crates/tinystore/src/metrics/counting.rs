@@ -68,21 +68,21 @@ impl Engine {
 
     /// The groups of an aggregate without pages, whole, whatever it reads on
     /// the way, and what it read: its series walked a group after another.
+    /// The answer is held of the store's memory while it is built, which is
+    /// what refuses one too large.
     pub(super) fn aggregate_whole(&self, asked: &Asked, shape: &Shape) -> Result<(Vec<Aggregate>, Cost)> {
         let finding = self.found_groups(asked, shape, None)?;
-        let (walk, answer) = ((0, finding.series.as_slice()), Some(Budget::default()));
-        let (counted, mut answer, cost) =
-            self.count_walked((asked, shape), &finding, walk, (i64::MIN, asked.to), answer)?;
+        let walk = (0, finding.series.as_slice());
+        let (counted, cost) = self.count_walked((asked, shape), &finding, walk, (i64::MIN, asked.to))?;
+        let mut held = self.memory.reserve_for_read(0, "metrics: an aggregate's answer", PATIENCE)?;
         let mut groups = Vec::with_capacity(counted.len());
         for GroupCounted { group, buckets, kept } in counted {
             if buckets.is_empty() {
                 continue;
             }
-            let held = buckets.len();
+            let filled = if shape.fills() { shape.buckets_in(kept.from, kept.to, usize::MAX - 1) } else { 0 };
+            held.grow(Bucket::HELD.saturating_mul(filled.max(buckets.len()) as u64), "metrics: an aggregate's answer")?;
             let buckets = shape.filled(buckets, (kept.from, kept.to), kept.cutoff, asked.now);
-            if let Some(answer) = &mut answer {
-                answer.take_answer(buckets.len() - held)?;
-            }
             let (name, labels) = finding.groups[group].clone();
             groups.push(Aggregate { name, labels, buckets, more: false });
         }

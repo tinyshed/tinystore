@@ -1271,8 +1271,8 @@ bucket without samples `Value::Empty`, with
 no samples and `partial` as its span gives it: a chart draws every
 hour of a day, an empty one as it chooses. A group without a sample
 is still left out, since nothing names it. It takes `since` or
-`from`. Without `limit`, past 100,000 buckets a group it is `limit`,
-before anything is read; with `limit` each page fills the stretch of
+`from`. Without `limit`, more buckets a group than the store's memory
+holds is `limit`, before anything is read; with `limit` each page fills the stretch of
 each group it holds, and its `limit` counts the empty buckets too, so
 that the pages give the buckets one call gives.
 
@@ -1326,9 +1326,9 @@ range is left out, and so is a bucket without one. An `op` a series'
 kind has not is `invalid`, and so is a bucket over a NaN, unless the
 query passes NaN over with `skip_nan`, an infinity or a counter below
 zero. It reads any number of series and samples, a few megabytes of
-them at a time. Without `limit` the page is the whole answer, and
-past the buckets an answer holds it is a `limit` error naming
-`answer`, never fewer buckets. With `limit` it is a page of that many
+them at a time. Without `limit` the page is the whole answer, held
+of the store's memory while it is built: past that it is a `limit`
+error naming `store memory`, never fewer buckets. With `limit` it is a page of that many
 buckets, fewer only on the last, a stretch without samples costing it
 nothing, which ends between two whole buckets of a group and gives
 `next`. A page reads the series of its own groups over the stretch of
@@ -1363,8 +1363,8 @@ pub fn explain(&self, op: impl Into<Option<Op>>) -> Result<Plan>
 ```
 
 What `read`, or `aggregate` when given its `op`, would read, and the
-bound it would stop at: a read at any bound of a query, an aggregate
-at the buckets an answer holds alone. It decodes no sample.
+bound a read would stop at; no bound of a query stops an aggregate.
+It decodes no sample.
 
 ```rust
 use tinystore::metrics::Op;

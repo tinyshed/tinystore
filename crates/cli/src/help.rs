@@ -336,7 +336,7 @@ pub(crate) const SERVE: Command = Command {
         under("node", "--node-listen", "<host>:<port>", "where other nodes copy from this one"),
         under("node", "--from", "<host>:<port>", "a node it copies from; again for the next to try"),
         under("node", "--node-config", "<file.toml>", "the rest of what the node is"),
-        under("limits", "--memory", "<size>", "what the engines may hold at once, as 512MiB; 1GiB with --listen"),
+        under("limits", "--memory", "<size>", "what the engines hold at once, as 512MiB; 256MiB, 1GiB with --listen"),
         under("limits", "--idle", "<span>", "stop once no client has been connected this long; never by default"),
         under(
             "limits",

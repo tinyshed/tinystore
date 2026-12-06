@@ -913,6 +913,43 @@ func TestAStoreOpenedWithSelfMetricsMeasuresItsCommits(t *testing.T) {
 	}
 }
 
+func TestAStoreHoldsTheMemoryItsOpenSays(t *testing.T) {
+	ctx := context.Background()
+	library, binary := os.Getenv("TINYSTORE_LIBRARY"), os.Getenv("TINYSTORE_BIN")
+	sized := []struct {
+		name  string
+		ready bool
+		opts  []tinystore.Option
+	}{
+		{"the core in this process", library != "", []tinystore.Option{tinystore.Library(library)}},
+		{"a private child", binary != "" && binary != "unused", []tinystore.Option{tinystore.Private(), tinystore.Binary(binary)}},
+	}
+	// a day of seconds, filled, is 86,401 buckets: more than a megabyte holds
+	day := metrics.Query{Name: "cpu", Since: 24 * time.Hour, Every: time.Second, Op: metrics.Max, Fill: true}
+	for _, way := range sized {
+		t.Run(way.name, func(t *testing.T) {
+			if !way.ready {
+				t.Skip("not built here")
+			}
+			defer ways.Recover(t)
+			store := ways.Must(tinystore.Open(ctx, t.TempDir(), append(way.opts, tinystore.Memory(1<<20))...))
+			defer store.Close()
+			_, err := metrics.Aggregate(ctx, store, day)
+			is(t, err, tinystore.ErrLimit)
+			if !strings.Contains(err.Error(), "the store's memory") {
+				t.Fatalf("the refusal names the store's memory: %v", err)
+			}
+			hours := day
+			hours.Every = time.Hour
+			if page := ways.Must(metrics.Aggregate(ctx, store, hours)); len(page.Groups) != 0 {
+				t.Fatalf("an hour a bucket fits, and no group has a sample: %v", page.Groups)
+			}
+		})
+	}
+	_, err := tinystore.Open(ctx, t.TempDir(), tinystore.Memory(0))
+	is(t, err, tinystore.ErrInvalid)
+}
+
 func TestAStoreHoldsTheSeriesMaxSeriesSays(t *testing.T) {
 	ctx := context.Background()
 	library, binary := os.Getenv("TINYSTORE_LIBRARY"), os.Getenv("TINYSTORE_BIN")

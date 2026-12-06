@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{Counted, Fold, Room, Source, Stretch, Weighs, run};
+use super::{Counted, Fold, Keeps, Room, Source, Stretch, Weighs, run};
 use crate::sqlite::{Config, Durability, File, sql_error};
 use crate::{CancellationToken, Error, ErrorKind, Memory, Result};
 
@@ -81,7 +81,7 @@ impl Fold<Table> for Lengths {
         Ok(piece.0.len() as i64)
     }
 
-    fn join(&mut self, state: i64) -> Result<()> {
+    fn join(&mut self, state: i64, _: &mut Keeps<'_>) -> Result<()> {
         self.total += state;
         self.joined.push(state);
         Ok(())
@@ -114,7 +114,7 @@ fn table(lengths: &[usize], keeps: impl Fn(usize) -> bool) -> (tempfile::TempDir
     (dir, Table { file })
 }
 
-const WIDE: Room = Room { bytes: 1 << 20, time: Duration::from_secs(5) };
+const WIDE: Room = Room { bytes: 1 << 20, time: Duration::from_secs(5), beside: 0 };
 
 fn lengths_of(table: &Table, room: Room, memory: &Arc<Memory>) -> Result<((i64, Vec<i64>), Counted)> {
     run(table, Lengths::default(), room, memory, "a test's walk")

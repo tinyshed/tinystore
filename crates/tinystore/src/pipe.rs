@@ -249,6 +249,7 @@ impl fmt::Debug for Pipe {
 #[derive(Default)]
 struct Asked {
     durability: Option<Durability>,
+    memory: Option<u64>,
     clock: Option<std::time::SystemTime>,
     #[cfg(feature = "metrics")]
     self_metrics: Option<crate::metrics::SelfMetrics>,
@@ -305,6 +306,7 @@ fn asked(options: &[u8]) -> Result<Asked> {
     }
     Ok(Asked {
         durability: durability.transpose()?,
+        memory: asked.memory,
         clock: asked.clock.map(crate::clock::from_unix_millis),
         #[cfg(feature = "metrics")]
         self_metrics: asked.self_metrics.then_some(crate::metrics::SelfMetrics { system: !asked.without_system }),
@@ -357,6 +359,15 @@ fn join(dir: &Path, asked: Asked) -> Result<(Store, Option<Arc<TestClock>>)> {
         if asked.self_metrics.is_some() && !store.probe().listening() {
             return Err(Error::invalid("pipe: the store is open without its own metrics, and asked for them"));
         }
+        if let Some(memory) = asked.memory
+            && store.memory().limit() != memory
+        {
+            let opened = store.memory().limit();
+            return Err(Error::invalid(format!(
+                "pipe: the store is open with a memory of {opened} bytes, and asked for {memory}: open it with \
+                 {opened} or without memory"
+            )));
+        }
         #[cfg(feature = "metrics")]
         if let Some(max_series) = asked.max_series
             && store.max_series() != max_series
@@ -382,6 +393,7 @@ fn join(dir: &Path, asked: Asked) -> Result<(Store, Option<Arc<TestClock>>)> {
     let options = Options {
         clock: clock.clone().map(|clock| clock as Arc<dyn crate::Clock>),
         durability: asked.durability,
+        memory: asked.memory,
         encryption_key_file: asked.encryption_key_file,
         older_encryption_keys: asked.older_encryption_keys,
         #[cfg(feature = "replication")]

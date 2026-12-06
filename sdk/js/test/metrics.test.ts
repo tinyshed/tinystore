@@ -1049,6 +1049,44 @@ for (const way of boundedWays) {
 	)
 }
 
+const sizedWays = [
+	{
+		name: 'the core in this process',
+		ready: library !== undefined,
+		open: (dir: string) => open(dir, { embedded: true, library, memory: '1MiB' }),
+	},
+	{
+		name: 'a private child',
+		ready: binary !== undefined && binary !== 'unused',
+		open: (dir: string) => open(dir, { private: true, memory: 1 << 20 }),
+	},
+]
+
+for (const way of sizedWays) {
+	test.skipIf(!way.ready)(
+		`a store opened through ${way.name} holds the memory its open says`,
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), 'tinystore-memory-'))
+			const store = await way.open(dir)
+			// a day of seconds, filled, is 86,401 buckets: more than a megabyte holds
+			const day = { name: 'cpu', since: '1d', every: '1s', op: 'max', fill: true } as const
+			const refused = await caught(store.metrics.aggregate(day))
+			expect(refused).toBeInstanceOf(LimitError)
+			expect((refused as Error).message).toContain("the store's memory")
+			expect((await store.metrics.aggregate({ ...day, every: '1h' })).groups).toEqual([])
+			await store.close()
+			await removed(dir)
+		},
+	)
+}
+
+test('a memory no store can work in is refused before anything opens', async () => {
+	const refused = await caught(
+		open(mkdtempSync(join(tmpdir(), 'tinystore-memory-')), { memory: 0 }),
+	)
+	expect(refused).toBeInstanceOf(InvalidError)
+})
+
 test('a count of series no store can hold is refused before anything opens', async () => {
 	const refused = await caught(
 		open(mkdtempSync(join(tmpdir(), 'tinystore-series-')), { maxSeries: 0 }),

@@ -1201,7 +1201,7 @@ export function segmentOf(segment: string | number | bigint): string {
 const binary: Record<string, number> = { KiB: 2 ** 10, MiB: 2 ** 20, GiB: 2 ** 30, TiB: 2 ** 40 }
 
 /** A size's bytes. '2GB' is refused: it is 10⁹ bytes to some and 2³⁰ to others. */
-function bytesOf(size: Size | string): number {
+export function bytesOf(size: Size | string): number {
 	if (typeof size === 'number') {
 		if (!Number.isSafeInteger(size) || size < 0) {
 			throw new InvalidError(`a size of ${size} bytes`)

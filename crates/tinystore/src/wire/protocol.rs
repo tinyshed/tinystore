@@ -3055,6 +3055,8 @@ pub(crate) struct StoreOptions {
     pub(crate) clock: Option<i64>,
     /// Lets the command line write to the store while the program runs, through an endpoint of the user's alone that server/SERVE names.
     pub(crate) cli: bool,
+    /// The bytes the engines' work holds at once; 256 MiB when absent.
+    pub(crate) memory: Option<u64>,
 }
 
 impl Message for StoreOptions {
@@ -3083,6 +3085,7 @@ impl Message for StoreOptions {
                 16 => message.older_encryption_keys = codec::list(r, "olderEncryptionKeys", codec::str)?,
                 17 => message.clock = Some(codec::int(r, "clock")?),
                 18 => message.cli = codec::bool(r, "cli")?,
+                19 => message.memory = Some(codec::uint(r, "memory")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -3163,6 +3166,10 @@ impl Message for StoreOptions {
             map.field(out, 18);
             codec::write_bool(out, &self.cli);
         }
+        if let Some(memory) = &self.memory {
+            map.field(out, 19);
+            codec::write_uint(out, memory);
+        }
         map.close(out);
     }
 
@@ -3186,6 +3193,7 @@ impl Message for StoreOptions {
             + 1 + codec::list_size(&self.older_encryption_keys, |item| 5 + item.len())
             + self.clock.map_or(0, |_| 10)
             + 2
+            + self.memory.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -3207,6 +3215,7 @@ impl Message for StoreOptions {
             && self.older_encryption_keys.is_empty()
             && self.clock.is_none()
             && !self.cli
+            && self.memory.is_none()
     }
 }
 

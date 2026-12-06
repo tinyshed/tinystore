@@ -196,8 +196,8 @@ let hours: Vec<f64> = groups[0].buckets.iter().map(|hour| hour.value.exact().unw
   group has already.
 - `fill` takes `since` or `from`, since a range from 1970 has no first
   bucket to fill: without one it is `invalid`. Without `limit`, a range of
-  more than 100,000 buckets a group is a `limit` error before anything is
-  read.
+  more buckets a group than the store's memory holds is a `limit` error
+  before anything is read.
 - With `limit`, `fill` works in [pages](#aggregate-in-pages) too, and the
   pages give the buckets one call gives. There `limit` counts every bucket
   a page answers, the empty ones too, so a page of `limit: 1000` holds 1000
@@ -414,8 +414,10 @@ for group in page.all() {
   adding up, so the work is not held in memory. A gauge's exact percentile
   is the one that holds samples: every sample of a bucket, 8 bytes each,
   until the bucket is ranked.
-- Without `limit`, an answer holds 100,000 buckets at most; past that it is
-  a `limit` error that names `answer`, and pages are the way on.
+- Without `limit`, the whole answer is built in the store's memory, about
+  100 bytes a bucket: with the default 256 MiB that is a couple of million
+  buckets. Past it the call is a `limit` error that names `store memory`,
+  and pages, or a store given more `memory`, are the way on.
 
 ## Samples you don't store
 
@@ -458,7 +460,7 @@ let paid = total.value(); // 1.0 for ten amounts of 0.1, where a float sum gives
 |-----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `invalid` | an `op` the kind has not; a percentile of a timer without buckets; a gauge bucket holding an infinity, or a NaN without [`skipNaN`](#nan-from-an-exporter); a counter below zero |
 | `invalid` | samples you hold: series of two names or kinds, or two samples of one series in the same millisecond                                                                             |
-| `limit`   | without `limit`, past 100,000 buckets or a bound of the query, which it names; with it, one bucket or one group that passes a bound                                              |
+| `limit`   | an answer or a group's buckets larger than the store's memory holds, which it names                                                                                              |
 | `invalid` | `fill` without `since` or `from`                                                                                                                                                 |
 
 ## See also

@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{Reading, Taken, Want};
 use crate::compress::frame::Zstd;
@@ -30,6 +30,14 @@ use crate::walk::fold::{Source, Stretch, Weighs};
 use crate::{Error, Result};
 
 const HELD: &str = "select exists (select 1 from series where id = ?1)";
+/// Where a series' packed samples from `?2` on begin at the earliest: at
+/// `?2` when a group reaches across it, else where its next group begins.
+const PACKED_FROM: &str = "select case
+    when exists (select 1 from groups where series_id = ?1 and start_ts < ?2 and end_ts >= ?2) then ?2
+    else (select min(start_ts) from groups where series_id = ?1 and start_ts >= ?2) end";
+/// A series' head, when it holds a sample at `?2` or after.
+const HEAD_FROM: &str = "select max(head_start, ?2) from series_state
+    where series_id = ?1 and head_count > 0 and head_end >= ?2";
 
 /// The series of a call in the order it joins them, over a stretch of its
 /// range.
@@ -119,6 +127,36 @@ impl<'a> Walked<'a> {
             }
         }
         Ok(())
+    }
+}
+
+impl Engine {
+    /// A time before which none of `series` holds a sample of the query's
+    /// range from `from` on, read from their rows alone: where the first
+    /// group or head that reaches `from` begins. None when none begins
+    /// before `to`. A page goes straight to it over a stretch without
+    /// samples, whatever the stretch's length.
+    pub(in crate::metrics) fn sampled_from(
+        &self,
+        asked: &Asked,
+        series: &[Found],
+        (from, to): (i64, i64),
+    ) -> Result<Option<i64>> {
+        self.file.read(|connection| {
+            let mut earliest = None::<i64>;
+            for found in series {
+                let from = super::Window::of(self, found, asked, from).from;
+                let packed: Option<i64> =
+                    query_one(connection, PACKED_FROM, [found.id, from], "find a series' groups")?;
+                let failed = |error| crate::sqlite::sql_error("read a series' state", error);
+                let head: Option<i64> = connection
+                    .prepare_cached(HEAD_FROM)
+                    .and_then(|mut select| select.query_row([found.id, from], |row| row.get(0)).optional())
+                    .map_err(failed)?;
+                earliest = [earliest, packed, head].into_iter().flatten().min();
+            }
+            Ok(earliest.filter(|at| *at < to))
+        })
     }
 }
 

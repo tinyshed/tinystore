@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::metrics::fixture::{DAY, Fixture, HOUR, MINUTE, SECOND, fixture};
+use crate::metrics::fixture::{DAY, Fixture, HOUR, MINUTE, SECOND, fixture, fixture_of};
 use crate::metrics::labels::Kept;
 use crate::metrics::{AggregatePage, Query, Series, maintain};
 use crate::{Calendar, ErrorKind, Result};
@@ -376,9 +376,28 @@ fn an_op_a_kind_has_not_and_a_value_no_aggregate_takes_are_invalid() {
     assert_eq!(f.metrics().query().name("temp").by(&["room"]).latest().unwrap_err().kind(), ErrorKind::Invalid);
 }
 
+// contract: MET-07
 #[test]
-fn an_answer_past_its_buckets_is_a_limit() {
-    let f = fixture();
+fn an_answer_is_held_of_the_stores_memory_which_alone_refuses_it() {
+    for memory in [None, Some(8 << 20)] {
+        let f = memory.map_or_else(fixture, fixture_of);
+        let query = fast(&f);
+        match memory {
+            None => assert_eq!(query.aggregate(Op::Count).unwrap().groups[0].buckets.len(), 100_001),
+            Some(memory) => {
+                let error = query.aggregate(Op::Count).unwrap_err();
+                let facts = (error.kind(), error.fact("limit"), error.fact("bound").map(str::to_owned));
+                assert_eq!(facts, (ErrorKind::Limit, Some("store memory"), Some(memory.to_string())), "{error}");
+                assert_eq!(f.store.memory().used(), 0, "what it held went back");
+                assert_eq!(query.limit(10_000).aggregate(Op::Count).unwrap().groups[0].buckets.len(), 10_000);
+            }
+        }
+    }
+}
+
+/// A gauge of a sample a millisecond, 100,001 of them, packed as they come,
+/// and the query of a bucket a millisecond over them.
+fn fast(f: &Fixture) -> Query {
     let first = f.now() - Duration::from_millis(100_000);
     // a sample a millisecond, 100,001 of them, packed as they come
     for batch in 0..11_u32 {
@@ -390,12 +409,7 @@ fn an_answer_past_its_buckets_is_a_limit() {
         f.metrics().ingest(&[series]).unwrap();
         maintain(&f.store).unwrap();
     }
-    let query = || f.metrics().query().name("fast").every(Duration::from_millis(1));
-    let error = query().aggregate(Op::Count).unwrap_err();
-    let facts = (error.kind(), error.fact("limit"), error.fact("wanted"), error.fact("bound"));
-    assert_eq!(facts, (ErrorKind::Limit, Some("answer"), Some("100001"), Some("100000")));
-    let fits = query().from(first + Duration::from_millis(1)).aggregate(Op::Count).unwrap().groups;
-    assert_eq!(fits[0].buckets.len(), 100_000);
+    f.metrics().query().name("fast").every(Duration::from_millis(1))
 }
 
 // contract: MET-08
@@ -702,10 +716,11 @@ fn a_fill_the_range_cannot_bound_is_refused_before_the_read() {
         unbounded.kind() == ErrorKind::Invalid && unbounded.to_string().contains("`since` or `from`"),
         "{unbounded}"
     );
-    let year = refused(query().since(365 * DAY));
+    let year = refused(query().every(Duration::from_millis(1)).since(365 * DAY));
     assert_eq!(
         (year.kind(), year.fact("limit"), year.fact("bound")),
-        (ErrorKind::Limit, Some("answer"), Some("100000"))
+        (ErrorKind::Limit, Some("store memory"), Some("268435456")),
+        "a year of milliseconds, more buckets than the store's 256 MiB hold"
     );
     assert!(year.to_string().contains("a page at a time with `limit`"), "{year}");
     let read = f.metrics().query().name("cpu").since(HOUR).fill().read().unwrap_err();
@@ -766,13 +781,13 @@ fn fill_in_pages_gives_the_buckets_one_call_gives() {
 
 // contract: MET-35, MET-26
 #[test]
-fn fill_past_what_one_call_answers_goes_on_a_page_at_a_time() {
+fn a_fill_of_a_year_of_minutes_answers_whole_and_a_page_at_a_time() {
     let f = fixture();
     let now = f.now();
     let cpu = Series::gauge("cpu").keep(400 * DAY).sample(now - 300 * DAY, 1.0).sample(now - DAY, 2.0);
     f.metrics().ingest(&[cpu]).unwrap();
     let year = f.metrics().query().name("cpu").since(365 * DAY).every(MINUTE).fill();
-    assert_eq!(year.aggregate(Op::Max).unwrap_err().fact("limit"), Some("answer"));
+    assert_eq!(year.aggregate(Op::Max).unwrap().groups[0].buckets.len(), 365 * 24 * 60 + 1, "one call, whole");
     let pages = every_page(&year, Op::Max, 100_000);
     assert_eq!(pages.len(), 6, "525,601 minutes, 100,000 a page");
     let buckets: Vec<Bucket> = pages[0].clone().all().map(|group| group.unwrap().buckets).next().unwrap();

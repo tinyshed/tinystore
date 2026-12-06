@@ -33,6 +33,15 @@ fn open(dir: &Path, clock: &Arc<TestClock>) -> Store {
     Store::open(dir, Options { clock: Some(clock.clone()), background: false, ..Options::default() }).unwrap()
 }
 
+/// `fixture` with a store given `memory` bytes for all its work.
+pub(crate) fn fixture_of(memory: u64) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
+    let options = Options { memory: Some(memory), clock: Some(clock.clone()), background: false, ..Options::default() };
+    let store = Store::open(dir.path(), options).unwrap();
+    Fixture { dir, store, clock }
+}
+
 impl Fixture {
     /// The store closed and opened again on the same directory and clock, as
     /// a restart does.

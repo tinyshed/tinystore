@@ -305,6 +305,8 @@ export interface Started {
 	selfMetrics?: SelfMetrics | undefined
 	/** the metrics series the store holds at most, when not the store's own 100,000 */
 	maxSeries?: number | undefined
+	/** the bytes the store's work holds at once, when not the store's own 256 MiB */
+	memory?: number | undefined
 }
 
 /**
@@ -341,7 +343,9 @@ function storeFlags(started: Started, dir: string): string[] {
 		started.maxSeries === undefined
 			? measured
 			: [...measured, '--max-series', String(started.maxSeries)]
-	return [...series, ...nodeFlags(started.node, join(dir, 'server', 'node.toml'))]
+	const sized =
+		started.memory === undefined ? series : [...series, '--memory', String(started.memory)]
+	return [...sized, ...nodeFlags(started.node, join(dir, 'server', 'node.toml'))]
 }
 
 /**
@@ -812,6 +816,7 @@ export function embedded(
 		selfMetrics: selfMetricsOf(started.selfMetrics) !== undefined,
 		withoutSystem: selfMetricsOf(started.selfMetrics)?.system === false,
 		maxSeries: started.maxSeries,
+		memory: started.memory,
 		cli,
 		clock: clock?.getTime(),
 	})

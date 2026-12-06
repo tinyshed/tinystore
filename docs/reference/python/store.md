@@ -671,6 +671,7 @@ async def open(
     older_encryption_keys: Sequence[str | os.PathLike[str]] = (),
     self_metrics: bool | SelfMetrics = False,
     max_series: int | None = None,
+    memory: Size | None = None,
 ) -> Store: ...
 ```
 
@@ -717,6 +718,10 @@ cannot be served fails here. A cancel or a timeout around it, such as
 - ``max_series``: the metrics series the store holds at most, a new
   series past them a LimitError; 100,000 unless given. A sidecar found
   running keeps its own.
+- ``memory``: what the store's work holds at once, in bytes or as
+  ``"1GiB"``: a call that alone wants more is a LimitError naming
+  ``store memory``. 256 MiB unless given; a sidecar found running keeps
+  its own.
 
 ## connect
 

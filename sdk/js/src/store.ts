@@ -2,7 +2,7 @@ import { type Stats, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 import { type Backup, type BackupOptions, backup } from './backup.ts'
-import { type Files, type FilesOptions, openFiles } from './blobs.ts'
+import { bytesOf, type Files, type FilesOptions, openFiles, type Size } from './blobs.ts'
 import { currentSignal } from './cancel.ts'
 import { Channel } from './channels.ts'
 import { Clock } from './clock.ts'
@@ -120,6 +120,12 @@ export interface OpenOptions {
 	 * a LimitError. 100,000 unless given; a sidecar found running keeps its own.
 	 */
 	maxSeries?: number
+	/**
+	 * What the store's work holds at once, in bytes or as `'1GiB'`: a call that
+	 * alone wants more is a LimitError naming `store memory`. 256 MiB unless
+	 * given; a sidecar found running keeps its own.
+	 */
+	memory?: Size
 	/** The tinystore binary: TINYSTORE_BIN, this platform's package, or PATH's when absent. */
 	binary?: string
 	/**
@@ -636,8 +642,13 @@ export async function openWith<S extends Store = Store>(
 	const durability = options.durability
 	checkDurability(durability, 'open')
 	checkMaxSeries(options.maxSeries)
+	const memory = options.memory === undefined ? undefined : bytesOf(options.memory)
+	if (memory === 0) {
+		throw new InvalidError('open: a memory of 0 bytes, which holds no work')
+	}
 	const started = {
 		durability,
+		memory,
 		encryptionKeyFile: options.encryptionKeyFile,
 		olderEncryptionKeys: options.olderEncryptionKeys,
 		node: options.node,

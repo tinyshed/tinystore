@@ -110,8 +110,8 @@ fn a_plan_counts_the_samples_or_buckets_a_call_would_answer() {
     assert_eq!((read.decoded, &read.exceeds), (100_001, &answer));
     assert_eq!(all().read().unwrap_err().fact("limit"), Some("answer"), "as the call stops");
     let seconds = all().every(SECOND).explain(Op::Avg).unwrap();
-    assert_eq!(seconds.exceeds, answer);
-    assert_eq!(all().every(SECOND).aggregate(Op::Avg).unwrap_err().fact("limit"), Some("answer"));
+    assert_eq!(seconds.exceeds, None, "no bound of a query stops an aggregate");
+    assert_eq!(all().every(SECOND).aggregate(Op::Avg).unwrap().groups[0].buckets.len(), 100_001);
     // a range the newest samples cut, and buckets of two seconds, fit
     let cut = f.metrics().query().name("fine").from(first + 30 * SECOND).explain(None).unwrap();
     assert_eq!(cut.exceeds, None);

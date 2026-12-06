@@ -42,6 +42,12 @@ interface OpenOptions {
      * a LimitError. 100,000 unless given; a sidecar found running keeps its own.
      */
     maxSeries?: number
+    /**
+     * What the store's work holds at once, in bytes or as `'1GiB'`: a call that
+     * alone wants more is a LimitError naming `store memory`. 256 MiB unless
+     * given; a sidecar found running keeps its own.
+     */
+    memory?: Size
     /** The tinystore binary: TINYSTORE_BIN, this platform's package, or PATH's when absent. */
     binary?: string
     /**

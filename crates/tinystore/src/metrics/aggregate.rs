@@ -47,7 +47,7 @@ use super::series::{Kind, Labels};
 use super::snapshot::Window;
 use super::timer::Part;
 use crate::calendar::{Calendar, LocalDate, Zoned};
-use crate::limits::QUERY_ANSWER;
+use crate::limits::STORE_MEMORY;
 use crate::{Error, Result};
 
 /// What a bucket's value is of its samples.
@@ -167,6 +167,11 @@ pub struct Bucket {
     pub date: Option<LocalDate>,
 }
 
+impl Bucket {
+    /// What a bucket of an answer holds of the store's memory.
+    pub(super) const HELD: u64 = std::mem::size_of::<Bucket>() as u64;
+}
+
 /// A bucket's answer: one exact number, or where a timer's percentile lies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -276,9 +281,10 @@ impl Shape {
 
     /// Refuses a `fill` the range cannot bound before the read starts: one
     /// with no start, whose first bucket is 1970's, and one of more buckets
-    /// a group than an answer holds (MET-07). A page is bounded by its
-    /// `limit` instead, which counts the empty buckets it fills (MET-35).
-    pub(super) fn check_fill(&self, from: i64, to: i64, paged: bool) -> Result<()> {
+    /// a group than the store's `memory` holds (MET-26). A page is bounded
+    /// by its `limit` instead, which counts the empty buckets it fills
+    /// (MET-35).
+    pub(super) fn check_fill(&self, from: i64, to: i64, paged: bool, memory: u64) -> Result<()> {
         if !self.fill {
             return Ok(());
         }
@@ -288,14 +294,14 @@ impl Shape {
         if paged {
             return Ok(());
         }
-        let most = QUERY_ANSWER.bound;
-        let buckets = self.starts(from, to).take(usize::try_from(most).unwrap_or(usize::MAX) + 1).count() as u64;
+        let most = usize::try_from(memory / Bucket::HELD).unwrap_or(usize::MAX);
+        let buckets = self.buckets_in(from, to, most);
         if buckets > most {
             let what = format!(
-                "`fill` of more than {most} buckets a group: a wider `every`, a shorter range, or a page at a time \
-                 with `limit`"
+                "`fill` of more buckets a group than the store's memory holds, {most}: a wider `every`, a shorter \
+                 range, or a page at a time with `limit`"
             );
-            return Err(QUERY_ANSWER.refuse(buckets, what));
+            return Err(STORE_MEMORY.at(memory).refuse((buckets as u64).saturating_mul(Bucket::HELD), what));
         }
         Ok(())
     }
@@ -307,9 +313,17 @@ impl Shape {
     }
 
     /// How many buckets begin in `[from, to)`, the one that holds `from`
-    /// first, counted no further than one past `most`.
+    /// first: of `every`, all of them, by their width; of a calendar,
+    /// counted no further than one past `most`.
     pub(super) fn buckets_in(&self, from: i64, to: i64, most: usize) -> usize {
-        self.starts(from, to).take(most.saturating_add(1)).count()
+        match &self.grid {
+            Some(Grid::Every(every)) => {
+                let first = i128::from(from.div_euclid(*every)) * i128::from(*every);
+                let spans = (i128::from(to) - 1 - first).div_euclid(i128::from(*every)) + 1;
+                usize::try_from(spans.max(0)).unwrap_or(usize::MAX)
+            }
+            _ => self.starts(from, to).take(most.saturating_add(1)).count(),
+        }
     }
 
     /// A group's buckets with every bucket of `[from, to)` the grid has, one

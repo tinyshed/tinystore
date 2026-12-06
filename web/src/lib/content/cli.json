@@ -982,7 +982,7 @@
           "value": "<file.toml>"
         },
         {
-          "means": "what the engines may hold at once, as 512MiB; 1GiB with --listen",
+          "means": "what the engines hold at once, as 512MiB; 256MiB, 1GiB with --listen",
           "name": "--memory",
           "value": "<size>"
         },

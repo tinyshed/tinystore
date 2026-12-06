@@ -50,6 +50,7 @@ message store.Options {
   16 olderEncryptionKeys: [str]  # the files of the store's older keys, which open the values they sealed and seal none
   17 clock: time?                # a test's clock, starting at this time, which server.clock moves; the system's clock when absent
   18 cli: bool                   # lets the command line write to the store while the program runs, through an endpoint of the user's alone that server/SERVE names
+  19 memory: uint?               # the bytes the engines' work holds at once; 256 MiB when absent
 }
 
 # The last frame of a connection.

@@ -745,6 +745,27 @@ async def test_a_store_holds_the_series_max_series_says(
     await store.close()
 
 
+@pytest.mark.parametrize(
+    ("name", "ready", "embedded"),
+    [("the core in this process", CORE, True), ("a private child", SERVED, False)],
+)
+async def test_a_store_holds_the_memory_its_open_says(name: str, ready: bool, embedded: bool, directory: Path) -> None:
+    if not ready:
+        pytest.skip(f"{name}: not built here")
+    store = await tinystore.open(directory, memory="1MiB", embedded=embedded, private=not embedded)
+    # a day of seconds, filled, is 86,401 buckets: more than a megabyte holds
+    with pytest.raises(tinystore.LimitError, match="the store's memory"):
+        await store.metrics.aggregate(name="cpu", since="1d", every="1s", op="max", fill=True)
+    hours = await store.metrics.aggregate(name="cpu", since="1d", every="1h", op="max", fill=True)
+    assert hours.groups == []
+    await store.close()
+
+
+async def test_a_memory_no_store_can_work_in_is_refused_before_anything_opens(directory: Path) -> None:
+    with pytest.raises(tinystore.InvalidError):
+        await tinystore.open(directory, memory=0)
+
+
 async def test_a_count_of_series_no_store_can_hold_is_refused_before_anything_opens(directory: Path) -> None:
     with pytest.raises(tinystore.InvalidError):
         await tinystore.open(directory, max_series=0)

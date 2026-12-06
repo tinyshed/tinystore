@@ -184,7 +184,7 @@ pub const QUERY_BYTES: Limit = Limit::of("bytes read", 16 << 20, Kind::Work);
 /// The samples a read or a comparison decodes.
 #[cfg(feature = "metrics")]
 pub const QUERY_SAMPLES: Limit = Limit::of("samples decoded", 1 << 20, Kind::Work);
-/// The samples or buckets one query answers.
+/// The samples one read answers, and the most a page asks.
 #[cfg(feature = "metrics")]
 pub const QUERY_ANSWER: Limit = Limit::of("answer", 100_000, Kind::Answer);
 
@@ -555,7 +555,7 @@ mod tests {
         (QUERY_SERIES, "page: read, and compare's groups a group at a time; an aggregate meets none; latest later"),
         (QUERY_BYTES, "page: read with limit; an aggregate meets none"),
         (QUERY_SAMPLES, "page: read with limit; an aggregate meets none"),
-        (QUERY_ANSWER, "page: read and aggregate with limit, filled ones too"),
+        (QUERY_ANSWER, "page: read with limit; an aggregate meets none, its answer the store's memory to hold"),
         (SET_MANY_DOCUMENTS, "split: set_many calls, each whole"),
         (SET_MANY_BYTES, "split: set_many calls, each whole"),
         (DOCUMENT_BYTES, "item: one document"),

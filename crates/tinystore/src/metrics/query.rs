@@ -297,10 +297,10 @@ impl Query {
     /// no samples and `partial` as its span gives it: a chart draws every
     /// hour of a day, an empty one as it chooses. A group without a sample
     /// is still left out, since nothing names it. It takes `since` or
-    /// `from`. Without `limit`, past 100,000 buckets a group it is `limit`,
-    /// before anything is read; with `limit` each page fills the stretch of
-    /// each group it holds, and its `limit` counts the empty buckets too, so
-    /// that the pages give the buckets one call gives.
+    /// `from`. Without `limit`, more buckets a group than the store's memory
+    /// holds is `limit`, before anything is read; with `limit` each page
+    /// fills the stretch of each group it holds, and its `limit` counts the
+    /// empty buckets too, so that the pages give the buckets one call gives.
     ///
     /// ```no_run
     /// # use std::time::Duration;
@@ -360,9 +360,9 @@ impl Query {
     /// kind has not is `invalid`, and so is a bucket over a NaN, unless the
     /// query passes NaN over with `skip_nan`, an infinity or a counter below
     /// zero. It reads any number of series and samples, a few megabytes of
-    /// them at a time. Without `limit` the page is the whole answer, and
-    /// past the buckets an answer holds it is a `limit` error naming
-    /// `answer`, never fewer buckets. With `limit` it is a page of that many
+    /// them at a time. Without `limit` the page is the whole answer, held
+    /// of the store's memory while it is built: past that it is a `limit`
+    /// error naming `store memory`, never fewer buckets. With `limit` it is a page of that many
     /// buckets, fewer only on the last, a stretch without samples costing it
     /// nothing, which ends between two whole buckets of a group and gives
     /// `next`. A page reads the series of its own groups over the stretch of
@@ -376,7 +376,7 @@ impl Query {
         let check = move |query: &Query| {
             let shape = query.shape(op)?;
             let (asked, paging) = query.paged(Some(op))?;
-            shape.check_fill(asked.from, asked.to, paging.is_some())?;
+            shape.check_fill(asked.from, asked.to, paging.is_some(), query.engine.memory.limit())?;
             Ok(((asked, paging), shape))
         };
         let query = self.clone();
@@ -470,8 +470,8 @@ impl Query {
     }
 
     /// What `read`, or `aggregate` when given its `op`, would read, and the
-    /// bound it would stop at: a read at any bound of a query, an aggregate
-    /// at the buckets an answer holds alone. It decodes no sample.
+    /// bound a read would stop at; no bound of a query stops an aggregate.
+    /// It decodes no sample.
     ///
     /// ```no_run
     /// # use std::time::Duration;

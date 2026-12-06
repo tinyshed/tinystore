@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::mem::size_of;
 
 use super::{BUCKET_HELD, Buckets, Joining};
+use crate::Result;
 use crate::compress::frame::Zstd;
 use crate::limits::SNAPSHOT_MILLIS;
 use crate::metrics::aggregate::{Bucket, Shape};
@@ -30,12 +31,11 @@ use crate::metrics::read::PATIENCE;
 use crate::metrics::series::Labels;
 use crate::metrics::snapshot::{Member, Taken, Walked, Want, Window, decode_block};
 use crate::metrics::timer;
-use crate::walk::fold::{Counted, Fold, Room, run};
-use crate::{Reservation, Result};
+use crate::walk::fold::{Counted, Fold, Keeps, Room, run};
 
 /// What one snapshot of a walk copies of samples before the next: a week of
 /// a thousand series a minute apart is two or three of them.
-const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis(SNAPSHOT_MILLIS.bound) };
+const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis(SNAPSHOT_MILLIS.bound), beside: 0 };
 
 /// What a series found holds of the store's memory beside its labels.
 const SERIES_HELD: usize = size_of::<Found>() + size_of::<usize>();
@@ -47,8 +47,9 @@ pub(in crate::metrics) struct Finding {
     pub(in crate::metrics) series: Vec<Found>,
     /// The group each series falls in, by its place among `groups`.
     group_of: Vec<usize>,
-    /// The series held of the store's memory while the call lasts.
-    _held: Reservation,
+    /// What the series hold of memory, which each walk of them reserves
+    /// with its room.
+    held: u64,
 }
 
 impl Finding {
@@ -125,7 +126,8 @@ impl Engine {
                 Ok(())
             })
         })?;
-        let mut finding = Finding { groups: Vec::new(), series: Vec::new(), group_of: Vec::new(), _held: held };
+        // each walk of the series holds them from here on
+        let mut finding = Finding { groups: Vec::new(), series: Vec::new(), group_of: Vec::new(), held: held.bytes() };
         for (group, mut members) in groups {
             members.sort_by_cached_key(|series| shape.order_of(series));
             finding.group_of.extend(std::iter::repeat_n(finding.groups.len(), members.len()));
@@ -138,33 +140,23 @@ impl Engine {
     /// The buckets of each group of `series`, which lie a group after
     /// another, over the stretch of the range from `stretch.0` on up to
     /// `stretch.1`; a group none of whose series the file still holds is
-    /// left out. `answer` bounds the buckets a call without pages answers.
+    /// left out.
     pub(in crate::metrics) fn count_walked(
         &self,
         (asked, shape): (&Asked, &Shape),
         finding: &Finding,
         (first, series): (usize, &[Found]),
         stretch: (i64, i64),
-        answer: Option<Budget>,
-    ) -> Result<(Vec<GroupCounted>, Option<Budget>, Cost)> {
+    ) -> Result<(Vec<GroupCounted>, Cost)> {
         let source = Walked::new(self, asked, Want::Buckets(shape), series, stretch);
         let scratch = RefCell::new((Some(self.codecs.take()), Vec::new()));
-        let groups = Groups {
-            engine: self,
-            shape,
-            asked,
-            finding,
-            first,
-            scratch,
-            open: None,
-            done: Vec::new(),
-            held: self.memory.reserve_for_read(0, "metrics: an aggregate's buckets", PATIENCE)?,
-            answer,
-        };
-        let walked = run(&source, groups, ROOM, &self.memory, "metrics: an aggregate");
+        let groups =
+            Groups { engine: self, shape, asked, finding, first, scratch, open: None, done: Vec::new(), answered: 0 };
+        let room = Room { beside: finding.held, ..ROOM };
+        let walked = run(&source, groups, room, &self.memory, "metrics: an aggregate");
         source.suspend_met();
-        let ((done, answer), counted) = walked?;
-        Ok((done, answer, Cost::of(counted, source.counted())))
+        let (done, counted) = walked?;
+        Ok((done, Cost::of(counted, source.counted())))
     }
 }
 
@@ -196,9 +188,9 @@ struct Groups<'a> {
     scratch: RefCell<(Option<Zstd>, Vec<Point>)>,
     open: Option<OpenGroup<'a>>,
     done: Vec<GroupCounted>,
-    /// The buckets of the group being joined.
-    held: Reservation,
-    answer: Option<Budget>,
+    /// What the buckets of the groups done hold of the store's memory,
+    /// beside those of the group being joined.
+    answered: u64,
 }
 
 impl Drop for Groups<'_> {
@@ -232,10 +224,9 @@ impl<'a> Groups<'a> {
         Ok(SeriesCounted { at, window: series.window, closed: buckets.closed })
     }
 
-    /// Joins a series' buckets into its group's: a bucket new to the group
-    /// counts against the answer's bound, and what each holds against the
-    /// store's memory.
-    fn joined(&mut self, group: usize, found: &Found, counted: SeriesCounted) -> Result<()> {
+    /// Joins a series' buckets into its group's, what each holds reserved
+    /// of the store's memory.
+    fn joined(&mut self, group: usize, found: &Found, counted: SeriesCounted, keeps: &mut Keeps<'_>) -> Result<()> {
         let shape = self.shape;
         let open =
             self.open.get_or_insert_with(|| OpenGroup { group, joining: Joining::new(shape), kept: counted.window });
@@ -246,24 +237,25 @@ impl<'a> Groups<'a> {
         for bucket in counted.closed {
             let mut more = 0;
             if !open.joining.holds(bucket.at) {
-                if let Some(answer) = &mut self.answer {
-                    answer.take_answer(1)?;
-                }
                 more += BUCKET_HELD;
             }
             more += open.joining.join(bucket)? as u64;
             if more > 0 {
-                self.held.grow(more, "metrics: an aggregate's buckets")?;
+                keeps.grow(more)?;
             }
         }
         Ok(())
     }
 
-    /// Closes the group being joined: its buckets are the answer's now.
-    fn close(&mut self) -> Result<()> {
+    /// Closes the group being joined: its buckets are the answer's now, and
+    /// go on being held as that.
+    fn close(&mut self, keeps: Option<&mut Keeps<'_>>) -> Result<()> {
         let Some(open) = self.open.take() else { return Ok(()) };
         let buckets = open.joining.answer()?;
-        self.held.shrink(0);
+        self.answered += Bucket::HELD * buckets.len() as u64;
+        if let Some(keeps) = keeps {
+            keeps.shrink(self.answered);
+        }
         self.done.push(GroupCounted { group: open.group, buckets, kept: open.kept });
         Ok(())
     }
@@ -271,7 +263,7 @@ impl<'a> Groups<'a> {
 
 impl Fold<Walked<'_>> for Groups<'_> {
     type State = SeriesCounted;
-    type Answer = (Vec<GroupCounted>, Option<Budget>);
+    type Answer = Vec<GroupCounted>;
 
     /// A series whose blocks all answer from their summaries, with no head
     /// in its window: its buckets with no sample read. One that fails is
@@ -288,20 +280,21 @@ impl Fold<Walked<'_>> for Groups<'_> {
         counted.map_err(|error| self.engine.met(&piece.taken.found, error))
     }
 
-    fn join(&mut self, state: SeriesCounted) -> Result<()> {
+    fn join(&mut self, state: SeriesCounted, keeps: &mut Keeps<'_>) -> Result<()> {
         crate::cancel::check(|| "an aggregate".to_owned())?;
         let finding = self.finding;
         let at = self.first + state.at;
         let (group, found) = (finding.group_of[at], &finding.series[at]);
         if self.open.as_ref().is_some_and(|open| open.group != group) {
-            self.close()?;
+            self.close(Some(keeps))?;
         }
-        self.joined(group, found, state).map_err(|error| self.engine.met(found, error))
+        self.joined(group, found, state, keeps).map_err(|error| self.engine.met(found, error))
     }
 
     fn finish(mut self) -> Result<Self::Answer> {
-        self.close()?;
-        Ok((std::mem::take(&mut self.done), self.answer.take()))
+        // the walk gives back what it held once it ends
+        self.close(None)?;
+        Ok(std::mem::take(&mut self.done))
     }
 }
 

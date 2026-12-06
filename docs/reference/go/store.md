@@ -220,6 +220,14 @@ func MaxSeries(count int) Option
 
 MaxSeries is the metrics series the store holds at most: a new series past them is a limit error. 100,000 unless given; a sidecar found running keeps its own.
 
+### Memory
+
+```go
+func Memory(bytes int64) Option
+```
+
+Memory is what the store's work holds at once, in bytes: a call that alone wants more is a limit error naming "store memory". 256 MiB unless given; a sidecar found running keeps its own.
+
 ### OlderEncryptionKeys
 
 ```go

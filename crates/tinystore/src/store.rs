@@ -29,8 +29,9 @@ use crate::{Clock, Durability, Error, ErrorKind, Memory, Result, SystemClock};
 
 /// How a store opens.
 pub struct Options {
-    /// Bytes all engines' work may hold at once; `None` leaves each engine to
-    /// its own per-call bounds.
+    /// Bytes all engines' work may hold at once; 256 MiB when `None`. A call
+    /// that alone wants more is a `limit` error naming `store memory`: a
+    /// program that reads or answers more at once gives its store more.
     pub memory: Option<u64>,
     /// Where the store and every engine read the time; the system's clock when
     /// `None`.
@@ -80,6 +81,9 @@ pub struct Options {
 
 /// The disk a store keeps free unless its options say otherwise.
 pub(crate) const KEEP_FREE: u64 = 1 << 30;
+
+/// What a store's work holds at once unless its options say otherwise.
+pub(crate) const MEMORY: u64 = 256 << 20;
 
 /// The metrics series a store holds unless its options say otherwise.
 #[cfg(feature = "metrics")]
@@ -288,6 +292,9 @@ impl Store {
     }
 
     fn open_with(dir: PathBuf, options: Options, lock: Option<File>) -> Result<Store> {
+        if options.memory == Some(0) {
+            return Err(Error::invalid(format!("store {}: a memory of 0 bytes, which holds no work", dir.display())));
+        }
         #[cfg(feature = "metrics")]
         if options.max_series == 0 {
             return Err(Error::invalid(format!("store {}: a max_series of 0, which holds no series", dir.display())));
@@ -296,7 +303,7 @@ impl Store {
         #[cfg(feature = "metrics")]
         let self_metrics = options.self_metrics.filter(|_| !beside);
         let probe = Arc::new(Probe::default());
-        let limit = options.memory.unwrap_or(u64::MAX);
+        let limit = options.memory.unwrap_or(MEMORY);
         #[cfg(feature = "async")]
         let timer = Arc::new(crate::timer::Timer::new());
         let inner = Inner {

@@ -1043,7 +1043,7 @@ The samples a read or a comparison decodes.
 pub const QUERY_ANSWER: Limit
 ```
 
-The samples or buckets one query answers.
+The samples one read answers, and the most a page asks.
 
 ## SET_MANY_DOCUMENTS
 

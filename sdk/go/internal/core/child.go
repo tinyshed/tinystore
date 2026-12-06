@@ -32,6 +32,9 @@ type Started struct {
 	// MaxSeries is the metrics series the store holds at most, or 0 for the
 	// store's own 100,000.
 	MaxSeries uint64
+	// Memory is the bytes the store's work holds at once, or 0 for the
+	// store's own 256 MiB.
+	Memory uint64
 	// Clock is where the test's clock of the core in this process starts, or
 	// zero for the system's; a private child takes its own --clock.
 	Clock time.Time
@@ -63,6 +66,9 @@ func (s Started) storeFlags() []string {
 	}
 	if s.MaxSeries > 0 {
 		flags = append(flags, "--max-series", strconv.FormatUint(s.MaxSeries, 10))
+	}
+	if s.Memory > 0 {
+		flags = append(flags, "--memory", strconv.FormatUint(s.Memory, 10))
 	}
 	return flags
 }

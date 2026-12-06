@@ -2620,6 +2620,10 @@ def _write_store_options(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(18)
         w.bool(x)
         n += 1
+    if (x := v.get("memory")) is not None:
+        w.uint(19)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -2672,6 +2676,8 @@ def _read_store_options(r: Reader) -> dict[str, Any]:
                 read["clock"] = r.int()
             case 18:
                 read["cli"] = r.bool()
+            case 19:
+                read["memory"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -2721,6 +2727,8 @@ StoreOptions = Message(
         # lets the command line write to the store while the program runs, through an endpoint of the user's alone that
         # server/SERVE names
         "cli": (18, bool_),
+        # the bytes the engines' work holds at once; 256 MiB when absent
+        "memory": (19, uint),
     },
     _write_store_options,
     _read_store_options,

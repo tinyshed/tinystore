@@ -1,7 +1,6 @@
-//! `explain`: what a `read` or an `aggregate` would spend, and the bound it
-//! would stop at: a read at any bound of a query, an aggregate at the
-//! buckets an answer holds alone, since it reads any number of series and
-//! samples. It takes of one snapshot what the call would read, the series,
+//! `explain`: what a `read` or an `aggregate` would spend, and the bound a
+//! read would stop at; an aggregate stops at none, since it reads any number
+//! of series and samples and its answer is the store's memory to hold. It takes of one snapshot what the call would read, the series,
 //! their directories and their heads, and leaves every block's payload in
 //! the file, so that what a plan says is what the call spends. What the call
 //! would answer it counts from the times alone: a block's from its clock,
@@ -38,8 +37,8 @@ pub struct Plan {
     /// The samples the call decodes; a block answered from its summary
     /// decodes none.
     pub decoded: u64,
-    /// The bound the call would stop at; none when it fits them all. An
-    /// aggregate stops at `answer` alone.
+    /// The bound the call would stop at; none when it fits them all, and
+    /// for an aggregate, which no bound of a query stops.
     pub exceeds: Option<Exceeds>,
 }
 

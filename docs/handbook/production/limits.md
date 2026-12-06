@@ -11,7 +11,7 @@ of repeating them.
 | What                                                       | Limit or default                                                     |
 |------------------------------------------------------------|----------------------------------------------------------------------|
 | durability                                                 | `'full'` for kv, jobs, sql and blobs; `'os'` for records and metrics |
-| memory budget                                              | none unless set; 1 GiB for `tinystore serve --listen`                |
+| memory budget                                              | 256 MiB unless set; 1 GiB for `tinystore serve --listen`             |
 | a call waiting for memory                                  | 10 seconds, then `limit`                                             |
 | free disk the store keeps                                  | 1 GiB, `keepFree`                                                    |
 | a time in the future                                       | 10 minutes ahead of the store's clock                                |
@@ -252,7 +252,7 @@ Each constant has the name below in its language's case:
 | `QUERY_SERIES`       | `series`                 | 1,000     | the series a metrics read or comparison finds                   |
 | `QUERY_BYTES`        | `bytes read`             | 16 MiB    | what a metrics read or comparison reads from the file           |
 | `QUERY_SAMPLES`      | `samples decoded`        | 1,048,576 | the samples a metrics read or comparison decodes                |
-| `QUERY_ANSWER`       | `answer`                 | 100,000   | the samples or buckets one metrics query answers                |
+| `QUERY_ANSWER`       | `answer`                 | 100,000   | the samples a metrics read answers, the most a page asks        |
 | `SET_MANY_DOCUMENTS` | `set_many documents`     | 1,000     | the documents of one `setMany`                                  |
 | `SET_MANY_BYTES`     | `set_many bytes`         | 16 MiB    | the documents of one `setMany` as JSON                          |
 | `DOCUMENT_BYTES`     | `document bytes`         | 1 MiB     | one document as JSON, or a table's row as its index reads it    |

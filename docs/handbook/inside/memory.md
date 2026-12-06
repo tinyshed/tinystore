@@ -3,47 +3,58 @@
 A store runs inside your program, or beside it on the same machine. It must
 not take the machine's memory when a report reads a year of logs, and it must
 say so when it cannot answer, instead of answering less. This chapter explains
-the bounds every call has, the budget a store can be given, and what a limit
-error tells you.
-
-## Every call is bounded
-
-Every call that could hold a lot of data has a bound of its own, whatever
-else is going on: the rows of one SQL read or one search, a page of a list,
-the buckets of an aggregate, the samples of an ingest, a value, the messages
-of every channel. [Limits and defaults](../production/limits.md) gives each
-one. An upload needs no bound of its own: it holds a few buffers of 64 KiB to
-1 MiB, whatever the file's size.
-
-A call past its bound fails with a `limit` error. It never returns a smaller
-answer that looks complete.
+the budget every store has, the bounds some calls have beside it, and what a
+limit error tells you.
 
 ## A budget for the whole store
 
-A bound per call does not stop ten calls at once from each taking their 64
-MiB. A store can be given one budget of bytes that all its work shares:
+Every store has one budget of bytes that all its work shares: 256 MiB unless
+you give it another.
+
+```ts
+const store = await open('data', { memory: '1GiB' })
+```
+
+```python
+store = await tinystore.open("data", memory="1GiB")
+```
+
+```go
+store, err := tinystore.Open(ctx, "data", tinystore.Memory(1<<30))
+```
 
 ```rust
-let store = Store::open("data", Options { memory: Some(512 << 20), ..Options::default() })?;
+let store = Store::open("data", Options { memory: Some(1 << 30), ..Options::default() })?;
 ```
 
 ```sh
-tinystore serve ./data --memory 512MiB
+tinystore serve ./data --memory 1GiB
 ```
 
-In Bun, Node, Python and Go, `open` takes no budget. To give a store one,
-run its server yourself with `--memory`, and `open` finds that server.
+Work reserves the bytes it will hold before it allocates them, and gives them
+back when it is done. A call whose reservation does not fit waits a while for
+other work to give memory back, then fails with `limit`. A server that listens
+on the network has 1 GiB by default. A sidecar that is already running keeps
+the budget it started with. [Limits and
+defaults](../production/limits.md#the-store) has the numbers. The store never
+reads a container's memory limit to make a budget of its own: inside a
+container, give `memory` (or `--memory`) a part of the container's limit
+yourself (contract STORE-05).
 
-With a budget, work reserves the bytes it will hold before it allocates them,
-and gives them back when it is done. A call whose reservation does not fit
-waits a while for other work to give memory back, then fails with `limit`. A
-server that listens on the network has a budget by default, because its
-callers are not under your control. [Limits and
-defaults](../production/limits.md#the-store) has both numbers. Without a
-budget, as in an embedded store or the sidecar by default, every call still
-has its own bound. The store never reads a container's memory
-limit to make a budget of its own: inside a container, give `memory` (or
-`--memory`) a part of the container's limit yourself (contract STORE-05).
+Long work is not held in memory. A metrics aggregate over millions of samples
+reads a few megabytes of them at a time and keeps only its buckets, so the
+budget bounds what a call holds, never how much it reads.
+
+## Some calls have a bound of their own
+
+Beside the budget, a call that takes or gives one thing has a bound on that
+thing: a value, a message, the samples of one ingest, the rows of one SQL
+read, a page of a list. [Limits and defaults](../production/limits.md) gives
+each one. An upload needs no bound of its own: it holds a few buffers of 64
+KiB to 1 MiB, whatever the file's size.
+
+A call past a bound or past the budget fails with a `limit` error. It never
+returns a smaller answer that looks complete.
 
 The budget counts what the store's work holds: the rows of an answer, a block
 being decoded, an upload's buffers, the series of a Prometheus text while it

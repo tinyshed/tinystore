@@ -24,7 +24,7 @@ use rusqlite::Connection;
 
 use crate::memory::PATIENCE;
 use crate::sqlite::File;
-use crate::{Memory, Result};
+use crate::{Memory, Reservation, Result};
 
 /// A storage a walk reads.
 pub(crate) trait Source {
@@ -75,10 +75,37 @@ pub(crate) trait Fold<S: Source> {
     /// A stretch's state from its bytes, decoded outside the snapshot.
     fn fold(&self, piece: S::Piece) -> Result<Self::State>;
 
-    /// Joins a stretch's state into the answer, in the order of the places.
-    fn join(&mut self, state: Self::State) -> Result<()>;
+    /// Joins a stretch's state into the answer, in the order of the places,
+    /// growing `keeps` by what the answer holds more.
+    fn join(&mut self, state: Self::State, keeps: &mut Keeps<'_>) -> Result<()>;
 
     fn finish(self) -> Result<Self::Answer>;
+}
+
+/// What a fold holds of the store's memory between its stretches, beside
+/// the walk's room: one reservation a walk, so that a walk that alone passes
+/// the store's memory is refused as that, and not as one to try again.
+pub(crate) struct Keeps<'a> {
+    held: &'a mut Reservation,
+    /// What the reservation holds that is not the fold's.
+    beside: u64,
+    what: &'a str,
+}
+
+impl Keeps<'_> {
+    /// Holds `bytes` more, now or not at all.
+    pub(crate) fn grow(&mut self, bytes: u64) -> Result<()> {
+        self.held.grow(bytes, self.what)
+    }
+
+    /// Holds `to` bytes of what it held, the rest given back.
+    pub(crate) fn shrink(&mut self, to: u64) {
+        self.held.shrink(self.beside.saturating_add(to));
+    }
+
+    fn bytes(&self) -> u64 {
+        self.held.bytes().saturating_sub(self.beside)
+    }
 }
 
 /// What one snapshot of a walk may take.
@@ -88,6 +115,10 @@ pub(crate) struct Room {
     pub(crate) bytes: usize,
     /// How long it holds its snapshot before it ends.
     pub(crate) time: Duration,
+    /// What the walk's caller holds for it already, as the series a call
+    /// found: the walk reserves it with its room, so that one reservation
+    /// is all the call holds.
+    pub(crate) beside: u64,
 }
 
 /// What a walk read of its storage.
@@ -112,7 +143,10 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
 ) -> Result<(F::Answer, Counted)> {
     let mut counted = Counted::default();
     let room = Room { bytes: room.bytes.min(share(memory)), ..room };
-    let mut held = memory.reserve_for_read(room.bytes as u64, what, PATIENCE)?;
+    let base = room.bytes as u64 + room.beside;
+    let mut held = memory.reserve_for_read(base, what, PATIENCE)?;
+    // what the fold keeps of the reservation, the room and its pieces beside it
+    let mut kept = 0;
     let mut from: Option<S::Place> = None;
     loop {
         crate::cancel::check(|| what.to_owned())?;
@@ -132,7 +166,7 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
                         let piece = (stretch.read)(stretch.kept)?;
                         bytes += piece.bytes();
                         // one stretch past the room is the store's memory to refuse
-                        held.grow((bytes as u64).saturating_sub(held.bytes()), what)?;
+                        held.grow((bytes as u64 + room.beside + kept).saturating_sub(held.bytes()), what)?;
                         Taken::Read(piece)
                     }
                 });
@@ -154,9 +188,11 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
                     fold.fold(piece)?
                 }
             };
-            fold.join(state)?;
+            let mut keeps = Keeps { beside: held.bytes() - kept, held: &mut held, what };
+            fold.join(state, &mut keeps)?;
+            kept = keeps.bytes();
         }
-        held.shrink(room.bytes as u64);
+        held.shrink(base + kept);
         if !more {
             return Ok((fold.finish()?, counted));
         }

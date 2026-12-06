@@ -80,6 +80,9 @@ func InProcess(directory, library string, started Started) func(context.Context)
 	if started.MaxSeries > 0 {
 		options.MaxSeries = &started.MaxSeries
 	}
+	if started.Memory > 0 {
+		options.Memory = &started.Memory
+	}
 	if !started.Clock.IsZero() {
 		at := started.Clock.UnixMilli()
 		options.Clock = &at

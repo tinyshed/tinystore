@@ -44,6 +44,8 @@ type options struct {
 	withoutSystem     bool
 	maxSeries         int
 	maxSeriesSet      bool
+	memory            int64
+	memorySet         bool
 	// embeddedUnlessPrivate is tinystoretest's: the core in this process,
 	// unless the test asks for a child
 	embeddedUnlessPrivate bool
@@ -147,6 +149,16 @@ func MaxSeries(count int) Option {
 	}
 }
 
+// Memory is what the store's work holds at once, in bytes: a call that alone
+// wants more is a limit error naming "store memory". 256 MiB unless given; a
+// sidecar found running keeps its own.
+func Memory(bytes int64) Option {
+	return func(o *options) {
+		o.memory = bytes
+		o.memorySet = true
+	}
+}
+
 // Open opens the store in a directory, and returns once it answers: through
 // the directory's sidecar, found through its SERVE file or started, unless
 // Private or Embedded says otherwise. A directory that cannot be served fails
@@ -178,7 +190,10 @@ func Open(ctx context.Context, directory string, opts ...Option) (*Store, error)
 	if o.maxSeriesSet && o.maxSeries < 1 {
 		return nil, core.Errorf(core.Invalid, "open: MaxSeries %d: a count above 0", o.maxSeries)
 	}
-	started := core.Started{Durability: o.durability, EncryptionKeyFile: o.encryptionKeyFile, OlderEncryptionKeys: o.olderKeys, SelfMetrics: o.selfMetrics, WithoutSystem: o.withoutSystem, MaxSeries: uint64(max(o.maxSeries, 0)), CLI: o.cli}
+	if o.memorySet && o.memory < 1 {
+		return nil, core.Errorf(core.Invalid, "open: Memory %d: bytes above 0", o.memory)
+	}
+	started := core.Started{Durability: o.durability, EncryptionKeyFile: o.encryptionKeyFile, OlderEncryptionKeys: o.olderKeys, SelfMetrics: o.selfMetrics, WithoutSystem: o.withoutSystem, MaxSeries: uint64(max(o.maxSeries, 0)), Memory: uint64(max(o.memory, 0)), CLI: o.cli}
 	if o.idleSet {
 		ms, err := core.Millis(o.idle, "a sidecar's idle")
 		if err != nil {

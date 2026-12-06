@@ -3177,6 +3177,8 @@ export const StoreOptions = message(
 		clock: [17, int],
 		/** lets the command line write to the store while the program runs, through an endpoint of the user's alone that server/SERVE names */
 		cli: [18, bool],
+		/** the bytes the engines' work holds at once; 256 MiB when absent */
+		memory: [19, uint],
 	},
 	{
 		write(w, v) {
@@ -3284,6 +3286,11 @@ export const StoreOptions = message(
 				w.bool(v.cli)
 				n++
 			}
+			if (v.memory !== undefined) {
+				w.field(19)
+				w.uint(v.memory)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -3305,6 +3312,7 @@ export const StoreOptions = message(
 			let $olderEncryptionKeys: string[] | undefined
 			let $clock: number | undefined
 			let $cli: boolean | undefined
+			let $memory: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -3385,6 +3393,9 @@ export const StoreOptions = message(
 					case 18:
 						$cli = r.bool()
 						break
+					case 19:
+						$memory = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -3409,6 +3420,7 @@ export const StoreOptions = message(
 				olderEncryptionKeys: $olderEncryptionKeys,
 				clock: $clock,
 				cli: $cli,
+				memory: $memory,
 			}
 		},
 	},

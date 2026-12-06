@@ -42,7 +42,7 @@ use super::repair::Part;
 use super::segment::Schema;
 use crate::limits::SNAPSHOT_MILLIS;
 use crate::sqlite::{File, sql_error};
-use crate::walk::fold::{Counted, Fold, Room, Source, Stretch, Weighs, run};
+use crate::walk::fold::{Counted, Fold, Keeps, Room, Source, Stretch, Weighs, run};
 use crate::{Error, Result};
 
 /// The rows of a range of the streams read, after a place in their order: a
@@ -74,7 +74,7 @@ const HOLED: &str = "select exists (select 1 from segments where (id = ?1 or hol
 
 /// What one snapshot of a count copies before the next: the rows a range
 /// cuts are few, each a block's or a head row's bytes.
-const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis(SNAPSHOT_MILLIS.bound) };
+const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis(SNAPSHOT_MILLIS.bound), beside: 0 };
 
 /// The rows a read's range reaches, the blocks and then the head rows: for a
 /// fold whose answer no order of them changes.
@@ -267,7 +267,7 @@ impl Fold<Rows<'_>> for Count<'_> {
         Ok(times_in(self.records, self.asked, &piece)?.len() as u64)
     }
 
-    fn join(&mut self, events: u64) -> Result<()> {
+    fn join(&mut self, events: u64, _: &mut Keeps<'_>) -> Result<()> {
         self.events += events;
         Ok(())
     }
@@ -331,7 +331,7 @@ impl Fold<Rows<'_>> for InSpans<'_> {
         Ok(spans)
     }
 
-    fn join(&mut self, spans: Vec<(i64, u64)>) -> Result<()> {
+    fn join(&mut self, spans: Vec<(i64, u64)>, _: &mut Keeps<'_>) -> Result<()> {
         spans.into_iter().filter(|(_, events)| *events > 0).try_for_each(|(begins, events)| (self.into)(begins, events))
     }
 
@@ -523,7 +523,7 @@ impl Fold<Rows<'_>> for Each<'_> {
         decoded.map(Some).map_err(|error| self.list.records().met(part, self.asked.name_of(piece.stream), error))
     }
 
-    fn join(&mut self, decoded: Option<Decoded>) -> Result<()> {
+    fn join(&mut self, decoded: Option<Decoded>, _: &mut Keeps<'_>) -> Result<()> {
         let Some(decoded) = decoded else { return Ok(()) };
         let keys = self.keys;
         decoded

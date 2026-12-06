@@ -4042,6 +4042,8 @@ type StoreOptions struct {
 	Clock *int64 `wire:"17,clock"`
 	// lets the command line write to the store while the program runs, through an endpoint of the user's alone that server/SERVE names
 	Cli bool `wire:"18,cli"`
+	// the bytes the engines' work holds at once; 256 MiB when absent
+	Memory *uint64 `wire:"19,memory"`
 }
 
 func (m StoreOptions) Write(w *Writer) {
@@ -4149,6 +4151,11 @@ func (m StoreOptions) Write(w *Writer) {
 		w.Bool(m.Cli)
 		n++
 	}
+	if m.Memory != nil {
+		w.Uint(19)
+		w.Uint(*m.Memory)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -4224,6 +4231,9 @@ func (m *StoreOptions) Read(r *Reader) {
 			m.Clock = &v
 		case 18:
 			m.Cli = r.Bool()
+		case 19:
+			v := r.Uint()
+			m.Memory = &v
 		default:
 			r.Skip()
 		}
@@ -4250,7 +4260,8 @@ func (m StoreOptions) IsZero() bool {
 		m.MaxSeries == nil &&
 		len(m.OlderEncryptionKeys) == 0 &&
 		m.Clock == nil &&
-		!m.Cli
+		!m.Cli &&
+		m.Memory == nil
 }
 
 // GoAway is the schema's GoAway.
