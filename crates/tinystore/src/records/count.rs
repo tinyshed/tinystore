@@ -10,9 +10,13 @@
 //! ```
 //!
 //! Each walks every event the read finds, a page at a time, so that what it
-//! holds is its answer and never the events; but a count of a range alone,
-//! and an aggregate of one that only counts, a row a span of time: their
-//! rows answer those without an event built (`rows.rs`).
+//! holds is its answer and never the events. Where a block's columns decide
+//! what a read keeps, a range, names, a level, a trace, no event is built
+//! at all (`rows.rs`): a count of a range alone, and an aggregate of one
+//! that only counts, take their rows' own counts; any other count, a top
+//! and an aggregate read of each block the columns of the keys they ask,
+//! each different value once. A condition on a field or a text walks the
+//! events, built of the parts the call asks alone.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -24,7 +28,8 @@ use serde_json::Value;
 use super::engine::{Records, nanos};
 use super::event::{Event, Fields};
 use super::events::AllEvents;
-use super::read::{EVENT_HELD, List};
+use super::read::{EVENT_HELD, List, OWN};
+use super::rows::Entry;
 use crate::calendar::{Calendar, LocalDate, Zoned};
 use crate::limits::{AGGREGATE_ROWS, COUNT_BYTES, SUM_RANGE};
 use crate::sqlite::sql_error;
@@ -193,6 +198,14 @@ impl List {
             return self.count_by_rows().map(|(found, _)| found).map_err(|error| self.within(error));
         }
         let mut found = 0;
+        if self.narrows_by_columns() {
+            // a name, a level, a trace: each block's columns say which events, and none is built
+            let seen = self.each_seen(&[], &mut |_| {
+                found += 1;
+                Ok(())
+            });
+            return seen.map(|_| found).map_err(|error| self.within(error));
+        }
         for event in events {
             event?;
             found += 1;
@@ -210,11 +223,26 @@ impl List {
             return Err(Error::invalid(format!("top {limit} values: it gives 1 to {MOST_TOP}")));
         }
         let (mut counts, mut held): (HashMap<String, Top>, Held) = (HashMap::new(), Held::default());
-        for event in self.walk_for("top", &[key])? {
-            let Some(value) = value_of(&event?, key) else { continue };
-            let json = value.to_string();
-            held.add(&json, !counts.contains_key(&json)).map_err(|error| error.within(key))?;
-            counts.entry(json).or_insert(Top { value, count: 0 }).count += 1;
+        let mut count = |entry: Option<&Entry>| -> Result<()> {
+            let Some(entry) = entry else { return Ok(()) };
+            if !counts.contains_key(entry.json.as_str()) {
+                held.add(&entry.json, true).map_err(|error| error.within(key))?;
+                counts.insert(entry.json.clone(), Top { value: entry.value.clone(), count: 0 });
+            }
+            if let Some(top) = counts.get_mut(entry.json.as_str()) {
+                top.count += 1;
+            }
+            Ok(())
+        };
+        let events = self.walk_for("top", &[key])?;
+        if self.narrows_by_columns() {
+            // each block's column of the key, each different value read once, and no event built
+            let seen = self.each_seen(&columns_of(&[key]), &mut |seen| count((seen.entry)(key)));
+            seen.map_err(|error| self.within(error))?;
+        } else {
+            for event in events {
+                count(value_of(&event?, key).map(Entry::of).as_ref())?;
+            }
         }
         let mut top: Vec<Top> = counts.into_values().collect();
         top.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.to_string().cmp(&b.value.to_string())));
@@ -252,7 +280,8 @@ impl List {
         let (first, _) = self.span()?;
         let filled =
             if aggregate.fill { self.kept_span()?.map(|kept| spans.within(kept, first)).transpose()? } else { None };
-        let mut rows = Rows { asked: aggregate, rows: HashMap::new(), held: Held::default() };
+        let mut rows =
+            Rows { asked: aggregate, rows: HashMap::new(), count: 0, held: Held::default(), key: String::new() };
         let events = self.walk_for("aggregate", &aggregate.keys())?;
         if aggregate.only_counts() && self.asks_a_range_alone() {
             // from the rows' own counts where a span holds a row whole, its times alone otherwise
@@ -262,10 +291,19 @@ impl List {
             };
             let counted = self.spans_by_rows(&span_of, &mut |begins, events| rows.add_events(begins, events));
             counted.map_err(|error| self.within(error))?;
+        } else if self.narrows_by_columns() {
+            // each block's columns give its events' values of the keys asked, and none is built
+            let keys = columns_of(&aggregate.keys());
+            let counted = self.each_seen(&keys, &mut |seen| rows.add(spans.start(seen.at, first), seen.entry));
+            counted.map_err(|error| self.within(error))?;
         } else {
+            let keys = aggregate.keys();
             for event in events {
                 let event = event?;
-                rows.add(spans.start(unix_nanos(event.at), first), &event)?;
+                let held = keys.iter().filter_map(|key| Some((*key, Entry::of(value_of(&event, key)?))));
+                let held: Vec<(&str, Entry)> = held.collect();
+                let entry_of = |key: &str| held.iter().find(|(held, _)| *held == key).map(|(_, entry)| entry);
+                rows.add(spans.start(unix_nanos(event.at), first), &entry_of)?;
             }
         }
         if let Some(starts) = filled {
@@ -580,8 +618,14 @@ pub(super) fn value_of(event: &Event, key: &str) -> Option<Value> {
     }
 }
 
+/// The keys among `keys` that a block's columns hold: those that are not an
+/// event's own name, level or stream.
+fn columns_of(keys: &[&str]) -> Vec<String> {
+    keys.iter().filter(|key| !OWN.contains(key)).map(|key| (*key).to_owned()).collect()
+}
+
 /// The number a value is, an integer while it is one.
-fn number(value: &Value) -> Option<Number> {
+pub(super) fn number(value: &Value) -> Option<Number> {
     let Value::Number(number) = value else { return None };
     match (number.as_i64(), number.as_u64()) {
         (Some(integer), _) => Some(Number::Integer(i128::from(integer))),
@@ -593,9 +637,14 @@ fn number(value: &Value) -> Option<Number> {
 /// The rows of an aggregate as they fill.
 struct Rows<'a> {
     asked: &'a Aggregate,
-    /// By the start of a row's span and its keys' values as JSON.
-    rows: HashMap<(i64, String), Filling>,
+    /// By the start of a row's span, then by its keys' values as JSON.
+    rows: HashMap<i64, HashMap<String, Filling>>,
+    /// How many rows there are.
+    count: usize,
     held: Held,
+    /// The JSON of its keys' values of the event being counted, written
+    /// here so that an event of a row there is makes no string.
+    key: String,
 }
 
 /// A row being filled.
@@ -633,56 +682,80 @@ impl Rows<'_> {
     /// Counts `events` more in the row of a span, of an aggregate that only
     /// counts.
     fn add_events(&mut self, at: i64, events: u64) -> Result<()> {
-        let key = (at, Value::Array(Vec::new()).to_string());
-        if !self.rows.contains_key(&key) && self.rows.len() == MOST_ROWS {
-            return Err(past_rows());
-        }
-        let asked = self.asked;
-        self.rows.entry(key).or_insert_with(|| Filling::empty(asked, Vec::new())).count += events;
+        self.key.clear();
+        self.key.push_str("[]");
+        self.row(at, &|_| None)?.count += events;
         Ok(())
     }
 
-    fn add(&mut self, at: i64, event: &Event) -> Result<()> {
-        let by: Vec<Value> = self.asked.by.iter().map(|key| value_of(event, key).unwrap_or(Value::Null)).collect();
-        let key = (at, Value::Array(by.clone()).to_string());
-        if !self.rows.contains_key(&key) && self.rows.len() == MOST_ROWS {
-            return Err(past_rows());
-        }
+    /// The row of a span and of the keys' values written in `self.key`, made
+    /// of `entry_of`'s values when there is none yet.
+    fn row<'e>(&mut self, at: i64, entry_of: &dyn Fn(&str) -> Option<&'e Entry>) -> Result<&mut Filling> {
         let asked = self.asked;
-        let row = self.rows.entry(key).or_insert_with(|| Filling::empty(asked, by));
-        row.count += 1;
-        for (summing, key) in row.stats.iter_mut().zip(&asked.stats) {
-            if let Some(number) = value_of(event, key).as_ref().and_then(number) {
-                summing.add(number).map_err(|error| error.within(key.as_str()))?;
+        let span = self.rows.entry(at).or_default();
+        if !span.contains_key(self.key.as_str()) {
+            if self.count == MOST_ROWS {
+                return Err(past_rows());
             }
+            self.count += 1;
+            let value = |key: &String| entry_of(key).map_or(Value::Null, |entry| entry.value.clone());
+            span.insert(self.key.clone(), Filling::empty(asked, asked.by.iter().map(value).collect()));
         }
-        for (values, key) in row.distinct.iter_mut().zip(&asked.distinct) {
-            if let Some(value) = value_of(event, key) {
-                let json = value.to_string();
-                self.held.add(&json, !values.contains(&json)).map_err(|error| error.within(key.as_str()))?;
-                values.insert(json);
+        span.get_mut(self.key.as_str()).ok_or_else(|| Error::internal("records: an aggregate's row is gone"))
+    }
+
+    /// Counts an event in the row of its span and of its values of `by`,
+    /// `entry_of` giving its value of a key.
+    fn add<'e>(&mut self, at: i64, entry_of: &dyn Fn(&str) -> Option<&'e Entry>) -> Result<()> {
+        let asked = self.asked;
+        self.key.clear();
+        self.key.push('[');
+        for (place, key) in asked.by.iter().enumerate() {
+            if place > 0 {
+                self.key.push(',');
             }
+            self.key.push_str(entry_of(key).map_or("null", |entry| entry.json.as_str()));
         }
-        Ok(())
+        self.key.push(']');
+        let mut held = std::mem::take(&mut self.held);
+        let counted = self.row(at, entry_of).and_then(|row| {
+            row.count += 1;
+            for (summing, key) in row.stats.iter_mut().zip(&asked.stats) {
+                if let Some(number) = entry_of(key).and_then(|entry| entry.number) {
+                    summing.add(number).map_err(|error| error.within(key.as_str()))?;
+                }
+            }
+            for (values, key) in row.distinct.iter_mut().zip(&asked.distinct) {
+                if let Some(entry) = entry_of(key).filter(|entry| !values.contains(entry.json.as_str())) {
+                    held.add(&entry.json, true).map_err(|error| error.within(key.as_str()))?;
+                    values.insert(entry.json.clone());
+                }
+            }
+            Ok(())
+        });
+        self.held = held;
+        counted
     }
 
     /// Gives every span that begins at one of `starts` a row of each value
     /// of `by` the rows hold, an empty one where none is: with no `by`, the
     /// one value of none.
     fn fill(&mut self, starts: &[i64]) -> Result<()> {
+        let rows = self.rows.values().flat_map(|span| span.iter());
         let mut values: HashMap<String, Vec<Value>> =
-            self.rows.iter().map(|((_, json), filling)| (json.clone(), filling.by.clone())).collect();
+            rows.map(|(json, filling)| (json.clone(), filling.by.clone())).collect();
         if self.asked.by.is_empty() {
             values.entry(Value::Array(Vec::new()).to_string()).or_default();
         }
         for (json, by) in values {
             for at in starts {
-                let key = (*at, json.clone());
-                if !self.rows.contains_key(&key) {
-                    if self.rows.len() == MOST_ROWS {
+                let span = self.rows.entry(*at).or_default();
+                if !span.contains_key(&json) {
+                    if self.count == MOST_ROWS {
                         return Err(past_rows());
                     }
-                    self.rows.insert(key, Filling::empty(self.asked, by.clone()));
+                    self.count += 1;
+                    span.insert(json.clone(), Filling::empty(self.asked, by.clone()));
                 }
             }
         }
@@ -691,7 +764,10 @@ impl Rows<'_> {
 
     fn finish(self, spans: &Spans) -> Vec<Row> {
         let asked = self.asked;
-        let mut rows: Vec<((i64, String), Filling)> = self.rows.into_iter().collect();
+        let spans_rows = self.rows.into_iter();
+        let mut rows: Vec<((i64, String), Filling)> = spans_rows
+            .flat_map(|(at, span)| span.into_iter().map(move |(json, filling)| ((at, json), filling)))
+            .collect();
         rows.sort_by(|(a, _), (b, _)| a.cmp(b));
         let row = |((at, _), filling): ((i64, String), Filling)| Row {
             at: crate::clock::from_unix_nanos(at),

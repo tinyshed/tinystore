@@ -7,7 +7,7 @@ use super::super::events::Events;
 use super::super::fixture::{DAY, Fixture, SECOND, fixture, released};
 use super::super::maintain::maintain;
 use super::*;
-use crate::records::{Event, Level, NewEvent, SpanId, TraceId};
+use crate::records::{Event, Fields, Level, NewEvent, SpanId, TraceId};
 use crate::{Calendar, ErrorKind};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -370,8 +370,8 @@ fn calendar_rows_begin_at_local_midnight_and_every_and_a_calendar_together_are_r
 }
 
 /// Four hundred events of every part an event has: eighty shapes of fields,
-/// so that a segment keeps some whole, a context with a key some fields
-/// have too, a message in its own place or in a field, levels, ids and
+/// so that a segment keeps some whole, a key written twice, a context with
+/// a key some fields have too, a message in its own place or in a field, levels, ids and
 /// traces; packed, a few deleted, and twenty more that wait.
 fn varied(fixture: &Fixture) -> (Events, TraceId) {
     let events = fixture.events("varied");
@@ -391,6 +391,11 @@ fn varied(fixture: &Fixture) -> (Events, TraceId) {
             fields.insert("message".to_owned(), json!("in a field"));
         }
         let mut event = NewEvent::new(name).at(base + SECOND * n).fields(&fields);
+        if n.is_multiple_of(11) {
+            // a key written twice, which an event holds by its last value
+            let twice = format!(r#"{{"route": "/first", "ms": {n}, "user": 9, "route": "/last", "ms": 3}}"#);
+            event.fields = Fields::read(&twice).unwrap();
+        }
         if n.is_multiple_of(2) {
             let host = ["a", "b"][n as usize / 2 % 2];
             event = event.context(&json!({ "host": host, "route": "/of its context" }));
@@ -409,12 +414,13 @@ fn varied(fixture: &Fixture) -> (Events, TraceId) {
     events.append_all((0..400).map(event)).unwrap();
     fixture.pass(HOUR);
     maintain(&fixture.store).unwrap();
-    assert_eq!(events.list().names(["job"]).filter("user", &2).delete().unwrap(), 34);
+    let deleted = events.list().names(["job"]).filter("user", &2).delete().unwrap();
+    assert!(deleted > 20, "holes among the packed: {deleted}");
     events.append_all((400..420).map(event)).unwrap();
     (events, trace)
 }
 
-// contract: REC-06
+// contract: REC-06, REC-26
 #[test]
 fn a_count_that_reads_what_it_asks_alone_answers_as_one_that_reads_its_events_whole() {
     let fixture = fixture();

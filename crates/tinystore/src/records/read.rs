@@ -49,7 +49,7 @@ pub const PAGE_EVENTS: usize = 1000;
 const MOST_EVENTS: usize = 10_000;
 /// The keys of an aggregate that are an event's own, which no column of its
 /// fields holds.
-const OWN: [&str; 3] = ["stream", "name", "level"];
+pub(super) const OWN: [&str; 3] = ["stream", "name", "level"];
 /// The rows and the bytes one window fetches before it ends early.
 const FETCH_ROWS: usize = 1024;
 const FETCH_BYTES: usize = 16 << 20;
@@ -457,6 +457,31 @@ impl List {
         &self.records
     }
 
+    /// Whether what narrows the read is decided by a block's columns
+    /// exactly, a range, names, a level and a trace: no condition on a
+    /// field, which may lie in fields kept whole, and no text.
+    pub(super) fn narrows_by_columns(&self) -> bool {
+        self.query.filters.is_empty() && self.query.search.is_none() && !self.query.whole
+    }
+
+    /// What the read asks of a block's events in the range `first` to
+    /// `last`, both in it, by its names, its level and its trace.
+    pub(super) fn wanted(&self, (first, last): (i64, i64)) -> Wanted<'_> {
+        let query = &self.query;
+        let (min_level, trace) = (query.min_level, query.trace_id);
+        Wanted { first, last, names: &query.names, min_level, trace, filters: &[], asks: None }
+    }
+
+    /// The names the read asks for, none for any.
+    pub(super) fn names_asked(&self) -> &[String] {
+        &self.query.names
+    }
+
+    /// Whether an event that waits meets the read's conditions but its range.
+    pub(super) fn keeps(&self, event: &super::event::Kept) -> bool {
+        self.query.keeps(event)
+    }
+
     /// Whether the read asks for every event of its range: no name, level,
     /// trace, condition or text narrows it.
     pub(super) fn asks_a_range_alone(&self) -> bool {
@@ -612,6 +637,11 @@ impl Asked {
     /// SQLite takes a list, none for every stream.
     pub(super) fn range(&self) -> (i64, i64, Option<&str>) {
         (self.first, self.last, self.only.as_deref())
+    }
+
+    /// The bits of the levels a row must have one of; none for any.
+    pub(super) fn levels(&self) -> i64 {
+        self.levels
     }
 
     /// The range a stream's events are read in, both ends in it: the read's,

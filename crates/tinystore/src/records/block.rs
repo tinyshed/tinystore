@@ -722,6 +722,161 @@ fn kept(schema: &Schema, opened: &Opened<'_>, codec: &mut Codec, wanted: &Wanted
     Ok(keep)
 }
 
+/// What a count reads of the events of a block: one entry an event, in
+/// their order, of those a read keeps, with no event built.
+#[derive(Default)]
+pub(super) struct Columned {
+    pub(super) times: Vec<i64>,
+    /// Each event's name, as its segment numbers them.
+    pub(super) names: Vec<usize>,
+    pub(super) levels: Vec<Option<Level>>,
+    /// Each event's message, when asked; none of them otherwise.
+    pub(super) messages: Vec<Option<String>>,
+    /// For each key asked, each event's value as it was written: its
+    /// field's, the last of a key written twice, else its context's.
+    pub(super) values: Vec<Vec<Option<String>>>,
+}
+
+/// The events of a block that `wanted` keeps, as a count reads them: their
+/// times, names and levels, their messages when `message` asks, and their
+/// values of `keys`. `wanted` narrows by what its columns decide exactly, a
+/// range, names, a level and a trace: it takes no condition on a field.
+pub(super) fn columned(
+    schema: &Schema,
+    body: &[u8],
+    codec: &mut Codec,
+    wanted: &Wanted<'_>,
+    (keys, message): (&[String], bool),
+) -> Result<Columned> {
+    let opened = Opened::of(schema, body)?;
+    let keep = kept(schema, &opened, codec, wanted)?;
+    if !keep.contains(&true) {
+        return Ok(Columned::default());
+    }
+    let times = opened.ints(TIMES, opened.count, "a block's times")?;
+    let names = opened.segment_ids(NAMES, schema.names.len(), "a block's names")?;
+    let shapes = shapes_of(schema, &opened.segment_ids(SHAPES, schema.shapes.len(), "a block's shapes")?)?;
+    let reading = Reading { schema, opened: &opened, shapes: &shapes, times: &times, keep: &keep };
+    let mut decoder = Decoder { codec, left: BLOCK_TEXT };
+    let name = |place: &usize| usize::try_from(names[*place]).ok().filter(|id| *id < schema.names.len());
+    let kept_places: Vec<usize> = (0..opened.count).filter(|place| keep[*place]).collect();
+    let of_kept = |all: Vec<Option<String>>| -> Vec<Option<String>> {
+        let mut all = all;
+        kept_places.iter().map(|place| all[*place].take()).collect()
+    };
+    let levels = reading.levels()?;
+    let values = keys.iter().map(|key| reading.values_of(key, &mut decoder).map(of_kept)).collect::<Result<_>>()?;
+    let messages = if message { of_kept(reading.messages(&mut decoder)?) } else { Vec::new() };
+    Ok(Columned {
+        names: kept_places.iter().map(name).collect::<Option<_>>().ok_or_else(broken)?,
+        levels: kept_places.iter().map(|place| levels[*place]).collect(),
+        times: kept_places.iter().map(|place| times[*place]).collect(),
+        messages,
+        values,
+    })
+}
+
+/// A block being read a column at a time, for the events `keep` keeps.
+struct Reading<'a, 'b, 's> {
+    schema: &'s Schema,
+    opened: &'a Opened<'b>,
+    shapes: &'a [&'s Shape],
+    times: &'a [i64],
+    keep: &'a [bool],
+}
+
+impl Reading<'_, '_, '_> {
+    /// How many events have `part`.
+    fn with(&self, part: u8) -> usize {
+        self.shapes.iter().filter(|shape| shape.has(part)).count()
+    }
+
+    /// Each event's level, none of one without.
+    fn levels(&self) -> Result<Vec<Option<Level>>> {
+        let mut numbers = self.opened.ints(LEVELS, self.with(HAS_LEVEL), "a block's levels")?.into_iter();
+        let level = |shape: &&Shape| match shape.has(HAS_LEVEL) {
+            true => numbers.next().and_then(|number| i32::try_from(number).ok()).map(|number| Some(Level::of(number))),
+            false => Some(None),
+        };
+        self.shapes.iter().map(level).collect::<Option<_>>().ok_or_else(broken)
+    }
+
+    /// Each kept event's message, none of one without or not kept.
+    fn messages(&self, decoder: &mut Decoder<'_>) -> Result<Vec<Option<String>>> {
+        let said: Vec<usize> = (0..self.shapes.len()).filter(|place| self.shapes[*place].has(HAS_MESSAGE)).collect();
+        let at: Vec<i64> = said.iter().map(|place| self.times[*place]).collect();
+        let kept: Vec<bool> = said.iter().map(|place| self.keep[*place]).collect();
+        let read = self.opened.values((MESSAGES, "a block's messages"), &at, decoder, Some(&kept))?;
+        let mut messages = vec![None; self.shapes.len()];
+        for (place, message) in said.into_iter().zip(read) {
+            messages[place] = self.keep[place].then_some(message);
+        }
+        Ok(messages)
+    }
+
+    /// Each kept event's value of `key` as it was written, as an event
+    /// built whole gives it: its field's, from the last column its shape
+    /// keeps the key in or from its fields kept whole, else its context's.
+    fn values_of(&self, key: &str, decoder: &mut Decoder<'_>) -> Result<Vec<Option<String>>> {
+        let count = self.shapes.len();
+        let mut values: Vec<Option<String>> = vec![None; count];
+        let last_column = |shape: &Shape| {
+            shape.keys.iter().zip(&shape.columns).rev().find(|(name, _)| *name == key).map(|(_, column)| *column)
+        };
+        let columns: BTreeSet<usize> = self.shapes.iter().filter_map(|shape| last_column(shape)).collect();
+        for column in columns {
+            let places: Vec<usize> = (0..count).filter(|place| self.shapes[*place].columns.contains(&column)).collect();
+            let at: Vec<i64> = places.iter().map(|place| self.times[*place]).collect();
+            let kept: Vec<bool> = places.iter().map(|place| self.keep[*place]).collect();
+            let read = self.opened.values((FIXED + column, "a block's values"), &at, decoder, Some(&kept))?;
+            for (place, value) in places.into_iter().zip(read) {
+                if self.keep[place] && last_column(self.shapes[place]) == Some(column) {
+                    values[place] = Some(value);
+                }
+            }
+        }
+        self.whole_fields(key, decoder, &mut values)?;
+        self.contexts(key, &mut values)?;
+        Ok(values)
+    }
+
+    /// Gives the kept events whose shape keeps its fields whole their value
+    /// of `key`.
+    fn whole_fields(&self, key: &str, decoder: &mut Decoder<'_>, values: &mut [Option<String>]) -> Result<()> {
+        let whole: Vec<usize> = (0..self.shapes.len()).filter(|place| self.shapes[*place].has(WHOLE_FIELDS)).collect();
+        if whole.is_empty() {
+            return Ok(());
+        }
+        let kept: Vec<bool> = whole.iter().map(|place| self.keep[*place]).collect();
+        let what = (WHOLE, "a block's whole fields");
+        let read = self.opened.texts(what, whole.len(), decoder, Some(&kept))?;
+        for (place, object) in whole.into_iter().zip(read) {
+            if self.keep[place] {
+                let fields = Fields::read(&object).map_err(|_| broken())?;
+                values[place] = fields.json(key).map(str::to_owned);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the kept events without a field `key` their context's value of
+    /// it.
+    fn contexts(&self, key: &str, values: &mut [Option<String>]) -> Result<()> {
+        let mut ids = self.opened.ints(CONTEXTS, self.with(HAS_CONTEXT), "a block's contexts")?.into_iter();
+        for (place, shape) in self.shapes.iter().enumerate() {
+            if !shape.has(HAS_CONTEXT) {
+                continue;
+            }
+            let id = ids.next().and_then(|id| usize::try_from(id).ok());
+            let context = id.and_then(|id| self.schema.contexts.get(id)).ok_or_else(broken)?;
+            if self.keep[place] && values[place].is_none() {
+                values[place] = context.json(key).map(str::to_owned);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A block's times alone, each event's in their order, read by the block's
 /// own header: its other columns are neither expanded nor counted, and its
 /// segment's row is not asked.

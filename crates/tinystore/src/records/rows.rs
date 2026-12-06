@@ -13,21 +13,33 @@
 //! An aggregate that only counts, a row a span of time, takes a row's count
 //! the same way where one span holds the row whole.
 //!
+//! A count narrowed by a name or a level, a `top` and an aggregate by keys
+//! read every row their range reaches, and of a block the columns they ask:
+//! each different value of a key is read once a block, and an event is its
+//! place among them, so none is built ([`Each`]).
+//!
 //! A row's count is its events' only while the range holds it whole, its
 //! stream still keeps its first event, no delete left a hole in its segment,
 //! which a block's count goes on counting, and no read met it damaged: a
 //! count over a row that no longer reads must fail as a list over it does
 //! (REC-06). Any other row is read.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 
 use super::block;
+use super::count::{Number, number};
 use super::engine::Records;
+use super::event::{Kept, Level};
 use super::head::{self, Codec};
 use super::read::{Asked, List};
 use super::repair::Part;
+use super::segment::Schema;
 use crate::limits::SNAPSHOT_MILLIS;
 use crate::sqlite::{File, sql_error};
 use crate::walk::fold::{Counted, Fold, Room, Source, Stretch, Weighs, run};
@@ -44,7 +56,7 @@ macro_rules! rows_after {
             " from ",
             $table,
             " where last_at >= ?1 and first_at <= ?2 and (?3 is null or stream in (select value from json_each(?3)))
-               and (first_at, id) > (?4, ?5) order by first_at, id"
+               and (first_at, id) > (?4, ?5) and (?6 = 0 or levels & ?6 != 0) order by first_at, id"
         )
     };
 }
@@ -53,6 +65,10 @@ const BLOCKS_AFTER: &str = rows_after!("blocks", "segment");
 const HEADS_AFTER: &str = rows_after!("heads", "0");
 const BLOCK_BODY: &str = "select body from blocks where id = ?1";
 const HEAD_BODY: &str = "select body from heads where id = ?1";
+const SEGMENT_BODY: &str = "select body from segments where id = ?1";
+/// Whether a segment holds an event of one of the names of a JSON list.
+const NAMED: &str = "select exists (select 1 from segment_keys
+    where segment = ?1 and kind = 0 and key in (select value from json_each(?2)))";
 /// Whether a delete left a hole in a segment or in one merged into it.
 const HOLED: &str = "select exists (select 1 from segments where (id = ?1 or holder = ?1) and erased > 0)";
 
@@ -65,6 +81,12 @@ const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis
 pub(super) struct Rows<'r> {
     pub(super) records: &'r Records,
     pub(super) asked: &'r Asked,
+    /// Whether a block's bytes come with its segment's row, which says how
+    /// its columns beyond its times are read.
+    pub(super) with_segments: bool,
+    /// The names a read asks for, none for any: a block of a segment that
+    /// holds none of them is passed over.
+    pub(super) names: &'r [String],
 }
 
 /// What a row says of the events it holds.
@@ -87,6 +109,8 @@ pub(super) struct RowPiece {
     pub(super) segment: i64,
     pub(super) stream: i64,
     pub(super) body: Vec<u8>,
+    /// Its segment's row, when the walk reads them.
+    pub(super) segment_row: Option<Arc<Vec<u8>>>,
 }
 
 impl Weighs for RowPiece {
@@ -107,12 +131,19 @@ impl Rows<'_> {
         let failed = |error| sql_error("pick the rows of a count", error);
         let (first, last, only) = self.asked.range();
         let mut select = snapshot.prepare_cached(if head { HEADS_AFTER } else { BLOCKS_AFTER }).map_err(failed)?;
-        let mut rows = select.query(params![first, last, only, after.0, after.1]).map_err(failed)?;
+        let levels = self.asked.levels();
+        let mut rows = select.query(params![first, last, only, after.0, after.1, levels]).map_err(failed)?;
         let mut holed: HashMap<i64, bool> = HashMap::new();
+        let mut segments: HashMap<i64, Arc<Vec<u8>>> = HashMap::new();
+        let mut named: HashMap<i64, bool> = HashMap::new();
+        let names = serde_json::to_string(self.names).map_err(|error| Error::internal(error.to_string()))?;
         while let Some(row) = rows.next().map_err(failed)? {
             let (id, stream): (i64, i64) = (row.get(0).map_err(failed)?, row.get(1).map_err(failed)?);
             let (first_at, last_at): (i64, i64) = (row.get(2).map_err(failed)?, row.get(3).map_err(failed)?);
             let (count, segment): (i64, i64) = (row.get(4).map_err(failed)?, row.get(5).map_err(failed)?);
+            if !head && !self.names.is_empty() && !self.named(snapshot, segment, &names, &mut named)? {
+                continue;
+            }
             let exact = if head {
                 !self.records.is_damaged(Part::HeadRow, id)
             } else {
@@ -125,13 +156,50 @@ impl Rows<'_> {
                     .and_then(|mut select| select.query_row([id], |row| row.get(0)).optional())
                     .map_err(|error| sql_error("read a row of a count", error))?;
                 let body = body.ok_or_else(|| Error::corrupt("a row its index names is gone"))?;
-                Ok(RowPiece { head, id, segment, stream, body })
+                let segment_row = match self.with_segments && !head {
+                    true => Some(self.segment_row(snapshot, segment, &mut segments)?),
+                    false => None,
+                };
+                Ok(RowPiece { head, id, segment, stream, body, segment_row })
             };
             if !each(Stretch { place: (head, first_at, id), kept, read: &mut read })? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// A segment's row, read once a scan of a table.
+    fn segment_row(
+        &self,
+        snapshot: &Connection,
+        segment: i64,
+        known: &mut HashMap<i64, Arc<Vec<u8>>>,
+    ) -> Result<Arc<Vec<u8>>> {
+        if let Some(row) = known.get(&segment) {
+            return Ok(Arc::clone(row));
+        }
+        let row: Option<Vec<u8>> = snapshot
+            .prepare_cached(SEGMENT_BODY)
+            .and_then(|mut select| select.query_row([segment], |row| row.get(0)).optional())
+            .map_err(|error| sql_error("read a block's segment", error))?;
+        let row =
+            Arc::new(row.ok_or_else(|| Error::internal(format!("records: segment {segment} of a block is gone")))?);
+        known.insert(segment, Arc::clone(&row));
+        Ok(row)
+    }
+
+    /// Whether a segment holds an event of one of `names`, a JSON list.
+    fn named(&self, snapshot: &Connection, segment: i64, names: &str, known: &mut HashMap<i64, bool>) -> Result<bool> {
+        if let Some(named) = known.get(&segment) {
+            return Ok(*named);
+        }
+        let named: bool = snapshot
+            .prepare_cached(NAMED)
+            .and_then(|mut select| select.query_row(params![segment, names], |row| row.get(0)))
+            .map_err(|error| sql_error("read a segment's names", error))?;
+        known.insert(segment, named);
+        Ok(named)
     }
 
     fn holed(&self, snapshot: &Connection, segment: i64, known: &mut HashMap<i64, bool>) -> Result<bool> {
@@ -272,7 +340,218 @@ impl Fold<Rows<'_>> for InSpans<'_> {
     }
 }
 
+/// A value as a count takes it: read once from the JSON it was written as,
+/// with what every use of it needs.
+pub(super) struct Entry {
+    pub(super) value: Value,
+    /// The value's JSON as an aggregate's key and a `distinct` hold it.
+    pub(super) json: String,
+    pub(super) number: Option<Number>,
+}
+
+impl Entry {
+    pub(super) fn of(value: Value) -> Entry {
+        Entry { json: value.to_string(), number: number(&value), value }
+    }
+
+    /// The value written as `json`, none of what is no JSON.
+    fn read(json: &str) -> Option<Entry> {
+        serde_json::from_str(json).ok().map(Entry::of)
+    }
+}
+
+/// One event as a count sees it: its time, and its value of a key, a
+/// field's or its context's, or its own stream, name, level or message.
+pub(super) struct Seen<'e> {
+    pub(super) at: i64,
+    pub(super) entry: &'e dyn Fn(&str) -> Option<&'e Entry>,
+}
+
+/// Every event of a read whose conditions a block's columns decide, shown
+/// to `each` with its values of `keys`: a block's from its columns with no
+/// event built, a waiting row's from its events. In no order.
+struct Each<'a> {
+    list: &'a List,
+    asked: &'a Asked,
+    /// The keys of fields and contexts whose values `each` reads.
+    keys: &'a [String],
+    message: bool,
+    /// The segments' rows read so far, each parsed once.
+    schemas: RefCell<HashMap<i64, Rc<Schema>>>,
+    codec: RefCell<Codec>,
+    each: &'a mut dyn FnMut(&Seen<'_>) -> Result<()>,
+}
+
+/// A row's events as [`Each`] decoded them: their values read once each
+/// different one, and each event's place among them.
+struct Decoded {
+    times: Vec<i64>,
+    stream: Entry,
+    /// The names and the levels the events have, and each event's among them.
+    names: (Vec<Entry>, Vec<usize>),
+    levels: (Vec<Entry>, Vec<Option<usize>>),
+    /// Each event's message, of those that have one, when asked.
+    messages: Vec<Option<Entry>>,
+    /// For each key asked, the different values the events hold, and each
+    /// event's among them.
+    values: Vec<(Vec<Entry>, Vec<Option<usize>>)>,
+}
+
+/// The different values among `raw`, each read once, and each one's place
+/// among them: none of an event without the key, or whose value is no JSON.
+fn read_once<'r>(raw: impl Iterator<Item = Option<&'r str>>) -> (Vec<Entry>, Vec<Option<usize>>) {
+    let (mut entries, mut seen): (Vec<Entry>, HashMap<&str, Option<usize>>) = (Vec::new(), HashMap::new());
+    let places = raw.map(|raw| {
+        let raw = raw?;
+        *seen.entry(raw).or_insert_with(|| {
+            let entry = Entry::read(raw)?;
+            entries.push(entry);
+            Some(entries.len() - 1)
+        })
+    });
+    let places: Vec<Option<usize>> = places.collect();
+    (entries, places)
+}
+
+/// What `texts` are as values, each different one once.
+fn texts_once<'r>(texts: impl Iterator<Item = Option<&'r str>>) -> (Vec<Entry>, Vec<Option<usize>>) {
+    let (mut entries, mut seen): (Vec<Entry>, HashMap<&str, usize>) = (Vec::new(), HashMap::new());
+    let places = texts.map(|text| {
+        let text = text?;
+        Some(*seen.entry(text).or_insert_with(|| {
+            entries.push(Entry::of(Value::String(text.to_owned())));
+            entries.len() - 1
+        }))
+    });
+    let places: Vec<Option<usize>> = places.collect();
+    (entries, places)
+}
+
+impl Decoded {
+    /// The value of `key` the event at `place` has.
+    fn entry(&self, keys: &[String], place: usize, key: &str) -> Option<&Entry> {
+        let held = |key: &str| {
+            let (entries, places) = &self.values[keys.iter().position(|asked| asked == key)?];
+            Some(&entries[places[place]?])
+        };
+        match key {
+            "stream" => Some(&self.stream),
+            "name" => Some(&self.names.0[self.names.1[place]]),
+            "level" => Some(&self.levels.0[self.levels.1[place]?]),
+            "message" => self.messages.get(place).and_then(Option::as_ref).or_else(|| held(key)),
+            key => held(key),
+        }
+    }
+}
+
+impl Each<'_> {
+    fn schema(&self, piece: &RowPiece) -> Result<Rc<Schema>> {
+        if let Some(schema) = self.schemas.borrow().get(&piece.segment) {
+            return Ok(Rc::clone(schema));
+        }
+        let row =
+            piece.segment_row.as_ref().ok_or_else(|| Error::internal("records: a block read without its segment"))?;
+        let schema = Rc::new(Schema::parse(row, &mut self.codec.borrow_mut())?);
+        self.schemas.borrow_mut().insert(piece.segment, Rc::clone(&schema));
+        Ok(schema)
+    }
+
+    fn decoded(&self, piece: &RowPiece, range: (i64, i64)) -> Result<Decoded> {
+        let stream = Entry::of(Value::String(self.asked.name_of(piece.stream).to_owned()));
+        let level = |level: Option<Level>| level.map(Level::name);
+        if piece.head {
+            let mut events = head::parse(&piece.body, &mut self.codec.borrow_mut())?;
+            events.retain(|event| (range.0..=range.1).contains(&event.at) && self.list.keeps(event));
+            return Ok(self.waiting(stream, &events));
+        }
+        let schema = self.schema(piece)?;
+        let wanted = self.list.wanted(range);
+        let asks = (self.keys, self.message);
+        let columned = block::columned(&schema, &piece.body, &mut self.codec.borrow_mut(), &wanted, asks)
+            .map_err(|error| error.within(format!("block {}", piece.id)))?;
+        let values = columned.values.iter().map(|raw| read_once(raw.iter().map(Option::as_deref))).collect();
+        let named = columned.names.iter().map(|id| Some(schema.names[*id].as_str()));
+        let messages = columned.messages.into_iter().map(|said| said.map(|said| Entry::of(Value::String(said))));
+        Ok(Decoded {
+            stream,
+            names: unplaced(texts_once(named)),
+            levels: texts_once(columned.levels.iter().map(|at| level(*at))),
+            messages: messages.collect(),
+            values,
+            times: columned.times,
+        })
+    }
+
+    /// The events of a row that waits, as [`Decoded`] holds a block's.
+    fn waiting(&self, stream: Entry, events: &[Kept]) -> Decoded {
+        let held = |event: &'_ Kept, key: &str| -> Option<String> {
+            event.fields.json(key).or_else(|| event.context.json(key)).map(str::to_owned)
+        };
+        let of_key = |key: &String| {
+            let raw: Vec<Option<String>> = events.iter().map(|event| held(event, key)).collect();
+            read_once(raw.iter().map(Option::as_deref))
+        };
+        let said = |event: &Kept| event.message.as_ref().map(|said| Entry::of(Value::String(said.clone())));
+        Decoded {
+            stream,
+            names: unplaced(texts_once(events.iter().map(|event| Some(event.name.as_str())))),
+            levels: texts_once(events.iter().map(|event| event.level.map(Level::name))),
+            messages: if self.message { events.iter().map(said).collect() } else { Vec::new() },
+            values: self.keys.iter().map(of_key).collect(),
+            times: events.iter().map(|event| event.at).collect(),
+        }
+    }
+}
+
+/// Places every event has, which a name is.
+fn unplaced((entries, places): (Vec<Entry>, Vec<Option<usize>>)) -> (Vec<Entry>, Vec<usize>) {
+    (entries, places.into_iter().flatten().collect())
+}
+
+impl Fold<Rows<'_>> for Each<'_> {
+    type State = Option<Decoded>;
+    type Answer = ();
+
+    fn kept(&self, _: &RowKept) -> Option<Option<Decoded>> {
+        None
+    }
+
+    fn fold(&self, piece: RowPiece) -> Result<Option<Decoded>> {
+        let Some(range) = self.asked.kept_range(piece.stream) else { return Ok(None) };
+        let part = if piece.head { (Part::HeadRow, piece.id) } else { (Part::Segment, piece.segment) };
+        let decoded = self.decoded(&piece, range);
+        decoded.map(Some).map_err(|error| self.list.records().met(part, self.asked.name_of(piece.stream), error))
+    }
+
+    fn join(&mut self, decoded: Option<Decoded>) -> Result<()> {
+        let Some(decoded) = decoded else { return Ok(()) };
+        let keys = self.keys;
+        decoded
+            .times
+            .iter()
+            .enumerate()
+            .try_for_each(|(place, at)| (self.each)(&Seen { at: *at, entry: &|key| decoded.entry(keys, place, key) }))
+    }
+
+    fn finish(self) -> Result<()> {
+        Ok(())
+    }
+}
+
 impl List {
+    /// Shows `each` every event the read finds, with its values of `keys`,
+    /// for a read that [narrows by columns](List::narrows_by_columns), in no
+    /// order; and says what it read.
+    pub(super) fn each_seen(&self, keys: &[String], each: &mut dyn FnMut(&Seen<'_>) -> Result<()>) -> Result<Counted> {
+        let Some(asked) = self.asked()? else { return Ok(Counted::default()) };
+        let records = self.records();
+        let message = keys.iter().any(|key| key == "message");
+        let (schemas, codec) = (RefCell::new(HashMap::new()), RefCell::new(Codec::default()));
+        let fold = Each { list: self, asked: &asked, keys, message, schemas, codec, each };
+        let rows = Rows { records, asked: &asked, with_segments: true, names: self.names_asked() };
+        run(&rows, fold, ROOM, &records.memory, "records: a count").map(|((), counted)| counted)
+    }
+
     /// Gives `into` how many events each span of time holds, of a read that
     /// asks a range alone, from its rows, and says what it read of them.
     pub(super) fn spans_by_rows(
@@ -283,7 +562,7 @@ impl List {
         let Some(asked) = self.asked()? else { return Ok(Counted::default()) };
         let records = self.records();
         let fold = InSpans { records, asked: &asked, span_of, into };
-        let (rows, memory) = (Rows { records, asked: &asked }, &records.memory);
+        let (rows, memory) = (Rows { records, asked: &asked, with_segments: false, names: &[] }, &records.memory);
         run(&rows, fold, ROOM, memory, "records: an aggregate").map(|((), counted)| counted)
     }
 
@@ -293,7 +572,8 @@ impl List {
         let Some(asked) = self.asked()? else { return Ok((0, Counted::default())) };
         let records = self.records();
         let count = Count { records, asked: &asked, events: 0 };
-        run(&Rows { records, asked: &asked }, count, ROOM, &records.memory, "records: a count")
+        let rows = Rows { records, asked: &asked, with_segments: false, names: &[] };
+        run(&rows, count, ROOM, &records.memory, "records: a count")
     }
 }
 
