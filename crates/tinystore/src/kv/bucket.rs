@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -135,11 +136,30 @@ impl<V: Value> BucketBuilder<V> {
 /// Values of one type by key. A handle is cheap to clone and to keep; `under`
 /// gives the same bucket seen from a branch.
 pub struct Bucket<V> {
+    core: Core,
+    _value: PhantomData<fn() -> V>,
+}
+
+/// A bucket whatever the type of its values: its rows, their expiry and
+/// their seal, and every call that makes no value. It is compiled once, and
+/// [`Bucket`] is its typed face: a type of value a program keeps adds what
+/// writes that value to bytes and reads it back, and no copy of the bucket.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Core {
     pub(crate) scope: Scope,
     expiry: Expiry,
     /// What seals its rows, when the bucket is encrypted.
     encrypted: Option<Encrypted>,
-    _value: PhantomData<fn() -> V>,
+}
+
+#[doc(hidden)]
+impl<V> std::ops::Deref for Bucket<V> {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
+    }
 }
 
 /// A key's value with what a conditional write needs.
@@ -382,14 +402,7 @@ impl<V: Value> Bucket<V> {
     /// key, one gets the value. A value that no longer reads as the bucket's
     /// type is `Corrupt`, and stays.
     pub fn take(&self, key: impl Key) -> Result<Option<V>> {
-        let key = key.text();
-        #[cfg(feature = "replication")]
-        if self.is_copy() {
-            let cell = self.take_at_home(&key, WriteOptions::default())?;
-            return cell.map(|cell| decode::<V>(&cell.raw)).transpose();
-        }
-        let work = self.take_work(&key, WriteOptions::default())?;
-        self.scope.write(&key, 0, work)
+        self.core.take(&key.text(), WriteOptions::default(), decoded::<V>)?.map(typed).transpose()
     }
 
     /// One page of this branch's own keys, after `after` when it continues
@@ -397,13 +410,7 @@ impl<V: Value> Bucket<V> {
     /// [`PAGE_KEYS`].
     pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
         let limit = limit.clamp(1, PAGE_KEYS);
-        let rows = self
-            .scope
-            .kv
-            .file()
-            .read(|connection| self.page_rows(connection, limit, after))
-            .map_err(|error| error.within(self.scope.shown_branch()))?;
-        self.page_of(rows, limit)
+        self.page_of(self.core.page(limit, after)?, limit)
     }
 
     /// Every key of this branch, a page at a time. No snapshot is held between
@@ -420,31 +427,6 @@ impl<V: Value> Bucket<V> {
     pub(crate) fn encode(&self, key: &str, value: &V) -> Result<Raw> {
         value::encode(value).map_err(|mismatch| {
             Error::invalid(format!("a value it cannot keep: {mismatch}")).within(self.scope.shown_key(key))
-        })
-    }
-
-    /// `take` with `options`, without waiting: `done` gets the value once the
-    /// commit ends. A value that no longer reads as `V` fails it, and stays.
-    #[cfg(feature = "async")]
-    pub(crate) fn take_then(
-        &self,
-        key: &str,
-        options: WriteOptions,
-        done: impl FnOnce(Result<Option<V>>) + Send + 'static,
-    ) {
-        #[cfg(feature = "replication")]
-        if self.is_copy() {
-            let decoded = |cell: Result<Option<Cell>>| cell?.map(|cell| decode::<V>(&cell.raw)).transpose();
-            return self.take_cell_then(key, options, move |cell| done(decoded(cell)));
-        }
-        self.scope.submit_made(key, 0, self.take_work(key, options), done);
-    }
-
-    pub(crate) fn take_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<Option<V>> + use<V>> {
-        let take = self.take_cell_work(key, options)?;
-        Ok(move |tx: &Tx<'_>, revision: &Revision| {
-            let cell = take(tx, revision)?;
-            cell.map(|cell| decode::<V>(&cell.raw)).transpose()
         })
     }
 
@@ -471,18 +453,111 @@ impl<V: Value> Bucket<V> {
     }
 }
 
-/// What a bucket does whatever its type: the calls that make no value, and
-/// the row-level ones the wire's handles use.
+/// What a bucket of any type of value is made of and asked, each call the
+/// core's own.
 impl<V> Bucket<V> {
     /// The bucket of `scope`'s rows, sealed with the store's keys when the
     /// name's kind is: an encrypted bucket's, or encrypted once's answers.
     pub(crate) fn of(scope: Scope, expiry: Expiry) -> Result<Bucket<V>> {
         let encrypted = scope.kind().sealed().then(|| Encrypted::of(&scope)).transpose()?;
-        Ok(Bucket { encrypted, ..Bucket::new(scope, expiry) })
+        Ok(Bucket { core: Core { scope, expiry, encrypted }, _value: PhantomData })
     }
 
-    pub(crate) fn new(scope: Scope, expiry: Expiry) -> Bucket<V> {
-        Bucket { scope, expiry, encrypted: None, _value: PhantomData }
+    /// The same bucket seen from the branch `owner` names under this one:
+    /// `sessions.under(user_id).clear()` signs a user out everywhere.
+    pub fn under(&self, owner: impl Key) -> Bucket<V> {
+        let core = Core { scope: self.scope.under(owner), expiry: self.expiry, encrypted: self.encrypted.clone() };
+        Bucket { core, _value: PhantomData }
+    }
+
+    pub fn has(&self, key: impl Key) -> Result<bool> {
+        self.core.has(&key.text())
+    }
+
+    /// How many keys `all` would walk now: this branch's own live keys, not
+    /// those of the branches under it. An expired key not yet swept and a
+    /// cleared one are not counted, and an idle key is counted without being
+    /// renewed. It reads 65,536 keys a snapshot and holds none between
+    /// them, so a key written meanwhile may or may not be counted.
+    pub fn count(&self) -> Result<u64> {
+        self.core.count()
+    }
+
+    /// Removes `key` and says whether a live key was there.
+    pub fn delete(&self, key: impl Key) -> Result<bool> {
+        self.core.remove(&key.text(), WriteOptions::default())
+    }
+
+    /// Gives a live key a new expiry, `ttl` from now, as Redis's EXPIRE does,
+    /// keeping its value and version; says whether the key was there.
+    pub fn expire(&self, key: impl Key, ttl: Duration) -> Result<bool> {
+        self.core.expire_as(&key.text(), WriteOptions::default().ttl(ttl))
+    }
+
+    /// Removes every key of this branch and of the branches under it, at once
+    /// for every reader, however many there are.
+    pub fn clear(&self) -> Result<()> {
+        self.core.clear()
+    }
+
+    /// Seals again with the store's sealing key every value of this branch,
+    /// and of the branches under it, that an older key sealed, and says how
+    /// many: once every value of the bucket is, an older key can leave the
+    /// store's options. It writes a batch of values a commit, each keeping
+    /// its version and its expiry. A value sealed with a key the store does
+    /// not hold stops it, `Invalid`, naming that key: the batches before it
+    /// stay sealed again, and a reseal after the key is given goes on.
+    pub fn reseal(&self) -> Result<u64> {
+        self.core.reseal()
+    }
+}
+
+/// What a bucket does whatever its type: the calls that make no value, and
+/// the row-level ones the wire's handles use.
+impl Core {
+    /// Reads `key` and removes it in one commit, the value `decode` makes of
+    /// its row: one that no longer reads fails the take, and stays.
+    pub(crate) fn take(&self, key: &str, options: WriteOptions, decode: Decode) -> Result<Option<Decoded>> {
+        #[cfg(feature = "replication")]
+        if self.is_copy() {
+            return self.take_at_home(key, options)?.map(|cell| decode(&cell.raw)).transpose();
+        }
+        let work = self.take_work(key, options, decode)?;
+        self.scope.write(key, 0, work)
+    }
+
+    /// A take's work: the row removed once `decode` has read its value.
+    pub(crate) fn take_work(
+        &self,
+        key: &str,
+        options: WriteOptions,
+        decode: Decode,
+    ) -> Result<impl Work<Option<Decoded>> + use<>> {
+        let take = self.take_cell_work(key, options)?;
+        Ok(move |tx: &Tx<'_>, revision: &Revision| take(tx, revision)?.map(|cell| decode(&cell.raw)).transpose())
+    }
+
+    /// `take` without waiting: `done` gets the value once the commit ends.
+    #[cfg(feature = "async")]
+    pub(crate) fn take_then(
+        &self,
+        key: &str,
+        options: WriteOptions,
+        decode: Decode,
+        done: impl FnOnce(Result<Option<Decoded>>) + Send + 'static,
+    ) {
+        #[cfg(feature = "replication")]
+        if self.is_copy() {
+            let decoded = move |cell: Result<Option<Cell>>| cell?.map(|cell| decode(&cell.raw)).transpose();
+            return self.take_cell_then(key, options, move |cell| done(decoded(cell)));
+        }
+        self.scope.submit_made(key, 0, self.take_work(key, options, decode), done);
+    }
+
+    /// The rows of one page of this branch's own keys, `limit` at most.
+    pub(crate) fn page(&self, limit: usize, after: Option<&str>) -> Result<Vec<(Vec<u8>, Cell)>> {
+        let read = |connection: &Connection| self.page_rows(connection, limit, after);
+        self.scope.kv.file().read(read).map_err(|error| error.within(self.scope.shown_branch()))
     }
 
     /// How long a key is kept after it is written, for a bucket whose keys
@@ -494,27 +569,15 @@ impl<V> Bucket<V> {
         }
     }
 
-    /// The same bucket seen from the branch `owner` names under this one:
-    /// `sessions.under(user_id).clear()` signs a user out everywhere.
-    pub fn under(&self, owner: impl Key) -> Bucket<V> {
-        Bucket { encrypted: self.encrypted.clone(), ..Bucket::new(self.scope.under(owner), self.expiry) }
-    }
-
-    pub fn has(&self, key: impl Key) -> Result<bool> {
-        let key = key.text();
+    pub(crate) fn has(&self, key: &str) -> Result<bool> {
         if matches!(self.expiry, Expiry::Idle(_)) {
-            return Ok(self.read_cell(&key)?.is_some());
+            return Ok(self.read_cell(key)?.is_some());
         }
-        let (id, path, now) = (self.scope.id, self.scope.path(&key)?, self.scope.now());
-        self.scope.read(&key, |connection| cells::has(connection, id, &path, now))
+        let (id, path, now) = (self.scope.id, self.scope.path(key)?, self.scope.now());
+        self.scope.read(key, |connection| cells::has(connection, id, &path, now))
     }
 
-    /// How many keys `all` would walk now: this branch's own live keys, not
-    /// those of the branches under it. An expired key not yet swept and a
-    /// cleared one are not counted, and an idle key is counted without being
-    /// renewed. It reads 65,536 keys a snapshot and holds none between
-    /// them, so a key written meanwhile may or may not be counted.
-    pub fn count(&self) -> Result<u64> {
+    pub(crate) fn count(&self) -> Result<u64> {
         let (mut after, past) = self.scope.branch()?.own_keys_after(None);
         let (id, now) = (self.scope.id, self.scope.now());
         let mut counted = 0;
@@ -530,17 +593,6 @@ impl<V> Bucket<V> {
         }
     }
 
-    /// Removes `key` and says whether a live key was there.
-    pub fn delete(&self, key: impl Key) -> Result<bool> {
-        self.remove(&key.text(), WriteOptions::default())
-    }
-
-    /// Gives a live key a new expiry, `ttl` from now, as Redis's EXPIRE does,
-    /// keeping its value and version; says whether the key was there.
-    pub fn expire(&self, key: impl Key, ttl: Duration) -> Result<bool> {
-        self.expire_as(&key.text(), WriteOptions::default().ttl(ttl))
-    }
-
     /// Gives a live key the expiry `options` names, at the version they name.
     pub(crate) fn expire_as(&self, key: &str, options: WriteOptions) -> Result<bool> {
         #[cfg(feature = "replication")]
@@ -551,9 +603,7 @@ impl<V> Bucket<V> {
         self.scope.write(key, 0, work)
     }
 
-    /// Removes every key of this branch and of the branches under it, at once
-    /// for every reader, however many there are.
-    pub fn clear(&self) -> Result<()> {
+    pub(crate) fn clear(&self) -> Result<()> {
         #[cfg(feature = "replication")]
         if self.is_copy() {
             return self.pass_on("", forward::Call::Clear).map(drop);
@@ -564,14 +614,7 @@ impl<V> Bucket<V> {
         self.scope.kv.file().write(0, move |tx| work(tx, &revision)).map_err(|error| error.within(shown))
     }
 
-    /// Seals again with the store's sealing key every value of this branch,
-    /// and of the branches under it, that an older key sealed, and says how
-    /// many: once every value of the bucket is, an older key can leave the
-    /// store's options. It writes a batch of values a commit, each keeping
-    /// its version and its expiry. A value sealed with a key the store does
-    /// not hold stops it, `Invalid`, naming that key: the batches before it
-    /// stay sealed again, and a reseal after the key is given goes on.
-    pub fn reseal(&self) -> Result<u64> {
+    pub(crate) fn reseal(&self) -> Result<u64> {
         let shown = self.scope.shown_branch();
         let Some(encrypted) = self.encrypted.clone() else {
             return Err(Error::invalid("nothing is sealed where values are not encrypted").within(shown));
@@ -648,7 +691,7 @@ impl<V> Bucket<V> {
         raw: Raw,
         options: WriteOptions,
         put: Put,
-    ) -> Result<(usize, impl Work<Stamp> + use<V>)> {
+    ) -> Result<(usize, impl Work<Stamp> + use<>)> {
         self.put_work_as(key, raw, options, put, true)
     }
 
@@ -661,7 +704,7 @@ impl<V> Bucket<V> {
         options: WriteOptions,
         put: Put,
         seal: bool,
-    ) -> Result<(usize, impl Work<Stamp> + use<V>)> {
+    ) -> Result<(usize, impl Work<Stamp> + use<>)> {
         if raw.len() > MAX_VALUE {
             let too_large =
                 VALUE_BYTES.refuse(raw.len() as u64, format!("a value of {} bytes, over {MAX_VALUE}", raw.len()));
@@ -738,7 +781,7 @@ impl<V> Bucket<V> {
 
     /// The delete of a key. It reads no value, so a key whose value no longer
     /// opens, sealed with a key the store has lost, can still be deleted.
-    pub(crate) fn remove_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<bool> + use<V>> {
+    pub(crate) fn remove_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<bool> + use<>> {
         let now = self.scope.now();
         let (id, path, if_version) = (self.scope.id, self.scope.path(key)?, options.if_version);
         Ok(move |tx: &Tx<'_>, _: &Revision| {
@@ -772,7 +815,7 @@ impl<V> Bucket<V> {
 
     /// The take of a key: its delete, which hands back the cell it removed. A
     /// cell that does not open fails the take, and stays.
-    pub(crate) fn take_cell_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<Option<Cell>> + use<V>> {
+    pub(crate) fn take_cell_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<Option<Cell>> + use<>> {
         let now = self.scope.now();
         let (id, path, if_version) = (self.scope.id, self.scope.path(key)?, options.if_version);
         let encrypted = self.encrypted.clone();
@@ -786,7 +829,7 @@ impl<V> Bucket<V> {
         })
     }
 
-    pub(crate) fn expire_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<bool> + use<V>> {
+    pub(crate) fn expire_work(&self, key: &str, options: WriteOptions) -> Result<impl Work<bool> + use<>> {
         let now = self.scope.now();
         let expires = options
             .expires(now)
@@ -831,14 +874,7 @@ impl<V> Bucket<V> {
     /// snapshot; the wire's pages, whose values stay rows.
     #[cfg(feature = "wire")]
     pub(crate) fn list_rows(&self, limit: usize, after: Option<&str>) -> Result<Vec<(String, Cell)>> {
-        let limit = limit.clamp(1, PAGE_KEYS);
-        let rows = self
-            .scope
-            .kv
-            .file()
-            .read(|connection| self.page_rows(connection, limit, after))
-            .map_err(|error| error.within(self.scope.shown_branch()))?;
-        self.keyed(rows)
+        self.keyed(self.page(limit.clamp(1, PAGE_KEYS), after)?)
     }
 
     /// Rows of this branch by path, each with its key instead.
@@ -935,7 +971,7 @@ impl Bucket<()> {
 
 /// A write on a copy of the bucket's file, which its home takes.
 #[cfg(feature = "replication")]
-impl<V> Bucket<V> {
+impl Core {
     pub(crate) fn is_copy(&self) -> bool {
         self.scope.kv.file().is_copy()
     }
@@ -1023,7 +1059,7 @@ impl<V> Bucket<V> {
 
     /// What reads a take's answer from the home: its cell, opened with the
     /// bucket's key where it is encrypted.
-    fn unsealer(&self, key: &str) -> Result<impl FnOnce(&[u8]) -> Result<Option<Cell>> + Send + 'static + use<V>> {
+    fn unsealer(&self, key: &str) -> Result<impl FnOnce(&[u8]) -> Result<Option<Cell>> + Send + 'static + use<>> {
         let (encrypted, path, shown) = (self.encrypted.clone(), self.scope.path(key)?, self.scope.shown_key(key));
         Ok(move |answer: &[u8]| {
             let cell = forward::cell(answer)?;
@@ -1144,26 +1180,32 @@ impl<V> Bucket<V> {
         read: impl FnOnce(&[u8]) -> Result<T> + Send + 'static,
         done: impl FnOnce(Result<T>) + Send + 'static,
     ) {
-        let (bucket, key) = (self.untyped(), key.to_owned());
+        let (bucket, key) = (self.clone(), key.to_owned());
         std::thread::spawn(move || done(bucket.pass_on(&key, call).and_then(|bytes| read(&bytes))));
     }
 }
 
 impl<V> Bucket<V> {
     /// The same bucket as rows, whose calls make no value of `V`.
-    #[cfg(any(all(feature = "wire", feature = "replication"), feature = "async"))]
+    #[cfg(feature = "async")]
     pub(crate) fn untyped(&self) -> Bucket<()> {
-        Bucket { encrypted: self.encrypted.clone(), ..Bucket::new(self.scope.clone(), self.expiry) }
+        Bucket { core: self.core.clone(), _value: PhantomData }
     }
 }
 
 impl<V> Clone for Bucket<V> {
     fn clone(&self) -> Self {
-        Bucket { encrypted: self.encrypted.clone(), ..Bucket::new(self.scope.clone(), self.expiry) }
+        Bucket { core: self.core.clone(), _value: PhantomData }
     }
 }
 
 impl<V> fmt::Debug for Bucket<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.core, f)
+    }
+}
+
+impl fmt::Debug for Core {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Bucket({:?})", self.scope)
     }
@@ -1284,6 +1326,23 @@ fn opened(encrypted: Option<&Encrypted>, path: &[u8], mut cell: Cell) -> Result<
 pub(crate) fn decode<V: Value>(raw: &Raw) -> Result<V> {
     value::decode(raw)
         .map_err(|mismatch| Error::corrupt(format!("its value does not read as the bucket's type: {mismatch}")))
+}
+
+/// A value read back inside a write the core runs, whatever its type: the
+/// core is compiled once, and the bucket's type is given to it as the
+/// function that reads a row, so that a row which no longer reads fails the
+/// write it is read in.
+pub(crate) type Decoded = Box<dyn Any + Send>;
+pub(crate) type Decode = fn(&Raw) -> Result<Decoded>;
+
+/// [`decode`] for the core: the value behind a pointer that says its type.
+pub(crate) fn decoded<V: Value>(raw: &Raw) -> Result<Decoded> {
+    decode::<V>(raw).map(|value| Box::new(value) as Decoded)
+}
+
+/// The value [`decoded`] read, of the type it was asked for.
+pub(crate) fn typed<V: Value>(value: Decoded) -> Result<V> {
+    value.downcast().map(|value| *value).map_err(|_| Error::internal("kv: a value decoded as another type"))
 }
 
 /// A put of one cell, made before it waits for the writer.

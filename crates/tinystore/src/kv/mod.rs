@@ -58,7 +58,6 @@ pub use value::{Bytes, Value};
 #[cfg(feature = "wire")]
 pub(crate) use {
     batch::{Batch, Outcome, Place},
-    cells::Cell,
     once::{Hand, Kept, Waiter, hand, rows as once_rows},
     path::MAX_PATH as MAX_KEY,
     scope::{Kind, Scope},
@@ -71,9 +70,13 @@ pub(crate) use engine::{Kv, next_version};
 pub(crate) use once::made;
 // The tries of an update, which the async API awaits.
 #[cfg(feature = "async")]
-pub(crate) use bucket::{Proposed, UPDATE_ATTEMPTS, kept};
-// A row's value, which the async API keeps at a copy's home for once.
-#[cfg(any(feature = "wire", all(feature = "async", feature = "replication")))]
+pub(crate) use bucket::{Core, Proposed, UPDATE_ATTEMPTS, kept};
+#[cfg(feature = "async")]
+pub(crate) use bucket::{Decode, Decoded, decoded, typed};
+#[cfg(any(feature = "wire", feature = "async"))]
+pub(crate) use cells::Cell;
+// A row's value, which the wire's calls and the async API's take and give.
+#[cfg(any(feature = "wire", feature = "async"))]
 pub(crate) use value::Raw;
 // What the wire and the async API take of a write, and of a run of once.
 #[cfg(any(feature = "wire", feature = "async"))]

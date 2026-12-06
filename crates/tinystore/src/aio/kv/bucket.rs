@@ -10,7 +10,8 @@ use crate::aio::oneshot::Answer;
 use crate::aio::{Store, run};
 use crate::cancel::{self, Captured};
 use crate::kv::{
-    Entry, Key, PAGE_KEYS, Page, Proposed, Put, Stamp, TxBucket, UPDATE_ATTEMPTS, Value, Version, WriteOptions, kept,
+    Cell, Core, Decode, Decoded, Entry, Key, PAGE_KEYS, Page, Proposed, Put, Raw, Stamp, TxBucket, UPDATE_ATTEMPTS,
+    Value, Version, WriteOptions, decoded, kept, typed,
 };
 use crate::pool::Pool;
 use crate::transaction::sealed::Sealed;
@@ -111,30 +112,25 @@ impl<V: Value> Bucket<V> {
     /// minute is renewed before the read answers: that read runs on the
     /// store's pool, where it may wait for the writer.
     pub fn get(&self, key: impl Key) -> impl Future<Output = Result<Option<V>>> + Send + 'static {
-        let (bucket, key) = (self.bucket.clone(), key.text().into_owned());
-        let what = named(bucket.scope.shown_key(&key), "a get");
-        run::point(&self.pool, what, move || bucket.get(&*key))
+        let entry = self.read(key.text().into_owned(), "a get");
+        async move { Ok(entry.await?.map(|entry| entry.value)) }
     }
 
     /// The value with its version and expiry, read as `get` reads it.
     pub fn entry(&self, key: impl Key) -> impl Future<Output = Result<Option<Entry<V>>>> + Send + 'static {
-        let (bucket, key) = (self.bucket.clone(), key.text().into_owned());
-        let what = named(bucket.scope.shown_key(&key), "an entry");
-        run::point(&self.pool, what, move || bucket.entry(&*key))
+        self.read(key.text().into_owned(), "an entry")
     }
 
     /// Whether `key` is there, read as `get` reads it.
     pub fn has(&self, key: impl Key) -> impl Future<Output = Result<bool>> + Send + 'static {
-        let (bucket, key) = (self.bucket.clone(), key.text().into_owned());
-        let what = named(bucket.scope.shown_key(&key), "a has");
-        run::point(&self.pool, what, move || bucket.has(&*key))
+        has(&self.bucket, &self.pool, key.text().into_owned())
     }
 
     /// Reads `key` and removes it in one commit: of two callers taking the
     /// same key, one gets the value. A value that no longer reads as the
     /// bucket's type is `Corrupt`, and stays.
     pub fn take(&self, key: impl Key) -> impl Future<Output = Result<Option<V>>> + Send + 'static {
-        take(&self.bucket, &self.pool, key.text().into_owned(), WriteOptions::default())
+        taken(take(&self.bucket, &self.pool, key.text().into_owned(), WriteOptions::default(), decoded::<V>))
     }
 
     /// Removes `key` and says whether a live key was there.
@@ -151,34 +147,28 @@ impl<V: Value> Bucket<V> {
     /// Removes every key of this branch and of the branches under it, at once
     /// for every reader, however many there are.
     pub fn clear(&self) -> impl Future<Output = Result<()>> + Send + 'static {
-        let bucket = self.bucket.clone();
-        let what = named(bucket.scope.shown_branch(), "a clear");
-        run::write(&self.pool, what, move |answer| bucket.clear_then(move |cleared| answer.send(cleared)))
+        clear(&self.bucket, &self.pool)
     }
 
     /// Seals again with the store's sealing key what an older key sealed, as
     /// [`crate::kv::Bucket::reseal`] does, on the store's pool: its batches
     /// commit one after another, and once polled it runs to its end.
     pub fn reseal(&self) -> impl Future<Output = Result<u64>> + Send + 'static {
-        let bucket = self.bucket.clone();
-        let what = named(bucket.scope.shown_branch(), "a reseal");
-        run::blocking(&self.pool, None, what, move || bucket.reseal())
+        reseal(&self.bucket, &self.pool)
     }
 
     /// One page of this branch's own keys, after `after` when it continues
     /// another, as [`crate::kv::Bucket::list`] reads it.
     pub fn list(&self, limit: usize, after: Option<&str>) -> impl Future<Output = Result<Page<V>>> + Send + 'static {
-        let (bucket, after) = (self.bucket.clone(), after.map(str::to_owned));
-        let what = named(bucket.scope.shown_branch(), "a page");
-        run::read(&self.pool, what, move || bucket.list(limit, after.as_deref()))
+        let (bucket, limit) = (self.bucket.clone(), limit.clamp(1, PAGE_KEYS));
+        let rows = page(&self.bucket, &self.pool, limit, after.map(str::to_owned));
+        async move { bucket.page_of(rows.await?, limit) }
     }
 
     /// How many keys `all` would walk now, as [`crate::kv::Bucket::count`]
     /// counts them.
     pub fn count(&self) -> impl Future<Output = Result<u64>> + Send + 'static {
-        let bucket = self.bucket.clone();
-        let what = named(bucket.scope.shown_branch(), "a count");
-        run::read(&self.pool, what, move || bucket.count())
+        count(&self.bucket, &self.pool)
     }
 
     /// Every key of this branch, a page at a time, as a `Stream`. No
@@ -209,6 +199,14 @@ impl<V: Value> Bucket<V> {
 
     fn put(&self, key: String, value: &V, put: Put) -> impl Future<Output = Result<Stamp>> + Send + 'static {
         write(&self.bucket, &self.pool, key, value, (WriteOptions::default(), put))
+    }
+
+    /// A key's entry, its row read on the pool and its value decoded where
+    /// the future is polled.
+    fn read(&self, key: String, verb: &'static str) -> impl Future<Output = Result<Option<Entry<V>>>> + Send + 'static {
+        let bucket = self.bucket.clone();
+        let read = cell(&self.bucket, &self.pool, key.clone(), verb);
+        async move { read.await?.map(|cell| bucket.entry_of(&key, cell)).transpose() }
     }
 }
 
@@ -301,8 +299,8 @@ impl<V: Value> KeyCall<'_, V> {
     pub fn take(self) -> impl Future<Output = Result<Option<V>>> + Send + 'static {
         let refused = self.call.refuse_expiry("take");
         let (pool, (bucket, key, options)) = (self.pool, self.call.into_parts());
-        let taken = refused.map(|()| take(bucket, pool, key, options));
-        async move { taken?.await }
+        let taking = refused.map(|()| taken(take(bucket, pool, key, options, decoded::<V>)));
+        async move { taking?.await }
     }
 
     /// Removes the key and says whether a live key was there.
@@ -338,15 +336,9 @@ fn write<V: Value>(
     pool: &Arc<Pool>,
     key: String,
     value: &V,
-    (options, put): (WriteOptions, Put),
+    write: (WriteOptions, Put),
 ) -> impl Future<Output = Result<Stamp>> + Send + 'static {
-    let written = bucket.encode(&key, value).map(|raw| {
-        let bucket = bucket.clone();
-        let what = named(bucket.scope.shown_key(&key), "a write");
-        run::write(pool, what, move |answer| {
-            bucket.put_raw_then(&key, (raw, options, put), move |stamp| answer.send(stamp));
-        })
-    });
+    let written = bucket.encode(&key, value).map(|raw| put(bucket, pool, key, (raw, write.0, write.1)));
     async move { written?.await }
 }
 
@@ -360,55 +352,119 @@ async fn updated<V: Value>(
     key: String,
     mut change: impl FnMut(Option<V>) -> Option<V> + Send,
 ) -> Result<Option<V>> {
-    let what = named(bucket.scope.shown_key(&key), "an update");
     for _ in 0..UPDATE_ATTEMPTS {
-        let (reading, read_key) = (bucket.clone(), key.clone());
-        let read = || run::point(&pool, what.clone(), move || reading.read_cell(&read_key));
-        let found = tokens.run(None, read).await?;
+        let found = tokens.run(None, || cell(&bucket, &pool, key.clone(), "an update")).await?;
         let (value, write) = match bucket.proposed(&key, found, &mut change)? {
             Proposed::Unchanged(current) => return Ok(current),
             Proposed::Write(value, write) => (value, write),
         };
-        let (writing, write_key) = (bucket.clone(), key.clone());
-        let submit = move |answer: Answer<Stamp>| {
-            writing.put_raw_then(&write_key, write, move |stamp| answer.send(stamp));
-        };
-        if kept(run::write(&pool, what.clone(), submit).await)? {
+        if kept(put(&bucket, &pool, key.clone(), write).await)? {
             return Ok(Some(value));
         }
     }
     Err(bucket.raced(&key))
 }
 
-/// A take of `key` with `options`, typed: the value decoded inside its write.
-fn take<V: Value>(
-    bucket: &crate::kv::Bucket<V>,
-    pool: &Arc<Pool>,
-    key: String,
-    options: WriteOptions,
-) -> impl Future<Output = Result<Option<V>>> + Send + 'static {
-    let bucket = bucket.clone();
-    let what = named(bucket.scope.shown_key(&key), "a take");
-    run::write(pool, what, move |answer| bucket.take_then(&key, options, move |taken| answer.send(taken)))
+/// A take's value, of the type its bucket decoded it as.
+async fn taken<V: Value>(taking: impl Future<Output = Result<Option<Decoded>>> + Send + 'static) -> Result<Option<V>> {
+    taking.await?.map(typed).transpose()
 }
 
-fn remove<V: Value>(
-    bucket: &crate::kv::Bucket<V>,
+// What follows is a bucket's calls whatever the type of its values: rows in,
+// rows out, each compiled once, with the typed calls above a thin face over
+// them. A type of value a program keeps adds its encoding and no copy of these.
+
+/// A key's row, read on the pool as a get reads it.
+fn cell(
+    bucket: &Core,
+    pool: &Arc<Pool>,
+    key: String,
+    verb: &'static str,
+) -> impl Future<Output = Result<Option<Cell>>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_key(&key), verb);
+    run::point(pool, what, move || bucket.read_cell(&key))
+}
+
+fn has(bucket: &Core, pool: &Arc<Pool>, key: String) -> impl Future<Output = Result<bool>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_key(&key), "a has");
+    run::point(pool, what, move || bucket.has(&key))
+}
+
+/// The rows of one page of a branch's own keys.
+fn page(
+    bucket: &Core,
+    pool: &Arc<Pool>,
+    limit: usize,
+    after: Option<String>,
+) -> impl Future<Output = Result<Vec<(Vec<u8>, Cell)>>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_branch(), "a page");
+    run::read(pool, what, move || bucket.page(limit, after.as_deref()))
+}
+
+fn count(bucket: &Core, pool: &Arc<Pool>) -> impl Future<Output = Result<u64>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_branch(), "a count");
+    run::read(pool, what, move || bucket.count())
+}
+
+fn clear(bucket: &Core, pool: &Arc<Pool>) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_branch(), "a clear");
+    run::write(pool, what, move |answer| bucket.clear_then(move |cleared| answer.send(cleared)))
+}
+
+fn reseal(bucket: &Core, pool: &Arc<Pool>) -> impl Future<Output = Result<u64>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_branch(), "a reseal");
+    run::blocking(pool, None, what, move || bucket.reseal())
+}
+
+/// A write of a row under `key`, queued on the file's writer.
+fn put(
+    bucket: &Core,
+    pool: &Arc<Pool>,
+    key: String,
+    write: (Raw, WriteOptions, Put),
+) -> impl Future<Output = Result<Stamp>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_key(&key), "a write");
+    let submit = move |answer: Answer<Stamp>| bucket.put_raw_then(&key, write, move |stamp| answer.send(stamp));
+    run::write(pool, what, submit)
+}
+
+/// A take of `key` with `options`: the value `decode` reads inside its write.
+fn take(
+    bucket: &Core,
     pool: &Arc<Pool>,
     key: String,
     options: WriteOptions,
-) -> impl Future<Output = Result<bool>> + Send + 'static {
+    decode: Decode,
+) -> impl Future<Output = Result<Option<Decoded>>> + Send + 'static + use<> {
+    let bucket = bucket.clone();
+    let what = named(bucket.scope.shown_key(&key), "a take");
+    run::write(pool, what, move |answer| bucket.take_then(&key, options, decode, move |taken| answer.send(taken)))
+}
+
+fn remove(
+    bucket: &Core,
+    pool: &Arc<Pool>,
+    key: String,
+    options: WriteOptions,
+) -> impl Future<Output = Result<bool>> + Send + 'static + use<> {
     let bucket = bucket.clone();
     let what = named(bucket.scope.shown_key(&key), "a delete");
     run::write(pool, what, move |answer| bucket.remove_then(&key, options, move |found| answer.send(found)))
 }
 
-fn expire<V: Value>(
-    bucket: &crate::kv::Bucket<V>,
+fn expire(
+    bucket: &Core,
     pool: &Arc<Pool>,
     key: String,
     options: WriteOptions,
-) -> impl Future<Output = Result<bool>> + Send + 'static {
+) -> impl Future<Output = Result<bool>> + Send + 'static + use<> {
     let bucket = bucket.clone();
     let what = named(bucket.scope.shown_key(&key), "an expire");
     run::write(pool, what, move |answer| bucket.expire_then(&key, options, move |found| answer.send(found)))

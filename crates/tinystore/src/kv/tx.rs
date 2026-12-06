@@ -5,7 +5,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::bucket::{Bucket, Entry, PAGE_KEYS, Page, clear_work};
+use super::bucket::{Bucket, Core, Entry, PAGE_KEYS, Page, clear_work};
+use super::cells::Cell;
 use super::counters::Counters;
 use super::engine::Revision;
 use super::key_call::KeyCall;
@@ -78,13 +79,11 @@ impl<'a, V: Value> TxBucket<'a, V> {
 
     pub fn entry(&self, key: impl Key) -> Result<Option<Entry<V>>> {
         let key = key.text();
-        let cell = call_on_key(self.tx, &self.bucket.scope, &key, |sql, _| self.bucket.read_cell_in(sql, &key))?;
-        cell.map(|cell| self.bucket.entry_of(&key, cell)).transpose()
+        cell_in(self.tx, self.bucket, &key)?.map(|cell| self.bucket.entry_of(&key, cell)).transpose()
     }
 
     pub fn has(&self, key: impl Key) -> Result<bool> {
-        let key = key.text();
-        Ok(call_on_key(self.tx, &self.bucket.scope, &key, |sql, _| self.bucket.read_cell_in(sql, &key))?.is_some())
+        Ok(cell_in(self.tx, self.bucket, &key.text())?.is_some())
     }
 
     pub fn set(&self, key: impl Key, value: &V) -> Result<()> {
@@ -117,17 +116,30 @@ impl<'a, V: Value> TxBucket<'a, V> {
 
     /// Removes every key of the bucket's branch and of the branches under it.
     pub fn clear(&self) -> Result<()> {
-        let scope = &self.bucket.scope;
-        let work = clear_work(scope).map_err(|error| error.within(scope.shown_branch()))?;
-        call_on_branch(self.tx, scope, work)
+        clear_in(self.tx, self.bucket)
     }
 
     /// One page of the branch's own keys, as `Bucket::list` reads it.
     pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
         let limit = limit.clamp(1, PAGE_KEYS);
-        let rows = call_on_branch(self.tx, &self.bucket.scope, |sql, _| self.bucket.page_rows(sql, limit, after))?;
-        self.bucket.page_of(rows, limit)
+        self.bucket.page_of(page_in(self.tx, self.bucket, limit, after)?, limit)
     }
+}
+
+/// A key's row as a transaction sees it, whatever the bucket's type.
+fn cell_in(tx: &Transaction<'_>, bucket: &Core, key: &str) -> Result<Option<Cell>> {
+    call_on_key(tx, &bucket.scope, key, |sql, _| bucket.read_cell_in(sql, key))
+}
+
+/// The rows of one page of a branch as a transaction sees them.
+fn page_in(tx: &Transaction<'_>, bucket: &Core, limit: usize, after: Option<&str>) -> Result<Vec<(Vec<u8>, Cell)>> {
+    call_on_branch(tx, &bucket.scope, |sql, _| bucket.page_rows(sql, limit, after))
+}
+
+fn clear_in(tx: &Transaction<'_>, bucket: &Core) -> Result<()> {
+    let scope = &bucket.scope;
+    let work = clear_work(scope).map_err(|error| error.within(scope.shown_branch()))?;
+    call_on_branch(tx, scope, work)
 }
 
 impl<V> fmt::Debug for TxBucket<'_, V> {
