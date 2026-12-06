@@ -9,7 +9,7 @@ particular to the site. How a page is written is the `docs` skill.
 ## Status
 
 Built: the landing page, a page for every file `docs/README.md` links, search, scenes, diagrams,
-both themes and the looks a reader picks over them, the language switch, a markdown copy of each page,
+charts, both themes and the looks a reader picks over them, the language switch, a markdown copy of each page,
 which links the other pages' copies and opens with a line saying where `llms.txt` is, `llms.txt`,
 also at `/.well-known/llms.txt`, `skill.md`, also at `/.well-known/agent-skills/tinystore/SKILL.md`
 beside the discovery index that lists it with its SHA-256: what TinyStore is, how each language
@@ -56,6 +56,7 @@ show as noise. What the site adds it reads from what GitHub already ignores:
 | `store.bucket('sessions')` in a fence         | plain code            | a link to `Store.bucket`, its signature on a click |
 | a ` ```scene ` fence                          | its text              | an animation beside its code, from `src/lib/scene` |
 | a ` ```mermaid ` flowchart                    | Mermaid's drawing     | an SVG laid out at build, from `src/lib/diagram`   |
+| a ` ```mermaid ` `xychart-beta`               | Mermaid's chart       | an SVG drawn at build, from `src/lib/chart`        |
 | a ` ```explain ` fence, a `tinystore` command | the command           | a field that reads a typed command word by word    |
 
 **A link that leads nowhere fails the build.** Every relative link and image
@@ -84,6 +85,14 @@ diagram gets a `TB` twin that a phone shows instead, a tap enlarges either
 (`diagrams.ts`), and a diagram that does not parse fails the page.
 `diagram.test.ts` lays out every diagram of the docs and checks its width,
 overlaps, crossings and order.
+
+**A chart is drawn once too, and answers a pointer.** `src/lib/chart/parse.ts`
+reads Mermaid's `xychart-beta`, bars and lines, and `render.ts` draws it at
+the column's width and a phone's, where bars up turn across, its classes
+taking the tokens. Each category's place is an invisible `rect.chart-hit`
+holding its name and values, which `charts.ts` lights under a pointer or a
+tap and writes in a card. `chart.test.ts` draws every chart of the docs and
+the kitchen sink at both widths.
 
 **The command line is read from its own help.** `just cli-json` writes
 `src/lib/content/cli.json`, the help's table in `crates/cli/src/help.rs`, which

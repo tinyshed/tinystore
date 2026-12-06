@@ -195,3 +195,37 @@ step "The app writes."
 step "The disk answers."
   send disk -> app "ok" color=ok
 ```
+
+## Charts
+
+A chart is a ```mermaid xychart, which GitHub draws as Mermaid and the site
+draws in its own colours. The last series is the one the chart is about.
+
+```mermaid
+xychart-beta
+  title "Four reads, ms (made-up numbers)"
+  x-axis [count, top, aggregate, "by level"]
+  y-axis "ms"
+  bar "before" [670, 812, 790, 1240]
+  bar "after" [0.4, 96, 76, 118]
+```
+
+Bars across, one series, each value at its bar's end:
+
+```mermaid
+xychart-beta horizontal
+  title "Bytes a sample (made-up numbers)"
+  x-axis ["format 1", "format 2", "format 3 with a long name", "format 4"]
+  bar [1.37, 0.98, 2.72, 1.19]
+```
+
+A line over a range, the values spread evenly along it:
+
+```mermaid
+xychart-beta
+  title "A search's p99 as the index grows (made-up numbers)"
+  x-axis "documents, millions" 1 --> 8
+  y-axis "ms" 0 --> 40
+  line "segments" [4, 6, 9, 11, 14, 16, 19, 21]
+  line "one segment" [5, 9, 14, 19, 24, 28, 33, 38]
+```

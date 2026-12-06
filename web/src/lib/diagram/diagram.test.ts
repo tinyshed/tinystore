@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
 import type { ElkNode } from 'elkjs/lib/elk.bundled.js'
 
+import { isChart } from '../chart/parse'
 import { drawDiagrams } from '../content/diagram'
+import { mermaidFences } from './fences'
 import { type Diagram, DiagramError, parseDiagram } from './parse'
 import { layOut } from './render'
 
@@ -71,30 +72,9 @@ describe('a diagram', () => {
 	})
 })
 
-/** Every ```mermaid fence of the docs, with the file and line it is on. */
+/** Every ```mermaid flowchart of the docs, with the file and line it is on; a chart is `chart.test.ts`'s. */
 function fences(): { where: string; source: string }[] {
-	const found: { where: string; source: string }[] = []
-	const walk = (dir: string) => {
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
-			const path = join(dir, entry.name)
-			if (entry.isDirectory()) {
-				if (entry.name !== 'reference') walk(path)
-				continue
-			}
-			if (!entry.name.endsWith('.md')) continue
-			const lines = readFileSync(path, 'utf8').split('\n')
-			lines.forEach((line, index) => {
-				if (line !== '```mermaid') return
-				const end = lines.indexOf('```', index + 1)
-				found.push({
-					where: `${relative(docs, path)}:${index + 1}`,
-					source: lines.slice(index + 1, end).join('\n'),
-				})
-			})
-		}
-	}
-	walk(docs)
-	return found
+	return mermaidFences(docs).filter(fence => !isChart(fence.source))
 }
 
 interface Box {

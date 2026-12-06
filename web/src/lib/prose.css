@@ -742,12 +742,16 @@ dialog.diagram-zoom svg {
  * a label its line of state, an emphasised arrow its accent trail; the frame
  * is the stage's, ruled above and below. Every colour is a token.
  */
-.prose figure.diagram {
+.prose figure.diagram,
+.prose figure.chart {
 	margin: 26px 0 30px;
 	padding: 22px 0;
 	border-top: 1px solid var(--ts-line);
 	border-bottom: 1px solid var(--ts-line);
 	text-align: center;
+}
+
+.prose figure.diagram {
 	cursor: zoom-in;
 }
 
@@ -757,7 +761,8 @@ dialog.diagram-zoom svg {
 }
 
 /* its width is its own style: the column's, and never wider than itself */
-.prose figure.diagram svg {
+.prose figure.diagram svg,
+.prose figure.chart svg {
 	display: inline-block;
 	height: auto;
 	font-family: var(--ts-sans);
@@ -765,6 +770,7 @@ dialog.diagram-zoom svg {
 
 /* a diagram drawn left to right has a top-to-bottom twin for a phone, and a hint that a tap enlarges it */
 .prose figure.diagram .diagram-narrow,
+.prose figure.chart .diagram-narrow,
 .prose figure.diagram .diagram-hint {
 	display: none;
 }
@@ -776,11 +782,13 @@ dialog.diagram-zoom svg {
 }
 
 @media (max-width: 640px) {
-	.prose figure.diagram .diagram-wide {
+	.prose figure.diagram .diagram-wide,
+	.prose figure.chart .diagram-wide {
 		display: none;
 	}
 
-	.prose figure.diagram .diagram-narrow {
+	.prose figure.diagram .diagram-narrow,
+	.prose figure.chart .diagram-narrow {
 		display: inline-block;
 	}
 
@@ -848,6 +856,161 @@ dialog.diagram-zoom svg {
 .diagram-label {
 	fill: var(--ts-muted);
 	font: 11.5px var(--ts-mono);
+}
+
+/*
+ * A ```mermaid xychart, drawn when the site is built in the landing page's
+ * cards' language: the series the chart is about in the accent, those it is
+ * compared with in greys, quiet rules behind them.
+ */
+.prose figure.chart {
+	text-align: left;
+}
+
+.chart .chart-title {
+	fill: var(--ts-text);
+	stroke: none;
+	font: 600 14px var(--ts-sans);
+}
+
+.chart .chart-label {
+	fill: var(--ts-muted);
+	font: 11.5px var(--ts-mono);
+}
+
+.chart .chart-value.chart-accent {
+	fill: var(--ts-text);
+	font-weight: 500;
+}
+
+.chart-grid {
+	stroke: var(--ts-line);
+	stroke-width: 1;
+}
+
+.chart-zero {
+	stroke: var(--ts-border-strong);
+	stroke-width: 1;
+}
+
+.chart-bar.chart-accent,
+.chart-dot.chart-accent {
+	fill: var(--ts-accent);
+}
+
+.chart-bar.chart-grey-1,
+.chart-dot.chart-grey-1 {
+	fill: var(--ts-border-strong);
+}
+
+.chart-bar.chart-grey-2,
+.chart-dot.chart-grey-2 {
+	fill: var(--ts-dim);
+}
+
+.chart-bar.chart-grey-3,
+.chart-dot.chart-grey-3 {
+	fill: var(--ts-text-lead);
+}
+
+.chart-line {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+.chart-line.chart-accent {
+	stroke: var(--ts-accent);
+}
+
+.chart-line.chart-grey-1 {
+	stroke: var(--ts-border-strong);
+}
+
+.chart-line.chart-grey-2 {
+	stroke: var(--ts-dim);
+}
+
+.chart-line.chart-grey-3 {
+	stroke: var(--ts-text-lead);
+}
+
+/* a dot wears a ring of the page's colour, so that it stands off its line */
+.chart-dot {
+	stroke: var(--ts-bg);
+	stroke-width: 2;
+}
+
+/* a category's place lights under the pointer, behind its bars, which let the pointer through */
+.chart * {
+	pointer-events: none;
+}
+
+.chart .chart-hit {
+	fill: var(--ts-hover);
+	opacity: 0;
+	pointer-events: all;
+}
+
+.chart .chart-hit.lit {
+	opacity: 1;
+}
+
+/* what a category's values are, beside the pointer */
+.chart-tip {
+	position: fixed;
+	z-index: 50;
+	display: grid;
+	grid-template-columns: auto auto auto;
+	gap: 4px 8px;
+	align-items: center;
+	padding: 8px 10px;
+	border: 1px solid var(--ts-border);
+	border-radius: 8px;
+	background: var(--ts-dialog);
+	box-shadow: 0 8px 24px -12px var(--ts-shadow);
+	color: var(--ts-muted);
+	font: 12px var(--ts-mono);
+	pointer-events: none;
+	white-space: nowrap;
+}
+
+.chart-tip-title {
+	grid-column: 1 / -1;
+	color: var(--ts-text);
+	font: 600 13px var(--ts-sans);
+}
+
+.chart-tip-mark {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+}
+
+.chart-tip-mark.line {
+	height: 2px;
+}
+
+.chart-tip-value {
+	color: var(--ts-text);
+	text-align: right;
+}
+
+.chart-tip-mark.chart-accent {
+	background: var(--ts-accent);
+}
+
+.chart-tip-mark.chart-grey-1 {
+	background: var(--ts-border-strong);
+}
+
+.chart-tip-mark.chart-grey-2 {
+	background: var(--ts-dim);
+}
+
+.chart-tip-mark.chart-grey-3 {
+	background: var(--ts-text-lead);
 }
 
 /* a release's page: what it brings, right under the lead, a row per engine

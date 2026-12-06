@@ -459,6 +459,48 @@ flowchart TB
   their notes beside them. A byte layout, a terminal's output and an
   annotated log stay `text` fences: they are not diagrams.
 
+## Charts
+
+A number that changed, a release's speed-up, a size before and after, is a
+chart: a ` ```mermaid ` `xychart-beta`, which GitHub draws as Mermaid and the
+site draws when it is built, in the landing page's cards' colours and both
+themes. A pointer over a category, or a tap, shows its values in a card.
+
+````md
+```mermaid
+xychart-beta
+  title "Counting a day of events, ms"
+  x-axis [count, top, aggregate]
+  y-axis "ms"
+  bar "0.13" [670, 812, 790]
+  bar "0.14" [0.4, 96, 76]
+```
+````
+
+| Written                                   | Draws                                                          |
+|-------------------------------------------|----------------------------------------------------------------|
+| `xychart-beta`, `xychart-beta horizontal` | bars up, or across; bars up turn across on a phone             |
+| `title "…"`                               | the title, over the chart                                      |
+| `x-axis "title" [a, b, c]`                | the categories, a value of each series a category              |
+| `x-axis "title" 1 --> 8`                  | a range, the values spread evenly over it                      |
+| `y-axis "title" 0 --> 100`                | the values' title and range; without a range, zero to the most |
+| `bar "name" [1, 2, 3]`                    | a series of bars, a category's bars side by side               |
+| `line "name" [1, 2, 3]`                   | a series as a line, a dot at each value                        |
+
+- **The last series is the one the chart is about**, the release's own
+  numbers: it wears the accent, and those before it greys. Write the old
+  first and the new last.
+- **A chart of several series names each**, for its legend; four at most.
+  GitHub draws several bar series over each other, the site beside each other.
+- **A value is shown as it is written**, `0.40` as `0.40`, at its bar's end
+  when every bar has room for its value, and in the card under the pointer
+  always. A line's dots are labelled only when it is the chart's one series.
+- **A number in a chart is a measurement**, and carries its environment in the
+  sentence beside it, as the root `AGENTS.md` asks of every figure.
+- Every other line of Mermaid's chart fails the build, naming the page and the
+  line; `web/src/lib/chart/parse.ts` reads it, and `chart.test.ts` draws every
+  chart of the docs at both widths.
+
 ## The API pages
 
 `docs/reference/api.md` and `docs/reference/<language>/<engine>.md` are

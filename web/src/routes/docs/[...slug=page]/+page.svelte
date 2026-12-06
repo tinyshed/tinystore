@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { charts } from '$lib/charts'
 	import { codeBlocks } from '$lib/code-blocks'
 	import CopyPage from '$lib/components/CopyPage.svelte'
 	import Icon from '$lib/components/Icon.svelte'
@@ -117,6 +118,7 @@
 			{@attach scenes(page.html)}
 			{@attach explains(page.html)}
 			{@attach diagrams(page.html)}
+			{@attach charts(page.html)}
 		>
 			{@html rebase(page.html)}
 		</div>

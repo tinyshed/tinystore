@@ -3,11 +3,13 @@ import { h } from 'hastscript'
 import type { Code, Root } from 'mdast'
 import { visit } from 'unist-util-visit'
 
+import { type Chart, ChartError, isChart, parseChart } from '../chart/parse'
+import { categoryNames, renderChart, widths } from '../chart/render'
 import { type Diagram, DiagramError, parseDiagram } from '../diagram/parse'
 import { renderDiagram } from '../diagram/render'
 
 /**
- * Every ```mermaid fence of the tree drawn, by its source: ELK lays a diagram
+ * Every ```mermaid fence of the tree drawn, a flowchart or a chart, by its source: ELK lays a diagram
  * out asynchronously, and the handlers that turn the tree into HTML are not,
  * so the figures are made first and the handler only takes its own. A diagram
  * that does not parse is a problem of the page, and shows its reason.
@@ -26,6 +28,7 @@ export async function drawDiagrams(tree: Root, problems: string[]): Promise<Map<
 }
 
 async function figure(source: string, problems: string[]): Promise<Element> {
+	if (isChart(source)) return chartFigure(source, problems)
 	try {
 		const diagram = parseDiagram(source)
 		const id = idOf(source)
@@ -48,6 +51,47 @@ async function figure(source: string, problems: string[]): Promise<Element> {
 		problems.push(error.message)
 		return h('figure.diagram.diagram-broken', h('pre', error.message))
 	}
+}
+
+/**
+ * A chart drawn twice, the column's width and a phone's: on a phone a chart of
+ * bars up turns them across, so that its categories' names keep their room.
+ * A pointer, or a tap, over a category shows its values (`charts.ts`), so a
+ * chart is not enlarged as a diagram is.
+ */
+function chartFigure(source: string, problems: string[]): Element {
+	try {
+		const chart = parseChart(source)
+		const description = describeChart(chart)
+		const wide = renderChart(chart, description, widths.wide)
+		const across = chart.series.every(series => series.kind === 'bar')
+			? 'horizontal'
+			: chart.orientation
+		const narrow = renderChart(chart, description, widths.narrow, across)
+		addClass(wide, 'diagram-wide')
+		addClass(narrow, 'diagram-narrow')
+		return h('figure.chart', [wide, narrow])
+	} catch (error) {
+		if (!(error instanceof ChartError)) throw error
+		problems.push(error.message)
+		return h('figure.chart.diagram-broken', h('pre', error.message))
+	}
+}
+
+/** What a reader who cannot see the chart hears: its title, then each category's values. */
+function describeChart(chart: Chart): string {
+	const names = categoryNames(chart)
+	const unit = chart.values.title !== undefined ? ` ${chart.values.title}` : ''
+	const rows = names.map(
+		(name, index) =>
+			`${name}: ${chart.series
+				.map(
+					series =>
+						`${series.name !== undefined ? `${series.name} ` : ''}${series.values[index]?.text}${unit}`,
+				)
+				.join(', ')}`,
+	)
+	return `A chart${chart.title !== undefined ? `, ${chart.title}` : ''}: ${rows.join('; ')}.`
 }
 
 /** What a reader who cannot see the picture hears: its boxes, then its arrows. */
