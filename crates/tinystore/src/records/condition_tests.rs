@@ -128,20 +128,37 @@ fn a_statement_is_read_as_a_query_starts_and_again_for_a_page_asked_after() {
     assert_eq!(rest, ["3"]);
 }
 
+// contract: ERR-05, REC-22
+#[test]
+fn a_statements_rows_are_held_of_the_stores_memory_which_alone_refuses_their_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = crate::Options { memory: Some(1 << 20), background: false, ..crate::Options::default() };
+    let store = crate::Store::open(dir.path(), options).unwrap();
+    let db = store.database("app").migrations([("0001_people.sql", PEOPLE)]).open().unwrap();
+    let events = store.events("activity").open().unwrap();
+    events.append("used", &json!({ "userId": 1 })).unwrap();
+    let count = |rows: u32| {
+        let many =
+            format!("with recursive n(x) as (select 1 union all select x + 1 from n where x < {rows}) select x from n");
+        events.list().since(DAY).filter("userId", db.statement(many.as_str())).count()
+    };
+    assert_eq!(count(1000).unwrap(), 1);
+    // 100,001 values are more than all a store of 1 MiB has
+    let refused = count(100_001).unwrap_err();
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some(crate::limits::STORE_MEMORY.name)));
+}
+
 // contract: REC-22
 #[test]
-fn a_statement_past_its_rows_that_writes_or_gives_two_columns_is_refused_and_a_tail_takes_none() {
+fn a_statement_of_any_number_of_rows_answers_and_one_that_writes_or_gives_two_columns_is_refused() {
     let fixture = fixture();
     let db = app(&fixture);
     let events = fixture.events("activity");
     used(&fixture, &events, &[json!(1)]);
     let count = |statement: &str| events.list().since(DAY).filter("userId", db.statement(statement)).count();
     let many = "with recursive n(x) as (select 1 union all select x + 1 from n where x < 100001) select x from n";
-    let past = count(many).unwrap_err();
-    assert_eq!(past.kind(), ErrorKind::Limit, "{past}");
-    assert!(past.to_string().contains("more than 100000 rows"), "{past}");
-    let bound = many.replace("100001", "100000");
-    assert_eq!(count(&bound).unwrap(), 1);
+    // 100,001 rows, where 100,000 were the most a statement gave
+    assert_eq!(count(many).unwrap(), 1);
     for (statement, why) in [
         ("insert into teachers (id) values (1) returning id", "this one writes"),
         ("select id, id from teachers", "gives 2"),

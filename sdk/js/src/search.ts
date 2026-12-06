@@ -91,7 +91,8 @@ export type WhereValue =
  * none, every field named passing; `search.or` and `search.and` group them.
  * A search's where holds 8 conditions and 1000 values in its lists at most.
  * A statement's rows, read in the search's snapshot, count toward no bound
- * on values: 100,000 at most, and on the table's key no filter is needed.
+ * on values: any number of them, held of the store's memory, which alone
+ * refuses them with `LimitError`, and on the table's key no filter is needed.
  */
 export type Where = Readonly<Record<string, WhereValue>> | Group
 

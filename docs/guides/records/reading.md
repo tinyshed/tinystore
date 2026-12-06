@@ -246,10 +246,10 @@ events.list().since(day).filter("userId", Not(&teachers)).page()?;
   | `null`                | nothing                               |
   | a blob                | refused with `invalid`: select a text |
 
-- The statement can return 100,000 rows at most, and each value can be
-  4 KiB at most as JSON, the same as for a list. Past these limits the
-  query fails with `limit`. It also fails with `limit` when the store's
-  memory can't hold the values while the query runs. A statement that
+- The statement can return any number of rows. Each value can be 4 KiB at
+  most as JSON, the same as for a list, and past that the query fails with
+  `limit`. It also fails with `limit` when the store's memory can't hold
+  the values while the query runs. A statement that
   writes, or that returns more or fewer than one column, fails with
   `invalid`.
 - `count`, `list`, `top`, `largest`, `aggregate` and `delete` accept a

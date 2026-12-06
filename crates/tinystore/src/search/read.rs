@@ -344,7 +344,8 @@ struct Held<'a> {
 fn passing(connection: &Connection, asked: &Asked<'_>, moment: Moment) -> Result<Option<Vec<u32>>> {
     let Some(conditions) = &asked.query.filter else { return Ok(None) };
     let gone = asked.kept.gone(connection, moment)?;
-    let reader = Reader { connection, index: asked.index, settings: asked.settings, gone: &gone.docs };
+    let reader =
+        Reader { connection, index: asked.index, settings: asked.settings, gone: &gone.docs, memory: asked.memory };
     Ok(match reader.passing(conditions)? {
         Docs::All => None,
         Docs::Only(docs) => Some(docs),

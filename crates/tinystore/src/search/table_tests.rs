@@ -738,8 +738,8 @@ fn a_where_by_a_statement_answers_as_the_list_of_its_values_read_in_the_search_s
     let blob = articles.search("bread").filter(search::is_in("category", sql!("select x'00'"))).run().unwrap_err();
     assert_eq!(blob.kind(), ErrorKind::Invalid, "a blob is no filter's value");
     let many = sql!("with recursive n(i) as (select 1 union all select i + 1 from n limit 100001) select i from n");
-    let limit = refused(many);
-    assert_eq!(limit.kind(), ErrorKind::Limit, "{limit}");
+    // 100,001 rows, where 100,000 were the most a statement gave: every article's key is among them
+    assert_eq!(found(search::is_in("id", many)), ids(&articles.search("bread").limit(20).run().unwrap()).join(","));
     let documents = f.store.index::<Value>("notes").field("title", 1.0).open().unwrap();
     let elsewhere = documents.search("bread").filter(search::is_in("id", sql!("select 1"))).run().unwrap_err();
     assert!(elsewhere.to_string().contains("an index of documents has no tables"), "{elsewhere}");

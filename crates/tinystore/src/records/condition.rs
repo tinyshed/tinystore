@@ -26,7 +26,7 @@ use serde_json::value::RawValue;
 
 use super::event::Fields;
 use super::values::integer;
-use crate::limits::{FILTER_ROWS, WHERE_VALUE_BYTES};
+use crate::limits::WHERE_VALUE_BYTES;
 use crate::memory::{Memory, PATIENCE};
 use crate::{Error, Not, Prefix, Reservation, Result};
 
@@ -34,8 +34,6 @@ use crate::{Error, Not, Prefix, Reservation, Result};
 const MOST_VALUES: usize = 1000;
 /// What a value of a list, or a prefix, weighs at most, as a metrics label's.
 const MOST_VALUE_BYTES: usize = WHERE_VALUE_BYTES.bound as usize;
-/// The rows a statement of a `where` gives at most, as a table's index's.
-const MOST_ROWS: usize = FILTER_ROWS.bound as usize;
 /// What a set of a statement's values holds of the store's memory for each
 /// value, beside its bytes, which it keeps twice: as JSON and inside quotes.
 const VALUE_HELD: u64 = 96;
@@ -64,9 +62,9 @@ pub(super) enum Matching {
 }
 
 /// How a statement's one column is read, on a reader of its database, which
-/// lends it: `most` values and one more at most, so that the read can say its
-/// bound was passed.
-pub(crate) type ReadColumn = Arc<dyn Fn(usize) -> Result<Vec<SqlValue>> + Send + Sync>;
+/// lends it: every value, each held of the store's memory in the reservation
+/// before the next is read.
+pub(crate) type ReadColumn = Arc<dyn Fn(&mut Reservation) -> Result<Vec<SqlValue>> + Send + Sync>;
 
 /// A statement whose one column's values a condition holds: how an error
 /// names it, and how its values are read.
@@ -185,17 +183,14 @@ fn listed(values: &Among) -> std::result::Result<(), String> {
 
 impl Rows {
     /// The statement's values, read now, as the values of a list: `not`
-    /// makes them none of them. Past its bound of rows, or with a value past
-    /// a list's 4 KiB, it is `limit`; a blob, or a real JSON cannot write,
-    /// `invalid`. What the values hold while the query lasts is taken from
-    /// the store's `memory`, and past it is `limit` too.
+    /// makes them none of them, however many its rows. A value past a list's
+    /// 4 KiB is `limit`; a blob, or a real JSON cannot write, `invalid`. What
+    /// the values hold, as they are read and while the query lasts, is taken
+    /// from the store's `memory`, which alone refuses their number, `limit`.
     pub(super) fn read(&self, key: &str, not: bool, memory: &Arc<Memory>) -> Result<Matching> {
         let within = |error: Error| error.within(format!("where {key:?}: {}", self.described));
-        let values = (self.read)(MOST_ROWS).map_err(within)?;
-        if values.len() > MOST_ROWS {
-            let refused = format!("where {key:?}: {} gives more than {MOST_ROWS} rows", self.described);
-            return Err(FILTER_ROWS.refuse(values.len() as u64, refused));
-        }
+        let mut read = memory.nothing();
+        let values = (self.read)(&mut read).map_err(within)?;
         let jsons = values.into_iter().filter_map(|value| json_of(value).transpose());
         let jsons = jsons.collect::<std::result::Result<Vec<String>, String>>();
         let mut jsons = jsons.map_err(|why| within(Error::invalid(why)))?;

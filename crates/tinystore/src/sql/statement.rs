@@ -141,12 +141,12 @@ impl BoundStatement {
         format!("{}: {}", self.file.owner(), self.sql.describe())
     }
 
-    /// The values of its one column, `most` and one more at most, on a
-    /// reader of its database, as a read of the database runs it: one that
-    /// writes, or gives other than one column, is `invalid`.
+    /// The values of its one column, held of the store's memory in `held`,
+    /// on a reader of its database, as a read of the database runs it: one
+    /// that writes, or gives other than one column, is `invalid`.
     #[cfg(feature = "records")]
-    pub(crate) fn read_column(&self, most: usize) -> Result<Vec<rusqlite::types::Value>> {
-        self.file.file().read(|connection| super::run::column_on(connection, &self.sql, most))
+    pub(crate) fn read_column(&self, held: &mut crate::Reservation) -> Result<Vec<rusqlite::types::Value>> {
+        self.file.file().read(|connection| super::run::column_on(connection, &self.sql, held))
     }
 }
 

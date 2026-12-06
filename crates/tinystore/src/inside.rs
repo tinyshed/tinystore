@@ -154,7 +154,9 @@ impl Database {
 impl crate::search::Values for crate::sql::Sql {
     fn listing(self) -> crate::search::Listing {
         let described = self.describe();
-        let read = move |connection: &rusqlite::Connection, most: usize| crate::sql::column_on(connection, &self, most);
+        let read = move |connection: &rusqlite::Connection, held: &mut crate::Reservation| {
+            crate::sql::column_on(connection, &self, held)
+        };
         crate::search::Listing::rows(described, std::sync::Arc::new(read))
     }
 }
@@ -173,7 +175,7 @@ impl crate::search::Values for &crate::sql::Sql {
 impl From<crate::sql::BoundStatement> for crate::records::Condition {
     fn from(statement: crate::sql::BoundStatement) -> crate::records::Condition {
         let described = statement.describe();
-        let read = move |most: usize| statement.read_column(most);
+        let read = move |held: &mut crate::Reservation| statement.read_column(held);
         crate::records::Condition::rows(described, std::sync::Arc::new(read), false)
     }
 }
@@ -190,7 +192,7 @@ impl From<&crate::sql::BoundStatement> for crate::records::Condition {
 impl From<crate::Not<crate::sql::BoundStatement>> for crate::records::Condition {
     fn from(crate::Not(statement): crate::Not<crate::sql::BoundStatement>) -> crate::records::Condition {
         let described = statement.describe();
-        let read = move |most: usize| statement.read_column(most);
+        let read = move |held: &mut crate::Reservation| statement.read_column(held);
         crate::records::Condition::rows(described, std::sync::Arc::new(read), true)
     }
 }

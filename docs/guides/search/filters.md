@@ -131,8 +131,9 @@ as a list answers (contract SRCH-17), with no list to send:
 - On the table's key column it needs no filter: the rows are found by their
   keys. On any other column, the column is one of the index's `filters`.
 - A `null` row passes nothing, and no rows pass nothing.
-- Up to 100,000 rows. Past that the search fails with a limit error, never
-  a shorter set. Its rows don't count toward the 1000 values of a `where`.
+- Any number of rows. The store holds them in its memory while the search
+  runs, and fails with a limit error when they don't fit, never with a
+  shorter set. Its rows don't count toward the 1000 values of a `where`.
 - An index of documents has no tables, so it refuses a statement as
   `invalid`.
 
@@ -183,7 +184,7 @@ empty page whenever other documents win; this one does not.
 |-------------------------|--------------------------------------------|
 | conditions in a `where` | 8                                          |
 | values in a `where`     | 100, every list counted                    |
-| a statement's rows      | 100,000, a table's index only              |
+| a statement's rows      | the store's memory, a table's index only   |
 | a filter's value        | 256 bytes                                  |
 | what a filter keeps     | text, numbers, booleans, and lists of them |
 | `not`                   | none yet: write the values you keep        |

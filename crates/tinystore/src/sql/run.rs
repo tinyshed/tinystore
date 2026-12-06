@@ -17,6 +17,8 @@ use super::statement::Sql;
 use super::values::Value;
 #[cfg(feature = "search")]
 use crate::Memory;
+#[cfg(any(feature = "search", feature = "records"))]
+use crate::Reservation;
 use crate::sqlite::given;
 use crate::{Error, Result};
 
@@ -112,12 +114,12 @@ fn answered<A: Answer>(
 
 /// The values of the one column `statement` gives, for a table's index's
 /// `where`, on the connection of the search's snapshot, or a stream's, on a
-/// reader of the database: `most` and one more at most, so that the read can
-/// say its bound was passed. It runs as a
+/// reader of the database: every one, each held of the store's memory in
+/// `held` before the next is read, which alone refuses them. It runs as a
 /// read of the database runs, under the authorizer; one that writes, or
 /// gives other than one column, is `invalid`.
 #[cfg(any(feature = "search", feature = "records"))]
-pub(crate) fn column_on(connection: &Connection, statement: &Sql, most: usize) -> Result<Vec<SqlValue>> {
+pub(crate) fn column_on(connection: &Connection, statement: &Sql, held: &mut Reservation) -> Result<Vec<SqlValue>> {
     given(statement.text(), || {
         let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
         if !prepared.readonly() {
@@ -131,9 +133,15 @@ pub(crate) fn column_on(connection: &Connection, statement: &Sql, most: usize) -
         let failed = |error| failure("its rows", error);
         let mut rows = prepared.query(params_from_iter(statement.values())).map_err(failed)?;
         let mut values = Vec::new();
-        while values.len() <= most {
-            let Some(row) = rows.next().map_err(failed)? else { break };
-            values.push(row.get::<_, SqlValue>(0).map_err(failed)?);
+        while let Some(row) = rows.next().map_err(failed)? {
+            let value = row.get::<_, SqlValue>(0).map_err(failed)?;
+            let bytes = match &value {
+                SqlValue::Text(text) => text.len(),
+                SqlValue::Blob(blob) => blob.len(),
+                SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => 0,
+            };
+            held.grow((size_of::<SqlValue>() + bytes) as u64, "a where's statement's values")?;
+            values.push(value);
         }
         Ok(values)
     })

@@ -43,10 +43,10 @@ use super::score::Part;
 use super::segments;
 use super::settings::Settings;
 use super::table::key_id;
-use crate::limits::{FILTER_CONDITIONS, FILTER_ROWS, FILTER_TEXT, FILTER_VALUES};
+use crate::limits::{FILTER_CONDITIONS, FILTER_TEXT, FILTER_VALUES};
 use crate::sqlite::sql_error;
 use crate::typos::meant;
-use crate::{Error, Result};
+use crate::{Error, Memory, Reservation, Result};
 
 /// The keys of a filter's terms, a JSON list of them, in one statement.
 const FIND_KEYS: &str = "select id from _tinystore_search_keys
@@ -63,8 +63,6 @@ pub(crate) const MOST_VALUE: usize = FILTER_TEXT.bound as usize;
 pub(crate) const MOST_CONDITIONS: usize = FILTER_CONDITIONS.bound as usize;
 /// The values the lists of a search's conditions hold at most.
 pub(crate) const MOST_VALUES: usize = FILTER_VALUES.bound as usize;
-/// The rows a statement of a condition gives at most.
-const MOST_ROWS: usize = FILTER_ROWS.bound as usize;
 const DOCUMENTS_HAVE_NO_TABLES: &str = "a where by a statement is a table index's: an index of documents has no tables";
 /// The term of no value.
 const NONE: &str = "n:";
@@ -167,10 +165,10 @@ impl<T: Serialize> Values for &Vec<T> {
 }
 
 /// How a statement's rows are read on the connection of the snapshot a
-/// search reads: `most` of them and one more at most, so that the search can
-/// say its bound was passed. The database lends it, since a statement runs
-/// as its reads run.
-pub(crate) type ReadColumn = Arc<dyn Fn(&Connection, usize) -> Result<Vec<SqlValue>> + Send + Sync>;
+/// search reads: every one, each held of the store's memory in the
+/// reservation before the next is read. The database lends it, since a
+/// statement runs as its reads run.
+pub(crate) type ReadColumn = Arc<dyn Fn(&Connection, &mut Reservation) -> Result<Vec<SqlValue>> + Send + Sync>;
 
 /// A statement whose one column's values a condition holds: how an error
 /// names it, and how its rows are read.
@@ -507,6 +505,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) index: i64,
     pub(crate) settings: &'a Settings,
     pub(crate) gone: &'a HashSet<u32>,
+    /// The store's, which holds a statement's rows while their documents
+    /// are found.
+    pub(crate) memory: &'a Arc<Memory>,
 }
 
 impl Reader<'_> {
@@ -564,11 +565,8 @@ impl Reader<'_> {
     fn among(&self, path: &str, rows: &Rows) -> Result<Vec<u32>> {
         let Some(table) = &self.settings.table else { return Err(Error::invalid(DOCUMENTS_HAVE_NO_TABLES)) };
         let within = |error: Error| error.within(format!("filter {path}: {}", rows.described));
-        let values = (rows.read)(self.connection, MOST_ROWS).map_err(within)?;
-        if values.len() > MOST_ROWS {
-            let refused = format!("filter {path}: a statement of more than {MOST_ROWS} rows");
-            return Err(FILTER_ROWS.refuse(values.len() as u64, refused));
-        }
+        let mut held = self.memory.nothing();
+        let values = (rows.read)(self.connection, &mut held).map_err(within)?;
         if table.key == [path] {
             return self.keyed(&values);
         }

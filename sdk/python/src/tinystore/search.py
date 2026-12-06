@@ -202,8 +202,9 @@ Each field equal to its value, one of a list, within a range, ``{"gte": 10,
 A search's where holds 8 conditions and 1000 values in its lists at most. For
 a table's index, a value may be a statement of its database, ``sql("select
 user_id from members where course_id = ?", course)``: one of the values its
-rows give, read in the search's snapshot, 100,000 at most, counting toward
-no bound on values; on the table's key no filter is needed.
+rows give, read in the search's snapshot, any number of them, held of the
+store's memory, which alone refuses them with LimitError, counting toward no
+bound on values; on the table's key no filter is needed.
 """
 
 

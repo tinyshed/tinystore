@@ -195,9 +195,6 @@ pub const FILTER_CONDITIONS: Limit = Limit::of("filter conditions", 8, Kind::Ite
 /// The values the lists of one search's conditions hold together.
 #[cfg(feature = "search")]
 pub const FILTER_VALUES: Limit = Limit::of("filter values", 1000, Kind::Item);
-/// The rows a statement of a `where` gives: a table's index's, or a stream's.
-#[cfg(any(feature = "search", feature = "records"))]
-pub const FILTER_ROWS: Limit = Limit::of("filter rows", 100_000, Kind::Memory);
 /// A text a filter keeps or asks for, in bytes.
 #[cfg(feature = "search")]
 pub const FILTER_TEXT: Limit = Limit::of("filter text", 256, Kind::Item);
@@ -342,7 +339,6 @@ const ALL: &[Limit] = &[
     SEARCH_TEXT,
     FILTER_CONDITIONS,
     FILTER_VALUES,
-    FILTER_ROWS,
     FILTER_TEXT,
     VECTOR_DIMENSIONS,
     REQUEST_BYTES,
@@ -457,7 +453,6 @@ mod tests {
         "bytes read",
         "samples decoded",
         "answer",
-        "filter rows",
         "file bytes on a copy",
     ];
 
@@ -537,7 +532,6 @@ mod tests {
         (SEARCH_TEXT, "item: one query's text"),
         (FILTER_CONDITIONS, "item: one filter's shape"),
         (FILTER_VALUES, "item: one filter's lists; a table's index takes a where's statement"),
-        (FILTER_ROWS, "memory: the ids a statement gives, held while it searches"),
         (FILTER_TEXT, "item: one value a filter keeps"),
         (VECTOR_DIMENSIONS, "item: one vector"),
         (REQUEST_BYTES, "parts: frames joined into one message, up to it"),

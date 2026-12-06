@@ -260,8 +260,8 @@ impl List {
     ///
     /// A statement of a database, `db.statement(…)`, is a list of the
     /// values its one column gives, read once when the query starts, on a
-    /// reader of its database, 100,000 rows of 4 KiB at most and held of
-    /// the store's memory: an integer `7` finds `7`, a text `'7'` finds `"7"` and not `7`, a real `7.0` finds `7.0`
+    /// reader of its database, each of 4 KiB at most and all held of the
+    /// store's memory, which alone bounds their number: an integer `7` finds `7`, a text `'7'` finds `"7"` and not `7`, a real `7.0` finds `7.0`
     /// and not `7`, a null finds nothing, and a blob is `invalid`. It is not
     /// read in one moment with the events, since they are two files; a page
     /// asked later, by `after`, reads it again. A tail refuses one.
