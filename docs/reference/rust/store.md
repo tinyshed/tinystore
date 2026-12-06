@@ -877,15 +877,6 @@ pub const PROGRESS_BYTES: Limit
 
 A run's progress, as JSON.
 
-## ROWS_BYTES
-
-```rust
-pub const ROWS_BYTES: Limit
-```
-
-The values one call reads from a database: past them, read a page at a
-time or a row at a time.
-
 ## MIRROR_ROWS
 
 ```rust

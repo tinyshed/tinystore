@@ -310,7 +310,7 @@ fn read_back(connection: &Connection, state: &Mutex<State>, memory: &Arc<crate::
         let values =
             values.collect::<rusqlite::Result<Vec<_>>>().map_err(|error| failed_sql("its run's table", error))?;
         bytes += values.iter().map(Value::size).sum::<usize>();
-        held.cover(bytes)?;
+        held.reach(bytes as u64)?;
         rows.push(values);
     }
     Ok((Listed { columns, rows }, held))

@@ -16,12 +16,7 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visit
 use super::included::literal_rows;
 use super::values::Value;
 use super::walk::Part;
-use crate::limits::ROWS_BYTES;
 use crate::{Error, Memory, Reservation, Result};
-
-/// Values a call reads at most, in bytes, before it is `limit`: past them a
-/// program reads in pages, or a row at a time.
-pub(crate) const MOST_READ: usize = ROWS_BYTES.bound as usize;
 
 /// The store's memory a call reserves first for its rows, and at least each
 /// time it grows.
@@ -75,15 +70,6 @@ impl Held {
         reservation.grow(doubled, "its rows").or_else(|_| reservation.grow(short, "its rows"))
     }
 
-    /// Covers `bytes` of the rows several statements read for one call,
-    /// within one call's bound, or fails `limit`.
-    pub(crate) fn cover(&mut self, bytes: usize) -> Result<()> {
-        if bytes > MOST_READ {
-            return Err(past_bound(bytes, MOST_READ));
-        }
-        self.reach(bytes as u64)
-    }
-
     /// Gives back what the rows no longer hold: a part of them sent.
     #[cfg(feature = "wire")]
     pub(crate) fn give_back(&mut self, bytes: u64) {
@@ -101,9 +87,9 @@ impl Held {
 
 /// What a statement's rows are read into: the rows, or their columns.
 pub(crate) trait Answer: Sized {
-    /// Reads `statement`'s rows as [`step`] gives them, within `bounds`: so
-    /// many rows, and so many bytes of values.
-    fn read(statement: &mut Statement<'_>, values: &[Value], bounds: (usize, usize), held: Held) -> Result<Self>;
+    /// Reads `statement`'s rows as [`step`] gives them, `most` of them at
+    /// most, held of the store's memory, which alone bounds what they weigh.
+    fn read(statement: &mut Statement<'_>, values: &[Value], most: usize, held: Held) -> Result<Self>;
 
     fn len(&self) -> usize;
 
@@ -153,11 +139,11 @@ pub(crate) struct Stepped {
 
 /// Steps `statement` to its end, or until it gave `most` rows, giving `keep`
 /// each value with its column and the row's width, a row after another,
-/// within the store's memory; past `bytes` of values it is `limit`.
+/// within the store's memory, which alone refuses them, `limit`.
 pub(crate) fn step(
     statement: &mut Statement<'_>,
     values: &[Value],
-    (most, bytes): (usize, usize),
+    most: usize,
     held: &mut Held,
     mut keep: impl FnMut(usize, usize, Value),
 ) -> Result<Stepped> {
@@ -178,9 +164,6 @@ pub(crate) fn step(
             let value = Value::of(row.get_ref(index).map_err(|error| failure("its rows", error))?);
             size += value.size();
             keep(index, width, value);
-        }
-        if size > bytes {
-            return Err(past_bound(size, bytes));
         }
         held.reach(size as u64)?;
         count += 1;
@@ -239,10 +222,10 @@ impl<K> Kept<K> {
 
 #[cfg(feature = "wire")]
 impl<K: Keep> Answer for Kept<K> {
-    fn read(statement: &mut Statement<'_>, values: &[Value], bounds: (usize, usize), mut held: Held) -> Result<Self> {
+    fn read(statement: &mut Statement<'_>, values: &[Value], most: usize, mut held: Held) -> Result<Self> {
         let mut kept = K::default();
         let stepped =
-            step(statement, values, bounds, &mut held, |column, width, value| kept.value(column, width, value))?;
+            step(statement, values, most, &mut held, |column, width, value| kept.value(column, width, value))?;
         Ok(Kept { columns: stepped.columns, rows: stepped.rows, kept, held })
     }
 
@@ -256,9 +239,9 @@ impl<K: Keep> Answer for Kept<K> {
 }
 
 impl Answer for Rows {
-    fn read(statement: &mut Statement<'_>, values: &[Value], bounds: (usize, usize), mut held: Held) -> Result<Rows> {
+    fn read(statement: &mut Statement<'_>, values: &[Value], most: usize, mut held: Held) -> Result<Rows> {
         let mut kept = Vec::new();
-        let stepped = step(statement, values, bounds, &mut held, |_, _, value| kept.push(value))?;
+        let stepped = step(statement, values, most, &mut held, |_, _, value| kept.push(value))?;
         Ok(Rows { columns: stepped.columns.into(), values: kept, held, nested: Vec::new() })
     }
 
@@ -414,12 +397,6 @@ impl Decoding {
         let row = RowDecoder { columns: &self.columns, values: row, nested: &self.nested };
         Some(T::deserialize(row).map_err(|failure| Error::invalid(failure.0)))
     }
-}
-
-/// The `limit` of a call's rows past their bound, with its facts.
-fn past_bound(size: usize, bytes: usize) -> Error {
-    let refused = format!("its rows pass {} MiB: read them a page at a time, or one at a time", bytes >> 20);
-    ROWS_BYTES.at(bytes as u64).refuse(size as u64, refused)
 }
 
 /// A statement's failure as the error a caller acts on: a unique or primary

@@ -25,7 +25,7 @@ of repeating them.
 | What                               | Limit or default                                           |
 |------------------------------------|------------------------------------------------------------|
 | a transaction                      | 5 seconds                                                  |
-| rows `all` or `columns` holds      | 64 MiB of values, inside a transaction too                 |
+| rows `all` or `columns` holds      | the store's memory, inside a transaction too               |
 | one `each` read                    | 5 seconds of one snapshot, then `limit` naming `list`      |
 | an `each` ordered by a unique key  | a new snapshot every 5 seconds, after its last row         |
 | rows `each` holds                  | a few parts of about 1 MiB                                 |
@@ -89,7 +89,7 @@ of repeating them.
 | a field's weight   | above 0, at most 1,000                                                                      |
 | a filter           | 8 conditions, 1,000 values; a statement's rows, the store's memory                          |
 | `vectorWeight`     | 0.5                                                                                         |
-| a table's index    | the rows of one search's hits, 64 MiB together, as one `all`                                |
+| a table's index    | the rows of one search's hits, held of the store's memory together, as one `all`            |
 | `store.search`     | 1 to 32 indexes; a group's `limit` + `offset` 1,000, `limit` 10; `boost` above 0, default 1 |
 
 ## Channels and locks
@@ -224,42 +224,41 @@ Each constant has the name below in its language's case:
 `limits.setManyDocuments`, `bounds.SET_MANY_DOCUMENTS`,
 `limits.SetManyDocuments` and `limits::SET_MANY_DOCUMENTS`.
 
-| Constant             | The error's `limit`      | Bound     | What it bounds                                                  |
-|----------------------|--------------------------|-----------|-----------------------------------------------------------------|
-| `VALUE_BYTES`        | `value bytes`            | 1 MiB     | a bucket's value                                                |
-| `SETTING_BYTES`      | `setting bytes`          | 16 KiB    | a live setting's change, as JSON                                |
-| `CONFIG_BYTES`       | `config bytes`           | 256 KiB   | every change a config keeps                                     |
-| `LOCK_WAITERS`       | `lock waiters`           | 10,000    | callers waiting for one lock or semaphore                       |
-| `SUBSCRIPTIONS`      | `subscriptions`          | 10,000    | subscriptions to the store's channels                           |
-| `JOB_BYTES`          | `job bytes`              | 1 MiB     | a job's payload, result or step's answer, as JSON               |
-| `PROGRESS_BYTES`     | `progress bytes`         | 4 KiB     | a run's progress, as JSON                                       |
-| `ROWS_BYTES`         | `bytes of a call's rows` | 64 MiB    | the values one call reads from a database                       |
-| `MIRROR_ROWS`        | `mirror rows`            | 100,000   | the rows of a mirror's list, and the rows in its scope          |
-| `EVENT_BYTES`        | `event bytes`            | 256 KiB   | one event                                                       |
-| `APPEND_BYTES`       | `append bytes`           | 4 MiB     | the events of one append                                        |
-| `WHERE_VALUE_BYTES`  | `where value bytes`      | 4 KiB     | a value that a statement of a records `where` gives, as JSON    |
-| `SUM_RANGE`          | `sum range`              | 128       | the bits a sum of integers in an aggregate's `stats` is held in |
-| `INGEST_SAMPLES`     | `ingest samples`         | 100,000   | the samples of one `ingest`, in one write                       |
-| `INGEST_BYTES`       | `ingest bytes`           | 32 MiB    | the samples of one `ingest` with their labels                   |
-| `REPLACE_SAMPLES`    | `replace samples`        | 10,000    | the samples of one gauge's `replace`                            |
-| `REPLACE_BYTES`      | `replace bytes`          | 4 MiB     | the samples of one `replace` with the series' labels            |
-| `TEXT_SAMPLES`       | `text samples`           | 100,000   | the samples of one exporter's text                              |
-| `TEXT_BYTES`         | `text bytes`             | 32 MiB    | one exporter's text                                             |
-| `QUERY_SERIES`       | `series`                 | 1,000     | the series a metrics read or comparison finds                   |
-| `QUERY_BYTES`        | `bytes read`             | 16 MiB    | what a metrics read or comparison reads from the file           |
-| `QUERY_SAMPLES`      | `samples decoded`        | 1,048,576 | the samples a metrics read or comparison decodes                |
-| `QUERY_ANSWER`       | `answer`                 | 100,000   | the samples a metrics read answers, the most a page asks        |
-| `SET_MANY_DOCUMENTS` | `set_many documents`     | 1,000     | the documents of one `setMany`                                  |
-| `SET_MANY_BYTES`     | `set_many bytes`         | 16 MiB    | the documents of one `setMany` as JSON                          |
-| `DOCUMENT_BYTES`     | `document bytes`         | 1 MiB     | one document as JSON, or a table's row as its index reads it    |
-| `SEARCH_HITS`        | `search hits`            | 1,000     | `offset` and `limit` of one search together                     |
-| `SEARCH_TEXT`        | `search text`            | 1 KiB     | a search's text                                                 |
-| `FILTER_CONDITIONS`  | `filter conditions`      | 8         | the conditions of one search's filter                           |
-| `FILTER_VALUES`      | `filter values`          | 1,000     | the values in the lists of one search's conditions              |
-| `FILTER_TEXT`        | `filter text`            | 256 bytes | a text that a filter keeps or asks for                          |
-| `VECTOR_DIMENSIONS`  | `vector dimensions`      | 4,096     | a vector                                                        |
-| `REQUEST_BYTES`      | `request bytes`          | 64 MiB    | one request from an SDK; 2 MiB to a server of 0.13              |
-| `ANSWER_BYTES`       | `answer bytes`           | 64 MiB    | one answer to an SDK; 2 MiB from a server of 0.13               |
+| Constant             | The error's `limit`  | Bound     | What it bounds                                                  |
+|----------------------|----------------------|-----------|-----------------------------------------------------------------|
+| `VALUE_BYTES`        | `value bytes`        | 1 MiB     | a bucket's value                                                |
+| `SETTING_BYTES`      | `setting bytes`      | 16 KiB    | a live setting's change, as JSON                                |
+| `CONFIG_BYTES`       | `config bytes`       | 256 KiB   | every change a config keeps                                     |
+| `LOCK_WAITERS`       | `lock waiters`       | 10,000    | callers waiting for one lock or semaphore                       |
+| `SUBSCRIPTIONS`      | `subscriptions`      | 10,000    | subscriptions to the store's channels                           |
+| `JOB_BYTES`          | `job bytes`          | 1 MiB     | a job's payload, result or step's answer, as JSON               |
+| `PROGRESS_BYTES`     | `progress bytes`     | 4 KiB     | a run's progress, as JSON                                       |
+| `MIRROR_ROWS`        | `mirror rows`        | 100,000   | the rows of a mirror's list, and the rows in its scope          |
+| `EVENT_BYTES`        | `event bytes`        | 256 KiB   | one event                                                       |
+| `APPEND_BYTES`       | `append bytes`       | 4 MiB     | the events of one append                                        |
+| `WHERE_VALUE_BYTES`  | `where value bytes`  | 4 KiB     | a value that a statement of a records `where` gives, as JSON    |
+| `SUM_RANGE`          | `sum range`          | 128       | the bits a sum of integers in an aggregate's `stats` is held in |
+| `INGEST_SAMPLES`     | `ingest samples`     | 100,000   | the samples of one `ingest`, in one write                       |
+| `INGEST_BYTES`       | `ingest bytes`       | 32 MiB    | the samples of one `ingest` with their labels                   |
+| `REPLACE_SAMPLES`    | `replace samples`    | 10,000    | the samples of one gauge's `replace`                            |
+| `REPLACE_BYTES`      | `replace bytes`      | 4 MiB     | the samples of one `replace` with the series' labels            |
+| `TEXT_SAMPLES`       | `text samples`       | 100,000   | the samples of one exporter's text                              |
+| `TEXT_BYTES`         | `text bytes`         | 32 MiB    | one exporter's text                                             |
+| `QUERY_SERIES`       | `series`             | 1,000     | the series a metrics read or comparison finds                   |
+| `QUERY_BYTES`        | `bytes read`         | 16 MiB    | what a metrics read or comparison reads from the file           |
+| `QUERY_SAMPLES`      | `samples decoded`    | 1,048,576 | the samples a metrics read or comparison decodes                |
+| `QUERY_ANSWER`       | `answer`             | 100,000   | the samples a metrics read answers, the most a page asks        |
+| `SET_MANY_DOCUMENTS` | `set_many documents` | 1,000     | the documents of one `setMany`                                  |
+| `SET_MANY_BYTES`     | `set_many bytes`     | 16 MiB    | the documents of one `setMany` as JSON                          |
+| `DOCUMENT_BYTES`     | `document bytes`     | 1 MiB     | one document as JSON, or a table's row as its index reads it    |
+| `SEARCH_HITS`        | `search hits`        | 1,000     | `offset` and `limit` of one search together                     |
+| `SEARCH_TEXT`        | `search text`        | 1 KiB     | a search's text                                                 |
+| `FILTER_CONDITIONS`  | `filter conditions`  | 8         | the conditions of one search's filter                           |
+| `FILTER_VALUES`      | `filter values`      | 1,000     | the values in the lists of one search's conditions              |
+| `FILTER_TEXT`        | `filter text`        | 256 bytes | a text that a filter keeps or asks for                          |
+| `VECTOR_DIMENSIONS`  | `vector dimensions`  | 4,096     | a vector                                                        |
+| `REQUEST_BYTES`      | `request bytes`      | 64 MiB    | one request from an SDK; 2 MiB to a server of 0.13              |
+| `ANSWER_BYTES`       | `answer bytes`       | 64 MiB    | one answer to an SDK; 2 MiB from a server of 0.13               |
 A bound that the store's options set is named the same way, but it has no
 constant: `store memory` and `store memory, now` for the memory budget,
 `series in a store` for `maxSeries`, `waiting jobs` for a queue's

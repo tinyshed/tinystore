@@ -473,7 +473,7 @@ fn keyed_rows(
         let found = rows.into_parts().1;
         bytes += found.iter().map(Value::size).sum::<usize>();
         values.extend(found);
-        held.cover(bytes)?;
+        held.reach(bytes as u64)?;
     }
     Ok((columns, values, held))
 }

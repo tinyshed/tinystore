@@ -429,9 +429,6 @@ var (
 	JobBytes = Limit{"job bytes", 1 << 20}
 	// ProgressBytes is a run's progress, as JSON.
 	ProgressBytes = Limit{"progress bytes", 4 << 10}
-	// RowsBytes is the values one call reads from a database: past them, read
-	// a page at a time.
-	RowsBytes = Limit{"bytes of a call's rows", 64 << 20}
 	// MirrorRows is the rows of a mirror's list, and those its scope holds.
 	MirrorRows = Limit{"mirror rows", 100_000}
 	// EventBytes is one event, its name, fields and text together.

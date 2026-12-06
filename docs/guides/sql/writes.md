@@ -238,7 +238,8 @@ let booked = db.tx(|tx| -> tinystore::Result<bool> {
 
 - Returning commits; throwing, or returning an error, rolls back (contract
   SQL-07).
-- Its reads carry what they carry outside it, `all` up to 64 MiB of rows,
+- Its reads carry what they carry outside it, `all` what the store's memory
+  holds of rows,
   so read the rows a write decides from inside the transaction, never
   before it (contract SQL-14). Over the wire the rows come in parts of
   about 1 MiB and the SDK joins them. An SDK of 0.10 or before reads only
@@ -281,7 +282,7 @@ let booked = db.tx(|tx| -> tinystore::Result<bool> {
 |-------------------|----------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------|
 | `conflict`        | a unique or a primary key is taken                                                                             | read the row that holds it                                   |
 | `invalid`         | a foreign key, a `check`, a `not null`, a value of the wrong type; a syntax error, a table or column not there | fix the value or the statement; `constraint` says which rule |
-| `limit`           | a transaction past five seconds; `all` past 64 MiB of rows                                                     | do less; read with `each` or `list`                          |
+| `limit`           | a transaction past five seconds; `all` past what the store's memory holds of rows                              | do less; read with `each` or `list`                          |
 | `unavailable`     | another write in the same shared commit rolled the whole commit back                                           | run the same write again                                     |
 | `outcome unknown` | the commit's sync failed, or the connection ended before the answer                                            | read what you wrote before writing again                     |
 

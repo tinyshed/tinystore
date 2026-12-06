@@ -60,14 +60,9 @@ impl Columns {
 }
 
 impl Answer for Columns {
-    fn read(
-        statement: &mut Statement<'_>,
-        values: &[Value],
-        bounds: (usize, usize),
-        mut held: Held,
-    ) -> Result<Columns> {
+    fn read(statement: &mut Statement<'_>, values: &[Value], most: usize, mut held: Held) -> Result<Columns> {
         let mut taking: Vec<Taking> = Vec::new();
-        let stepped = step(statement, values, bounds, &mut held, |column, width, value| {
+        let stepped = step(statement, values, most, &mut held, |column, width, value| {
             taking.resize_with(width, || Taking::Nulls(0));
             taking[column].push(value);
         })?;

@@ -4,7 +4,7 @@
 // and SQLite.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -18,8 +18,8 @@ import {
 	type Database,
 	InvalidError,
 	LimitError,
-	limits,
 	OutcomeUnknownError,
+	open,
 	type Query,
 	type SqlTx,
 	type Store,
@@ -276,11 +276,12 @@ for (const way of ways) {
 		})
 
 		// contract: SQL-13
-		test('each reads rows past what all holds, as the server reads them', async () => {
+		test('each reads rows a part at a time, as the server reads them', async () => {
 			await app.exec('create table big (id integer primary key, data blob not null)')
 			await app.exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
 				insert into big (id, data) select i, zeroblob(262144) from n`)
-			expect(await caught(app.all`select id, data from big`)).toBeInstanceOf(LimitError)
+			// all reads them whole too: the store's memory alone bounds a call's rows
+			expect((await app.all`select id, data from big`).length).toBe(280)
 
 			let [rows, bytes] = [0, 0]
 			for await (const row of app
@@ -537,12 +538,19 @@ for (const way of ways) {
 			expect(columns.half.findIndex(half => half === undefined)).toBe(-1)
 		})
 
-		test('a query past its bound is a limit, which names the bound', async () => {
+		// The store's memory alone bounds a call's rows, 256 MiB here, 1 GiB
+		// a server on the network holds: 64 MiB were once the most a call read.
+		test('a query reads rows past 64 MiB whole, and one row past a message is a limit', async () => {
+			const rows = sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
+				select i, zeroblob(262144) as data from n`
+			expect((await app.all(rows)).length).toBe(280)
+			expect((await app.columns<{ i: number; data: Uint8Array }>(rows)).data.length).toBe(280)
+			// a row is sent in one part of a message, whatever the store's memory holds
 			const error = await caught(app.all`select zeroblob(70 * 1024 * 1024)`)
 			expect(error).toBeInstanceOf(LimitError)
 			const limit = error as LimitError
-			expect([limit.limit, limit.bound]).toEqual([limits.rowsBytes.name, limits.rowsBytes.bound])
-			expect(limit.wanted).toBeGreaterThan(64 * 1024 * 1024)
+			expect(limit.limit).toBe('row bytes')
+			expect(limit.wanted).toBeGreaterThan(70 * 1024 * 1024)
 		})
 
 		interface Typed {
@@ -1307,6 +1315,48 @@ for (const way of ways) {
 			expect(seen).toEqual(['w2'])
 		})
 	})
+}
+
+const library = process.env.TINYSTORE_LIBRARY
+const served = process.env.TINYSTORE_BIN !== undefined && process.env.TINYSTORE_BIN !== 'unused'
+
+/** The ways a test opens a store of 16 MiB: a remote server keeps the memory it was started with. */
+const smallWays = [
+	{ name: 'the core in this process', ready: library !== undefined, embedded: true, library },
+	{ name: 'a private child', ready: served, private: true },
+	{ name: 'a sidecar', ready: served, idle: 1 },
+]
+
+for (const { name, ready, ...how } of smallWays) {
+	// contract: ERR-05
+	test.skipIf(!ready)(
+		`rows past the store's memory are a limit that names it, through ${name}`,
+		async () => {
+			// The store's memory alone bounds a call's rows: all, columns and a
+			// transaction's reads hold them of it as they are read, and 70 MiB
+			// of rows pass a store of 16 MiB, though no bound of their own.
+			const dir = mkdtempSync(join(tmpdir(), 'tinystore-sql-memory-'))
+			const store = await open(dir, { ...how, memory: '16MiB' })
+			const app = await store.database('app')
+			const rows = sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
+				select i, zeroblob(262144) as data from n`
+			for (const refused of [
+				await caught(app.all(rows)),
+				await caught(app.columns(rows)),
+				await caught(app.tx(tx => tx.all(rows))),
+			]) {
+				expect(refused).toBeInstanceOf(LimitError)
+				const limit = refused as LimitError
+				expect([limit.limit, limit.bound]).toEqual(['store memory', 16 << 20])
+				expect(limit.wanted).toBeGreaterThan(16 << 20)
+			}
+			const ids = sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280) select i from n`
+			expect((await app.all(ids)).length).toBe(280)
+			await store.close()
+			await until(() => !existsSync(join(dir, 'server', 'SERVE')))
+			await removed(dir)
+		},
+	)
 }
 
 /** A frame the client sent: its header and its body. */

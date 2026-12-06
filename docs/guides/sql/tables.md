@@ -256,8 +256,9 @@ a time (contract SQL-09).
 ## Every row, one at a time
 
 `each` reads the rows a part at a time, so an export of ten million rows
-holds a few parts in memory, not ten million rows. `all` stops at 64 MiB of
-values; `each` has no such bound.
+holds a few parts in memory, not ten million rows. `all` holds every row in
+the store's memory and fails with `limit` when they don't fit; `each` holds
+a few parts whatever the rows weigh.
 
 ```ts
 for await (const order of orders.orderBy('id').each()) {

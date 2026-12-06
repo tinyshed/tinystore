@@ -511,7 +511,7 @@ fn the_rows_of_a_table_index_s_hits_hold_the_store_s_memory_together() {
 
 // contract: ERR-05
 #[test]
-fn the_rows_of_a_table_index_s_hits_are_one_call_s_rows_within_its_bound() {
+fn the_rows_of_a_table_index_s_hits_are_as_many_as_the_stores_memory_holds() {
     let f = fixture();
     f.db.exec(DOCUMENTS).unwrap();
     let documents = f.db.search_index::<IgnoredAny>("documents_search").table("documents").field("title", 1.0);
@@ -520,9 +520,8 @@ fn the_rows_of_a_table_index_s_hits_are_one_call_s_rows_within_its_bound() {
     let mebibytes = "with recursive n(at) as (select 1 union all select at + 1 from n where at < 65)
         insert into documents (title, attachment) select 'report', zeroblob(1048576) from n";
     f.db.exec(mebibytes).unwrap();
-    let past = documents.search("report").limit(65).run().unwrap_err();
-    let limit = (past.kind(), past.fact("limit"), past.fact("bound"));
-    assert_eq!(limit, (ErrorKind::Limit, Some("bytes of a call's rows"), Some("67108864")), "{past}");
+    // 65 MiB of rows, where 64 MiB were the most one search's hits held
+    assert_eq!(documents.search("report").limit(65).run().unwrap().hits.len(), 65);
 }
 
 /// Words the mix writes, few, so that searches find many rows.

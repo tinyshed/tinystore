@@ -87,7 +87,7 @@ also hold a statement of the database in a list's place, to keep a search
 to the rows it gives: [The rows of a statement](filters.md#the-rows-of-a-statement).
 
 The rows of one search count together, as the rows of one `db.all` do. If
-they pass 64 MiB, or more than the store's memory has free, the search fails
+they pass what the store's memory has free, the search fails
 with a limit error instead of returning fewer hits. Ask for fewer hits, or
 keep large columns such as files in a table of their own.
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -95,7 +97,7 @@ func TestAWriteReturnsOnceItIsDurableAndTheVerbsSayWhatComesBack(t *testing.T) {
 }
 
 // contract: SQL-13
-func TestEachReadsRowsPastWhatAllHoldsAsTheServerReadsThem(t *testing.T) {
+func TestEachReadsRowsAPartAtATimeAsTheServerReadsThem(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
 		ctx := context.Background()
 		db := app(t, store)
@@ -106,8 +108,10 @@ func TestEachReadsRowsPastWhatAllHoldsAsTheServerReadsThem(t *testing.T) {
 			ID   int64
 			Data []byte
 		}
-		_, err := sqldb.All[Big](ctx, db, `select id, data from big`)
-		is(t, err, tinystore.ErrLimit)
+		// All reads them whole too: the store's memory alone bounds a call's rows.
+		if all := ways.Must(sqldb.All[Big](ctx, db, `select id, data from big`)); len(all) != 280 {
+			t.Fatalf("all read %d rows", len(all))
+		}
 
 		var rows, bytes int64
 		for row, err := range sqldb.OpenTable[Big](db, "big").OrderBy("id", sqldb.Asc).Each(ctx) {
@@ -134,6 +138,106 @@ func TestEachReadsRowsPastWhatAllHoldsAsTheServerReadsThem(t *testing.T) {
 			t.Fatalf("each read %d bytes", raw)
 		}
 	})
+}
+
+// rowsOf70MiB is 70 MiB of rows, 256 KiB each.
+const rowsOf70MiB = `with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
+	select i, zeroblob(262144) as data from n`
+
+type sized struct {
+	I    int64
+	Data []byte
+}
+
+type sizedColumns struct {
+	I    []int64
+	Data [][]byte
+}
+
+// limitOf is what a limit error says of its bound: its name, what the call
+// wanted and the bound.
+func limitOf(t *testing.T, err error) (string, int64, int64) {
+	t.Helper()
+	var e *tinystore.Error
+	if !errors.As(err, &e) || !errors.Is(err, tinystore.ErrLimit) {
+		t.Fatalf("got %v, want a limit", err)
+	}
+	return e.Limit, e.Wanted, e.Bound
+}
+
+func TestAQueryReadsRowsPast64MiBWholeAndOneRowPastAMessageIsALimit(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := app(t, store)
+		// The store's memory alone bounds a call's rows, 256 MiB here, 1 GiB a
+		// server on the network holds: 64 MiB were once the most a call read.
+		if rows := ways.Must(sqldb.All[sized](ctx, db, rowsOf70MiB)); len(rows) != 280 {
+			t.Fatalf("all read %d rows", len(rows))
+		}
+		columns := ways.Must(sqldb.Columns[sizedColumns](ctx, db, rowsOf70MiB))
+		if len(columns.Data) != 280 {
+			t.Fatalf("columns read %d rows", len(columns.Data))
+		}
+		// a row is sent in one part of a message, whatever the store's memory holds
+		_, err := sqldb.All[[]byte](ctx, db, `select zeroblob(70 * 1024 * 1024)`)
+		if limit, wanted, _ := limitOf(t, err); limit != "row bytes" || wanted <= 70<<20 {
+			t.Fatalf("got %v, want a row past one message", err)
+		}
+	})
+}
+
+// contract: ERR-05
+func TestRowsPastTheStoresMemoryAreALimitThatNamesIt(t *testing.T) {
+	// A remote server keeps the memory it was started with.
+	opens := []struct {
+		name  string
+		ready bool
+		opts  []tinystore.Option
+	}{
+		{"the core in this process", ways.Library() != "", []tinystore.Option{tinystore.Library(ways.Library())}},
+		{"a private child", ways.Binary() != "", []tinystore.Option{tinystore.Private(), tinystore.Binary(ways.Binary())}},
+		{"a sidecar", ways.Binary() != "", []tinystore.Option{tinystore.Idle(time.Millisecond), tinystore.Binary(ways.Binary())}},
+	}
+	for _, way := range opens {
+		t.Run(way.name, func(t *testing.T) {
+			if !way.ready {
+				t.Skip("not built here")
+			}
+			defer ways.Recover(t)
+			ctx := context.Background()
+			dir := t.TempDir()
+			store := ways.Must(tinystore.Open(ctx, dir, append(way.opts, tinystore.Memory(16<<20))...))
+			defer func() {
+				_ = store.Close()
+				// a sidecar takes SERVE away before it lets go of the store's files
+				ways.Until(t, func() bool { _, err := os.Stat(filepath.Join(dir, "server", "SERVE")); return err != nil })
+			}()
+			db := ways.Must(sqldb.Open(ctx, store, "app"))
+			// The store's memory alone bounds a call's rows: All, Columns and a
+			// transaction's reads hold them of it as they are read, and 70 MiB of
+			// rows pass a store of 16 MiB, though no bound of their own.
+			reads := map[string]func() error{
+				"all": func() error { _, err := sqldb.All[sized](ctx, db, rowsOf70MiB); return err },
+				"columns": func() error {
+					_, err := sqldb.Columns[sizedColumns](ctx, db, rowsOf70MiB)
+					return err
+				},
+				"a transaction's": func() error {
+					return db.Tx(ctx, func(tx *sqldb.Tx) error { _, err := sqldb.All[sized](ctx, tx, rowsOf70MiB); return err })
+				},
+			}
+			for name, read := range reads {
+				err := read()
+				if limit, wanted, bound := limitOf(t, err); limit != "store memory" || bound != 16<<20 || wanted <= 16<<20 {
+					t.Fatalf("%s: got %v, want the store's memory", name, err)
+				}
+			}
+			ids := `with recursive n(i) as (select 1 union all select i + 1 from n where i < 280) select i from n`
+			if rows := ways.Must(sqldb.All[int64](ctx, db, ids)); len(rows) != 280 {
+				t.Fatalf("all read %d ids", len(rows))
+			}
+		})
+	}
 }
 
 func TestAKeyAlreadyHeldIsAConflictNamingTheDatabaseAndTheConstraint(t *testing.T) {

@@ -690,21 +690,19 @@ fn a_database_closes_with_its_store() {
 
 // contract: ERR-05
 #[test]
-fn reading_past_the_bound_is_a_limit() {
+fn reading_rows_past_the_stores_memory_is_a_limit_and_nothing_else_bounds_them() {
     // as the adapter does before a connection of its own, so that this one
     // does not start SQLite with other mutexes than the adapter's
     crate::sqlite::give_mutexes();
     let connection = rusqlite::Connection::open_in_memory().unwrap();
     let mut statement = connection.prepare("select zeroblob(600) from (select 1 union all select 2)").unwrap();
-    let read = <super::rows::Rows as super::rows::Answer>::read(
-        &mut statement,
-        &[],
-        (usize::MAX, 1000),
-        super::rows::Held::default(),
-    );
-    let error = read.map(drop).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Limit, "{error}");
-    assert_eq!((error.fact("limit"), error.fact("bound")), (Some("bytes of a call's rows"), Some("1000")));
+    let mut read = |memory: u64| {
+        let held = super::rows::Held::of(&crate::Memory::new(memory));
+        <super::rows::Rows as super::rows::Answer>::read(&mut statement, &[], usize::MAX, held).map(|rows| rows.len())
+    };
+    assert_eq!(read(1 << 20).unwrap(), 2);
+    let error = read(1000).unwrap_err();
+    assert_eq!((error.kind(), error.fact("limit")), (ErrorKind::Limit, Some("store memory")), "{error}");
 }
 
 #[test]

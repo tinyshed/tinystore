@@ -117,10 +117,6 @@ pub const JOB_BYTES: Limit = Limit::of("job bytes", 1 << 20, Kind::Item);
 #[cfg(feature = "jobs")]
 pub const PROGRESS_BYTES: Limit = Limit::of("progress bytes", 4 << 10, Kind::Item);
 
-/// The values one call reads from a database: past them, read a page at a
-/// time or a row at a time.
-#[cfg(feature = "sql")]
-pub const ROWS_BYTES: Limit = Limit::of("bytes of a call's rows", 64 << 20, Kind::Memory);
 /// The rows of a mirror's list, and those its scope holds.
 #[cfg(feature = "sql")]
 pub const MIRROR_ROWS: Limit = Limit::of("mirror rows", 100_000, Kind::Memory);
@@ -316,7 +312,6 @@ const ALL: &[Limit] = &[
     SUBSCRIPTIONS,
     JOB_BYTES,
     PROGRESS_BYTES,
-    ROWS_BYTES,
     MIRROR_ROWS,
     EVENT_BYTES,
     APPEND_BYTES,
@@ -446,15 +441,8 @@ mod tests {
         feature = "replication",
         feature = "wire"
     ))]
-    const LEAVING: &[&str] = &[
-        "bytes of a call's rows",
-        "mirror rows",
-        "series",
-        "bytes read",
-        "samples decoded",
-        "answer",
-        "file bytes on a copy",
-    ];
+    const LEAVING: &[&str] =
+        &["mirror rows", "series", "bytes read", "samples decoded", "answer", "file bytes on a copy"];
 
     #[test]
     #[cfg(all(
@@ -509,7 +497,6 @@ mod tests {
         (SUBSCRIPTIONS, "memory: listeners at once, not data"),
         (JOB_BYTES, "item: a larger payload is a file in blobs, its path in the job"),
         (PROGRESS_BYTES, "item: a run's progress, not its result"),
-        (ROWS_BYTES, "page: a query's list with limit and after, or each a row at a time"),
         (MIRROR_ROWS, "parts: a mirror's run, begin, add and commit"),
         (EVENT_BYTES, "item: one event"),
         (APPEND_BYTES, "split: appends, each whole"),

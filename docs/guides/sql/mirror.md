@@ -300,7 +300,7 @@ db.tx(|tx| -> tinystore::Result<()> {
 |-------------------------------------|---------------------------------------------------------------------------------------------------|
 | rows in one list, or in one run     | 100,000 (`mirror rows`), past it fails with `limit`                                               |
 | rows in a scope                     | 100,000 (`mirror rows`)                                                                           |
-| the rows a scope reads into memory  | within the store's memory, and 64 MiB per call                                                    |
+| the rows a scope reads into memory  | within the store's memory                                                                         |
 | a list and its answer over the wire | one message of 64 MiB each, 2 MiB to a server of 0.13 or older; `replace` goes as a run past that |
 | a part of a run                     | one message; an SDK splits a larger one by itself                                                 |
 | a run's wait for its next call      | five minutes, then it ends (`mirror run idle millis`)                                             |

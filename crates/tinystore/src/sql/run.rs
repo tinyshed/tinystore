@@ -11,7 +11,7 @@ use rusqlite::{Connection, Statement, params_from_iter};
 use super::database::Done;
 #[cfg(feature = "search")]
 use super::rows::Rows;
-use super::rows::{Answer, Held, MOST_READ, failure};
+use super::rows::{Answer, Held, failure};
 use super::statement::Sql;
 #[cfg(feature = "search")]
 use super::values::Value;
@@ -107,7 +107,7 @@ fn answered<A: Answer>(
     held: Held,
 ) -> Result<A> {
     statement.check(prepared.parameter_count())?;
-    let rows = A::read(prepared, statement.values(), (wanted.most(writes), MOST_READ), held)?;
+    let rows = A::read(prepared, statement.values(), wanted.most(writes), held)?;
     wanted.check(&rows)?;
     Ok(rows)
 }
@@ -200,7 +200,7 @@ fn hit_rows<R>(
         let rows: Rows =
             write(connection, &Sql::piece(select.to_owned(), vec![key], false), Wanted::One, Held::default())?;
         bytes += rows.bytes();
-        held.cover(bytes)?;
+        held.reach(bytes as u64)?;
         found.push(read(rows)?);
     }
     Ok(found)

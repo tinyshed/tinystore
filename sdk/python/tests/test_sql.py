@@ -17,7 +17,7 @@ import pytest
 import tinystore
 from tinystore import sql
 from tinystore.testing import open_temp
-from ways import SERVED, until
+from ways import CORE, SERVED, until
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -219,14 +219,14 @@ async def test_each_reads_a_query_past_one_message_a_part_at_a_time(app: tinysto
 
 
 # contract: SQL-13
-async def test_each_reads_rows_past_what_all_holds_as_the_server_reads_them(app: tinystore.Database) -> None:
+async def test_each_reads_rows_a_part_at_a_time_as_the_server_reads_them(app: tinystore.Database) -> None:
     await app.exec("create table big (id integer primary key, data blob not null)")
     await app.exec(
         "with recursive n(i) as (select 1 union all select i + 1 from n where i < 280) "
         "insert into big (id, data) select i, zeroblob(262144) from n"
     )
-    with pytest.raises(tinystore.LimitError):
-        await app.all("select id, data from big")
+    # all reads them whole too: the store's memory alone bounds a call's rows
+    assert len(await app.all("select id, data from big")) == 280
 
     rows, size = 0, 0
     async for row in app.table("big").order_by("id").each():
@@ -408,11 +408,64 @@ async def test_columns_past_one_message_come_in_parts_and_are_whole(app: tinysto
         assert columns["name"][row] == f"r{row + 1}"
 
 
-async def test_a_query_past_its_bound_is_a_limit_which_names_the_bound(app: tinystore.Database) -> None:
+ROWS_OF_70_MIB = """with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
+    select i, zeroblob(262144) as data from n"""
+"""70 MiB of rows, 256 KiB each."""
+
+
+async def test_a_query_reads_rows_past_64_mib_whole_and_one_row_past_a_message_is_a_limit(
+    app: tinystore.Database,
+) -> None:
+    # The store's memory alone bounds a call's rows, 256 MiB here, 1 GiB a
+    # server on the network holds: 64 MiB were once the most a call read.
+    assert len(await app.all(ROWS_OF_70_MIB)) == 280
+    assert len((await app.columns(ROWS_OF_70_MIB))["data"]) == 280
+    # a row is sent in one part of a message, whatever the store's memory holds
     with pytest.raises(tinystore.LimitError) as error:
         await app.all("select zeroblob(70 * 1024 * 1024)")
-    assert (error.value.limit, error.value.bound) == ("bytes of a call's rows", 64 * 1024 * 1024)
-    assert error.value.wanted is not None and error.value.wanted > 64 * 1024 * 1024
+    assert error.value.limit == "row bytes"
+    assert error.value.wanted is not None and error.value.wanted > 70 * 1024 * 1024
+
+
+# contract: ERR-05
+@pytest.mark.parametrize(
+    ("name", "ready", "how"),
+    [
+        ("the core in this process", CORE, {"embedded": True}),
+        ("a private child", SERVED, {"private": True}),
+        ("a sidecar", SERVED, {"idle": "1ms"}),
+    ],
+)
+async def test_rows_past_the_stores_memory_are_a_limit_that_names_it(
+    name: str, ready: bool, how: dict[str, Any], directory: Path
+) -> None:
+    # The store's memory alone bounds a call's rows: all, columns and a
+    # transaction's reads hold them of it as they are read, and 70 MiB of rows
+    # pass a store of 16 MiB, though no bound of their own. A remote server
+    # keeps the memory it was started with.
+    if not ready:
+        pytest.skip(f"{name}: not built here")
+    store = await tinystore.open(directory, memory="16MiB", **how)
+    app = await store.database("app")
+
+    async def in_a_transaction(tx: tinystore.SqlTx) -> list[dict[str, Any]]:
+        return await tx.all(ROWS_OF_70_MIB)
+
+    reads: list[Callable[[], Awaitable[object]]] = [
+        lambda: app.all(ROWS_OF_70_MIB),
+        lambda: app.columns(ROWS_OF_70_MIB),
+        lambda: app.tx(in_a_transaction),
+    ]
+    for read in reads:
+        with pytest.raises(tinystore.LimitError) as error:
+            await read()
+        assert (error.value.limit, error.value.bound) == ("store memory", 16 << 20)
+        assert error.value.wanted is not None and error.value.wanted > 16 << 20
+    ids = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 280) select i from n"
+    assert len(await app.all(ids)) == 280
+    await store.close()
+    if "idle" in how:
+        await until(lambda: not (directory / "server" / "SERVE").exists())
 
 
 async def test_a_table_inserts_rows_and_gives_them_back_in_their_types(app: tinystore.Database) -> None:
