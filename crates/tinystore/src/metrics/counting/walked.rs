@@ -29,7 +29,7 @@ use crate::metrics::matching::{self, Found};
 use crate::metrics::query::Asked;
 use crate::metrics::read::PATIENCE;
 use crate::metrics::series::Labels;
-use crate::metrics::snapshot::{Member, Taken, Walked, Want, Window, decode_block};
+use crate::metrics::snapshot::{AHEAD, Member, Taken, Walked, Want, Window, decode_block};
 use crate::metrics::timer;
 use crate::walk::fold::{Counted, Fold, Keeps, Room, run};
 
@@ -80,13 +80,15 @@ pub(in crate::metrics) struct Cost {
     /// The bytes of samples copied: heads, and the payloads of blocks decoded.
     pub(in crate::metrics) bytes: usize,
     pub(in crate::metrics) decoded: usize,
+    /// The statements that copied payloads.
+    pub(in crate::metrics) copies: usize,
     pub(in crate::metrics) snapshots: usize,
 }
 
 impl Cost {
     fn of(counted: Counted, read: Budget) -> Cost {
         let Counted { kept, read: copied, bytes, snapshots } = counted;
-        Cost { kept, read: copied, bytes, decoded: read.decoded, snapshots }
+        Cost { kept, read: copied, bytes, decoded: read.decoded, copies: read.copies, snapshots }
     }
 
     pub(in crate::metrics) fn add(&mut self, more: Cost) {
@@ -94,6 +96,7 @@ impl Cost {
         self.read += more.read;
         self.bytes += more.bytes;
         self.decoded += more.decoded;
+        self.copies += more.copies;
         self.snapshots += more.snapshots;
     }
 }
@@ -152,7 +155,7 @@ impl Engine {
         let scratch = RefCell::new((Some(self.codecs.take()), Vec::new()));
         let groups =
             Groups { engine: self, shape, asked, finding, first, scratch, open: None, done: Vec::new(), answered: 0 };
-        let room = Room { beside: finding.held, ..ROOM };
+        let room = Room { beside: finding.held + AHEAD as u64, ..ROOM };
         let walked = run(&source, groups, room, &self.memory, "metrics: an aggregate");
         source.suspend_met();
         let (done, counted) = walked?;

@@ -10,7 +10,9 @@
 //! an aggregate answers from its summary keeps its payload in the file, so a
 //! series whose blocks all are, with no head in its window, is answered with
 //! no sample of it read. Any other has the payloads of the blocks it decodes
-//! copied, a statement for many of them.
+//! copied, and a statement a series cost a chart of a day a third of its
+//! time: a snapshot reads its series' rows some series ahead, and copies
+//! their payloads in one statement.
 //!
 //! No bound of a query ends a walk: it holds one snapshot's room of the
 //! store's memory whatever it reads, and counts what it read.
@@ -38,6 +40,13 @@ const PACKED_FROM: &str = "select case
 /// A series' head, when it holds a sample at `?2` or after.
 const HEAD_FROM: &str = "select max(head_start, ?2) from series_state
     where series_id = ?1 and head_count > 0 and head_end >= ?2";
+
+/// The series whose rows a snapshot reads before it copies their payloads,
+/// and the bytes of samples they copy, at most: one more series may pass the
+/// bytes. A walk holds [`AHEAD`] beside its room, since what is read ahead
+/// is not the walk's until it takes it.
+const SERIES_AHEAD: usize = 256;
+pub(in crate::metrics) const AHEAD: usize = 64 << 10;
 
 /// The series of a call in the order it joins them, over a stretch of its
 /// range.
@@ -114,19 +123,37 @@ impl<'a> Walked<'a> {
         let (mut counted, mut met) = (self.counted.borrow_mut(), self.met.borrow_mut());
         let mut reading =
             Reading { connection: snapshot, zstd, budget: &mut counted, clocks: Vec::new(), met: &mut met };
-        for (at, found) in self.series.iter().enumerate().skip(first) {
-            let Some(taken) = reading.walked(self.engine, found, self.asked, self.stretch, self.want)? else {
-                continue;
-            };
-            let mut read = |mut member: Member| -> Result<Member> {
-                reading.bodies(vec![&mut member.taken])?;
-                Ok(member)
-            };
-            if !each(Stretch { place: at, kept: Member { at, taken }, read: &mut read })? {
-                break;
+        let mut next = first;
+        while next < self.series.len() {
+            let mut ahead = self.ahead(&mut reading, &mut next)?;
+            reading.bodies(ahead.iter_mut().map(|(_, member)| &mut member.taken).collect())?;
+            for (before, member) in ahead {
+                let mut read = |member: Member| -> Result<Member> { Ok(member) };
+                if !each(Stretch { place: member.at, kept: member, read: &mut read })? {
+                    // the walk took neither this series nor those read after it: the next snapshot counts them
+                    *reading.budget = before;
+                    return Ok(());
+                }
             }
         }
         Ok(())
+    }
+
+    /// The series from `next` on whose payloads one statement copies, each
+    /// with what the walk had counted before it: their rows read, as many
+    /// series as copy [`AHEAD`] bytes of samples together.
+    fn ahead(&self, reading: &mut Reading<'_, '_>, next: &mut usize) -> Result<Vec<(Budget, Member)>> {
+        let (mut members, mut bytes) = (Vec::new(), 0);
+        while *next < self.series.len() && members.len() < SERIES_AHEAD && bytes < AHEAD {
+            let (at, before) = (*next, *reading.budget);
+            *next += 1;
+            let found = &self.series[at];
+            if let Some(taken) = reading.walked(self.engine, found, self.asked, self.stretch, self.want)? {
+                bytes += taken.copies();
+                members.push((before, Member { at, taken }));
+            }
+        }
+        Ok(members)
     }
 }
 

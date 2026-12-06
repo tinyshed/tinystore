@@ -144,6 +144,15 @@ Each line has broken a fast path once:
   first head begins, and to test a block cut, ask a width an hour is no
   multiple of.
 
+- **A stretch at a time loses what one snapshot of everything batched.**
+  Metrics' walk copied each series' payloads in a statement of its own
+  where the call before it copied a thousand in one, and a day's chart of
+  576 series went from 9 ms to 11.6: no test counted statements. The source
+  now reads its series' rows some series ahead and copies their payloads
+  together (`snapshot/walked.rs`), and a walk's cost says how many
+  statements copied. Measure a small read against the release before, not
+  the large one alone.
+
 - **A function a call no longer uses fails another feature set's lint.**
   The library is linted with each engine alone: code one engine uses sits
   behind that engine's feature, and a kind or a constant only some builds

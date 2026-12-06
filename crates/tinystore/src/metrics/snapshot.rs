@@ -39,7 +39,7 @@ mod walked;
 mod windows;
 
 pub(super) use paging::TakenGroup;
-pub(super) use walked::{Member, Walked};
+pub(super) use walked::{AHEAD, Member, Walked};
 pub(super) use windows::{GroupWindows, WindowsTaken};
 
 /// The decoded clocks a snapshot keeps, since series written together share
@@ -460,6 +460,7 @@ impl Reading<'_, '_> {
         for some in wanted.chunk_by(|a, b| a.0 == b.0).collect::<Vec<_>>().chunks(PAYLOADS_AT_ONCE) {
             let ids: Vec<i64> = some.iter().map(|same| same[0].0).collect();
             let mut found = self.payloads(&ids)?.into_iter().peekable();
+            self.budget.copies += 1;
             for same in some {
                 let mut body = found.next_if(|(id, _)| *id == same[0].0).map(|(_, body)| body);
                 for (left, &(_, series, at)) in same.iter().enumerate().rev() {
@@ -564,6 +565,13 @@ impl Taken {
     /// it takes from its summary, and no head.
     pub(super) fn reads_none(&self) -> bool {
         self.head.is_none() && self.blocks.iter().all(|part| part.whole)
+    }
+
+    /// The bytes of samples the call copies of it: its head, and the
+    /// payloads of the blocks it decodes that keep theirs apart.
+    fn copies(&self) -> usize {
+        let payloads = self.blocks.iter().filter(|part| !part.whole && part.block.external());
+        payloads.map(|part| part.block.body_len).sum::<usize>() + self.head.as_ref().map_or(0, |head| head.bytes.len())
     }
 
     /// Decodes the chunks of its head the call asked for onto `out`, whole,

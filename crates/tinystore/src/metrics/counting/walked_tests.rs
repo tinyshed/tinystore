@@ -101,6 +101,8 @@ fn a_series_whose_blocks_lie_whole_in_their_buckets_is_answered_with_no_sample_r
         let (_, _, cut) = blocks.clone().every(45 * MINUTE).aggregate_costing(Op::Increase).unwrap();
         assert_eq!((cut.kept, cut.read), (0, hosts as usize));
         assert!(cut.decoded > 0 && cut.decoded <= hosts as usize * 720, "{cut:?}");
+        // a statement a series cost a chart of a day a third of its time
+        assert_eq!(cut.copies, 1, "the payloads of every series a snapshot reads, in one statement");
     }
 }
 

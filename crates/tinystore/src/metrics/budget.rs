@@ -26,6 +26,9 @@ pub(super) struct Budget {
     pub(super) bytes: usize,
     pub(super) decoded: usize,
     pub(super) answer: usize,
+    /// The statements that copied blocks' payloads, which a test holds to
+    /// the snapshots a call takes rather than to its series.
+    pub(super) copies: usize,
     /// A plan's budget goes on counting the samples a call would decode or
     /// answer past their bounds, which costs it nothing, and stops where the
     /// call would at the series it finds and the bytes it reads, which are
