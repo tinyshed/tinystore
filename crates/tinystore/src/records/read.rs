@@ -28,7 +28,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use super::block::{self, Wanted};
+use super::block::{self, Asks, Wanted};
 use super::bloom::may_hold;
 use super::condition::{Condition, Matching};
 use super::engine::{Records, Stream, nanos};
@@ -47,6 +47,9 @@ use rusqlite::{Connection, OptionalExtension, Rows, ToSql, params};
 pub const PAGE_EVENTS: usize = 1000;
 /// The events a page holds at most.
 const MOST_EVENTS: usize = 10_000;
+/// The keys of an aggregate that are an event's own, which no column of its
+/// fields holds.
+const OWN: [&str; 3] = ["stream", "name", "level"];
 /// The rows and the bytes one window fetches before it ends early.
 const FETCH_ROWS: usize = 1024;
 const FETCH_BYTES: usize = 16 << 20;
@@ -87,6 +90,11 @@ pub(super) struct Query {
     after: Option<String>,
     /// A condition that could not be taken, for the read that refuses it.
     refused: Option<String>,
+    /// What a count reads of its events, when it reads not all of them.
+    asks: Option<Asks>,
+    /// A count reads its events whole whatever it asks of them: what a test
+    /// holds a count that reads less to.
+    whole: bool,
 }
 
 impl Query {
@@ -363,6 +371,35 @@ impl List {
     /// a count takes no newest first and no page after another, and only
     /// `top` and `largest` take a limit, of what they give.
     pub(super) fn walk(&self, what: &str) -> Result<All> {
+        self.walk_of(what, None)
+    }
+
+    /// [`List::walk`] for a count that reads of each event the values of
+    /// `keys` alone, beside its name, its level and its stream: what its
+    /// conditions read is read too, and a read with a text, which any part
+    /// of an event may hold, reads them whole.
+    pub(super) fn walk_for(&self, what: &str, keys: &[&str]) -> Result<All> {
+        let query = &self.query;
+        if query.search.is_some() || query.whole {
+            return self.walk_of(what, None);
+        }
+        let mut asked: Vec<String> =
+            keys.iter().filter(|key| !OWN.contains(key)).map(|key| (*key).to_owned()).collect();
+        asked.extend(query.filters.iter().map(|(key, _)| key.clone()));
+        let asks =
+            Asks { message: asked.iter().any(|key| key == "message"), trace: query.trace_id.is_some(), keys: asked };
+        self.walk_of(what, Some(asks))
+    }
+
+    /// The same read, its counts reading every event whole.
+    #[cfg(test)]
+    pub(super) fn reading_whole(mut self) -> List {
+        self.query.whole = true;
+        self
+    }
+
+    /// A walk whose events hold what `asks` says, or everything without it.
+    fn walk_of(&self, what: &str, asks: Option<Asks>) -> Result<All> {
         let takes_limit = what == "top" || what == "largest";
         if self.query.newest || self.query.after.is_some() || (!takes_limit && self.query.limit.is_some()) {
             let refused = if takes_limit { "newest or after" } else { "newest, limit or after" };
@@ -370,6 +407,7 @@ impl List {
         }
         let mut walk = self.clone();
         walk.query.limit = Some(MOST_EVENTS);
+        walk.query.asks = asks;
         Ok(walk.all())
     }
 
@@ -1119,6 +1157,7 @@ impl Records {
             min_level: query.min_level,
             trace: query.trace_id,
             filters: &query.filters,
+            asks: query.asks.as_ref(),
         };
         let mut found = Vec::new();
         for (row, body) in fetched.rows {

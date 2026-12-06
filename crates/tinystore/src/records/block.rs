@@ -361,7 +361,7 @@ impl<'b> Opened<'b> {
 /// The events of the block `block` in their order, each with its arrival.
 pub(super) fn parse(schema: &Schema, (block, body): (i64, &[u8]), codec: &mut Codec) -> Result<Vec<(i64, Kept)>> {
     let opened = Opened::of(schema, body)?;
-    rebuild(schema, &opened, block, codec, None)
+    rebuild(schema, &opened, block, codec, None, None)
 }
 
 /// The `held` slots of a segment's blocks, each with its id, in their order:
@@ -388,7 +388,7 @@ pub(super) fn segment_slots(
 /// arrival, and a hole where a delete took one out.
 pub(super) fn parse_slots(schema: &Schema, (block, body): (i64, &[u8]), codec: &mut Codec) -> Result<Vec<Slot>> {
     let opened = Opened::of(schema, body)?;
-    let mut events = rebuild(schema, &opened, block, codec, None)?.into_iter();
+    let mut events = rebuild(schema, &opened, block, codec, None, None)?.into_iter();
     let mut holes = opened.holes.iter().peekable();
     let slots = (0..opened.count + opened.holes.len()).map(|place| match holes.next_if_eq(&&place) {
         Some(_) => None,
@@ -399,16 +399,18 @@ pub(super) fn parse_slots(schema: &Schema, (block, body): (i64, &[u8]), codec: &
 
 /// The events of the block `block` that `keep` keeps, every one without it,
 /// each with its arrival: each column is read whole, and an event dropped is
-/// never built.
+/// never built. With `asks`, the columns it does not name are not expanded,
+/// and the events come without what those hold.
 fn rebuild(
     schema: &Schema,
     opened: &Opened<'_>,
     block: i64,
     codec: &mut Codec,
     keep: Keep<'_>,
+    asks: Option<&Asks>,
 ) -> Result<Vec<(i64, Kept)>> {
     let arrivals = opened.arrivals(block)?;
-    let mut columns = Columns::read(schema, opened, codec, keep)?;
+    let mut columns = Columns::read(schema, opened, codec, keep, Takes::of(schema, asks))?;
     let mut events = Vec::with_capacity(keep.map_or(opened.count, |keep| keep.iter().filter(|kept| **kept).count()));
     for (place, arrival) in arrivals.into_iter().enumerate() {
         if keep.is_none_or(|keep| keep[place]) {
@@ -434,11 +436,61 @@ struct Columns<'s> {
     whole: std::vec::IntoIter<String>,
     ids: std::vec::IntoIter<String>,
     values: Vec<std::vec::IntoIter<String>>,
+    takes: Takes,
+}
+
+/// What a call asks of its events, when it does not ask them whole: a count
+/// by a field needs that field and no message. The columns it does not ask
+/// are not expanded, and its events come without them: a field it did not
+/// name is not among an event's fields, and a part it did not ask is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Asks {
+    /// The keys whose values it reads, of fields and of contexts.
+    pub(super) keys: Vec<String>,
+    pub(super) message: bool,
+    pub(super) trace: bool,
+}
+
+/// The columns of a block a read expands and takes, by what its call asks.
+struct Takes {
+    /// Each column of the shapes' keys.
+    values: Vec<bool>,
+    /// The fields of the shapes that keep theirs whole, and the contexts.
+    fields: bool,
+    message: bool,
+    trace: bool,
+    /// The spans' ids and the events' ids, which only a whole event has.
+    whole: bool,
+}
+
+impl Takes {
+    fn of(schema: &Schema, asks: Option<&Asks>) -> Takes {
+        let Some(asks) = asks else {
+            return Takes { values: vec![true; schema.columns], fields: true, message: true, trace: true, whole: true };
+        };
+        let mut values = vec![false; schema.columns];
+        for shape in &schema.shapes {
+            for (key, column) in shape.keys.iter().zip(&shape.columns) {
+                if asks.keys.contains(key) {
+                    values[*column] = true;
+                }
+            }
+        }
+        let fields = !asks.keys.is_empty();
+        Takes { values, fields, message: asks.message, trace: asks.trace, whole: false }
+    }
 }
 
 impl<'s> Columns<'s> {
-    /// A block's columns, those of the events `keep` drops left empty.
-    fn read(schema: &'s Schema, opened: &Opened<'_>, codec: &mut Codec, keep: Keep<'_>) -> Result<Columns<'s>> {
+    /// A block's columns, those of the events `keep` drops left empty, and
+    /// those `takes` leaves out not expanded at all.
+    fn read(
+        schema: &'s Schema,
+        opened: &Opened<'_>,
+        codec: &mut Codec,
+        keep: Keep<'_>,
+        takes: Takes,
+    ) -> Result<Columns<'s>> {
         let count = opened.count;
         let mut decoder = Decoder { codec, left: BLOCK_TEXT };
         let times = opened.ints(TIMES, count, "a block's times")?;
@@ -456,44 +508,74 @@ impl<'s> Columns<'s> {
         let (_, named) = of(&|shape| shape.has(HAS_ID));
         let mut values = Vec::with_capacity(schema.columns);
         for column in 0..schema.columns {
+            if !takes.values[column] {
+                values.push(Vec::new().into_iter());
+                continue;
+            }
             let (at, kept) = of(&|shape| shape.columns.contains(&column));
             values.push(
                 opened.values((FIXED + column, "a block's values"), &at, &mut decoder, kept.as_deref())?.into_iter(),
             );
         }
-        let messages = opened.values((MESSAGES, "a block's messages"), &said_at, &mut decoder, said.as_deref())?;
-        let whole =
-            opened.texts((WHOLE, "a block's whole fields"), with(WHOLE_FIELDS), &mut decoder, whole.as_deref())?;
-        let ids = opened.texts((IDS, "a block's ids"), with(HAS_ID), &mut decoder, named.as_deref())?;
+        let messages = match takes.message {
+            true => opened.values((MESSAGES, "a block's messages"), &said_at, &mut decoder, said.as_deref())?,
+            false => Vec::new(),
+        };
+        let whole = match takes.fields {
+            true => {
+                opened.texts((WHOLE, "a block's whole fields"), with(WHOLE_FIELDS), &mut decoder, whole.as_deref())?
+            }
+            false => Vec::new(),
+        };
+        let ids = match takes.whole {
+            true => opened.texts((IDS, "a block's ids"), with(HAS_ID), &mut decoder, named.as_deref())?,
+            false => Vec::new(),
+        };
+        let contexts = match takes.fields {
+            true => opened.ints(CONTEXTS, with(HAS_CONTEXT), "a block's contexts")?,
+            false => Vec::new(),
+        };
+        let traces = match takes.trace {
+            true => opened.fixed::<16>(TRACES, with(HAS_TRACE), "a block's traces")?,
+            false => Vec::new(),
+        };
+        let spans = match takes.whole {
+            true => opened.fixed::<8>(SPANS, with(HAS_SPAN), "a block's spans")?,
+            false => Vec::new(),
+        };
         Ok(Columns {
             schema,
-            contexts: opened.ints(CONTEXTS, with(HAS_CONTEXT), "a block's contexts")?.into_iter(),
+            contexts: contexts.into_iter(),
             levels: opened.ints(LEVELS, with(HAS_LEVEL), "a block's levels")?.into_iter(),
             messages: messages.into_iter(),
-            traces: opened.fixed::<16>(TRACES, with(HAS_TRACE), "a block's traces")?.into_iter(),
-            spans: opened.fixed::<8>(SPANS, with(HAS_SPAN), "a block's spans")?.into_iter(),
+            traces: traces.into_iter(),
+            spans: spans.into_iter(),
             whole: whole.into_iter(),
             ids: ids.into_iter(),
             values,
             times,
             names,
             shapes,
+            takes,
         })
     }
 
     /// Takes the values of the event at `place` without building it.
     fn pass(&mut self, place: usize) -> Result<()> {
         let shape = self.shapes[place];
+        let takes = &self.takes;
+        let has = |part: u8, taken: bool| shape.has(part) && taken;
         let taken = [
-            !shape.has(HAS_CONTEXT) || self.contexts.next().is_some(),
+            !has(HAS_CONTEXT, takes.fields) || self.contexts.next().is_some(),
             !shape.has(HAS_LEVEL) || self.levels.next().is_some(),
-            !shape.has(HAS_MESSAGE) || self.messages.next().is_some(),
-            !shape.has(HAS_TRACE) || self.traces.next().is_some(),
-            !shape.has(HAS_SPAN) || self.spans.next().is_some(),
-            !shape.has(WHOLE_FIELDS) || self.whole.next().is_some(),
-            !shape.has(HAS_ID) || self.ids.next().is_some(),
+            !has(HAS_MESSAGE, takes.message) || self.messages.next().is_some(),
+            !has(HAS_TRACE, takes.trace) || self.traces.next().is_some(),
+            !has(HAS_SPAN, takes.whole) || self.spans.next().is_some(),
+            !has(WHOLE_FIELDS, takes.fields) || self.whole.next().is_some(),
+            !has(HAS_ID, takes.whole) || self.ids.next().is_some(),
         ];
-        let fields = shape.columns.iter().all(|column| self.values[*column].next().is_some());
+        let asked = shape.columns.iter().filter(|column| takes.values[**column]);
+        let fields = asked.copied().all(|column| self.values[column].next().is_some());
         if taken.contains(&false) || !fields {
             return Err(broken());
         }
@@ -505,7 +587,9 @@ impl<'s> Columns<'s> {
         let shape = self.shapes[place];
         let schema = self.schema;
         let name = usize::try_from(self.names[place]).ok().and_then(|id| schema.names.get(id)).ok_or_else(broken)?;
-        let context = if shape.has(HAS_CONTEXT) {
+        let takes = &self.takes;
+        let has = |part: u8, taken: bool| shape.has(part) && taken;
+        let context = if has(HAS_CONTEXT, takes.fields) {
             let id = self.contexts.next().and_then(|id| usize::try_from(id).ok());
             id.and_then(|id| schema.contexts.get(id)).cloned().ok_or_else(broken)?
         } else {
@@ -517,11 +601,14 @@ impl<'s> Columns<'s> {
             None
         };
         let fields = if shape.has(WHOLE_FIELDS) {
-            Fields::read(&self.whole.next().ok_or_else(broken)?).map_err(|_| broken())?
+            match takes.fields {
+                true => Fields::read(&self.whole.next().ok_or_else(broken)?).map_err(|_| broken())?,
+                false => Fields::default(),
+            }
         } else {
             let values = &mut self.values;
-            let pairs =
-                shape.keys.iter().zip(&shape.columns).map(|(key, column)| Some((key.clone(), values[*column].next()?)));
+            let asked = shape.keys.iter().zip(&shape.columns).filter(|(_, column)| takes.values[**column]);
+            let pairs = asked.map(|(key, column)| Some((key.clone(), values[*column].next()?)));
             Fields::from_pairs(pairs.collect::<Option<_>>().ok_or_else(broken)?)
         };
         if self.times[place] < 0 {
@@ -529,14 +616,26 @@ impl<'s> Columns<'s> {
         }
         Ok(Kept {
             at: self.times[place],
-            id: if shape.has(HAS_ID) { Some(self.ids.next().ok_or_else(broken)?) } else { None },
+            id: if has(HAS_ID, takes.whole) { Some(self.ids.next().ok_or_else(broken)?) } else { None },
             name: name.clone(),
             level: level.map(Level::of),
-            message: if shape.has(HAS_MESSAGE) { Some(self.messages.next().ok_or_else(broken)?) } else { None },
+            message: if has(HAS_MESSAGE, takes.message) {
+                Some(self.messages.next().ok_or_else(broken)?)
+            } else {
+                None
+            },
             fields,
             context,
-            trace_id: if shape.has(HAS_TRACE) { Some(TraceId(self.traces.next().ok_or_else(broken)?)) } else { None },
-            span_id: if shape.has(HAS_SPAN) { Some(SpanId(self.spans.next().ok_or_else(broken)?)) } else { None },
+            trace_id: if has(HAS_TRACE, takes.trace) {
+                Some(TraceId(self.traces.next().ok_or_else(broken)?))
+            } else {
+                None
+            },
+            span_id: if has(HAS_SPAN, takes.whole) {
+                Some(SpanId(self.spans.next().ok_or_else(broken)?))
+            } else {
+                None
+            },
         })
     }
 }
@@ -556,6 +655,8 @@ pub(super) struct Wanted<'q> {
     pub(super) trace: Option<TraceId>,
     /// Each a key and what a field or the context holds it with.
     pub(super) filters: &'q [(String, Matching)],
+    /// What the call reads of its events, when not all of them.
+    pub(super) asks: Option<&'q Asks>,
 }
 
 /// The events of the block `block` a read may keep, each with its arrival.
@@ -576,7 +677,7 @@ pub(super) fn parse_wanted(
     if !keep.contains(&true) {
         return Ok(Vec::new());
     }
-    rebuild(schema, &opened, block, codec, Some(&keep))
+    rebuild(schema, &opened, block, codec, Some(&keep), wanted.asks)
 }
 
 /// Which of a block's events may meet what a read asks, by the columns it

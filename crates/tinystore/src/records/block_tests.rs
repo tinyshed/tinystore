@@ -340,7 +340,7 @@ fn a_read_rebuilds_only_the_events_its_columns_leave_and_no_other_column_when_no
     let (schema, row) = block_of(&events, &mut codec);
     let pair = |key: &str, json: &str| (key.to_owned(), Matching::OneOf(Among::of(vec![json.to_owned()])));
     let wanted = |names: &[String], filters: &[(String, Matching)]| {
-        let kept = Wanted { first: 0, last: i64::MAX, names, min_level: None, trace: None, filters };
+        let kept = Wanted { first: 0, last: i64::MAX, names, min_level: None, trace: None, filters, asks: None };
         parse_wanted(&schema, (1, &row.body), &mut Codec::default(), &kept).unwrap()
     };
     // the block's arrivals are its places
@@ -358,8 +358,15 @@ fn a_read_rebuilds_only_the_events_its_columns_leave_and_no_other_column_when_no
     let listed = |values: &[&str]| Among::of(values.iter().map(|value| value.to_string()).collect());
     assert_eq!(places(wanted(&[], &[("ms".to_owned(), Matching::OneOf(listed(&["1203", "1207", "99"])))])), [3, 7]);
     assert_eq!(wanted(&[], &[("ms".to_owned(), Matching::NoneOf(listed(&["1203"])))]).len(), events.len());
-    let grave =
-        Wanted { first: 0, last: i64::MAX, names: &[], min_level: Some(Level::ERROR), trace: None, filters: &[] };
+    let grave = Wanted {
+        first: 0,
+        last: i64::MAX,
+        names: &[],
+        min_level: Some(Level::ERROR),
+        trace: None,
+        filters: &[],
+        asks: None,
+    };
     assert_eq!(places(parse_wanted(&schema, (1, &row.body), &mut codec, &grave).unwrap()), [2, 5, 8, 11, 14, 17, 24]);
 
     // a message column no read can parse, its checksum made again: a read that leaves no event never reads it
@@ -371,6 +378,7 @@ fn a_read_rebuilds_only_the_events_its_columns_leave_and_no_other_column_when_no
     broken[framed..].copy_from_slice(&sum.to_le_bytes());
     assert_eq!(events_of(&schema, &broken, &mut codec).unwrap_err().kind(), ErrorKind::Corrupt);
     let nowhere = [pair("tenant", "8")];
-    let none = Wanted { first: 0, last: i64::MAX, names: &[], min_level: None, trace: None, filters: &nowhere };
+    let none =
+        Wanted { first: 0, last: i64::MAX, names: &[], min_level: None, trace: None, filters: &nowhere, asks: None };
     assert!(parse_wanted(&schema, (1, &broken), &mut codec, &none).unwrap().is_empty());
 }

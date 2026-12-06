@@ -4,10 +4,10 @@ use serde_json::{Map as JsonMap, json};
 
 use super::super::engine::KEEP;
 use super::super::events::Events;
-use super::super::fixture::{DAY, Fixture, SECOND, fixture};
+use super::super::fixture::{DAY, Fixture, SECOND, fixture, released};
 use super::super::maintain::maintain;
 use super::*;
-use crate::records::{Event, Level, NewEvent};
+use crate::records::{Event, Level, NewEvent, SpanId, TraceId};
 use crate::{Calendar, ErrorKind};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -367,4 +367,98 @@ fn calendar_rows_begin_at_local_midnight_and_every_and_a_calendar_together_are_r
     let both = Aggregate::new().every(DAY).calendar(Calendar::Day, "UTC");
     let refused = orders.list().from(midnight).aggregate(&both).unwrap_err();
     assert!(refused.to_string().contains("`every` or `calendar`, not both"), "{refused}");
+}
+
+/// Four hundred events of every part an event has: eighty shapes of fields,
+/// so that a segment keeps some whole, a context with a key some fields
+/// have too, a message in its own place or in a field, levels, ids and
+/// traces; packed, a few deleted, and twenty more that wait.
+fn varied(fixture: &Fixture) -> (Events, TraceId) {
+    let events = fixture.events("varied");
+    let base = fixture.now() - 3 * HOUR;
+    let trace = TraceId([7; 16]);
+    let event = |n: u32| {
+        let name = ["request", "cache", "job"][n as usize % 3];
+        let mut fields = JsonMap::new();
+        fields.insert("ms".to_owned(), json!(n * 3 % 50));
+        fields.insert("user".to_owned(), json!(n % 4));
+        fields.insert(format!("k{}", n % 80), json!(n));
+        if !n.is_multiple_of(5) {
+            let route = ["/a", "/b", "/c"][n as usize % 3];
+            fields.insert("route".to_owned(), json!(route));
+        }
+        if n.is_multiple_of(7) {
+            fields.insert("message".to_owned(), json!("in a field"));
+        }
+        let mut event = NewEvent::new(name).at(base + SECOND * n).fields(&fields);
+        if n.is_multiple_of(2) {
+            let host = ["a", "b"][n as usize / 2 % 2];
+            event = event.context(&json!({ "host": host, "route": "/of its context" }));
+        }
+        if n.is_multiple_of(3) {
+            event = event.message(["said", "said again"][n as usize / 3 % 2]);
+        }
+        if !n.is_multiple_of(4) {
+            event = event.level([Level::INFO, Level::WARN, Level::ERROR][n as usize % 3]);
+        }
+        if n.is_multiple_of(6) {
+            event = event.id(format!("event-{n}")).trace(trace, SpanId([n as u8; 8]));
+        }
+        event
+    };
+    events.append_all((0..400).map(event)).unwrap();
+    fixture.pass(HOUR);
+    maintain(&fixture.store).unwrap();
+    assert_eq!(events.list().names(["job"]).filter("user", &2).delete().unwrap(), 34);
+    events.append_all((400..420).map(event)).unwrap();
+    (events, trace)
+}
+
+// contract: REC-06
+#[test]
+fn a_count_that_reads_what_it_asks_alone_answers_as_one_that_reads_its_events_whole() {
+    let fixture = fixture();
+    let (events, trace) = varied(&fixture);
+    // from the first of them, so that an aggregate may fill
+    let since = |list: List| list.since(4 * HOUR);
+    let narrowed = [
+        events.list(),
+        events.list().names(["cache", "job"]),
+        events.list().min_level(Level::WARN),
+        events.list().filter("route", "/a"),
+        events.list().filter("host", "a").names(["request"]),
+        events.list().trace_id(trace),
+        events.list().filter("k3", &3),
+        events.list().filter("message", "in a field"),
+        fixture.store.all_events().unwrap().list().min_level(Level::INFO),
+    ]
+    .map(since);
+    let asked = [
+        Aggregate::new().by(["route"]),
+        Aggregate::new().by(["name", "level"]),
+        Aggregate::new().by(["message"]).every(HOUR),
+        Aggregate::new().by(["host"]).stats(["ms"]),
+        Aggregate::new().stats(["ms", "user"]).distinct(["user", "route", "k7"]),
+        Aggregate::new().by(["stream", "user"]).every(HOUR).fill(),
+        Aggregate::new().distinct(["message"]).calendar(Calendar::Day, "Europe/Moscow"),
+    ];
+    for list in &narrowed {
+        let whole = list.clone().reading_whole();
+        assert_eq!(list.count().unwrap(), whole.count().unwrap());
+        for key in ["route", "name", "level", "message", "host", "stream", "user", "ms", "k3", "no event has it"] {
+            assert_eq!(list.top(key).unwrap(), whole.top(key).unwrap(), "top {key}");
+        }
+        for aggregate in &asked {
+            assert_eq!(list.aggregate(aggregate).unwrap(), whole.aggregate(aggregate).unwrap(), "{aggregate:?}");
+        }
+    }
+    // what a release before packed, and a text, which reads every part
+    let released = released();
+    let all = released.store.all_events().unwrap().list();
+    for key in ["name", "stream", "user"] {
+        assert_eq!(all.top(key).unwrap(), all.clone().reading_whole().top(key).unwrap(), "top {key}");
+    }
+    let said = events.list().search("said again");
+    assert_eq!(said.count().unwrap(), 70, "every third event has a message, every other of those this one");
+    assert_eq!(said.top("route").unwrap(), said.clone().reading_whole().top("route").unwrap());
 }

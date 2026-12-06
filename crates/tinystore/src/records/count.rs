@@ -153,6 +153,11 @@ impl Aggregate {
         self
     }
 
+    /// Every key whose value its rows read.
+    fn keys(&self) -> Vec<&str> {
+        self.by.iter().chain(&self.stats).chain(&self.distinct).map(String::as_str).collect()
+    }
+
     /// Whether its rows are spans of time and their counts alone.
     fn only_counts(&self) -> bool {
         self.by.is_empty() && self.stats.is_empty() && self.distinct.is_empty()
@@ -182,7 +187,7 @@ pub struct StreamInfo {
 impl List {
     /// How many events the read finds.
     pub fn count(&self) -> Result<u64> {
-        let events = self.walk("count")?;
+        let events = self.walk_for("count", &[])?;
         if self.asks_a_range_alone() {
             // from the rows' own counts, the times alone of those the range cuts
             return self.count_by_rows().map(|(found, _)| found).map_err(|error| self.within(error));
@@ -205,7 +210,7 @@ impl List {
             return Err(Error::invalid(format!("top {limit} values: it gives 1 to {MOST_TOP}")));
         }
         let (mut counts, mut held): (HashMap<String, Top>, Held) = (HashMap::new(), Held::default());
-        for event in self.walk("top")? {
+        for event in self.walk_for("top", &[key])? {
             let Some(value) = value_of(&event?, key) else { continue };
             let json = value.to_string();
             held.add(&json, !counts.contains_key(&json)).map_err(|error| error.within(key))?;
@@ -248,7 +253,7 @@ impl List {
         let filled =
             if aggregate.fill { self.kept_span()?.map(|kept| spans.within(kept, first)).transpose()? } else { None };
         let mut rows = Rows { asked: aggregate, rows: HashMap::new(), held: Held::default() };
-        let events = self.walk("aggregate")?;
+        let events = self.walk_for("aggregate", &aggregate.keys())?;
         if aggregate.only_counts() && self.asks_a_range_alone() {
             // from the rows' own counts where a span holds a row whole, its times alone otherwise
             let span_of = |at: i64| {
