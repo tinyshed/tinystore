@@ -496,9 +496,9 @@ bytes a sample in a real file.
 
 How recurring work is done is a skill in `.agents/skills/`, which
 `.claude/skills/` points to: `api-change`, `sdk`, `wire-change`,
-`format-change`, `verify`, `release`, `platform-traps`, `docs` and
-`delegate`; fix one where it is wrong before relying on it, as you would
-this file.
+`format-change`, `verify`, `release`, `platform-traps`, `docs`,
+`delegate` and `slow-read`; fix one where it is wrong before relying on it,
+as you would this file.
 
 ## Rules that are gates
 
