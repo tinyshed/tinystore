@@ -359,14 +359,14 @@ impl Query {
     /// range is left out, and so is a bucket without one. An `op` a series'
     /// kind has not is `invalid`, and so is a bucket over a NaN, unless the
     /// query passes NaN over with `skip_nan`, an infinity or a counter below
-    /// zero. Without `limit` the page is the whole answer, and past a bound
-    /// it is a `limit` error, naming the bound, never fewer buckets. With `limit` it is a page of that many buckets
-    /// with samples at most, a stretch without any costing it nothing, which
-    /// ends between two whole buckets of a group and gives `next`; one
-    /// bucket that alone passes a bound is still `limit`. A page reads only
-    /// the series of its own groups, so pages go past the series a query
-    /// finds a group at a time, and a group whose series alone pass them is
-    /// `limit` too.
+    /// zero. It reads any number of series and samples, a few megabytes of
+    /// them at a time. Without `limit` the page is the whole answer, and
+    /// past the buckets an answer holds it is a `limit` error naming
+    /// `answer`, never fewer buckets. With `limit` it is a page of that many
+    /// buckets, fewer only on the last, a stretch without samples costing it
+    /// nothing, which ends between two whole buckets of a group and gives
+    /// `next`. A page reads the series of its own groups over the stretch of
+    /// the range its buckets cover, and nothing the pages before it read.
     pub fn aggregate(&self, op: Op) -> Result<AggregatePage> {
         self.checked_aggregate(op).and_then(|aggregate| aggregate())
     }
@@ -385,6 +385,24 @@ impl Query {
             let next = place.zip(paging).map(|(place, paging)| Cursor::after(&asked, &paging, Start::Group(place)));
             Ok(AggregatePage::of(groups, next.map(|next| next.written()), query, op))
         })
+    }
+
+    /// An aggregate as [`Query::aggregate`] answers it, a page's `next`, and
+    /// what it read: a test holds a call to what it costs.
+    #[cfg(test)]
+    pub(super) fn aggregate_costing(
+        &self,
+        op: Op,
+    ) -> Result<(Vec<super::Aggregate>, Option<String>, super::counting::Cost)> {
+        let shape = self.shape(op)?;
+        let (asked, paging) = self.paged(Some(op))?;
+        let Some(paging) = paging else {
+            let (groups, cost) = self.engine.aggregate_whole(&asked, &shape)?;
+            return Ok((groups, None, cost));
+        };
+        let (groups, place, cost) = self.engine.aggregate_page(&asked, &shape, &paging)?;
+        let next = place.map(|place| Cursor::after(&asked, &paging, Start::Group(place)).written());
+        Ok((groups, next, cost))
     }
 
     /// The `op` over the newest `window` against the median of the windows
@@ -451,9 +469,9 @@ impl Query {
         self.once_checked(Fresh::Written, check, |engine, asked| engine.latest(&asked))
     }
 
-    /// What `read`, or `aggregate` when given its `op`, would spend of each
-    /// bound of a query, and the bound it would stop at. It decodes no
-    /// sample.
+    /// What `read`, or `aggregate` when given its `op`, would read, and the
+    /// bound it would stop at: a read at any bound of a query, an aggregate
+    /// at the buckets an answer holds alone. It decodes no sample.
     ///
     /// ```no_run
     /// # use std::time::Duration;

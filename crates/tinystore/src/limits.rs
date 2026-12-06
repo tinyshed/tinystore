@@ -173,13 +173,15 @@ pub const TEXT_SAMPLES: Limit = Limit::of("text samples", 100_000, Kind::Item);
 /// One exporter's text, and the bytes of its samples.
 #[cfg(feature = "metrics")]
 pub const TEXT_BYTES: Limit = Limit::of("text bytes", 32 << 20, Kind::Item);
-/// The series one query finds.
+/// The series a read, a `latest` or a comparison finds; an aggregate reads
+/// any number.
 #[cfg(feature = "metrics")]
 pub const QUERY_SERIES: Limit = Limit::of("series", 1000, Kind::Work);
-/// What one query reads from the file: labels, directories, payloads, heads.
+/// What a read or a comparison reads from the file: labels, directories,
+/// payloads, heads.
 #[cfg(feature = "metrics")]
 pub const QUERY_BYTES: Limit = Limit::of("bytes read", 16 << 20, Kind::Work);
-/// The samples one query decodes.
+/// The samples a read or a comparison decodes.
 #[cfg(feature = "metrics")]
 pub const QUERY_SAMPLES: Limit = Limit::of("samples decoded", 1 << 20, Kind::Work);
 /// The samples or buckets one query answers.
@@ -254,7 +256,7 @@ pub(crate) const WAITING_JOBS: Limit = Limit::of("waiting jobs", u64::MAX, Kind:
 pub(crate) const TRANSACTION_MILLIS: Limit = Limit::of("transaction millis", 5000, Kind::Time);
 /// How long a walk holds one snapshot: of a statement's rows, past it,
 /// `limit` unless it reads on by its key.
-#[cfg(any(feature = "sql", feature = "records"))]
+#[cfg(any(feature = "sql", feature = "records", feature = "metrics"))]
 pub(crate) const SNAPSHOT_MILLIS: Limit = Limit::of("snapshot millis", 5000, Kind::Time);
 /// How long a mirror's run waits for its next call.
 #[cfg(feature = "sql")]
@@ -550,9 +552,9 @@ mod tests {
         (REPLACE_BYTES, "split: shorter ranges, each replaced whole"),
         (TEXT_SAMPLES, "item: one exporter's scrape"),
         (TEXT_BYTES, "item: one exporter's scrape"),
-        (QUERY_SERIES, "page: read, aggregate and compare's groups a group at a time; latest later, 0.14.0"),
-        (QUERY_BYTES, "page: read and aggregate with limit"),
-        (QUERY_SAMPLES, "page: read and aggregate with limit"),
+        (QUERY_SERIES, "page: read, and compare's groups a group at a time; an aggregate meets none; latest later"),
+        (QUERY_BYTES, "page: read with limit; an aggregate meets none"),
+        (QUERY_SAMPLES, "page: read with limit; an aggregate meets none"),
         (QUERY_ANSWER, "page: read and aggregate with limit, filled ones too"),
         (SET_MANY_DOCUMENTS, "split: set_many calls, each whole"),
         (SET_MANY_BYTES, "split: set_many calls, each whole"),

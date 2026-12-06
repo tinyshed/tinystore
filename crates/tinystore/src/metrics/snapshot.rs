@@ -35,10 +35,11 @@ use crate::{Error, ErrorKind, Result};
 
 mod chosen;
 mod paging;
-mod sampled;
+mod walked;
 mod windows;
 
-pub(super) use paging::{PageTaken, TakenGroup, Wide};
+pub(super) use paging::TakenGroup;
+pub(super) use walked::{Member, Walked};
 pub(super) use windows::{GroupWindows, WindowsTaken};
 
 /// The decoded clocks a snapshot keeps, since series written together share
@@ -69,6 +70,17 @@ pub(super) struct Window {
     /// The oldest time its name keeps: a sample before it is never read,
     /// whether or not it has left the file.
     pub(super) cutoff: i64,
+}
+
+impl Window {
+    /// The times a series is read over for a query: from `at` on when a page
+    /// goes on inside its range, and never before the oldest time its name
+    /// keeps.
+    pub(super) fn of(engine: &Engine, found: &Found, asked: &Asked, at: i64) -> Window {
+        let keep = engine.names.get(found.kept.name()).map_or(KEEP, |name| name.keeps());
+        let cutoff = asked.now.saturating_sub(millis(keep));
+        Window { from: asked.from.max(cutoff).max(at), to: asked.to, cutoff }
+    }
 }
 
 /// A series as one snapshot of the file held it.
@@ -290,6 +302,12 @@ impl Reading<'_, '_> {
     fn fill(&mut self, taken: &mut Taken, now: i64, want: Want<'_>) -> Result<()> {
         let (id, window) = (taken.found.id, taken.window);
         let state = self.state(id, window, now, self.budget.bytes_left() as i64)?;
+        self.fill_of(taken, state, want)
+    }
+
+    /// The head and the blocks a call takes of a series in `state`.
+    fn fill_of(&mut self, taken: &mut Taken, state: State, want: Want<'_>) -> Result<()> {
+        let (id, window) = (taken.found.id, taken.window);
         let extent = state.extent;
         taken.trimmed = state.trimmed;
         // every block is older than the head, so a head that ends before the
@@ -314,6 +332,12 @@ impl Reading<'_, '_> {
     }
 
     fn state(&mut self, id: i64, window: Window, now: i64, room: i64) -> Result<State> {
+        let state = self.state_if_kept(id, window, now, room)?;
+        state.ok_or_else(|| Error::corrupt("a series without its state"))
+    }
+
+    /// A series' row of state, none when the file holds none for it.
+    fn state_if_kept(&mut self, id: i64, window: Window, now: i64, room: i64) -> Result<Option<State>> {
         let row = self.connection.prepare_cached(STATE).and_then(|mut select| {
             let asked = params![id, window.from, window.to, room, now];
             let read = select.query_row(asked, |row| {
@@ -323,13 +347,11 @@ impl Reading<'_, '_> {
             read.optional()
         });
         let row = row.map_err(|error| sql_error("read a series' state", error))?;
-        let Some(((count, start, end), trimmed, length, head)) = row else {
-            return Err(Error::corrupt("a series without its state"));
-        };
+        let Some(((count, start, end), trimmed, length, head)) = row else { return Ok(None) };
         let extent =
             Extent { count: usize::try_from(count).unwrap_or(0), start: start.unwrap_or(0), end: end.unwrap_or(0) };
         let head_len = usize::try_from(length.unwrap_or(0)).unwrap_or(usize::MAX);
-        Ok(State { extent, trimmed, head_len, head })
+        Ok(Some(State { extent, trimmed, head_len, head }))
     }
 
     /// A series' head when the window touches it, its bytes and the samples
@@ -534,10 +556,14 @@ impl Taken {
     /// A series to take over the query's window: from `at` on when a page
     /// goes on inside it, and never before the oldest time its name keeps.
     fn of(engine: &Engine, found: Found, asked: &Asked, at: i64) -> Taken {
-        let keep = engine.names.get(found.kept.name()).map_or(KEEP, |name| name.keeps());
-        let cutoff = asked.now.saturating_sub(millis(keep));
-        let window = Window { from: asked.from.max(cutoff).max(at), to: asked.to, cutoff };
+        let window = Window::of(engine, &found, asked, at);
         Taken { found, window, trimmed: false, blocks: Vec::new(), head: None, until: window.to }
+    }
+
+    /// Whether the call is answered from its directories alone: every block
+    /// it takes from its summary, and no head.
+    pub(super) fn reads_none(&self) -> bool {
+        self.head.is_none() && self.blocks.iter().all(|part| part.whole)
     }
 
     /// Decodes the chunks of its head the call asked for onto `out`, whole,

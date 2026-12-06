@@ -249,9 +249,9 @@ Each constant has the name below in its language's case:
 | `REPLACE_BYTES`      | `replace bytes`          | 4 MiB     | the samples of one `replace` with the series' labels            |
 | `TEXT_SAMPLES`       | `text samples`           | 100,000   | the samples of one exporter's text                              |
 | `TEXT_BYTES`         | `text bytes`             | 32 MiB    | one exporter's text                                             |
-| `QUERY_SERIES`       | `series`                 | 1,000     | the series one metrics query finds                              |
-| `QUERY_BYTES`        | `bytes read`             | 16 MiB    | what one metrics query reads from the file                      |
-| `QUERY_SAMPLES`      | `samples decoded`        | 1,048,576 | the samples one metrics query decodes                           |
+| `QUERY_SERIES`       | `series`                 | 1,000     | the series a metrics read or comparison finds                   |
+| `QUERY_BYTES`        | `bytes read`             | 16 MiB    | what a metrics read or comparison reads from the file           |
+| `QUERY_SAMPLES`      | `samples decoded`        | 1,048,576 | the samples a metrics read or comparison decodes                |
 | `QUERY_ANSWER`       | `answer`                 | 100,000   | the samples or buckets one metrics query answers                |
 | `SET_MANY_DOCUMENTS` | `set_many documents`     | 1,000     | the documents of one `setMany`                                  |
 | `SET_MANY_BYTES`     | `set_many bytes`         | 16 MiB    | the documents of one `setMany` as JSON                          |

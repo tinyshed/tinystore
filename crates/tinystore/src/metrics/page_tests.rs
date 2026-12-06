@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::{AggregatePage, Cursor, GroupPlace, Place, SeriesPage, Start};
 use crate::metrics::budget::Budget;
 use crate::metrics::fixture::{DAY, Fixture, HOUR, MINUTE, SECOND, fixture};
-use crate::metrics::{Aggregate, Op, Query, Series, maintain};
+use crate::metrics::{Aggregate, Op, Query, Series, Value, maintain};
 use crate::{ErrorKind, unix_millis};
 
 /// A series read back as its labels and each sample's time and bits.
@@ -122,15 +122,18 @@ fn a_page_stops_before_the_samples_it_may_decode_rather_than_fail() {
     assert_eq!(read, 1_100_000);
     let hourly = query.clone().every(HOUR);
     let median = Op::Percentile(50.0);
-    assert_eq!(hourly.aggregate(median).unwrap_err().fact("limit"), Some("samples decoded"));
+    let whole = hourly.aggregate(median).unwrap().groups;
+    let whole_samples: u64 = whole[0].buckets.iter().map(|bucket| bucket.samples).sum();
+    assert_eq!((whole.len(), whole_samples), (1, 1_100_000), "one call reads them all, a snapshot's room at a time");
     let mut samples = 0;
     for group in hourly.clone().limit(100_000).aggregate(median).unwrap().all() {
         samples += group.unwrap().buckets.iter().map(|bucket| bucket.samples).sum::<u64>();
     }
     assert_eq!(samples, 1_100_000, "every hour's median, from pages that share the samples they decode");
-    let one_bucket = query.clone().limit(10).aggregate(median).unwrap_err();
-    assert_eq!(one_bucket.fact("limit"), Some("samples decoded"), "a bucket is never split");
-    assert!(!one_bucket.to_string().contains("`limit`"), "a page is not offered pages: {one_bucket}");
+    let one_bucket = query.clone().limit(10).aggregate(median).unwrap();
+    let bucket = one_bucket.groups[0].buckets[0];
+    assert_eq!((bucket.value, bucket.samples), (Value::Exact(549_999.0), 1_100_000), "a bucket is never split");
+    assert!(one_bucket.next.is_none());
 }
 
 // contract: MET-17
@@ -208,14 +211,14 @@ fn an_aggregates_pages_go_past_the_series_a_query_finds_a_group_at_a_time() {
     latencies(&f, 92);
     let query = f.metrics().query().name("rpc_ms_bucket").since(2 * HOUR).by(&["fn"]).estimate();
     let p95 = Op::Percentile(95.0);
-    assert_eq!(query.aggregate(p95).unwrap_err().fact("limit"), Some("series"), "1104 series in one call");
     let alone = |query: &Query| -> Vec<Aggregate> {
         let each = (0..92).map(|function| query.clone().filter("fn", format!("fn{function:03}")).aggregate(p95));
         each.flat_map(|page| page.unwrap().groups).collect()
     };
+    assert_eq!(query.aggregate(p95).unwrap().groups, alone(&query), "1104 series in one call, without pages");
     let whole = aggregate_pages(&query, p95, 100_000);
     let groups: Vec<usize> = whole.iter().map(|page| page.groups.len()).collect();
-    assert_eq!(groups, [83, 9], "83 functions are 996 series, the most whole groups within 1000");
+    assert_eq!(groups, [92], "a page holds its buckets, however many series they come from");
     assert_eq!(joined_groups(&whole), alone(&query), "each group's buckets, as a call of it alone gives them");
     for (query, limit) in [(query.clone(), 7), (query.clone().every(10 * MINUTE), 20)] {
         assert_eq!(joined_groups(&aggregate_pages(&query, p95, limit)), alone(&query), "pages of {limit}");
@@ -246,7 +249,7 @@ fn a_page_holds_as_many_buckets_of_a_wide_group_as_its_bounds_allow() {
 
 // contract: MET-20
 #[test]
-fn a_percentiles_group_past_the_series_a_query_finds_is_a_limit_and_the_groups_before_it_are_not() {
+fn a_percentile_ranks_a_group_of_any_number_of_series() {
     let f = fixture();
     let now = f.now();
     let host = |zone: &str, host: usize| Series::gauge("up").label("zone", zone).label("host", host).sample(now, 1.0);
@@ -255,15 +258,13 @@ fn a_percentiles_group_past_the_series_a_query_finds_is_a_limit_and_the_groups_b
     f.metrics().ingest(&series).unwrap();
     let zones = f.metrics().query().name("up").since(HOUR).by(&["zone"]).limit(100);
     let median = Op::Percentile(50.0);
-    let first = zones.aggregate(median).unwrap();
-    assert_eq!(first.groups.iter().map(|group| group.labels["zone"].as_str()).collect::<Vec<_>>(), ["a"]);
-    let too_many = zones.clone().after(&first.next.unwrap()).aggregate(median).unwrap_err();
-    let refused = too_many.to_string();
-    assert_eq!((too_many.kind(), too_many.fact("limit")), (ErrorKind::Limit, Some("series")));
-    assert!(refused.contains("up{zone=\"b\"}") && refused.contains("a group past 1000 series"), "{refused}");
-    assert!(!refused.contains("`limit`"), "a page is not offered pages: {refused}");
-    let one = f.metrics().query().name("up").since(HOUR).limit(100).aggregate(median).unwrap_err();
-    assert_eq!(one.fact("limit"), Some("series"), "a name's series are one group without `by`");
+    let page = zones.aggregate(median).unwrap();
+    let ranked = |group: &Aggregate| (group.labels["zone"].clone(), group.buckets[0].value, group.buckets[0].samples);
+    let zones: Vec<_> = page.groups.iter().map(ranked).collect();
+    let one = Value::Exact(1.0);
+    assert_eq!(zones, [("a".to_owned(), one, 5), ("b".to_owned(), one, 1001)], "1001 series ranked at once");
+    let name = f.metrics().query().name("up").since(HOUR).limit(100).aggregate(median).unwrap();
+    assert_eq!(name.groups[0].buckets[0].samples, 1006, "a name's series are one group without `by`");
 }
 
 /// What a group's buckets add up to: each one's start, value, samples and
@@ -301,7 +302,6 @@ fn a_group_past_the_series_a_query_finds_adds_up_from_its_parts() {
     wide_traffic(&f);
     let query = f.metrics().query().name("requests_total").since(2 * HOUR).every(10 * MINUTE);
     for op in [Op::Increase, Op::Count, Op::Last] {
-        assert_eq!(query.aggregate(op).unwrap_err().fact("limit"), Some("series"), "1100 series in one call");
         let half = |half: &str| sums(&query.clone().filter("half", half).aggregate(op).unwrap().groups[0]);
         let (even, odd) = (half("even"), half("odd"));
         let added: Vec<(i64, f64, u64, u64)> = even
@@ -313,6 +313,8 @@ fn a_group_past_the_series_a_query_finds_adds_up_from_its_parts() {
             })
             .collect();
         assert!(added.len() > 5, "{} buckets", added.len());
+        let at_once = query.aggregate(op).unwrap().groups;
+        assert_eq!((at_once.len(), sums(&at_once[0])), (1, added.clone()), "{op} of 1100 series in one call");
         for limit in [100_000, 3] {
             let pages = aggregate_pages(&query, op, limit);
             let whole = joined_groups(&pages);
@@ -334,12 +336,15 @@ fn a_wide_group_is_answered_between_the_groups_before_it_and_after_it() {
     series.extend((0..5).map(|index| host("a", index)));
     f.metrics().ingest(&series).unwrap();
     let zones = f.metrics().query().name("up").since(HOUR).by(&["zone"]);
-    let pages = aggregate_pages(&zones, Op::Sum, 100);
-    let held: Vec<Vec<&str>> =
-        pages.iter().map(|page| page.groups.iter().map(|group| group.labels["zone"].as_str()).collect()).collect();
-    assert_eq!(held, [vec!["a"], vec!["b"], vec!["c"]], "the wide group is alone on its page");
-    let total = |zone: usize| sums(&pages[zone].groups[0])[0].1;
-    assert_eq!((total(0), total(1), total(2)), (5.0, 1500.0, 3.0));
+    for (limit, held) in [(100, vec![vec!["a", "b", "c"]]), (1, vec![vec!["a"], vec!["b"], vec!["c"]])] {
+        let pages = aggregate_pages(&zones, Op::Sum, limit);
+        let zones_of = |page: &AggregatePage| -> Vec<String> {
+            page.groups.iter().map(|group| group.labels["zone"].clone()).collect()
+        };
+        assert_eq!(pages.iter().map(zones_of).collect::<Vec<_>>(), held, "pages of {limit}");
+        let totals: Vec<f64> = joined_groups(&pages).iter().map(|group| sums(group)[0].1).collect();
+        assert_eq!(totals, [5.0, 1500.0, 3.0], "pages of {limit}");
+    }
 }
 
 // contract: MET-20
@@ -463,7 +468,10 @@ fn aggregate_pages(query: &Query, op: Op, limit: usize) -> Vec<AggregatePage> {
     }
     let held: Vec<usize> = pages.iter().map(|page| page.groups.iter().map(|group| group.buckets.len()).sum()).collect();
     assert!(held.iter().all(|&buckets| buckets <= limit), "{held:?}");
-    assert!(held[..held.len() - 1].iter().all(|&buckets| buckets > 0), "no page but the last is empty: {held:?}");
+    assert!(
+        held[..held.len() - 1].iter().all(|&buckets| buckets == limit),
+        "every page but the last is full: {held:?}"
+    );
     pages
 }
 
@@ -625,7 +633,7 @@ fn a_stretch_without_samples_costs_a_page_nothing() {
 
 // contract: MET-21
 #[test]
-fn a_gap_inside_dense_samples_shortens_a_page_and_empties_none() {
+fn a_gap_inside_dense_samples_shortens_no_page_and_empties_none() {
     let f = fixture();
     // two hours of a sample every ten seconds, packed, but for five minutes an hour in, inside a block
     let first = f.now() - 2 * HOUR - 20 * MINUTE;
@@ -641,10 +649,10 @@ fn a_gap_inside_dense_samples_shortens_a_page_and_empties_none() {
     for limit in [1, 7, 60, 100, 1000] {
         assert_eq!(joined_groups(&aggregate_pages(&query, Op::Avg, limit)), whole, "pages of {limit}");
     }
-    // the block that holds the gap is dense, so its five empty minutes count on the page that reads it
+    // the five empty minutes inside a dense block count on no page
     let held = |page: &AggregatePage| page.groups.iter().map(|group| group.buckets.len()).sum::<usize>();
     let pages: Vec<usize> = aggregate_pages(&query, Op::Avg, 100).iter().map(held).collect();
-    assert_eq!(pages, [95, 20]);
+    assert_eq!(pages, [100, 15]);
 }
 
 /// A thousand pods' cpu whose one sample is two hours old, then one pod's of

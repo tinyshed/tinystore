@@ -11,11 +11,12 @@
 //! its after      "1~<query>~<from>~<to>~<now>~<s2>~<14:03:20>"
 //! ```
 //!
-//! An aggregate's pages go a group after another the same way, and end only
-//! between two whole buckets of a group. No snapshot is held between pages:
-//! each is one read of the file, and the cursor keeps the range and the clock
-//! the first page read, so that every page reads the window the first one
-//! did, `since` resolved once.
+//! An aggregate's pages go a group after another, each `limit` buckets but
+//! the last, and end only between two whole buckets of a group; no bound of
+//! a query ends one, as `counting/paged.rs` says. No snapshot is held between
+//! pages, and the cursor keeps the range and the clock the first page read,
+//! so that every page reads the window the first one did, `since` resolved
+//! once.
 //!
 //! ```no_run
 //! # use std::time::Duration;

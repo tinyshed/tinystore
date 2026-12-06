@@ -96,7 +96,7 @@ mod timer;
 mod transaction;
 #[cfg(feature = "typos")]
 pub mod typos;
-#[cfg(any(feature = "sql", feature = "records"))]
+#[cfg(any(feature = "sql", feature = "records", feature = "metrics"))]
 mod walk;
 #[cfg(feature = "wire")]
 pub(crate) mod wire;

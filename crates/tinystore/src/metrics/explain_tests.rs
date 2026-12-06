@@ -56,6 +56,12 @@ fn a_plan_names_the_bound_a_call_would_stop_at() {
     assert_eq!(plan.series, 1000, "it stops counting where the call stops");
     let error = f.metrics().query().name("wide").read().unwrap_err();
     assert_eq!(error.fact("limit"), Some("series"), "as the call says it");
+    let summed = f.metrics().query().name("wide").since(HOUR).explain(Op::Sum).unwrap();
+    assert_eq!((summed.series, summed.decoded, &summed.exceeds), (1001, 1001, &None), "an aggregate reads them all");
+    assert_eq!(
+        f.metrics().query().name("wide").since(HOUR).aggregate(Op::Sum).unwrap().groups[0].buckets[0].samples,
+        1001
+    );
     let invalid = f.metrics().query().name("wide").filter("n", "7").explain(Op::Increase).unwrap_err();
     assert_eq!(invalid.kind(), ErrorKind::Invalid, "an `op` a gauge has not, as the call refuses it");
     let nothing = f.metrics().query().name("nothing").since(HOUR).explain(Op::Count).unwrap();

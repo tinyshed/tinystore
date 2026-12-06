@@ -1,10 +1,11 @@
-//! `explain`: what a `read` or an `aggregate` would spend of each of a
-//! query's bounds, and the bound it would stop at. It takes the same
-//! snapshot the call would, from the series, their directories and their
-//! heads, and leaves every block's payload in the file, so that what a plan
-//! says is what the call spends. What the call would answer it counts from
-//! the times alone: a block's from its clock, and a head's chunk decoded
-//! only where the range or a bucket cuts it.
+//! `explain`: what a `read` or an `aggregate` would spend, and the bound it
+//! would stop at: a read at any bound of a query, an aggregate at the
+//! buckets an answer holds alone, since it reads any number of series and
+//! samples. It takes of one snapshot what the call would read, the series,
+//! their directories and their heads, and leaves every block's payload in
+//! the file, so that what a plan says is what the call spends. What the call
+//! would answer it counts from the times alone: a block's from its clock,
+//! and a head's chunk decoded only where the range or a bucket cuts it.
 //!
 //! ```text
 //! 30 days of 15-second samples, 40 series, every 1h
@@ -37,7 +38,8 @@ pub struct Plan {
     /// The samples the call decodes; a block answered from its summary
     /// decodes none.
     pub decoded: u64,
-    /// The bound the call would stop at; none when it fits them all.
+    /// The bound the call would stop at; none when it fits them all. An
+    /// aggregate stops at `answer` alone.
     pub exceeds: Option<Exceeds>,
 }
 
@@ -58,7 +60,7 @@ pub struct Exceeds {
 impl Engine {
     /// The plan of a read, or of the aggregate of `shape`.
     pub(super) fn explain(&self, asked: &Asked, shape: Option<&Shape>) -> Result<Plan> {
-        let mut budget = Budget::planning();
+        let mut budget = if shape.is_some() { Budget::planning_a_walk() } else { Budget::planning() };
         let want = shape.map_or(Want::Samples, Want::Buckets);
         match self.take(asked, want, &mut budget) {
             Ok(taken) => {

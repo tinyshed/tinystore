@@ -47,7 +47,7 @@ impl Source for Table {
         let mut rows = select.query([from.copied().unwrap_or(i64::MIN)]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             let (place, kept): (i64, Option<i64>) = (row.get(0).map_err(failed)?, row.get(1).map_err(failed)?);
-            let mut read = || -> Result<Bytes> {
+            let mut read = |_: Option<i64>| -> Result<Bytes> {
                 let body: Option<Vec<u8>> = snapshot
                     .prepare_cached(BODY)
                     .and_then(|mut select| select.query_row([place], |row| row.get(0)).optional())

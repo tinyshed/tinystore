@@ -1325,14 +1325,14 @@ exact value of `op`, rounded once: a group without a sample in the
 range is left out, and so is a bucket without one. An `op` a series'
 kind has not is `invalid`, and so is a bucket over a NaN, unless the
 query passes NaN over with `skip_nan`, an infinity or a counter below
-zero. Without `limit` the page is the whole answer, and past a bound
-it is a `limit` error, naming the bound, never fewer buckets. With `limit` it is a page of that many buckets
-with samples at most, a stretch without any costing it nothing, which
-ends between two whole buckets of a group and gives `next`; one
-bucket that alone passes a bound is still `limit`. A page reads only
-the series of its own groups, so pages go past the series a query
-finds a group at a time, and a group whose series alone pass them is
-`limit` too.
+zero. It reads any number of series and samples, a few megabytes of
+them at a time. Without `limit` the page is the whole answer, and
+past the buckets an answer holds it is a `limit` error naming
+`answer`, never fewer buckets. With `limit` it is a page of that many
+buckets, fewer only on the last, a stretch without samples costing it
+nothing, which ends between two whole buckets of a group and gives
+`next`. A page reads the series of its own groups over the stretch of
+the range its buckets cover, and nothing the pages before it read.
 
 ### Query.compare
 
@@ -1362,9 +1362,9 @@ than show its last value for ever.
 pub fn explain(&self, op: impl Into<Option<Op>>) -> Result<Plan>
 ```
 
-What `read`, or `aggregate` when given its `op`, would spend of each
-bound of a query, and the bound it would stop at. It decodes no
-sample.
+What `read`, or `aggregate` when given its `op`, would read, and the
+bound it would stop at: a read at any bound of a query, an aggregate
+at the buckets an answer holds alone. It decodes no sample.
 
 ```rust
 use tinystore::metrics::Op;

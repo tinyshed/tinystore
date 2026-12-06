@@ -174,23 +174,24 @@ plan, err := metrics.Explain(ctx, store, metrics.Query{Name: "cpu", Since: 30 * 
 let plan = stats.query().name("cpu").since(Duration::from_hours(30 * 24)).every(Duration::from_hours(1)).explain(Op::Avg)?;
 ```
 
-A query is bounded before it starts: series, bytes read, samples decoded and
-the size of the answer are separate budgets. Without `limit`, a query past one
-fails with a `limit` error that names it, never a smaller answer. `explain` says how many series, bytes and
-decoded samples a `read` or an `aggregate` would spend, and in `exceeds` the
-bound it would stop at, `answer` included.
+A `read`, a `latest` and a comparison are bounded before they start: series,
+bytes read, samples decoded and the size of the answer are separate budgets.
+Without `limit`, one past a budget fails with a `limit` error that names it,
+never a smaller answer. An `aggregate` has only the last of them, the size of
+its answer: it reads any number of series and samples. `explain` says how
+many series, bytes and decoded samples a `read` would spend, and in `exceeds`
+the bound it would stop at, `answer` included.
 
-| Bound           | A query's limit            |
-|-----------------|----------------------------|
-| series          | 1,000                      |
-| bytes read      | 16 MiB                     |
-| samples decoded | 1,048,576                  |
-| an answer       | 100,000 samples or buckets |
+| Bound           | A read's limit  | An aggregate's  |
+|-----------------|-----------------|-----------------|
+| series          | 1,000           | none            |
+| bytes read      | 16 MiB          | none            |
+| samples decoded | 1,048,576       | none            |
+| an answer       | 100,000 samples | 100,000 buckets |
 
 To read past these bounds, read in pages. A `read`'s pages go past every one
-of them. An `aggregate`'s pages go past every one too, except what a single
-bucket or a single group needs, since a page never splits either: see
-[aggregate in pages](aggregates.md#aggregate-in-pages).
+of them, and an `aggregate`'s past the size of its answer: see [aggregate in
+pages](aggregates.md#aggregate-in-pages).
 
 ## Read a long range in pages
 

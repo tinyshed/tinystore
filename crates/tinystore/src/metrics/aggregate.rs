@@ -307,9 +307,9 @@ impl Shape {
     }
 
     /// How many buckets begin in `[from, to)`, the one that holds `from`
-    /// first.
-    pub(super) fn buckets_in(&self, from: i64, to: i64) -> usize {
-        self.starts(from, to).count()
+    /// first, counted no further than one past `most`.
+    pub(super) fn buckets_in(&self, from: i64, to: i64, most: usize) -> usize {
+        self.starts(from, to).take(most.saturating_add(1)).count()
     }
 
     /// A group's buckets with every bucket of `[from, to)` the grid has, one

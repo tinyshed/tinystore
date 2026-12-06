@@ -36,23 +36,26 @@ pub(super) struct Budget {
     /// A replace's budget, spent on what the range it replaces holds, whose
     /// refusal asks for a shorter range.
     replacing: bool,
-    /// An aggregate's page, which stops before every bound but a bucket's
-    /// own: its refusal asks for smaller buckets, never for pages.
+    /// A page of a comparison's groups, which stops before every bound but
+    /// a group's own: its refusal offers no pages.
     paged: bool,
     /// A comparison's, whose windows are its buckets: its refusal asks for
     /// fewer windows, or for its groups a page at a time.
     comparing: bool,
+    /// A walk's, which counts what it reads and is refused none of it: a
+    /// walk holds a snapshot's room of the store's memory, whatever it reads.
+    walking: bool,
 }
 
 impl Budget {
-    /// The budget of an aggregate's page.
-    pub(super) fn paged() -> Budget {
-        Budget { paged: true, ..Budget::default() }
-    }
-
     /// The budget of a comparison, or of a page of its groups when `paged`.
     pub(super) fn comparing(paged: bool) -> Budget {
         Budget { comparing: true, paged, ..Budget::default() }
+    }
+
+    /// What a walk counts of what it reads, with no bound on it.
+    pub(super) fn walking() -> Budget {
+        Budget { walking: true, ..Budget::default() }
     }
 
     /// The budget of a gauge's `replace`, bounded as a query is.
@@ -64,6 +67,12 @@ impl Budget {
     /// rather than stop there.
     pub(super) fn planning() -> Budget {
         Budget { planning: true, ..Budget::default() }
+    }
+
+    /// The budget of an aggregate's plan: what its walk would read, which
+    /// nothing bounds, and the buckets it would answer, which notes theirs.
+    pub(super) fn planning_a_walk() -> Budget {
+        Budget { planning: true, walking: true, ..Budget::default() }
     }
 
     pub(super) fn is_planning(&self) -> bool {
@@ -83,6 +92,10 @@ impl Budget {
     }
 
     pub(super) fn series_limit(&self) -> usize {
+        if self.walking {
+            // a statement takes one more as its `limit`: every series
+            return (i64::MAX - 1) as usize;
+        }
         most(&SERIES)
     }
 
@@ -117,12 +130,11 @@ impl Budget {
     /// The bytes a query may still copy, which a statement asks a row's
     /// bytes be within before it copies them.
     pub(super) fn bytes_left(&self) -> usize {
+        if self.walking {
+            // a statement takes it as a row's most: any row
+            return i64::MAX as usize;
+        }
         most(&BYTES) - self.bytes
-    }
-
-    /// The samples a query may still decode.
-    pub(super) fn decoded_left(&self) -> usize {
-        most(&DECODED).saturating_sub(self.decoded)
     }
 
     /// Spends nothing more: what a page took of a group it then leaves out
@@ -160,7 +172,7 @@ impl Budget {
     /// and the bound, by the names every SDK reads.
     fn take(&mut self, spent: usize, more: usize, bound: &'static Limit) -> Result<usize> {
         let wanted = spent.saturating_add(more);
-        if wanted <= most(bound) {
+        if wanted <= most(bound) || (self.walking && *bound != ANSWER) {
             return Ok(wanted);
         }
         if self.planning {
@@ -181,11 +193,6 @@ impl Budget {
             format!(
                 "a comparison past {} {}: a shorter `against`, a wider window, or its `groups` a page at a time with \
                  `limit`",
-                bound.bound, bound.name
-            )
-        } else if self.paged {
-            format!(
-                "a bucket past {} {}, which no page splits: a narrower `every`, a shorter range, or fewer series",
                 bound.bound, bound.name
             )
         } else {

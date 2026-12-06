@@ -150,7 +150,7 @@ impl Rows<'_> {
                 !self.records.is_damaged(Part::Segment, segment) && !self.holed(snapshot, segment, &mut holed)?
             };
             let kept = RowKept { stream, first_at, last_at, count: count.max(0) as u64, exact };
-            let mut read = || -> Result<RowPiece> {
+            let mut read = |_: RowKept| -> Result<RowPiece> {
                 let body: Option<Vec<u8>> = snapshot
                     .prepare_cached(if head { HEAD_BODY } else { BLOCK_BODY })
                     .and_then(|mut select| select.query_row([id], |row| row.get(0)).optional())

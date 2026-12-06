@@ -393,34 +393,29 @@ for group in page.all() {
   false. It holds one group's buckets at a time, which the range bounds. A
   walk of a read's pages gives a series in its parts, since a series is what
   pages exist to bound.
-- `limit` counts only buckets that hold samples, so a stretch with none costs
-  a page nothing, unless the aggregate fills, when it counts every bucket. A page holds fewer than `limit` buckets only when it is the
-  last, when a bound stops it, when a short gap lies inside samples dense
-  enough to have one in every bucket, whose empty buckets count so that the
-  page needn't read every sample's time, or when a timer measured nothing in
-  a bucket: `avg`, `max` and percentiles leave that bucket out, though its
-  counters have samples there. A page skips the groups with no samples in
-  the range, however many come first, so a page with `next` always holds a
-  bucket unless every bucket it reached is a timer's that measured nothing.
+- `limit` counts only the buckets a page answers, so a stretch without
+  samples costs a page nothing, unless the aggregate fills, when it counts
+  every bucket. A page holds exactly `limit` buckets unless it is the last:
+  how many samples or series it had to read never ends it early. A page
+  skips the groups with no samples in the range, however many come first.
   `next`, walking a page and writes between pages work as for [a read in
   pages](reading.md#read-a-long-range-in-pages).
 - Each bucket is computed from every series of its group, as without
   `limit`. A `rate` or an `increase` in the first bucket of a page starts from
   the sample before it, and the edge of a page never makes a bucket
   `partial`.
-- A bucket is never split. If one bucket alone passes a bound, such as a
-  percentile over a year without `every`, the aggregate fails with a `limit`
-  error.
-- A page reads the samples of its own groups alone, 1,000 series at most, so
-  pages go past the 1,000 series a query may find one group at a time. A
-  timer with 12 bounds, grouped `by` `fn` over 92 functions, is 1,104 series,
-  and its pages hold 83 functions, 996 series, and then 9.
-- A group with more than 1,000 series alone is read in parts, 1,000 series
-  at a time, and is alone on its page. This is how a counter with 5,000
-  series gives one total: ask with `limit`, without `by`. Every `op` but a
-  percentile adds up this way. A percentile ranks the samples of the whole
-  group at once, so for it such a group is still a `limit` error: group `by`
-  more labels, or use `where` to find fewer.
+- A bucket is never split, and a page reads only the stretch of the range
+  its buckets cover, of the series of its own groups. Reading the pages of a
+  long range costs about what one call for the whole range costs.
+- An aggregate reads any number of series and samples, with `limit` or
+  without, for every `op`: a counter with 5,000 series gives one total, and
+  a timer's percentile ranks every series of its group. The store reads them
+  a few megabytes at a time and keeps only the buckets of the group it is
+  adding up, so the work is not held in memory. A gauge's exact percentile
+  is the one that holds samples: every sample of a bucket, 8 bytes each,
+  until the bucket is ranked.
+- Without `limit`, an answer holds 100,000 buckets at most; past that it is
+  a `limit` error that names `answer`, and pages are the way on.
 
 ## Samples you don't store
 

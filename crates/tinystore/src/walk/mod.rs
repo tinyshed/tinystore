@@ -7,10 +7,10 @@
 //! |----------|---------------------------------------------------------|------------------------------|
 //! | `reads`  | parts as they come, a snapshot after another, on the    | sql, whose rows are whatever |
 //! |          | pool, while the program takes those read before         | a statement gives            |
-//! | `fold`   | a storage a stretch at a time, each answered from what  | records, whose rows say what |
-//! |          | its row keeps of it, or from its bytes                  | they hold                    |
+//! | `fold`   | a storage a stretch at a time, each answered from what  | records and metrics, whose   |
+//! |          | its row keeps of it, or from its bytes                  | rows say what they hold      |
 
-#[cfg(feature = "records")]
+#[cfg(any(feature = "records", feature = "metrics"))]
 pub(crate) mod fold;
 #[cfg(feature = "sql")]
 mod reads;

@@ -104,7 +104,7 @@ impl Engine {
                 points: Vec::new(),
             };
             let (name, labels) = group.clone();
-            let taken = TakenGroup { name, labels, members, more: false, fills: false };
+            let taken = TakenGroup { name, labels, members };
             buckets.push(one_bucket(counting.groups(vec![taken])?));
         }
         Ok(buckets.iter().any(Option::is_some).then_some((group, buckets)))

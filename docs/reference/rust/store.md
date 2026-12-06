@@ -1017,7 +1017,8 @@ One exporter's text, and the bytes of its samples.
 pub const QUERY_SERIES: Limit
 ```
 
-The series one query finds.
+The series a read, a `latest` or a comparison finds; an aggregate reads
+any number.
 
 ## QUERY_BYTES
 
@@ -1025,7 +1026,8 @@ The series one query finds.
 pub const QUERY_BYTES: Limit
 ```
 
-What one query reads from the file: labels, directories, payloads, heads.
+What a read or a comparison reads from the file: labels, directories,
+payloads, heads.
 
 ## QUERY_SAMPLES
 
@@ -1033,7 +1035,7 @@ What one query reads from the file: labels, directories, payloads, heads.
 pub const QUERY_SAMPLES: Limit
 ```
 
-The samples one query decodes.
+The samples a read or a comparison decodes.
 
 ## QUERY_ANSWER
 

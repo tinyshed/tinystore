@@ -52,9 +52,9 @@ pub(crate) trait Source {
 pub(crate) struct Stretch<'a, S: Source + ?Sized> {
     pub(crate) place: S::Place,
     pub(crate) kept: S::Kept,
-    /// Copies the stretch's bytes: called only where what its row keeps
-    /// does not answer.
-    pub(crate) read: &'a mut dyn FnMut() -> Result<S::Piece>,
+    /// Copies the stretch's bytes, given what its row keeps of it: called
+    /// only where that does not answer.
+    pub(crate) read: &'a mut dyn FnMut(S::Kept) -> Result<S::Piece>,
 }
 
 /// What a piece holds of the store's memory.
@@ -129,7 +129,7 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
                 taken.push(match fold.kept(&stretch.kept) {
                     Some(state) => Taken::Kept(state),
                     None => {
-                        let piece = (stretch.read)()?;
+                        let piece = (stretch.read)(stretch.kept)?;
                         bytes += piece.bytes();
                         // one stretch past the room is the store's memory to refuse
                         held.grow((bytes as u64).saturating_sub(held.bytes()), what)?;
