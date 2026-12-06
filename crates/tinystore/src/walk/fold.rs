@@ -89,16 +89,28 @@ pub(crate) struct Keeps<'a> {
     held: &'a mut Reservation,
     /// What the reservation holds that is not the fold's.
     beside: u64,
+    #[cfg_attr(
+        not(feature = "metrics"),
+        expect(dead_code, reason = "metrics' aggregate alone holds an answer between stretches")
+    )]
     what: &'a str,
 }
 
 impl Keeps<'_> {
     /// Holds `bytes` more, now or not at all.
+    #[cfg_attr(
+        not(feature = "metrics"),
+        expect(dead_code, reason = "metrics' aggregate alone holds an answer between stretches")
+    )]
     pub(crate) fn grow(&mut self, bytes: u64) -> Result<()> {
         self.held.grow(bytes, self.what)
     }
 
     /// Holds `to` bytes of what it held, the rest given back.
+    #[cfg_attr(
+        not(feature = "metrics"),
+        expect(dead_code, reason = "metrics' aggregate alone holds an answer between stretches")
+    )]
     pub(crate) fn shrink(&mut self, to: u64) {
         self.held.shrink(self.beside.saturating_add(to));
     }
