@@ -5,7 +5,15 @@
 // sdk` built.
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -73,7 +81,14 @@ export const ways: Way[] = [
 				'--directory',
 				`movies=${join(dir, 'movies')}`,
 			]
-			remotes.set(dir, spawn(binary!, args, { stdio: 'ignore' }))
+			// its stderr kept in a file, so that a server that died or would not
+			// stop says what it was doing; the child holds its own handle, ours closes at once
+			const stderr = openSync(join(dir, 'serve.stderr'), 'w')
+			try {
+				remotes.set(dir, spawn(binary!, args, { stdio: ['ignore', 'ignore', stderr] }))
+			} finally {
+				closeSync(stderr)
+			}
 			const serve = join(dir, 'store', 'server', 'SERVE')
 			let endpoints: string[] = []
 			// the server may still be writing SERVE when it appears: Windows
@@ -88,7 +103,7 @@ export const ways: Way[] = [
 			})
 			// a store the suite never had is a server no leave stops
 			return connect(endpoints[1]!, { token }).catch(async (err: unknown) => {
-				await stopRemote(dir)
+				await stopRemote(dir, true)
 				throw err
 			})
 		},
@@ -98,13 +113,59 @@ export const ways: Way[] = [
 	},
 ]
 
-async function stopRemote(dir: string): Promise<void> {
+/** How long a server told to stop may take before its stderr is printed, while the stop still waits. */
+const slowStop = 2_000
+
+/**
+ * Stops a remote server, and prints what it wrote to stderr when it had died
+ * before it was told to, when `failed`, or when a step of the stop failed or
+ * is slow: the Windows runner's stalls left nothing else of what it was doing.
+ */
+async function stopRemote(dir: string, failed = false): Promise<void> {
 	const server = remotes.get(dir)
-	if (server !== undefined && server.exitCode === null) {
-		const exited = new Promise(done => server.once('exit', done))
-		server.kill()
-		await exited
+	if (server === undefined) {
+		return
 	}
+	remotes.delete(dir)
+	const died = server.exitCode !== null || server.signalCode !== null
+	if (died || failed) {
+		printStderr(dir, died ? `died before it was stopped (${exitOf(server)})` : 'failed to start')
+	}
+	if (died) {
+		return
+	}
+	const exited = new Promise(done => server.once('exit', done))
+	const slow = setTimeout(() => printStderr(dir, `not stopped after ${slowStop} ms`), slowStop)
+	try {
+		if (!server.kill()) {
+			printStderr(dir, 'refused the signal to stop')
+		}
+		await exited
+	} catch (err) {
+		printStderr(dir, `failed to stop: ${String(err)}`)
+		throw err
+	} finally {
+		clearTimeout(slow)
+	}
+}
+
+function exitOf(server: ChildProcess): string {
+	return server.signalCode === null ? `exit code ${server.exitCode}` : `signal ${server.signalCode}`
+}
+
+/** Prints the last 200 lines a remote server wrote to stderr, read and closed at once. */
+function printStderr(dir: string, what: string): void {
+	let lines: string[]
+	try {
+		lines = readFileSync(join(dir, 'serve.stderr'), 'utf8').split('\n')
+	} catch (err) {
+		process.stderr.write(
+			`the remote server of ${dir} ${what}; its stderr is unread: ${String(err)}\n`,
+		)
+		return
+	}
+	const last = lines.slice(-200).join('\n')
+	process.stderr.write(`the remote server of ${dir} ${what}; the end of its stderr:\n${last}\n`)
 }
 
 export async function until(done: () => boolean | Promise<boolean>): Promise<void> {
