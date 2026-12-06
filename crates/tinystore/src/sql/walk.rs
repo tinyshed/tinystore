@@ -4,21 +4,18 @@
 //!
 //! A part is read on the store's pool, or on the thread that asked over the
 //! wire, and decoded by whoever takes it, outside the read: the snapshot
-//! covers fetching the bytes alone. The reader waits for room for its next
-//! part, two parts ahead of the program at most:
-//!
-//! ```text
-//! reader: [part 3, being read] → [part 2][part 1], waiting → program: part 0, a row at a time
-//! ```
+//! covers fetching the bytes alone. The parts waiting, the program's end and
+//! the reader's turns are the store's [`walk`](crate::walk), which every
+//! engine's long work is read by; what is here is what a statement's rows
+//! are to it.
 //!
 //! A snapshot is the oldest the write-ahead log keeps, so a walk holds one
 //! for [`BOUND`] at most. Ordered by a unique key, it reads on past that in a
 //! snapshot of its own, after the last row it gave, as `list` pages; any other
 //! walk fails `limit` there, naming `list`.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, Statement, params_from_iter};
@@ -30,6 +27,9 @@ use super::statement::Sql;
 use super::values::Value;
 use crate::pool::Pool;
 use crate::sqlite::given;
+#[cfg(test)]
+use crate::walk::AHEAD;
+use crate::walk::{Cut, Out, Reads};
 use crate::{Error, Result};
 
 /// How long a walk holds one snapshot at most, by the store's clock, as
@@ -37,14 +37,6 @@ use crate::{Error, Result};
 pub(crate) const BOUND: Duration = Duration::from_millis(HELD.bound);
 /// [`BOUND`] as a refusal names it, in milliseconds.
 pub(crate) use crate::limits::SNAPSHOT_MILLIS as HELD;
-
-/// The parts a walk keeps read ahead of its program: one for the program to
-/// take while the next is read.
-const AHEAD: usize = 2;
-
-/// How long a reader waiting for room sleeps before it reads the store's
-/// clock again: a test's clock moves without waking it.
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// A column a walk's rows are ordered by, named as the rows name it.
 #[derive(Clone, Debug)]
@@ -85,75 +77,41 @@ pub(crate) struct Walking {
     pub(crate) bound: usize,
 }
 
-/// How a walk ended, after its parts.
+/// A statement that turned out to write: it is no walk, and its rows come as
+/// `all` reads them.
 #[derive(Debug)]
-pub(crate) enum End {
-    Done,
-    Failed(Error),
-    /// The statement writes: it is no walk, and its rows come as `all` reads
-    /// them.
-    Writes,
-}
+pub(crate) struct Writes;
 
-/// What a taker finds.
-pub(crate) enum Taken<P> {
-    Part(P),
-    End(End),
-    /// Nothing yet: the reader calls back once a part or the end comes.
-    Pending,
-}
-
-/// A walk's first answer, as [`Walk::first`] finds it.
+/// The program's end of a walk of a statement's rows.
+pub(crate) type Walk<P> = crate::walk::Walk<StatementRows<P>>;
+/// How a walk of rows ended, after its parts.
+pub(crate) type End = crate::walk::End<Writes>;
+/// What a taker of a walk's rows finds.
+pub(crate) type Taken<P> = crate::walk::Taken<P, Writes>;
+/// A walk's first answer over the wire.
 #[cfg(feature = "wire")]
-pub(crate) enum First<P> {
-    Whole(Option<P>),
-    End(End),
-    Parts,
-}
+pub(crate) type First<P> = crate::walk::First<P, Writes>;
 
-/// The program's end of a walk: the parts as they are read. Dropped, it
-/// stops the reader at its next row, which gives its reader back.
-pub(crate) struct Walk<P: Part> {
-    shared: Arc<Shared<P>>,
-}
-
-/// The reading end of a walk, which runs it: on this thread, or on the pool.
-pub(crate) struct Reader<P: Part> {
-    shared: Arc<Shared<P>>,
-    after: Option<Vec<Value>>,
-    first: bool,
-    /// Whether it ran: one the pool dropped unrun, as its store closed, ends
-    /// the walk as closed rather than leave its program waiting for ever.
-    ran: bool,
-}
-
-struct Shared<P> {
+/// A statement's rows as a walk reads them, into parts of `P`.
+pub(crate) struct StatementRows<P> {
     walking: Walking,
-    pool: Arc<Pool>,
-    state: Mutex<State<P>>,
-    changed: Condvar,
-    left: AtomicBool,
+    part: PhantomData<fn() -> P>,
 }
 
-type Wake = Arc<dyn Fn() + Send + Sync>;
+/// Where a walk of rows stands between two snapshots.
+pub(crate) struct Standing {
+    /// Its key's values in the last row it gave, which the next snapshot
+    /// reads on after.
+    after: Option<Vec<Value>>,
+    /// No part was begun yet: the walk's first names its columns.
+    first: bool,
+}
 
 /// A walk's columns, and where among them its key's columns are.
 type Named = (Arc<[String]>, Option<Vec<usize>>);
 
-struct State<P> {
-    parts: VecDeque<P>,
-    end: Option<End>,
-    /// Where the walk reads on once the program takes a part: a snapshot
-    /// ended, and found no room to begin the next.
-    resume: Option<Vec<Value>>,
-    /// Called once a part or the end comes: an awaited walk's waker, or the
-    /// wire's sending.
-    wake: Option<Wake>,
-    taken_end: bool,
-}
-
-/// How a snapshot of a walk ended.
-enum Cut {
+/// How one statement's steps ended.
+enum Stepped {
     Done,
     Writes,
     /// Its time passed: the walk reads on after these values of its key.
@@ -163,248 +121,71 @@ enum Cut {
 
 impl<P: Part> Walk<P> {
     /// A walk of `walking`'s rows and its reader, which runs nothing yet.
-    pub(crate) fn new(walking: Walking) -> Result<(Walk<P>, Reader<P>)> {
+    pub(crate) fn new(walking: Walking) -> Result<(Walk<P>, crate::walk::Reader<StatementRows<P>>)> {
         let pool = Pool::of(&walking.database.store()?)?;
-        let state = State { parts: VecDeque::new(), end: None, resume: None, wake: None, taken_end: false };
-        let changed = Condvar::new();
-        let shared =
-            Arc::new(Shared { walking, pool, state: Mutex::new(state), changed, left: AtomicBool::new(false) });
-        let reader = Reader { shared: Arc::clone(&shared), after: None, first: true, ran: false };
-        Ok((Walk { shared }, reader))
-    }
-
-    /// The next part or the end, waiting for them.
-    pub(crate) fn wait(&self) -> Taken<P> {
-        let mut state = self.shared.lock();
-        loop {
-            match self.shared.take(&mut state, |_| true) {
-                (Taken::Pending, _) => {}
-                (taken, reader) => {
-                    drop(state);
-                    if let Some(reader) = reader {
-                        reader.spawn();
-                    }
-                    return taken;
-                }
-            }
-            state = self.shared.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    /// The next part when `takes` takes it, told whether another part or the
-    /// end follows it, or the end; `Pending` otherwise, and `wake` is called
-    /// once that may have changed. Taken, its `last` says whether it was the
-    /// walk's last part.
-    #[cfg(any(feature = "wire", feature = "async"))]
-    pub(crate) fn take(&self, takes: impl Fn(&P, bool) -> bool, wake: Wake) -> (Taken<P>, bool) {
-        let mut state = self.shared.lock();
-        let followed = state.parts.len() >= 2 || state.end.is_some();
-        let (taken, reader) = self.shared.take(&mut state, |part| takes(part, followed));
-        if matches!(taken, Taken::Pending) {
-            state.wake = Some(wake);
-        }
-        let last = state.parts.is_empty() && matches!(state.end, Some(End::Done));
-        drop(state);
-        if let Some(reader) = reader {
-            reader.spawn();
-        }
-        (taken, last)
-    }
-
-    /// What the walk's first answer is, once it is known: its rows whole, in
-    /// one part or none, when it read them all; how it failed, before any
-    /// part; or that its parts go one after another.
-    #[cfg(feature = "wire")]
-    pub(crate) fn first(&self) -> Option<First<P>> {
-        let mut state = self.shared.lock();
-        match (state.parts.len(), &state.end) {
-            (0 | 1, Some(End::Done)) => {
-                state.taken_end = true;
-                Some(First::Whole(state.parts.pop_front()))
-            }
-            (0, Some(_)) => {
-                state.taken_end = true;
-                state.end.take().map(First::End)
-            }
-            (parts, _) if parts >= AHEAD => Some(First::Parts),
-            (_, Some(_)) => Some(First::Parts),
-            _ => None,
-        }
-    }
-
-    /// The parts read ahead of the program, waiting to be taken.
-    #[cfg(test)]
-    pub(crate) fn queued(&self) -> usize {
-        self.shared.lock().parts.len()
-    }
-
-    /// Whether a snapshot ended where the walk reads on once a part is taken.
-    #[cfg(test)]
-    pub(crate) fn resuming(&self) -> bool {
-        self.shared.lock().resume.is_some()
-    }
-
-    /// Whether the walk read its last row, or failed.
-    #[cfg(test)]
-    pub(crate) fn ended(&self) -> bool {
-        let state = self.shared.lock();
-        state.end.is_some() || state.taken_end
-    }
-
-    /// Calls `wake` each time a part or the end comes, until another is given.
-    #[cfg(feature = "wire")]
-    pub(crate) fn on_change(&self, wake: Wake) {
-        self.shared.lock().wake = Some(wake);
+        Ok(crate::walk::Walk::of(StatementRows { walking, part: PhantomData }, pool))
     }
 }
 
-impl<P: Part> Drop for Walk<P> {
-    fn drop(&mut self) {
-        self.shared.left.store(true, Ordering::SeqCst);
-        let mut state = self.shared.lock();
-        state.wake = None;
-        let parts = std::mem::take(&mut state.parts);
-        drop(state);
-        drop(parts);
-        self.shared.changed.notify_all();
-    }
-}
+impl<P: Part> Reads for StatementRows<P> {
+    type Part = P;
+    type Carried = Standing;
+    type Other = Writes;
 
-impl<P: Part> Reader<P> {
-    /// Runs the walk on the store's pool.
-    pub(crate) fn spawn(self) {
-        let pool = Arc::clone(&self.shared.pool);
-        pool.run(Box::new(move || self.run()));
+    fn begin(&self) -> Standing {
+        Standing { after: None, first: true }
     }
 
-    /// Reads the walk's rows on this thread, a snapshot after another, until
-    /// it read them all, failed, or found no room to begin a snapshot: the
-    /// program's next take then runs the rest on the pool.
-    pub(crate) fn run(mut self) {
-        self.ran = true;
-        let shared = Arc::clone(&self.shared);
-        loop {
-            let ended = match shared.snapshot(self.after.as_deref(), &mut self.first) {
-                Ok(Cut::Left) => return,
-                Ok(Cut::At(after)) => {
-                    let mut state = shared.lock();
-                    if state.parts.len() < AHEAD {
-                        drop(state);
-                        self.after = Some(after);
-                        continue;
-                    }
-                    state.resume = Some(after);
-                    return;
-                }
-                Ok(Cut::Done) => End::Done,
-                Ok(Cut::Writes) => End::Writes,
-                Err(error) => End::Failed(shared.walking.database.failed_by(&shared.walking.statement)(error)),
-            };
-            return shared.end(ended);
-        }
-    }
-}
-
-impl<P: Part> Drop for Reader<P> {
-    fn drop(&mut self) {
-        if !self.ran {
-            let database = super::engine::described(self.shared.walking.database.name());
-            self.shared.end(End::Failed(Error::closed(format!("{database}: a walk of its rows: the store closed"))));
-        }
-    }
-}
-
-impl<P: Part> Shared<P> {
-    fn lock(&self) -> MutexGuard<'_, State<P>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Takes the next part when `takes` takes it, or the end once the parts
-    /// are taken; and, once there is room where a snapshot ended, the reader
-    /// that reads on, which its caller spawns outside the lock.
-    fn take(self: &Arc<Self>, state: &mut State<P>, takes: impl Fn(&P) -> bool) -> (Taken<P>, Option<Reader<P>>) {
-        if let Some(part) = state.parts.front() {
-            if !takes(part) {
-                return (Taken::Pending, None);
-            }
-            let part = state.parts.pop_front().map_or(Taken::Pending, Taken::Part);
-            self.changed.notify_all();
-            let after = if state.parts.len() < AHEAD { state.resume.take() } else { None };
-            let reader =
-                after.map(|after| Reader { shared: Arc::clone(self), after: Some(after), first: false, ran: false });
-            return (part, reader);
-        }
-        if state.taken_end {
-            return (Taken::End(End::Done), None);
-        }
-        match state.end.take() {
-            Some(end) => {
-                state.taken_end = true;
-                (Taken::End(end), None)
-            }
-            None => (Taken::Pending, None),
-        }
-    }
-
-    fn end(&self, ended: End) {
-        let mut state = self.lock();
-        state.end = Some(ended);
-        self.woken(state);
-    }
-
-    /// Wakes whoever waits for a part, outside the lock: the wire sends from
-    /// its waking.
-    fn woken(&self, state: MutexGuard<'_, State<P>>) {
-        let wake = state.wake.clone();
-        drop(state);
-        self.changed.notify_all();
-        if let Some(wake) = wake {
-            wake();
-        }
-    }
-
-    /// Queues a part once there is room, waiting no later than `deadline`;
-    /// past it the part goes in anyway, and the walk ends its snapshot.
-    fn push(&self, mut part: P, deadline: SystemTime) {
-        part.seal();
-        let mut state = self.lock();
-        while state.parts.len() >= AHEAD && !self.left() {
-            let Ok(left) = deadline.duration_since(self.walking.database.now()) else {
-                break;
-            };
-            let waited = self.changed.wait_timeout(state, left.min(LOOK_AGAIN));
-            state = waited.unwrap_or_else(PoisonError::into_inner).0;
-        }
-        if self.left() {
-            return;
-        }
-        state.parts.push_back(part);
-        self.woken(state);
-    }
-
-    fn left(&self) -> bool {
-        self.left.load(Ordering::SeqCst)
-    }
-
-    /// Reads one snapshot of the walk's rows, after `after` when it reads on.
-    /// The part it was reading when its rows ended goes once its reader is
-    /// given back.
-    fn snapshot(&self, after: Option<&[Value]>, first: &mut bool) -> Result<Cut> {
+    /// Reads one snapshot of the walk's rows, after the last row given when
+    /// it reads on. The part it was reading when its rows ended goes once
+    /// its reader is given back.
+    fn snapshot(&self, standing: &mut Standing, out: &Out<'_, Self>) -> Result<Cut<Writes>> {
         let walking = &self.walking;
         let deadline = walking.database.now() + BOUND;
-        let statement = match (after, &walking.key) {
+        let statement = match (&standing.after, &walking.key) {
             (Some(after), Some(key)) => read_on(&walking.statement, key, after)?,
             _ => walking.statement.clone(),
         };
-        let read =
-            |connection: &Connection| given(statement.text(), || self.step(connection, &statement, deadline, first));
-        let (cut, last) = walking.database.file().read(read)?;
+        let first = &mut standing.first;
+        let read = |connection: &Connection| {
+            given(statement.text(), || self.step(connection, &statement, deadline, first, out))
+        };
+        let (stepped, last) = walking.database.file().read(read)?;
         if let Some(last) = last {
-            self.push(last, deadline);
+            queue(out, last, deadline);
         }
-        Ok(cut)
+        Ok(match stepped {
+            Stepped::Done => Cut::Done,
+            Stepped::Writes => Cut::Other(Writes),
+            Stepped::Left => Cut::Left,
+            Stepped::At(after) => {
+                standing.after = Some(after);
+                Cut::Again
+            }
+        })
     }
 
+    fn now(&self) -> SystemTime {
+        self.walking.database.now()
+    }
+
+    fn failed(&self, error: Error) -> Error {
+        self.walking.database.failed_by(&self.walking.statement)(error)
+    }
+
+    fn closed(&self) -> Error {
+        let database = super::engine::described(self.walking.database.name());
+        Error::closed(format!("{database}: a walk of its rows: the store closed"))
+    }
+}
+
+/// Queues a part as its taker reads it.
+fn queue<P: Part>(out: &Out<'_, StatementRows<P>>, mut part: P, deadline: SystemTime) {
+    part.seal();
+    out.push(part, deadline);
+}
+
+impl<P: Part> StatementRows<P> {
     /// Steps the statement, a part after another, until its rows end or its
     /// time passed at a part's end, and gives the part it was reading. Past
     /// forty lines: one loop over a cursor that borrows its statement.
@@ -414,18 +195,19 @@ impl<P: Part> Shared<P> {
         statement: &Sql,
         deadline: SystemTime,
         first: &mut bool,
-    ) -> Result<(Cut, Option<P>)> {
+        out: &Out<'_, Self>,
+    ) -> Result<(Stepped, Option<P>)> {
         let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
         if !prepared.readonly() {
-            return Ok((Cut::Writes, None));
+            return Ok((Stepped::Writes, None));
         }
         statement.check(prepared.parameter_count())?;
         let mut rows =
             prepared.query(params_from_iter(statement.values())).map_err(|error| failure("its rows", error))?;
         let (mut named, mut part, mut last_key) = (None, None::<P>, None);
         loop {
-            if self.left() {
-                return Ok((Cut::Left, None));
+            if out.left() {
+                return Ok((Stepped::Left, None));
             }
             let Some(row) = rows.next().map_err(|error| failure("its rows", error))? else {
                 break;
@@ -439,7 +221,7 @@ impl<P: Part> Shared<P> {
                 values.collect::<rusqlite::Result<Vec<Value>>>().map_err(|error| failure("its rows", error))?;
             let weight = P::weight(&values);
             if let Some(full) = part.take_if(|part| part.bytes() + weight > self.walking.bound) {
-                self.push(full, deadline);
+                queue(out, full, deadline);
                 if self.walking.database.now() > deadline {
                     return Ok((self.cut(at.as_deref(), last_key, &values)?, None));
                 }
@@ -455,7 +237,7 @@ impl<P: Part> Shared<P> {
             // a walk of no rows still names its columns
             part = Some(self.begin(&named_columns(&prepared)?.0.into(), first));
         }
-        Ok((Cut::Done, part))
+        Ok((Stepped::Done, part))
     }
 
     fn begin(&self, columns: &Arc<[String]>, first: &mut bool) -> P {
@@ -479,7 +261,7 @@ impl<P: Part> Shared<P> {
     /// row's key, when the next row's differs. A walk without a key, or whose
     /// next row shares the last one's, fails `limit`: reading on after it
     /// would skip the rows that share it.
-    fn cut(&self, at: Option<&[usize]>, last: Option<Vec<Value>>, next: &[Value]) -> Result<Cut> {
+    fn cut(&self, at: Option<&[usize]>, last: Option<Vec<Value>>, next: &[Value]) -> Result<Stepped> {
         let (Some(at), Some(last)) = (at, last) else {
             return Err(HELD.run_out(format!(
                 "its walk held one snapshot past its {BOUND:?}: order it by a unique key to read on past one \
@@ -492,7 +274,7 @@ impl<P: Part> Shared<P> {
                  order with a unique column to read on past one snapshot, or read it a page at a time with list"
             )));
         }
-        Ok(Cut::At(last))
+        Ok(Stepped::At(last))
     }
 }
 

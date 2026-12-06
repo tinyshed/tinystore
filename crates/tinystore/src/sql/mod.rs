@@ -77,7 +77,7 @@ pub(crate) use {
 pub(crate) use {
     rows::Rows,
     run::Wanted,
-    walk::{End, Key, Taken, Walk, Walking},
+    walk::{End, Key, Taken, Walk, Walking, Writes},
 };
 
 // What the async API's queries are made of: the blocking builder's parts and statements, and a walk's rows.

@@ -11,7 +11,7 @@ use super::database::Database;
 use super::rows::{Decoding, Nested, Rows};
 use super::run::Wanted;
 use super::statement::Sql;
-use super::walk::{End, Key, Taken, Walk, Walking};
+use super::walk::{End, Key, Taken, Walk, Walking, Writes};
 use crate::{Error, Result};
 
 /// The bytes of values a part of a walk holds: a few of them are read ahead,
@@ -63,7 +63,7 @@ impl<T: DeserializeOwned> Each<T> {
             Taken::Part(part) => Source::Walk(walk, Some(part.decoding(Arc::clone(&nested)))),
             Taken::End(End::Done) | Taken::Pending => Source::Done,
             Taken::End(End::Failed(error)) => return Err(error),
-            Taken::End(End::Writes) => {
+            Taken::End(End::Other(Writes)) => {
                 database.remember_write(&statement);
                 return Ok(Each::read(database.rows_of(&statement, Wanted::All)?, nested, fail));
             }

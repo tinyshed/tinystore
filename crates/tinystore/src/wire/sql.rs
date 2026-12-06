@@ -22,7 +22,8 @@ use crate::engine::SharedFile;
 use crate::limits::{ANSWER_BYTES, ROW_BYTES};
 use crate::sql::{
     Answer, Columns, Database, Direction, Done, End, First, Found, Given, Held, Keep, Kept, Key, Listed, Migrations,
-    Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write, is_query,
+    Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write, Writes,
+    is_query,
 };
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Store, Transaction};
@@ -381,7 +382,7 @@ impl FirstAnswer {
         match found {
             First::Whole(part) => done(Ok(Queried::Whole(part.map(|part| part.message).unwrap_or_default()))),
             First::End(End::Failed(error)) => done(Err(Failure::from(error))),
-            First::End(End::Writes) => {
+            First::End(End::Other(Writes)) => {
                 let (database, statement) = &self.asked;
                 database.remember_write(statement);
                 let asked = Ok((database.clone(), statement.clone(), Wanted::All));
@@ -834,7 +835,7 @@ impl Downloading {
                             lock(downloads).remove(&self.stream);
                             let last = match ended {
                                 End::Failed(error) => Err(Failure::from(error)),
-                                End::Done | End::Writes => Ok(SqlRows::default().encode()),
+                                End::Done | End::Other(Writes) => Ok(SqlRows::default().encode()),
                             };
                             return (self.link.finish)(last);
                         }

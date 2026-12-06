@@ -11,7 +11,7 @@ use futures_core::Stream;
 use serde::de::DeserializeOwned;
 
 use super::Database;
-use crate::sql::{Decoding, End, Key, Nested, PART_BYTES, Rows, Sql, Taken, Walk, Walking, Wanted};
+use crate::sql::{Decoding, End, Key, Nested, PART_BYTES, Rows, Sql, Taken, Walk, Walking, Wanted, Writes};
 use crate::{Error, Result};
 
 type Read<T> = Pin<Box<dyn Future<Output = Result<Vec<T>>> + Send>>;
@@ -105,7 +105,7 @@ impl<T: DeserializeOwned + Send + 'static> Each<T> {
         match ended {
             End::Done => Some(Poll::Ready(None)),
             End::Failed(error) => Some(Poll::Ready(Some(Err(error)))),
-            End::Writes => {
+            End::Other(Writes) => {
                 database.db.remember_write(&statement);
                 self.rows = Source::Reading(self.read(&database, statement));
                 None

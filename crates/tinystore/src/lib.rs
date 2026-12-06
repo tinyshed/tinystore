@@ -96,6 +96,8 @@ mod timer;
 mod transaction;
 #[cfg(feature = "typos")]
 pub mod typos;
+#[cfg(feature = "sql")]
+mod walk;
 #[cfg(feature = "wire")]
 pub(crate) mod wire;
 
