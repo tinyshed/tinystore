@@ -11,7 +11,8 @@
 //!
 //! Each walks every event the read finds, a page at a time, so that what it
 //! holds is its answer and never the events; but a count of a range alone,
-//! which its rows answer without an event built (`rows.rs`).
+//! and an aggregate of one that only counts, a row a span of time: their
+//! rows answer those without an event built (`rows.rs`).
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -152,6 +153,11 @@ impl Aggregate {
         self
     }
 
+    /// Whether its rows are spans of time and their counts alone.
+    fn only_counts(&self) -> bool {
+        self.by.is_empty() && self.stats.is_empty() && self.distinct.is_empty()
+    }
+
     /// A row for every span of the range the stream keeps, of each value of
     /// `by` the answer has, an empty one counting 0: the read needs a start,
     /// `since` or `from`, and the rows, filled ones too, are 10,000 at most.
@@ -242,9 +248,20 @@ impl List {
         let filled =
             if aggregate.fill { self.kept_span()?.map(|kept| spans.within(kept, first)).transpose()? } else { None };
         let mut rows = Rows { asked: aggregate, rows: HashMap::new(), held: Held::default() };
-        for event in self.walk("aggregate")? {
-            let event = event?;
-            rows.add(spans.start(unix_nanos(event.at), first), &event)?;
+        let events = self.walk("aggregate")?;
+        if aggregate.only_counts() && self.asks_a_range_alone() {
+            // from the rows' own counts where a span holds a row whole, its times alone otherwise
+            let span_of = |at: i64| {
+                let begins = spans.start(at, first);
+                (begins, spans.end(begins))
+            };
+            let counted = self.spans_by_rows(&span_of, &mut |begins, events| rows.add_events(begins, events));
+            counted.map_err(|error| self.within(error))?;
+        } else {
+            for event in events {
+                let event = event?;
+                rows.add(spans.start(unix_nanos(event.at), first), &event)?;
+            }
         }
         if let Some(starts) = filled {
             rows.fill(&starts)?;
@@ -295,13 +312,22 @@ impl Spans {
                 return Err(past_rows());
             }
             starts.push(at);
-            at = match self {
-                Spans::Range => break,
-                Spans::Every(every) => at.saturating_add(*every),
-                Spans::Calendar(zoned) => zoned.end_nanos(at),
-            };
+            if matches!(self, Spans::Range) {
+                break;
+            }
+            at = self.end(at);
         }
         Ok(starts)
+    }
+
+    /// Where the span after the one that begins at `start` begins; never,
+    /// when the range is one row.
+    fn end(&self, start: i64) -> i64 {
+        match self {
+            Spans::Range => i64::MAX,
+            Spans::Every(every) => start.saturating_add(*every),
+            Spans::Calendar(zoned) => zoned.end_nanos(start),
+        }
     }
 
     /// The local date a calendar's span that begins at `start` begins on.
@@ -599,6 +625,18 @@ struct Summing {
 }
 
 impl Rows<'_> {
+    /// Counts `events` more in the row of a span, of an aggregate that only
+    /// counts.
+    fn add_events(&mut self, at: i64, events: u64) -> Result<()> {
+        let key = (at, Value::Array(Vec::new()).to_string());
+        if !self.rows.contains_key(&key) && self.rows.len() == MOST_ROWS {
+            return Err(past_rows());
+        }
+        let asked = self.asked;
+        self.rows.entry(key).or_insert_with(|| Filling::empty(asked, Vec::new())).count += events;
+        Ok(())
+    }
+
     fn add(&mut self, at: i64, event: &Event) -> Result<()> {
         let by: Vec<Value> = self.asked.by.iter().map(|key| value_of(event, key).unwrap_or(Value::Null)).collect();
         let key = (at, Value::Array(by.clone()).to_string());

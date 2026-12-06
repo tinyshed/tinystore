@@ -10,6 +10,9 @@
 //! their times    1 and 5, and 7: read, and those in the range counted
 //! ```
 //!
+//! An aggregate that only counts, a row a span of time, takes a row's count
+//! the same way where one span holds the row whole.
+//!
 //! A row's count is its events' only while the range holds it whole, its
 //! stream still keeps its first event, no delete left a hole in its segment,
 //! which a block's count goes on counting, and no read met it damaged: a
@@ -193,15 +196,7 @@ impl Fold<Rows<'_>> for Count<'_> {
     }
 
     fn fold(&self, piece: RowPiece) -> Result<u64> {
-        let Some((from, to)) = self.asked.kept_range(piece.stream) else { return Ok(0) };
-        let times = if piece.head {
-            head::parse(&piece.body, &mut Codec::default()).map(|events| events.iter().map(|event| event.at).collect())
-        } else {
-            block::times(&piece.body).map_err(|error| error.within(format!("block {}", piece.id)))
-        };
-        let part = if piece.head { (Part::HeadRow, piece.id) } else { (Part::Segment, piece.segment) };
-        let times: Vec<i64> = times.map_err(|error| self.records.met(part, self.asked.name_of(piece.stream), error))?;
-        Ok(times.iter().filter(|at| (from..=to).contains(*at)).count() as u64)
+        Ok(times_in(self.records, self.asked, &piece)?.len() as u64)
     }
 
     fn join(&mut self, events: u64) -> Result<()> {
@@ -214,7 +209,84 @@ impl Fold<Rows<'_>> for Count<'_> {
     }
 }
 
+/// The times of a row's events that its stream's range holds: a block's from
+/// its times alone, a head row's from its events. A row that no longer reads
+/// is named as a drop names it, and kept for one.
+fn times_in(records: &Records, asked: &Asked, piece: &RowPiece) -> Result<Vec<i64>> {
+    let Some((from, to)) = asked.kept_range(piece.stream) else { return Ok(Vec::new()) };
+    let times = if piece.head {
+        head::parse(&piece.body, &mut Codec::default()).map(|events| events.iter().map(|event| event.at).collect())
+    } else {
+        block::times(&piece.body).map_err(|error| error.within(format!("block {}", piece.id)))
+    };
+    let part = if piece.head { (Part::HeadRow, piece.id) } else { (Part::Segment, piece.segment) };
+    let mut times: Vec<i64> = times.map_err(|error| records.met(part, asked.name_of(piece.stream), error))?;
+    times.retain(|at| (from..=to).contains(at));
+    Ok(times)
+}
+
+/// How many events of a range each span of time holds, given to `into` a
+/// span and a count at a time; a span may be given more than once.
+struct InSpans<'a> {
+    records: &'a Records,
+    asked: &'a Asked,
+    /// The span that holds a time: where it begins, and where the next does.
+    span_of: &'a dyn Fn(i64) -> (i64, i64),
+    into: &'a mut dyn FnMut(i64, u64) -> Result<()>,
+}
+
+impl Fold<Rows<'_>> for InSpans<'_> {
+    /// Spans by where they begin, and the events of each.
+    type State = Vec<(i64, u64)>;
+    type Answer = ();
+
+    fn kept(&self, kept: &RowKept) -> Option<Vec<(i64, u64)>> {
+        let Some((from, to)) = self.asked.kept_range(kept.stream) else { return Some(Vec::new()) };
+        let (begins, ends) = (self.span_of)(kept.first_at);
+        let whole = kept.exact && kept.first_at >= from && kept.last_at <= to && kept.last_at < ends;
+        whole.then(|| vec![(begins, kept.count)])
+    }
+
+    fn fold(&self, piece: RowPiece) -> Result<Vec<(i64, u64)>> {
+        let mut spans: Vec<(i64, u64)> = Vec::new();
+        // a block's times only grow, so nearly every event is in the span of the one before it
+        let mut span = (0, i64::MIN);
+        for at in times_in(self.records, self.asked, &piece)? {
+            if at < span.0 || at >= span.1 {
+                span = (self.span_of)(at);
+                spans.push((span.0, 0));
+            }
+            if let Some((_, events)) = spans.last_mut() {
+                *events += 1;
+            }
+        }
+        Ok(spans)
+    }
+
+    fn join(&mut self, spans: Vec<(i64, u64)>) -> Result<()> {
+        spans.into_iter().filter(|(_, events)| *events > 0).try_for_each(|(begins, events)| (self.into)(begins, events))
+    }
+
+    fn finish(self) -> Result<()> {
+        Ok(())
+    }
+}
+
 impl List {
+    /// Gives `into` how many events each span of time holds, of a read that
+    /// asks a range alone, from its rows, and says what it read of them.
+    pub(super) fn spans_by_rows(
+        &self,
+        span_of: &dyn Fn(i64) -> (i64, i64),
+        into: &mut dyn FnMut(i64, u64) -> Result<()>,
+    ) -> Result<Counted> {
+        let Some(asked) = self.asked()? else { return Ok(Counted::default()) };
+        let records = self.records();
+        let fold = InSpans { records, asked: &asked, span_of, into };
+        let (rows, memory) = (Rows { records, asked: &asked }, &records.memory);
+        run(&rows, fold, ROOM, memory, "records: an aggregate").map(|((), counted)| counted)
+    }
+
     /// How many events a read that asks a range alone finds, from its rows,
     /// and what the count read of them.
     pub(super) fn count_by_rows(&self) -> Result<(u64, Counted)> {

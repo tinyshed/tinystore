@@ -6,13 +6,14 @@ use std::time::{Duration, SystemTime};
 use serde_json::json;
 
 use super::super::block;
+use super::super::count::Aggregate;
 use super::super::events::Events;
 use super::super::fixture::{DAY, Fixture, SECOND, blocks, fixture, released, write_as};
 use super::super::maintain::maintain;
 use super::super::read::List;
-use crate::ErrorKind;
 use crate::records::{NewEvent, Not};
 use crate::sqlite::sql_error;
+use crate::{Calendar, ErrorKind};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// The events of a block of small events: a block's most.
@@ -193,4 +194,123 @@ fn a_count_over_a_row_a_read_met_damaged_fails_as_the_list_does() {
     assert_eq!(counted.kind(), ErrorKind::Corrupt, "{counted}");
     assert!(counted.to_string().contains("segment 1 of api"), "named as a drop names it: {counted}");
     assert_eq!(api.list().filter("user", Not(7)).count().unwrap_err().kind(), ErrorKind::Corrupt);
+}
+
+/// Spans of time, each where it begins and how many events it holds.
+type Counts = Vec<(SystemTime, u64)>;
+
+/// The spans of an aggregate that only counts, each where it begins and its
+/// count; and the same counted from the events, which an aggregate by a key
+/// no event has builds one by one. Those of no event are left out: `fill`
+/// gives them to an aggregate without `by` alone, whichever way it counts.
+fn spans_both_ways(list: &List, spans: &Aggregate) -> (Counts, Counts) {
+    let counts = |rows: Vec<super::super::count::Row>| {
+        rows.into_iter().filter(|row| row.count > 0).map(|row| (row.at, row.count)).collect()
+    };
+    let from_rows = list.aggregate(spans).unwrap();
+    let from_events = list.aggregate(&spans.clone().by(["no event has this key"])).unwrap();
+    (counts(from_rows), counts(from_events))
+}
+
+/// The spans every test of an aggregate cuts a range into.
+fn every_span() -> Vec<Aggregate> {
+    vec![
+        Aggregate::new(),
+        Aggregate::new().every(Duration::from_secs(300)),
+        Aggregate::new().every(HOUR),
+        Aggregate::new().every(DAY),
+        Aggregate::new().calendar(Calendar::Day, "Asia/Kathmandu"),
+        Aggregate::new().every(HOUR).fill(),
+    ]
+}
+
+fn aggregates_as_counted(list: &List, edges: &[SystemTime]) {
+    for (from, to) in ranges(edges) {
+        for spans in every_span() {
+            let ranged = list.clone().from(from).to(to);
+            let (from_rows, from_events) = spans_both_ways(&ranged, &spans);
+            assert_eq!(from_rows, from_events, "{spans:?} from {from:?} to {to:?}");
+        }
+    }
+}
+
+// contract: REC-25
+#[test]
+fn an_aggregate_that_only_counts_reads_no_row_one_span_holds_whole() {
+    let fixture = fixture();
+    let (api, base) = packed(&fixture, 16);
+    // what an aggregate of spans `every` long reads, the range one row without it
+    let cost = |every: Option<Duration>| {
+        let span_of = move |at: i64| match every.map(|every| every.as_nanos() as i64) {
+            Some(every) => (at.div_euclid(every) * every, at.div_euclid(every) * every + every),
+            None => (0, i64::MAX),
+        };
+        let mut events = 0;
+        let mut count = |_, more| {
+            events += more;
+            Ok(())
+        };
+        let counted = api.list().spans_by_rows(&span_of, &mut count).unwrap();
+        assert_eq!(events, 16 * BLOCK);
+        counted
+    };
+    // the store's clock stands at noon, so every block lies in one day of UTC
+    let by_day = cost(Some(DAY));
+    assert_eq!((by_day.kept, by_day.read, by_day.bytes), (16, 0, 0), "a day holds each block whole");
+    let none = cost(None);
+    assert_eq!((none.kept, none.read), (16, 0), "and so does a range that is one row");
+
+    // a block spans 1024 seconds: an hour's edge cuts those that hold one
+    let since_1970 = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let start = since_1970(base);
+    let cut = (0..16).filter(|block| (start + block * BLOCK) / 3600 != (start + block * BLOCK + BLOCK - 1) / 3600);
+    let by_hour = cost(Some(HOUR));
+    assert_eq!(by_hour.read, cut.count(), "the blocks an hour's edge cuts are read, their times alone");
+    assert_eq!(by_hour.kept + by_hour.read, 16);
+
+    let (from_rows, from_events) = spans_both_ways(&api.list(), &Aggregate::new().every(HOUR));
+    assert_eq!(from_rows, from_events);
+    let past = api.list().aggregate(&Aggregate::new().every(Duration::from_millis(10))).unwrap_err();
+    assert_eq!((past.kind(), past.fact("limit")), (ErrorKind::Limit, Some("aggregate rows")), "{past}");
+}
+
+// contract: REC-06, REC-25
+#[test]
+fn an_aggregate_from_rows_counts_what_one_from_events_counts() {
+    let fixture = fixture();
+    let (api, base) = packed(&fixture, 3);
+    api.append_all((0..5).map(|n| NewEvent::new("waits").at(base + SECOND * (3 * BLOCK as u32 + 10 + n)))).unwrap();
+    // a row that waits with its events out of the order of their times
+    let unordered = [900, 20, 7000, 3].map(|second| NewEvent::new("late").at(base + SECOND * second));
+    api.append_all(unordered).unwrap();
+    let mut edges = edges_of(base, 3);
+    edges.push(fixture.now());
+    edges.sort_unstable();
+    let coarse: Vec<SystemTime> = edges.iter().step_by(3).copied().collect();
+    aggregates_as_counted(&api.list(), &coarse);
+
+    // holes: a third of the events deleted
+    api.list().filter("user", &1).delete().unwrap();
+    aggregates_as_counted(&api.list(), &coarse);
+
+    // what v0.1.0 packed, of every stream
+    let released = released();
+    let start = released.now() - 6 * HOUR;
+    let edges: Vec<SystemTime> = (0..=6).map(|hour| start + HOUR * hour + SECOND * 450).collect();
+    aggregates_as_counted(&released.store.all_events().unwrap().list(), &edges);
+}
+
+// contract: REC-06, REC-25
+#[test]
+fn an_aggregate_from_rows_counts_each_stream_from_where_it_keeps_its_events() {
+    let fixture = fixture();
+    let short = fixture.store.events("short").keep(DAY).open().unwrap();
+    let base = fixture.now() - 4 * HOUR;
+    short.append_all((0..2 * BLOCK).map(|n| NewEvent::new("line").at(base + SECOND * n as u32))).unwrap();
+    fixture.pass(HOUR);
+    maintain(&fixture.store).unwrap();
+    fixture.pass(DAY + SECOND * 1500 - 5 * HOUR);
+    let edges = [base, base + SECOND * 1500, fixture.now()];
+    aggregates_as_counted(&short.list(), &edges);
+    aggregates_as_counted(&fixture.store.all_events().unwrap().list(), &edges);
 }
