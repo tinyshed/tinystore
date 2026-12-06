@@ -50,7 +50,7 @@ OpenAllEvents is every stream's events of the store, to read.
 func (a *AllEvents) Aggregate(ctx context.Context, q Query) ([]Row, error)
 ```
 
-Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields and their Distinct values.
+Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields, their Distinct values and their Percentiles.
 
 ### AllEvents.All
 
@@ -330,7 +330,7 @@ OpenEvents opens a stream of events on a store, or through a database: the strea
 func (e *Events) Aggregate(ctx context.Context, q Query) ([]Row, error)
 ```
 
-Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields and their Distinct values.
+Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields, their Distinct values and their Percentiles.
 
 ### Events.All
 
@@ -673,6 +673,17 @@ type Page struct {
 
 Page is a page of events, and where the next begins: "" on the last.
 
+## Percentile
+
+```go
+type Percentile struct {
+	Percent float64
+	Value   json.Number
+}
+```
+
+Percentile is a field's number in a row at Percent of its numbers, an integer exact, as json.Number spells it.
+
 ## Query
 
 ```go
@@ -712,6 +723,10 @@ type Query struct {
 	Stats []string
 	// Distinct is fields whose different values a row counts.
 	Distinct []string
+	// Percentiles is fields whose percentiles a row gives, each percent
+	// above 0 and at most 100: {"ms": {50, 95, 99}}. Each is exact, the
+	// row's own number at the rank of percent × its numbers, rounded up.
+	Percentiles map[string][]float64
 	// Fill gives a row for every span of the range the stream keeps, an
 	// empty one counting 0; it needs Since or From.
 	Fill bool
@@ -749,6 +764,9 @@ type Row struct {
 	By       map[string]any
 	Stats    map[string]Stats
 	Distinct map[string]int
+	// Percentiles is each field's percentiles in the order Query asked them;
+	// a field with no number in the row is absent.
+	Percentiles map[string][]Percentile
 	// Date is the local date a calendar's row begins on, "2026-11-19": a
 	// week's Monday, a month's first; "" without a calendar.
 	Date string

@@ -197,6 +197,69 @@ fn a_sum_of_integers_is_exact_and_a_fraction_makes_it_a_floats() {
     assert_eq!(stats.sum, Number::Float(3.0 * huge as f64 + 1.5));
 }
 
+// contract: REC-28
+#[test]
+fn a_percentile_is_the_rows_own_number_at_its_nearest_rank_exact() {
+    let fixture = fixture();
+    let http = fixture.events("http");
+    // 99 requests of 20 ms and one of 4 s, whose mean of 59.8 describes none of them
+    let request = |n: u32| {
+        let route = if n < 50 { "/orders" } else { "/login" };
+        NewEvent::new("request").fields(&json!({ "route": route, "ms": if n == 99 { 4000 } else { 20 } }))
+    };
+    http.append_all((0..100).map(request)).unwrap();
+    let ranked = |asked: Aggregate| http.list().aggregate(&asked).unwrap();
+    let whole = |percent: f64, value: i128| Percentile { percent, value: Number::Integer(value) };
+    let rows = ranked(Aggregate::new().percentiles(["ms"], [50.0, 95.0, 99.0, 99.9, 100.0]));
+    let asked = [whole(50.0, 20), whole(95.0, 20), whole(99.0, 20), whole(99.9, 4000), whole(100.0, 4000)];
+    assert_eq!(rows[0].percentiles, BTreeMap::from([("ms".to_owned(), asked.to_vec())]));
+    // a row a value of by, each of its own numbers; a field with no number has none in a row
+    let rows = ranked(Aggregate::new().by(["route"]).percentiles(["ms", "route"], [99.0]).percentiles(["ms"], [1.0]));
+    let of = |row: &Row| (row.by["route"].clone(), row.percentiles.clone());
+    let ms = |value: i128| BTreeMap::from([("ms".to_owned(), vec![whole(99.0, value), whole(1.0, 20)])]);
+    assert_eq!(rows.iter().map(of).collect::<Vec<_>>(), [(json!("/login"), ms(4000)), (json!("/orders"), ms(20))]);
+    // an integer past 2⁵³ and a float beside it keep their order and their bits
+    let big = fixture.events("big");
+    let numbers = [json!(9_007_199_254_740_993_u64), json!(9_007_199_254_740_992.0), json!(u64::MAX), json!(-1.5)];
+    big.append_all(numbers.iter().map(|n| NewEvent::new("n").fields(&json!({ "n": n, "text": "7" })))).unwrap();
+    let rows = big.list().aggregate(&Aggregate::new().percentiles(["n", "text"], [25.0, 50.0, 75.0, 100.0])).unwrap();
+    let values: Vec<Number> = rows[0].percentiles["n"].iter().map(|ranked| ranked.value).collect();
+    let expected = [
+        Number::Float(-1.5),
+        Number::Float(9_007_199_254_740_992.0),
+        Number::Integer(9_007_199_254_740_993),
+        Number::Integer(i128::from(u64::MAX)),
+    ];
+    assert_eq!((values.as_slice(), rows[0].percentiles.get("text")), (expected.as_slice(), None));
+    for refused in [0.0, 100.5, f64::NAN] {
+        let refused = big.list().aggregate(&Aggregate::new().percentiles(["n"], [refused])).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Invalid, "{refused}");
+    }
+}
+
+// contract: ERR-05, REC-28
+#[test]
+fn the_numbers_a_percentile_ranks_are_held_of_the_stores_memory_which_alone_refuses_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = |memory| crate::Options { memory, background: false, ..crate::Options::default() };
+    let store = crate::Store::open(dir.path(), options(None)).unwrap();
+    let api = store.events("api").open().unwrap();
+    for batch in 0..120_u32 {
+        api.append_all((0..1000).map(|n| NewEvent::new("r").fields(&json!({ "ms": batch * 1000 + n })))).unwrap();
+    }
+    let median = Aggregate::new().percentiles(["ms"], [50.0]);
+    let rows = api.list().aggregate(&median).unwrap();
+    assert_eq!(rows[0].percentiles["ms"][0].value, Number::Integer(59_999));
+    store.close().unwrap();
+    // 120,000 numbers of 16 bytes are more than a store of 1 MiB holds; their sum it answers
+    let store = crate::Store::open(dir.path(), options(Some(1 << 20))).unwrap();
+    let api = store.events("api").open().unwrap();
+    let refused = api.list().aggregate(&median).unwrap_err();
+    // the room its numbers grow into is itself past all the store has
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some(crate::limits::STORE_MEMORY.name)));
+    assert_eq!(api.list().aggregate(&Aggregate::new().stats(["ms"])).unwrap()[0].stats["ms"].samples, 120_000);
+}
+
 // contract: ERR-05, REC-27
 #[test]
 fn an_aggregate_of_any_number_of_rows_is_whole_and_the_stores_memory_alone_refuses_it() {
@@ -476,6 +539,7 @@ fn a_count_that_reads_what_it_asks_alone_answers_as_one_that_reads_its_events_wh
         Aggregate::new().by(["host"]).stats(["ms"]),
         Aggregate::new().stats(["ms", "user"]).distinct(["user", "route", "k7"]),
         Aggregate::new().by(["stream", "user"]).every(HOUR).fill(),
+        Aggregate::new().by(["host"]).percentiles(["ms", "user"], [50.0, 99.0]).percentiles(["k3"], [100.0]),
         Aggregate::new().distinct(["message"]).calendar(Calendar::Day, "Europe/Moscow"),
     ];
     for list in &narrowed {

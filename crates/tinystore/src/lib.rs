@@ -64,6 +64,8 @@ mod polled;
 mod pool;
 #[cfg(feature = "store")]
 mod probe;
+#[cfg(any(feature = "metrics", feature = "records"))]
+mod rank;
 #[cfg(feature = "records")]
 pub mod records;
 #[cfg(feature = "replication")]

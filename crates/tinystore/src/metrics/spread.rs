@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use super::aggregate::Value;
 use super::exact::Exact;
 use super::grid::{Bin, FINEST};
-use super::rank::{Rank, Tally};
+use super::rank::{Rank, Tally, reached};
 
 /// What a bound or an interval of a spread holds of the store's memory.
 pub(super) const ENTRY_HELD: usize = 64;
@@ -87,7 +87,7 @@ impl Spread {
         if total.is_zero() {
             return None;
         }
-        let at = ladder.iter().position(|step| rank.reached(&step.count, &total))?;
+        let at = ladder.iter().position(|step| reached(rank, &step.count, &total))?;
         let below = at.checked_sub(1).map_or_else(Tally::default, |before| ladder[before].count.clone());
         let step = &ladder[at];
         let estimate = if estimate { interpolate(step, &below, &total, rank) } else { None };

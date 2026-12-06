@@ -141,6 +141,24 @@ message records.AggregateAsked {
   6 calendar: str?                    # day, week or month: rows of a calendar in timeZone, in place of every
   7 timeZone: str?                    # an IANA name, UTC among them, which calendar takes
   8 fill: bool                        # a row for every span of the range the stream keeps, an empty one counting 0
+  9 percentiles: {records.Percents}   # the percentiles of each field's numbers
+}
+
+# The percentiles asked of a field, each above 0 and at most 100.
+message records.Percents {
+  1 percents: [float]
+}
+
+# A percentile of a field's numbers in a row: the number at its nearest rank
+# among them, a JSON number, an integer's exact.
+message records.Percentile {
+  1 percent: float
+  2 value: json
+}
+
+# A field's percentiles in a row, in the order they were asked.
+message records.Percentiles {
+  1 percentiles: [records.Percentile]
 }
 
 # A field's numbers in a row: a sum, a min and a max are JSON numbers, an
@@ -160,6 +178,7 @@ message records.Row {
   4 stats: {records.Stats}
   5 distinct: {uint}
   6 date: str?                        # a calendar's row: the local date its span begins on, 2026-11-19
+  7 percentiles: {records.Percentiles}
 }
 
 message records.Rows {

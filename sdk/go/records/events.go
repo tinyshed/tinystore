@@ -89,6 +89,13 @@ type Stats struct {
 	Avg           float64
 }
 
+// Percentile is a field's number in a row at Percent of its numbers, an
+// integer exact, as json.Number spells it.
+type Percentile struct {
+	Percent float64
+	Value   json.Number
+}
+
 // Row is a row of an aggregate: a span of Every and a value of each key of
 // By, with its count.
 type Row struct {
@@ -99,6 +106,9 @@ type Row struct {
 	By       map[string]any
 	Stats    map[string]Stats
 	Distinct map[string]int
+	// Percentiles is each field's percentiles in the order Query asked them;
+	// a field with no number in the row is absent.
+	Percentiles map[string][]Percentile
 	// Date is the local date a calendar's row begins on, "2026-11-19": a
 	// week's Monday, a month's first; "" without a calendar.
 	Date string

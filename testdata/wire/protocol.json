@@ -5938,6 +5938,21 @@
         "fill": {
           "bool": true
         },
+        "percentiles": {
+          "names": {
+            "a": {
+              "fields": {
+                "percents": {
+                  "list": [
+                    {
+                      "float": "3ff8000000000000"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
         "query": {
           "fields": {
             "after": {
@@ -6049,7 +6064,7 @@
           "str": "timeZone"
         }
       },
-      "hex": "88018f016b02cd05dc03cf18d75b8423f4e24004cf18d75b8423f4e2400591a773747265616d730691a56e616d657307f908c40201ff0981a161a77b2261223a317d0aa67365617263680bc30ccd04b70da561667465720e81a161840191a77b2261223a317d02c303a670726566697804cd01970f9183016b02a4746578740391a676616c75657302cd05dc0391a262790491a573746174730591a864697374696e637406a863616c656e64617207a874696d655a6f6e6508c3",
+      "hex": "89018f016b02cd05dc03cf18d75b8423f4e24004cf18d75b8423f4e2400591a773747265616d730691a56e616d657307f908c40201ff0981a161a77b2261223a317d0aa67365617263680bc30ccd04b70da561667465720e81a161840191a77b2261223a317d02c303a670726566697804cd01970f9183016b02a4746578740391a676616c75657302cd05dc0391a262790491a573746174730591a864697374696e637406a863616c656e64617207a874696d655a6f6e6508c30981a161810191cb3ff8000000000000",
       "message": "records.AggregateAsked",
       "name": "records.AggregateAsked with every field"
     },
@@ -6058,6 +6073,72 @@
       "hex": "80",
       "message": "records.AggregateAsked",
       "name": "records.AggregateAsked with no field"
+    },
+    {
+      "fields": {
+        "percents": {
+          "list": [
+            {
+              "float": "3ff8000000000000"
+            }
+          ]
+        }
+      },
+      "hex": "810191cb3ff8000000000000",
+      "message": "records.Percents",
+      "name": "records.Percents with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "records.Percents",
+      "name": "records.Percents with no field"
+    },
+    {
+      "fields": {
+        "percent": {
+          "float": "3ff8000000000000"
+        },
+        "value": {
+          "str": "{\"a\":1}"
+        }
+      },
+      "hex": "8201cb3ff800000000000002a77b2261223a317d",
+      "message": "records.Percentile",
+      "name": "records.Percentile with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "records.Percentile",
+      "name": "records.Percentile with no field"
+    },
+    {
+      "fields": {
+        "percentiles": {
+          "list": [
+            {
+              "fields": {
+                "percent": {
+                  "float": "3ff8000000000000"
+                },
+                "value": {
+                  "str": "{\"a\":1}"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "hex": "8101918201cb3ff800000000000002a77b2261223a317d",
+      "message": "records.Percentiles",
+      "name": "records.Percentiles with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "records.Percentiles",
+      "name": "records.Percentiles with no field"
     },
     {
       "fields": {
@@ -6112,6 +6193,28 @@
             }
           }
         },
+        "percentiles": {
+          "names": {
+            "a": {
+              "fields": {
+                "percentiles": {
+                  "list": [
+                    {
+                      "fields": {
+                        "percent": {
+                          "float": "3ff8000000000000"
+                        },
+                        "value": {
+                          "str": "{\"a\":1}"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
         "stats": {
           "names": {
             "a": {
@@ -6136,7 +6239,7 @@
           }
         }
       },
-      "hex": "8601cf18d75b8423f4e24002cccf0381a161a77b2261223a317d0481a16185016b02a77b2261223a317d03a77b2261223a317d04a77b2261223a317d05cb3ff80000000000000581a161cd01fb06a464617465",
+      "hex": "8701cf18d75b8423f4e24002cccf0381a161a77b2261223a317d0481a16185016b02a77b2261223a317d03a77b2261223a317d04a77b2261223a317d05cb3ff80000000000000581a161cd01fb06a4646174650781a1618101918201cb3ff800000000000002a77b2261223a317d",
       "message": "records.Row",
       "name": "records.Row with every field"
     },
@@ -6175,6 +6278,28 @@
                     }
                   }
                 },
+                "percentiles": {
+                  "names": {
+                    "a": {
+                      "fields": {
+                        "percentiles": {
+                          "list": [
+                            {
+                              "fields": {
+                                "percent": {
+                                  "float": "3ff8000000000000"
+                                },
+                                "value": {
+                                  "str": "{\"a\":1}"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
                 "stats": {
                   "names": {
                     "a": {
@@ -6203,7 +6328,7 @@
           ]
         }
       },
-      "hex": "8101918601cf18d75b8423f4e24002cccf0381a161a77b2261223a317d0481a16185016b02a77b2261223a317d03a77b2261223a317d04a77b2261223a317d05cb3ff80000000000000581a161cd01fb06a464617465",
+      "hex": "8101918701cf18d75b8423f4e24002cccf0381a161a77b2261223a317d0481a16185016b02a77b2261223a317d03a77b2261223a317d04a77b2261223a317d05cb3ff80000000000000581a161cd01fb06a4646174650781a1618101918201cb3ff800000000000002a77b2261223a317d",
       "message": "records.Rows",
       "name": "records.Rows with every field"
     },

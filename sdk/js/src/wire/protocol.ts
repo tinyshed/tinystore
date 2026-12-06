@@ -11542,146 +11542,138 @@ export const RecordsEvents = message(
 )
 
 /**
- * A row for each span of every and each value of the keys of by.
+ * The percentiles asked of a field, each above 0 and at most 100.
  */
-export const RecordsAggregateAsked = message(
-	'records.AggregateAsked',
+export const RecordsPercents = message(
+	'records.Percents',
 	{
-		query: [1, RecordsQuery],
-		every: [2, uint],
-		by: [3, list(str)],
-		stats: [4, list(str)],
-		distinct: [5, list(str)],
-		/** day, week or month: rows of a calendar in timeZone, in place of every */
-		calendar: [6, str],
-		/** an IANA name, UTC among them, which calendar takes */
-		timeZone: [7, str],
-		/** a row for every span of the range the stream keeps, an empty one counting 0 */
-		fill: [8, bool],
+		percents: [1, list(float)],
 	},
 	{
 		write(w, v) {
 			const head = w.openMap()
 			let n = 0
-			if (v.query !== undefined) {
+			if (v.percents !== undefined) {
 				w.field(1)
-				RecordsQuery.write(w, v.query)
-				n++
-			}
-			if (v.every !== undefined) {
-				w.field(2)
-				w.uint(v.every)
-				n++
-			}
-			if (v.by !== undefined) {
-				w.field(3)
-				w.array(v.by.length)
-				for (const item0 of v.by) {
-					w.str(item0)
+				w.array(v.percents.length)
+				for (const item0 of v.percents) {
+					w.float(item0)
 				}
-				n++
-			}
-			if (v.stats !== undefined) {
-				w.field(4)
-				w.array(v.stats.length)
-				for (const item0 of v.stats) {
-					w.str(item0)
-				}
-				n++
-			}
-			if (v.distinct !== undefined) {
-				w.field(5)
-				w.array(v.distinct.length)
-				for (const item0 of v.distinct) {
-					w.str(item0)
-				}
-				n++
-			}
-			if (v.calendar !== undefined) {
-				w.field(6)
-				w.str(v.calendar)
-				n++
-			}
-			if (v.timeZone !== undefined) {
-				w.field(7)
-				w.str(v.timeZone)
-				n++
-			}
-			if (v.fill !== undefined) {
-				w.field(8)
-				w.bool(v.fill)
 				n++
 			}
 			w.closeMap(head, n)
 		},
 		read(r) {
-			let $query: Read<typeof RecordsQuery.fields> | undefined
-			let $every: number | undefined
-			let $by: string[] | undefined
-			let $stats: string[] | undefined
-			let $distinct: string[] | undefined
-			let $calendar: string | undefined
-			let $timeZone: string | undefined
-			let $fill: boolean | undefined
+			let $percents: number[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: number[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.float())
+						}
+						r.leave()
+						$percents = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { percents: $percents }
+		},
+	},
+)
+
+/**
+ * A percentile of a field's numbers in a row: the number at its nearest rank
+ * among them, a JSON number, an integer's exact.
+ */
+export const RecordsPercentile = message(
+	'records.Percentile',
+	{
+		percent: [1, float],
+		value: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.percent !== undefined) {
+				w.field(1)
+				w.float(v.percent)
+				n++
+			}
+			if (v.value !== undefined) {
+				w.field(2)
+				w.str(v.value)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $percent: number | undefined
+			let $value: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
-						$query = RecordsQuery.read(r)
+						$percent = r.float()
 						break
 					case 2:
-						$every = r.uint()
-						break
-					case 3: {
-						const items0: string[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(r.str())
-						}
-						r.leave()
-						$by = items0
-						break
-					}
-					case 4: {
-						const items0: string[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(r.str())
-						}
-						r.leave()
-						$stats = items0
-						break
-					}
-					case 5: {
-						const items0: string[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(r.str())
-						}
-						r.leave()
-						$distinct = items0
-						break
-					}
-					case 6:
-						$calendar = r.str()
-						break
-					case 7:
-						$timeZone = r.str()
-						break
-					case 8:
-						$fill = r.bool()
+						$value = r.str()
 						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return {
-				query: $query,
-				every: $every,
-				by: $by,
-				stats: $stats,
-				distinct: $distinct,
-				calendar: $calendar,
-				timeZone: $timeZone,
-				fill: $fill,
+			return { percent: $percent, value: $value }
+		},
+	},
+)
+
+/**
+ * A field's percentiles in a row, in the order they were asked.
+ */
+export const RecordsPercentiles = message(
+	'records.Percentiles',
+	{
+		percentiles: [1, list(RecordsPercentile)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.percentiles !== undefined) {
+				w.field(1)
+				w.array(v.percentiles.length)
+				for (const item0 of v.percentiles) {
+					RecordsPercentile.write(w, item0)
+				}
+				n++
 			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $percentiles: Read<typeof RecordsPercentile.fields>[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof RecordsPercentile.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(RecordsPercentile.read(r))
+						}
+						r.leave()
+						$percentiles = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { percentiles: $percentiles }
 		},
 	},
 )
@@ -11774,6 +11766,7 @@ export const RecordsRow = message(
 		distinct: [5, names(uint)],
 		/** a calendar's row: the local date its span begins on, 2026-11-19 */
 		date: [6, str],
+		percentiles: [7, names(RecordsPercentiles)],
 	},
 	{
 		write(w, v) {
@@ -11809,6 +11802,11 @@ export const RecordsRow = message(
 				w.str(v.date)
 				n++
 			}
+			if (v.percentiles !== undefined) {
+				w.field(7)
+				writeNames(w, v.percentiles, RecordsPercentiles.write)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -11818,6 +11816,7 @@ export const RecordsRow = message(
 			let $stats: Record<string, Read<typeof RecordsStats.fields>> | undefined
 			let $distinct: Record<string, number> | undefined
 			let $date: string | undefined
+			let $percentiles: Record<string, Read<typeof RecordsPercentiles.fields>> | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -11838,12 +11837,23 @@ export const RecordsRow = message(
 					case 6:
 						$date = r.str()
 						break
+					case 7:
+						$percentiles = readNames(r, RecordsPercentiles.read)
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { at: $at, count: $count, by: $by, stats: $stats, distinct: $distinct, date: $date }
+			return {
+				at: $at,
+				count: $count,
+				by: $by,
+				stats: $stats,
+				distinct: $distinct,
+				date: $date,
+				percentiles: $percentiles,
+			}
 		},
 	},
 )
@@ -15959,6 +15969,163 @@ export const MetricsPlan = message(
 			}
 			r.leave()
 			return { series: $series, bytes: $bytes, decoded: $decoded, exceeds: $exceeds }
+		},
+	},
+)
+
+/**
+ * A row for each span of every and each value of the keys of by.
+ */
+export const RecordsAggregateAsked = message(
+	'records.AggregateAsked',
+	{
+		query: [1, RecordsQuery],
+		every: [2, uint],
+		by: [3, list(str)],
+		stats: [4, list(str)],
+		distinct: [5, list(str)],
+		/** day, week or month: rows of a calendar in timeZone, in place of every */
+		calendar: [6, str],
+		/** an IANA name, UTC among them, which calendar takes */
+		timeZone: [7, str],
+		/** a row for every span of the range the stream keeps, an empty one counting 0 */
+		fill: [8, bool],
+		/** the percentiles of each field's numbers */
+		percentiles: [9, names(RecordsPercents)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.query !== undefined) {
+				w.field(1)
+				RecordsQuery.write(w, v.query)
+				n++
+			}
+			if (v.every !== undefined) {
+				w.field(2)
+				w.uint(v.every)
+				n++
+			}
+			if (v.by !== undefined) {
+				w.field(3)
+				w.array(v.by.length)
+				for (const item0 of v.by) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.stats !== undefined) {
+				w.field(4)
+				w.array(v.stats.length)
+				for (const item0 of v.stats) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.distinct !== undefined) {
+				w.field(5)
+				w.array(v.distinct.length)
+				for (const item0 of v.distinct) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.calendar !== undefined) {
+				w.field(6)
+				w.str(v.calendar)
+				n++
+			}
+			if (v.timeZone !== undefined) {
+				w.field(7)
+				w.str(v.timeZone)
+				n++
+			}
+			if (v.fill !== undefined) {
+				w.field(8)
+				w.bool(v.fill)
+				n++
+			}
+			if (v.percentiles !== undefined) {
+				w.field(9)
+				writeNames(w, v.percentiles, RecordsPercents.write)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $query: Read<typeof RecordsQuery.fields> | undefined
+			let $every: number | undefined
+			let $by: string[] | undefined
+			let $stats: string[] | undefined
+			let $distinct: string[] | undefined
+			let $calendar: string | undefined
+			let $timeZone: string | undefined
+			let $fill: boolean | undefined
+			let $percentiles: Record<string, Read<typeof RecordsPercents.fields>> | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$query = RecordsQuery.read(r)
+						break
+					case 2:
+						$every = r.uint()
+						break
+					case 3: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$by = items0
+						break
+					}
+					case 4: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$stats = items0
+						break
+					}
+					case 5: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$distinct = items0
+						break
+					}
+					case 6:
+						$calendar = r.str()
+						break
+					case 7:
+						$timeZone = r.str()
+						break
+					case 8:
+						$fill = r.bool()
+						break
+					case 9:
+						$percentiles = readNames(r, RecordsPercents.read)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				query: $query,
+				every: $every,
+				by: $by,
+				stats: $stats,
+				distinct: $distinct,
+				calendar: $calendar,
+				timeZone: $timeZone,
+				fill: $fill,
+				percentiles: $percentiles,
+			}
 		},
 	},
 )

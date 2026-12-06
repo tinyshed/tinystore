@@ -55,7 +55,7 @@ mod values;
 pub use crate::{Not, Prefix};
 pub use carried::{FieldInfo, Kind, NameCount, StreamFields};
 pub use condition::Condition;
-pub use count::{Aggregate, Number, Row, Stats, StreamInfo, Top};
+pub use count::{Aggregate, Number, Percentile, Row, Stats, StreamInfo, Top};
 pub use event::{Event, Fields, Level, NewEvent, SpanId, TraceId};
 pub use events::{AllEvents, EventCall, Events, EventsBuilder};
 pub use lines::Lines;

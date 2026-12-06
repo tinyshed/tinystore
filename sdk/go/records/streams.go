@@ -49,7 +49,8 @@ func (e *Events) Largest(ctx context.Context, key string, q Query) ([]Event, err
 }
 
 // Aggregate is a row for each span of Every and each value of the keys of
-// By, with its count, the Stats of its fields and their Distinct values.
+// By, with its count, the Stats of its fields, their Distinct values and
+// their Percentiles.
 func (e *Events) Aggregate(ctx context.Context, q Query) ([]Row, error) {
 	return e.reads().aggregate(ctx, q)
 }
@@ -126,7 +127,8 @@ func (a *AllEvents) Largest(ctx context.Context, key string, q Query) ([]Event, 
 }
 
 // Aggregate is a row for each span of Every and each value of the keys of
-// By, with its count, the Stats of its fields and their Distinct values.
+// By, with its count, the Stats of its fields, their Distinct values and
+// their Percentiles.
 func (a *AllEvents) Aggregate(ctx context.Context, q Query) ([]Row, error) {
 	return a.reads().aggregate(ctx, q)
 }

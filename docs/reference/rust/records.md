@@ -223,6 +223,21 @@ pub fn distinct<S: Into<String>>(self, keys: impl IntoIterator<Item = S>) -> Sel
 
 How many different values each field has.
 
+### Aggregate.percentiles
+
+```rust
+pub fn percentiles<S: Into<String>>(
+    self,
+    keys: impl IntoIterator<Item = S>,
+    percents: impl IntoIterator<Item = f64>,
+) -> Self
+```
+
+The percentiles of each field's numbers, each above 0 and at most
+100: `percentiles(["ms"], [50.0, 95.0, 99.0])`. Each is exact, the
+number at its nearest rank, so a row holds its fields' numbers of the
+store's memory until it is answered, 16 bytes a number.
+
 ### Aggregate.fill
 
 ```rust
@@ -231,7 +246,7 @@ pub fn fill(self) -> Self
 
 A row for every span of the range the stream keeps, of each value of
 `by` the answer has, an empty one counting 0: the read needs a start,
-`since` or `from`, and the rows, filled ones too, are 10,000 at most.
+`since` or `from`.
 
 ## Number
 
@@ -251,6 +266,19 @@ grows, or a float.
 pub fn as_f64(self) -> f64
 ```
 
+## Percentile
+
+```rust
+pub struct Percentile {
+    pub percent: f64,
+    pub value: Number,
+}
+```
+
+A percentile of a field's numbers in a row: the number at its nearest
+rank among them in their order, ⌈percent × samples⌉, one of the row's own
+and no estimate.
+
 ## Row
 
 ```rust
@@ -260,6 +288,7 @@ pub struct Row {
     pub by: BTreeMap<String, Value>,
     pub stats: BTreeMap<String, Stats>,
     pub distinct: BTreeMap<String, u64>,
+    pub percentiles: BTreeMap<String, Vec<Percentile>>,
     pub date: Option<LocalDate>,
 }
 ```
@@ -1177,8 +1206,8 @@ reads. An empty list or another object is refused, `invalid`.
 
 A statement of a database, `db.statement(…)`, is a list of the
 values its one column gives, read once when the query starts, on a
-reader of its database, 100,000 rows of 4 KiB at most and held of
-the store's memory: an integer `7` finds `7`, a text `'7'` finds `"7"` and not `7`, a real `7.0` finds `7.0`
+reader of its database, each of 4 KiB at most and all held of the
+store's memory, which alone bounds their number: an integer `7` finds `7`, a text `'7'` finds `"7"` and not `7`, a real `7.0` finds `7.0`
 and not `7`, a null finds nothing, and a blob is `invalid`. It is not
 read in one moment with the events, since they are two files; a page
 asked later, by `after`, reads it again. A tail refuses one.

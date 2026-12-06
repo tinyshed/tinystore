@@ -173,6 +173,12 @@ export interface Stats {
 	avg: number
 }
 
+/** A percentile of a field's numbers in a row: the number at its nearest rank, an integer exact. */
+export interface Percentile {
+	percent: number
+	value: number | bigint
+}
+
 export interface Row {
 	/** where the row's span begins, counted from 1970 in UTC */
 	at: Date
@@ -180,6 +186,8 @@ export interface Row {
 	by: Record<string, unknown>
 	stats: Record<string, Stats>
 	distinct: Record<string, number>
+	/** each field's percentiles in the order asked; a field with no number in the row is absent */
+	percentiles: Record<string, Percentile[]>
 	/** the local date a calendar's row begins on, '2026-11-19': a week's Monday, a month's first */
 	date?: string
 }
@@ -197,6 +205,8 @@ export interface Aggregate extends Counted {
 	stats?: readonly string[]
 	/** fields whose different values a row counts */
 	distinct?: readonly string[]
+	/** the percentiles of each field's numbers, each above 0 and at most 100: { ms: [50, 95, 99] } */
+	percentiles?: Readonly<Record<string, readonly number[]>>
 	/** a row for every span of the range the stream keeps, an empty one counting 0; it needs since or from */
 	fill?: boolean
 }
@@ -438,7 +448,7 @@ abstract class Reads {
 
 	/** A row for each span of `every` and each value of the keys of `by`, with its count. */
 	async aggregate(query: Aggregate = {}): Promise<Row[]> {
-		const { every, calendar, timeZone, by, stats, distinct, fill, ...counted } = query
+		const { every, calendar, timeZone, by, stats, distinct, percentiles, fill, ...counted } = query
 		const asked = queryOf(counted)
 		const answer = await this.ask(
 			'records.aggregate',
@@ -451,6 +461,10 @@ abstract class Reads {
 					by: by === undefined ? undefined : [...by],
 					stats: stats === undefined ? undefined : [...stats],
 					distinct: distinct === undefined ? undefined : [...distinct],
+					percentiles:
+						percentiles === undefined
+							? undefined
+							: mapValues(percentiles, percents => ({ percents: [...percents] })),
 					fill,
 				}),
 			databasesOf(asked),
@@ -467,6 +481,12 @@ abstract class Reads {
 				avg: kept.avg ?? 0,
 			})),
 			distinct: mapValues(row.distinct, count => count),
+			percentiles: mapValues(row.percentiles, kept =>
+				(kept.percentiles ?? []).map(percentile => ({
+					percent: percentile.percent ?? 0,
+					value: parseJson(percentile.value ?? '0') as number | bigint,
+				})),
+			),
 			...(row.date === undefined ? {} : { date: row.date }),
 		}))
 	}

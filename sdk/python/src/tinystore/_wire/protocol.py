@@ -9365,101 +9365,121 @@ RecordsEvents = Message(
 )
 
 
-def _write_records_aggregate_asked(w: Writer, v: Mapping[str, Any]) -> None:
+def _write_records_percents(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
-    if (x := v.get("query")) is not None:
+    if (x := v.get("percents")) is not None:
         w.uint(1)
-        RecordsQuery.write(w, x)
-        n += 1
-    if (x := v.get("every")) is not None:
-        w.uint(2)
-        w.uint(x)
-        n += 1
-    if (x := v.get("by")) is not None:
-        w.uint(3)
         w.array(len(x))
         for item0 in x:
-            w.str(item0)
-        n += 1
-    if (x := v.get("stats")) is not None:
-        w.uint(4)
-        w.array(len(x))
-        for item0 in x:
-            w.str(item0)
-        n += 1
-    if (x := v.get("distinct")) is not None:
-        w.uint(5)
-        w.array(len(x))
-        for item0 in x:
-            w.str(item0)
-        n += 1
-    if (x := v.get("calendar")) is not None:
-        w.uint(6)
-        w.str(x)
-        n += 1
-    if (x := v.get("time_zone")) is not None:
-        w.uint(7)
-        w.str(x)
-        n += 1
-    if (x := v.get("fill")) is not None:
-        w.uint(8)
-        w.bool(x)
+            w.float(item0)
         n += 1
     w.close_map(head, n)
 
 
-def _read_records_aggregate_asked(r: Reader) -> dict[str, Any]:
+def _read_records_percents(r: Reader) -> dict[str, Any]:
     read: dict[str, Any] = {}
     seen: set[int] = set()
     for _ in range(r.map()):
         match r.field(seen):
             case 1:
-                read["query"] = RecordsQuery.read(r)
-            case 2:
-                read["every"] = r.uint()
-            case 3:
-                items0 = [r.str() for _ in range(r.array())]
+                items0 = [r.float() for _ in range(r.array())]
                 r.leave()
-                read["by"] = items0
-            case 4:
-                items0 = [r.str() for _ in range(r.array())]
-                r.leave()
-                read["stats"] = items0
-            case 5:
-                items0 = [r.str() for _ in range(r.array())]
-                r.leave()
-                read["distinct"] = items0
-            case 6:
-                read["calendar"] = r.str()
-            case 7:
-                read["time_zone"] = r.str()
-            case 8:
-                read["fill"] = r.bool()
+                read["percents"] = items0
             case _:
                 r.skip()
     r.leave()
     return read
 
 
-# A row for each span of every and each value of the keys of by.
-RecordsAggregateAsked = Message(
-    "records.AggregateAsked",
+# The percentiles asked of a field, each above 0 and at most 100.
+RecordsPercents = Message(
+    "records.Percents",
     {
-        "query": (1, RecordsQuery),
-        "every": (2, uint),
-        "by": (3, list_(str_)),
-        "stats": (4, list_(str_)),
-        "distinct": (5, list_(str_)),
-        # day, week or month: rows of a calendar in timeZone, in place of every
-        "calendar": (6, str_),
-        # an IANA name, UTC among them, which calendar takes
-        "time_zone": (7, str_),
-        # a row for every span of the range the stream keeps, an empty one counting 0
-        "fill": (8, bool_),
+        "percents": (1, list_(float_)),
     },
-    _write_records_aggregate_asked,
-    _read_records_aggregate_asked,
+    _write_records_percents,
+    _read_records_percents,
+)
+
+
+def _write_records_percentile(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("percent")) is not None:
+        w.uint(1)
+        w.float(x)
+        n += 1
+    if (x := v.get("value")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_records_percentile(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["percent"] = r.float()
+            case 2:
+                read["value"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A percentile of a field's numbers in a row: the number at its nearest rank
+# among them, a JSON number, an integer's exact.
+RecordsPercentile = Message(
+    "records.Percentile",
+    {
+        "percent": (1, float_),
+        "value": (2, str_),
+    },
+    _write_records_percentile,
+    _read_records_percentile,
+)
+
+
+def _write_records_percentiles(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("percentiles")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            RecordsPercentile.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_records_percentiles(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [RecordsPercentile.read(r) for _ in range(r.array())]
+                r.leave()
+                read["percentiles"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A field's percentiles in a row, in the order they were asked.
+RecordsPercentiles = Message(
+    "records.Percentiles",
+    {
+        "percentiles": (1, list_(RecordsPercentile)),
+    },
+    _write_records_percentiles,
+    _read_records_percentiles,
 )
 
 
@@ -9562,6 +9582,13 @@ def _write_records_row(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(6)
         w.str(x)
         n += 1
+    if (x := v.get("percentiles")) is not None:
+        w.uint(7)
+        w.map(len(x))
+        for name0 in sorted(x):
+            w.str(name0)
+            RecordsPercentiles.write(w, x[name0])
+        n += 1
     w.close_map(head, n)
 
 
@@ -9600,6 +9627,14 @@ def _read_records_row(r: Reader) -> dict[str, Any]:
                 read["distinct"] = named0
             case 6:
                 read["date"] = r.str()
+            case 7:
+                named0: dict[str, Any] = {}
+                names0: set[str] = set()
+                for _ in range(r.map()):
+                    name0 = r.name(names0)
+                    named0[name0] = RecordsPercentiles.read(r)
+                r.leave()
+                read["percentiles"] = named0
             case _:
                 r.skip()
     r.leave()
@@ -9617,6 +9652,7 @@ RecordsRow = Message(
         "distinct": (5, names(uint)),
         # a calendar's row: the local date its span begins on, 2026-11-19
         "date": (6, str_),
+        "percentiles": (7, names(RecordsPercentiles)),
     },
     _write_records_row,
     _read_records_row,
@@ -13010,6 +13046,121 @@ MetricsPlan = Message(
 )
 
 
+def _write_records_aggregate_asked(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("query")) is not None:
+        w.uint(1)
+        RecordsQuery.write(w, x)
+        n += 1
+    if (x := v.get("every")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("by")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("stats")) is not None:
+        w.uint(4)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("distinct")) is not None:
+        w.uint(5)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("calendar")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("time_zone")) is not None:
+        w.uint(7)
+        w.str(x)
+        n += 1
+    if (x := v.get("fill")) is not None:
+        w.uint(8)
+        w.bool(x)
+        n += 1
+    if (x := v.get("percentiles")) is not None:
+        w.uint(9)
+        w.map(len(x))
+        for name0 in sorted(x):
+            w.str(name0)
+            RecordsPercents.write(w, x[name0])
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_records_aggregate_asked(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["query"] = RecordsQuery.read(r)
+            case 2:
+                read["every"] = r.uint()
+            case 3:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["by"] = items0
+            case 4:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["stats"] = items0
+            case 5:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["distinct"] = items0
+            case 6:
+                read["calendar"] = r.str()
+            case 7:
+                read["time_zone"] = r.str()
+            case 8:
+                read["fill"] = r.bool()
+            case 9:
+                named0: dict[str, Any] = {}
+                names0: set[str] = set()
+                for _ in range(r.map()):
+                    name0 = r.name(names0)
+                    named0[name0] = RecordsPercents.read(r)
+                r.leave()
+                read["percentiles"] = named0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A row for each span of every and each value of the keys of by.
+RecordsAggregateAsked = Message(
+    "records.AggregateAsked",
+    {
+        "query": (1, RecordsQuery),
+        "every": (2, uint),
+        "by": (3, list_(str_)),
+        "stats": (4, list_(str_)),
+        "distinct": (5, list_(str_)),
+        # day, week or month: rows of a calendar in timeZone, in place of every
+        "calendar": (6, str_),
+        # an IANA name, UTC among them, which calendar takes
+        "time_zone": (7, str_),
+        # a row for every span of the range the stream keeps, an empty one counting 0
+        "fill": (8, bool_),
+        # the percentiles of each field's numbers
+        "percentiles": (9, names(RecordsPercents)),
+    },
+    _write_records_aggregate_asked,
+    _read_records_aggregate_asked,
+)
+
+
 def _write_search_open(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -14138,7 +14289,9 @@ messages: dict[str, Message] = {
     "records.Tops": RecordsTops,
     "records.LargestAsked": RecordsLargestAsked,
     "records.Events": RecordsEvents,
-    "records.AggregateAsked": RecordsAggregateAsked,
+    "records.Percents": RecordsPercents,
+    "records.Percentile": RecordsPercentile,
+    "records.Percentiles": RecordsPercentiles,
     "records.Stats": RecordsStats,
     "records.Row": RecordsRow,
     "records.Rows": RecordsRows,
@@ -14204,6 +14357,7 @@ messages: dict[str, Message] = {
     "channels.Batch": ChannelsBatch,
     "config.Given": ConfigGiven,
     "metrics.Plan": MetricsPlan,
+    "records.AggregateAsked": RecordsAggregateAsked,
     "search.Open": SearchOpen,
     "search.SetMany": SearchSetMany,
     "search.Query": SearchQuery,

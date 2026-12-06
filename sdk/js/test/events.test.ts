@@ -375,6 +375,30 @@ for (const way of ways) {
 				[{ method: 'card' }, 2, { samples: 2, sum: 30, min: 10, max: 20, avg: 15 }, { ms: 2 }],
 				[{ method: 'cash' }, 2, { samples: 2, sum: 70, min: 30, max: 40, avg: 35 }, { ms: 2 }],
 			])
+			expect(rows.every(row => Object.keys(row.percentiles).length === 0)).toBe(true)
+		})
+
+		// contract: REC-28
+		test('a percentile is the row’s own number at its nearest rank, one slow call in a hundred its p100', async () => {
+			const latency = store.events('latency')
+			await latency.append([
+				...Array.from({ length: 99 }, () => ({ name: 'call', fields: { ms: 20 } })),
+				{ name: 'call', fields: { ms: 4000 } },
+			])
+			const [row] = await latency.aggregate({
+				percentiles: { ms: [50, 95, 99, 100], absent: [50] },
+			})
+			expect(row?.percentiles).toEqual({
+				ms: [
+					{ percent: 50, value: 20 },
+					{ percent: 95, value: 20 },
+					{ percent: 99, value: 20 },
+					{ percent: 100, value: 4000 },
+				],
+			})
+			expect(await caught(latency.aggregate({ percentiles: { ms: [0] } }))).toBeInstanceOf(
+				InvalidError,
+			)
 		})
 
 		test('a store says its streams, what each keeps, and the keys events hold', async () => {

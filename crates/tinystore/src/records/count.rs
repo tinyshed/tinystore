@@ -32,6 +32,7 @@ use super::read::{EVENT_HELD, List, OWN};
 use super::rows::Entry;
 use crate::calendar::{Calendar, LocalDate, Zoned};
 use crate::limits::SUM_RANGE;
+use crate::rank::Rank;
 use crate::sqlite::sql_error;
 use crate::{Error, Reservation, Result, unix_nanos};
 
@@ -85,6 +86,15 @@ pub struct Stats {
     pub avg: f64,
 }
 
+/// A percentile of a field's numbers in a row: the number at its nearest
+/// rank among them in their order, ⌈percent × samples⌉, one of the row's own
+/// and no estimate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Percentile {
+    pub percent: f64,
+    pub value: Number,
+}
+
 /// A row of `aggregate`: a span of time and a value of each key `by` named.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -97,6 +107,9 @@ pub struct Row {
     pub stats: BTreeMap<String, Stats>,
     /// How many different values each field `distinct` named has.
     pub distinct: BTreeMap<String, u64>,
+    /// The percentiles `percentiles` asked of each field, in the order it
+    /// asked them; a field with no number in a row has none there.
+    pub percentiles: BTreeMap<String, Vec<Percentile>>,
     /// The local date a calendar's span begins on, `2026-11-19`: a week's
     /// Monday, a month's first; none without a calendar.
     pub date: Option<LocalDate>,
@@ -111,6 +124,7 @@ pub struct Aggregate {
     by: Vec<String>,
     stats: Vec<String>,
     distinct: Vec<String>,
+    percentiles: Vec<(String, Vec<f64>)>,
     fill: bool,
 }
 
@@ -154,19 +168,50 @@ impl Aggregate {
         self
     }
 
+    /// The percentiles of each field's numbers, each above 0 and at most
+    /// 100: `percentiles(["ms"], [50.0, 95.0, 99.0])`. Each is exact, the
+    /// number at its nearest rank, so a row holds its fields' numbers of the
+    /// store's memory until it is answered, 16 bytes a number.
+    pub fn percentiles<S: Into<String>>(
+        mut self,
+        keys: impl IntoIterator<Item = S>,
+        percents: impl IntoIterator<Item = f64>,
+    ) -> Self {
+        let percents: Vec<f64> = percents.into_iter().collect();
+        for key in keys {
+            let key = key.into();
+            // a field asked again keeps its numbers once and answers both askings
+            match self.percentiles.iter_mut().find(|(asked, _)| *asked == key) {
+                Some((_, asked)) => asked.extend(&percents),
+                None => self.percentiles.push((key, percents.clone())),
+            }
+        }
+        self
+    }
+
     /// Every key whose value its rows read.
     fn keys(&self) -> Vec<&str> {
-        self.by.iter().chain(&self.stats).chain(&self.distinct).map(String::as_str).collect()
+        let ranked = self.percentiles.iter().map(|(key, _)| key);
+        self.by.iter().chain(&self.stats).chain(&self.distinct).chain(ranked).map(String::as_str).collect()
     }
 
     /// Whether its rows are spans of time and their counts alone.
     fn only_counts(&self) -> bool {
-        self.by.is_empty() && self.stats.is_empty() && self.distinct.is_empty()
+        self.by.is_empty() && self.stats.is_empty() && self.distinct.is_empty() && self.percentiles.is_empty()
+    }
+
+    /// The rank of each percentile asked of each field, in their order.
+    fn ranks(&self) -> Result<Vec<Vec<Rank>>> {
+        let ranks = |(key, percents): &(String, Vec<f64>)| {
+            let ranks: Result<Vec<Rank>> = percents.iter().map(|percent| Rank::of(*percent)).collect();
+            ranks.map_err(|error| error.within(format!("percentiles of {key}")))
+        };
+        self.percentiles.iter().map(ranks).collect()
     }
 
     /// A row for every span of the range the stream keeps, of each value of
     /// `by` the answer has, an empty one counting 0: the read needs a start,
-    /// `since` or `from`, and the rows, filled ones too, are 10,000 at most.
+    /// `since` or `from`.
     pub fn fill(mut self) -> Self {
         self.fill = true;
         self
@@ -273,6 +318,7 @@ impl List {
     /// the store's memory as it fills, which alone refuses it.
     pub fn aggregate(&self, aggregate: &Aggregate) -> Result<Vec<Row>> {
         let spans = Spans::of(aggregate)?;
+        let ranks = aggregate.ranks()?;
         let (first, _) = self.span()?;
         let held = Held::of(self.nothing_held(), "records: an aggregate");
         let mut rows = Rows { asked: aggregate, rows: HashMap::new(), held, key: String::new() };
@@ -306,7 +352,7 @@ impl List {
         if let Some(starts) = filled {
             rows.fill(&starts).map_err(|error| self.within(error))?;
         }
-        Ok(rows.finish(&spans))
+        Ok(rows.finish(&spans, &ranks))
     }
 }
 
@@ -636,13 +682,58 @@ struct Filling {
     count: u64,
     stats: Vec<Summing>,
     distinct: Vec<HashSet<String>>,
+    /// Each field's numbers a percentile is asked of, as they came.
+    ranked: Vec<Vec<Kept>>,
+}
+
+/// A number a row keeps for its percentiles, in 16 bytes where a `Number`
+/// takes 32: a JSON integer is an `i64` or a `u64`.
+#[derive(Clone, Copy)]
+enum Kept {
+    Integer(i64),
+    Past(u64),
+    Float(f64),
+}
+
+impl Kept {
+    fn of(number: Number) -> Kept {
+        match number {
+            Number::Float(float) => Kept::Float(float),
+            Number::Integer(integer) => match (i64::try_from(integer), u64::try_from(integer)) {
+                (Ok(integer), _) => Kept::Integer(integer),
+                (_, Ok(integer)) => Kept::Past(integer),
+                // no JSON integer a value holds is past both
+                _ => Kept::Float(integer as f64),
+            },
+        }
+    }
+
+    fn number(self) -> Number {
+        match self {
+            Kept::Integer(integer) => Number::Integer(i128::from(integer)),
+            Kept::Past(integer) => Number::Integer(i128::from(integer)),
+            Kept::Float(float) => Number::Float(float),
+        }
+    }
+}
+
+/// The percentiles of `ranks` among a field's numbers, as `percents` wrote
+/// them; none of no number.
+fn percentiles(mut numbers: Vec<Kept>, percents: &[f64], ranks: &[Rank]) -> Option<Vec<Percentile>> {
+    if numbers.is_empty() {
+        return None;
+    }
+    numbers.sort_unstable_by(|a, b| compare(a.number(), b.number()));
+    let at = |rank: &Rank| numbers[rank.position(numbers.len() as u64) as usize - 1].number();
+    Some(percents.iter().zip(ranks).map(|(percent, rank)| Percentile { percent: *percent, value: at(rank) }).collect())
 }
 
 impl Filling {
     /// What a row of the keys' values `json` holds before any event: its
     /// values twice, in its map and beside it, and each field's sums.
     fn weight(asked: &Aggregate, json: &str) -> usize {
-        ROW_HELD + 2 * json.len() + asked.stats.len() * size_of::<Summing>() + asked.distinct.len() * HELD_EACH
+        let lists = asked.percentiles.len() * size_of::<Vec<Kept>>();
+        ROW_HELD + 2 * json.len() + asked.stats.len() * size_of::<Summing>() + asked.distinct.len() * HELD_EACH + lists
     }
 
     /// A row of no event yet, of the values `by` of its keys.
@@ -652,6 +743,7 @@ impl Filling {
             count: 0,
             stats: asked.stats.iter().map(|_| Summing::default()).collect(),
             distinct: asked.distinct.iter().map(|_| HashSet::new()).collect(),
+            ranked: asked.percentiles.iter().map(|_| Vec::new()).collect(),
         }
     }
 }
@@ -720,6 +812,13 @@ impl Rows<'_> {
                     values.insert(entry.json.clone());
                 }
             }
+            for (numbers, (key, _)) in row.ranked.iter_mut().zip(&asked.percentiles) {
+                if let Some(number) = entry_of(key).and_then(|entry| entry.number) {
+                    let room = numbers.capacity();
+                    numbers.push(Kept::of(number));
+                    more += (numbers.capacity() - room) * size_of::<Kept>();
+                }
+            }
             Ok(())
         });
         counted?;
@@ -752,7 +851,7 @@ impl Rows<'_> {
         Ok(())
     }
 
-    fn finish(self, spans: &Spans) -> Vec<Row> {
+    fn finish(self, spans: &Spans, ranks: &[Vec<Rank>]) -> Vec<Row> {
         let asked = self.asked;
         let spans_rows = self.rows.into_iter();
         let mut rows: Vec<((i64, String), Filling)> = spans_rows
@@ -776,6 +875,15 @@ impl Rows<'_> {
                 .iter()
                 .cloned()
                 .zip(filling.distinct.iter().map(|values| values.len() as u64))
+                .collect(),
+            percentiles: asked
+                .percentiles
+                .iter()
+                .zip(filling.ranked)
+                .zip(ranks)
+                .filter_map(|(((key, percents), numbers), ranks)| {
+                    Some((key.clone(), percentiles(numbers, percents, ranks)?))
+                })
                 .collect(),
         };
         rows.into_iter().map(row).collect()

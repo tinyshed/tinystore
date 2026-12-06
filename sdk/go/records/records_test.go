@@ -464,6 +464,26 @@ func TestCountsAKeysTopValuesAndRowsOfASpanWithTheirStats(t *testing.T) {
 	})
 }
 
+func TestARowsPercentilesAreItsOwnNumbersAtTheirRank(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		requests := ways.Must(records.OpenEvents(store, "requests"))
+		served := make([]records.Event, 0, 100)
+		for range 99 {
+			served = append(served, records.Event{Name: "served", Fields: records.Fields{"ms": 20}})
+		}
+		served = append(served, records.Event{Name: "served", Fields: records.Fields{"ms": 4000}})
+		ways.Must(requests.AppendMany(ctx, served))
+		rows := ways.Must(requests.Aggregate(ctx, records.Query{Percentiles: map[string][]float64{"ms": {50, 95, 99, 100}, "absent": {50}}}))
+		want := []records.Percentile{{Percent: 50, Value: "20"}, {Percent: 95, Value: "20"}, {Percent: 99, Value: "20"}, {Percent: 100, Value: "4000"}}
+		if len(rows) != 1 || rows[0].Count != 100 || !reflect.DeepEqual(rows[0].Percentiles, map[string][]records.Percentile{"ms": want}) {
+			t.Fatalf("rows %+v", rows)
+		}
+		_, err := requests.Aggregate(ctx, records.Query{Percentiles: map[string][]float64{"ms": {0}}})
+		is(t, err, tinystore.ErrInvalid)
+	})
+}
+
 func TestAStoreSaysItsStreamsWhatEachKeepsAndTheKeysEventsHold(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
 		ctx := context.Background()

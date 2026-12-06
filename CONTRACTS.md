@@ -243,6 +243,7 @@ These contracts are what does not.
 - **REC-25** An aggregate of a range alone that only counts, with no `by`, `stats` or `distinct`, MUST count as REC-24 has a count do, a row's own count taken where one span of time holds the row whole and the times alone read of a block a span or the range cuts; its rows MUST be those an aggregate that reads every event gives.
 - **REC-26** A count, a `top` and an aggregate MUST answer what they would had they read every event whole, whichever of an event's parts they read: a key written twice by its last value, a field's value before its context's, a message before a field of that name, and the fields a segment keeps whole as those it keeps in columns.
 - **REC-27** An aggregate, a `top` and `sessions` MUST answer whole however many rows, different values or sessions the answer has, what they hold reserved of the store's memory as it fills; the store's memory alone MUST refuse them, `limit`, and never with a smaller answer.
+- **REC-28** A percentile an aggregate gives of a field MUST be the number at its nearest rank, ⌈percent × samples⌉ and 1 at least, among the row's numbers of that field in their order, one of the row's own with its bits, an integer against a float compared exactly and the rank the decimal that was written; a percent that is not above 0 and at most 100 MUST be `invalid`, and the numbers a row holds are reserved of the store's memory, which alone refuses them.
 
 ### Logger and console
 

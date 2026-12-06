@@ -60,6 +60,17 @@ class Stats:
 
 A field's numbers in a row: samples are the numbers, which avg divides sum by.
 
+## Percentile
+
+```python
+@dataclass(frozen=True, slots=True)
+class Percentile:
+    percent: float
+    value: int | float
+```
+
+A percentile of a field's numbers in a row: the number at its nearest rank among them, exact.
+
 ## Session
 
 ```python
@@ -86,6 +97,7 @@ class Row:
     stats: dict[str, Stats]
     distinct: dict[str, int]
     date: date | None = None  # the local date a calendar's row begins on: a week's Monday, a month's first; None without a calendar
+    percentiles: dict[str, list[Percentile]] = field(default_factory=dict[str, list[Percentile]])  # each field's percentiles in the order asked; a field with no number in the row is absent
 ```
 
 A row of an aggregate: a span of every and a value of each key of by, with its count.

@@ -368,6 +368,9 @@ const hourly = await store.events().aggregate({ since: '24h', every: '1h', by: [
 
 const latency = await api.aggregate({ since: '24h', names: ['request'], every: '5m', stats: ['duration'] })
 // [{ at, count: 310, stats: { duration: { samples: 287, sum: 12772, min: 3, max: 1200, avg: 44.5 } } }, …]
+
+const tail = await api.aggregate({ since: '24h', by: ['route'], percentiles: { duration: [50, 95, 99] } })
+// [{ at, count: 310, by: { route: '/notes' }, percentiles: { duration: [{ percent: 50, value: 21 }, …] } }, …]
 ```
 
 ```python
@@ -375,12 +378,16 @@ errors = await store.events().count(since="1h", min_level="error")
 routes = await store.events().top("route", since="1h", min_level="error")  # [Top(value, count), …]
 hourly = await store.events().aggregate(since="24h", every="1h", by=["level"])
 latency = await api.aggregate(since="24h", names=["request"], every="5m", stats=["duration"])
+tail = await api.aggregate(since="24h", by=["route"], percentiles={"duration": [50, 95, 99]})
 ```
 
 ```go
 errors, err := events.Count(ctx, records.Query{Since: time.Hour, MinLevel: slog.LevelError})
 routes, err := events.Top(ctx, "route", records.Query{Since: time.Hour, MinLevel: slog.LevelError})
 hourly, err := events.Aggregate(ctx, records.Query{Since: 24 * time.Hour, Every: time.Hour, By: []string{"level"}})
+tail, err := api.Aggregate(ctx, records.Query{
+	Since: 24 * time.Hour, By: []string{"route"}, Percentiles: map[string][]float64{"duration": {50, 95, 99}},
+})
 ```
 
 ```rust
@@ -391,6 +398,10 @@ let hourly = store
     .list()
     .since(Duration::from_hours(24))
     .aggregate(&Aggregate::new().every(Duration::from_hours(1)).by(["level"]))?;
+let tail = api
+    .list()
+    .since(Duration::from_hours(24))
+    .aggregate(&Aggregate::new().by(["route"]).percentiles(["duration"], [50.0, 95.0, 99.0]))?;
 ```
 
 - Each takes a query as `list` does, without `newest`, `limit` and `after`.
@@ -413,9 +424,17 @@ let hourly = store
 - `stats` names fields, and a row gives each one's `samples`, `sum`, `min`,
   `max` and `avg` over the events whose value there is a number. `distinct`
   gives how many different values a field has.
+- `percentiles` names fields and the percentiles of each, above 0 and at
+  most 100. A row gives each as `percent` and `value`, in the order asked.
+  The value is exact: one of the row's own numbers, the one at the nearest
+  rank among them in their order, so the p99 of 99 requests of 20 ms and one
+  of 4 s is 20 and the p100 is 4000. A field with no number in a row has no
+  percentiles there. The store holds a row's numbers until it answers, 16
+  bytes each.
 - A sum of integers is exact, a `bigint` past 2⁵³.
 - An answer is whole or an error, however many rows it has. The store holds
-  the rows, and the different values of a `top` or a `distinct`, in its own
+  the rows, the different values of a `top` or a `distinct` and the numbers
+  of `percentiles` in its own
   memory while it counts. Only when they don't fit there does the call fail
   with `limit`, never with a smaller answer. Ask for a shorter range or a
   wider `every`, or give the store more

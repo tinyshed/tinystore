@@ -136,6 +136,14 @@ class Stats:
 
 
 @dataclass(frozen=True, slots=True)
+class Percentile:
+    """A percentile of a field's numbers in a row: the number at its nearest rank among them, exact."""
+
+    percent: float
+    value: int | float
+
+
+@dataclass(frozen=True, slots=True)
 class Session:
     """A session: the events of one value of each key of by, each within gap of the one before."""
 
@@ -165,6 +173,8 @@ class Row:
     distinct: dict[str, int]
     date: date | None = None
     """the local date a calendar's row begins on: a week's Monday, a month's first; None without a calendar"""
+    percentiles: dict[str, list[Percentile]] = field(default_factory=dict[str, list[Percentile]])
+    """each field's percentiles in the order asked; a field with no number in the row is absent"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +322,8 @@ class Aggregated(Counted, total=False):
     """fields whose numbers a row sums"""
     distinct: Sequence[str]
     """fields whose different values a row counts"""
+    percentiles: Mapping[str, Sequence[float]]
+    """the percentiles of each field's numbers, each above 0 and at most 100: {"ms": [50, 95, 99]}"""
     fill: bool
     """a row for every span of the range the stream keeps, an empty one counting 0; it needs since or from_"""
 
@@ -588,7 +600,7 @@ class _Reads:
         every, by = query.pop("every", None), query.pop("by", None)
         calendar, time_zone = query.pop("calendar", None), query.pop("time_zone", None)
         stats, distinct = query.pop("stats", None), query.pop("distinct", None)
-        fill = query.pop("fill", None)
+        fill, percentiles = query.pop("fill", None), query.pop("percentiles", None)
         asked = _query_of(query)
         answer = await self._ask(
             "records.aggregate",
@@ -601,6 +613,9 @@ class _Reads:
                 stats=None if stats is None else list(stats),
                 distinct=None if distinct is None else list(distinct),
                 fill=fill,
+                percentiles=None
+                if percentiles is None
+                else {key: {"percents": [float(each) for each in percents]} for key, percents in percentiles.items()},
             ),
             asked,
         )
@@ -621,6 +636,13 @@ class _Reads:
                 },
                 distinct=dict(row.get("distinct", {})),
                 date=None if "date" not in row else date.fromisoformat(row["date"]),
+                percentiles={
+                    key: [
+                        Percentile(each.get("percent", 0.0), json.loads(each.get("value", "0")))
+                        for each in kept.get("percentiles", [])
+                    ]
+                    for key, kept in row.get("percentiles", {}).items()
+                },
             )
             for row in RecordsRows.decode(answer).get("rows", [])
         ]

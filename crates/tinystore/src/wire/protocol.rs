@@ -10865,6 +10865,8 @@ pub(crate) struct RecordsAggregateAsked {
     pub(crate) time_zone: Option<String>,
     /// A row for every span of the range the stream keeps, an empty one counting 0.
     pub(crate) fill: bool,
+    /// The percentiles of each field's numbers.
+    pub(crate) percentiles: BTreeMap<String, RecordsPercents>,
 }
 
 #[cfg(feature = "records")]
@@ -10884,6 +10886,7 @@ impl Message for RecordsAggregateAsked {
                 6 => message.calendar = Some(codec::str(r, "calendar")?),
                 7 => message.time_zone = Some(codec::str(r, "timeZone")?),
                 8 => message.fill = codec::bool(r, "fill")?,
+                9 => message.percentiles = codec::names(r, "percentiles", codec::message::<RecordsPercents>)?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -10924,6 +10927,10 @@ impl Message for RecordsAggregateAsked {
             map.field(out, 8);
             codec::write_bool(out, &self.fill);
         }
+        if !self.percentiles.is_empty() {
+            map.field(out, 9);
+            codec::write_names(out, &self.percentiles, codec::write_message);
+        }
         map.close(out);
     }
 
@@ -10937,6 +10944,7 @@ impl Message for RecordsAggregateAsked {
             + self.calendar.as_ref().map_or(0, |calendar| 1 + 5 + calendar.len())
             + self.time_zone.as_ref().map_or(0, |time_zone| 1 + 5 + time_zone.len())
             + 2
+            + 1 + codec::names_size(&self.percentiles, codec::message_size)
     }
 
     fn is_zero(&self) -> bool {
@@ -10948,6 +10956,142 @@ impl Message for RecordsAggregateAsked {
             && self.calendar.is_none()
             && self.time_zone.is_none()
             && !self.fill
+            && self.percentiles.is_empty()
+    }
+}
+
+/// The percentiles asked of a field, each above 0 and at most 100.
+#[cfg(feature = "records")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RecordsPercents {
+    pub(crate) percents: Vec<f64>,
+}
+
+#[cfg(feature = "records")]
+impl Message for RecordsPercents {
+    const NAME: &'static str = "records.Percents";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.percents = codec::list(r, "percents", codec::float)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.percents.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.percents, codec::write_float);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.percents, |_| 9)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.percents.is_empty()
+    }
+}
+
+/// A percentile of a field's numbers in a row: the number at its nearest rank
+/// among them, a JSON number, an integer's exact.
+#[cfg(feature = "records")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RecordsPercentile {
+    pub(crate) percent: f64,
+    pub(crate) value: String,
+}
+
+#[cfg(feature = "records")]
+impl Message for RecordsPercentile {
+    const NAME: &'static str = "records.Percentile";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.percent = codec::float(r, "percent")?,
+                2 => message.value = codec::str(r, "value")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.percent.to_bits() != 0 {
+            map.field(out, 1);
+            codec::write_float(out, &self.percent);
+        }
+        if !self.value.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.value);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.value.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.percent.to_bits() == 0
+            && self.value.is_empty()
+    }
+}
+
+/// A field's percentiles in a row, in the order they were asked.
+#[cfg(feature = "records")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RecordsPercentiles {
+    pub(crate) percentiles: Vec<RecordsPercentile>,
+}
+
+#[cfg(feature = "records")]
+impl Message for RecordsPercentiles {
+    const NAME: &'static str = "records.Percentiles";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.percentiles = codec::list(r, "percentiles", codec::message::<RecordsPercentile>)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.percentiles.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.percentiles, codec::write_message);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.percentiles, codec::message_size)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.percentiles.is_empty()
     }
 }
 
@@ -11037,6 +11181,7 @@ pub(crate) struct RecordsRow {
     pub(crate) distinct: BTreeMap<String, u64>,
     /// A calendar's row: the local date its span begins on, 2026-11-19.
     pub(crate) date: Option<String>,
+    pub(crate) percentiles: BTreeMap<String, RecordsPercentiles>,
 }
 
 #[cfg(feature = "records")]
@@ -11054,6 +11199,7 @@ impl Message for RecordsRow {
                 4 => message.stats = codec::names(r, "stats", codec::message::<RecordsStats>)?,
                 5 => message.distinct = codec::names(r, "distinct", codec::uint)?,
                 6 => message.date = Some(codec::str(r, "date")?),
+                7 => message.percentiles = codec::names(r, "percentiles", codec::message::<RecordsPercentiles>)?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -11086,6 +11232,10 @@ impl Message for RecordsRow {
             map.field(out, 6);
             codec::write_str(out, date);
         }
+        if !self.percentiles.is_empty() {
+            map.field(out, 7);
+            codec::write_names(out, &self.percentiles, codec::write_message);
+        }
         map.close(out);
     }
 
@@ -11097,6 +11247,7 @@ impl Message for RecordsRow {
             + 1 + codec::names_size(&self.stats, codec::message_size)
             + 1 + codec::names_size(&self.distinct, |_| 9)
             + self.date.as_ref().map_or(0, |date| 1 + 5 + date.len())
+            + 1 + codec::names_size(&self.percentiles, codec::message_size)
     }
 
     fn is_zero(&self) -> bool {
@@ -11106,6 +11257,7 @@ impl Message for RecordsRow {
             && self.stats.is_empty()
             && self.distinct.is_empty()
             && self.date.is_none()
+            && self.percentiles.is_empty()
     }
 }
 
@@ -16755,6 +16907,12 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "records.Events" => RecordsEvents::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "records")]
         "records.AggregateAsked" => RecordsAggregateAsked::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "records")]
+        "records.Percents" => RecordsPercents::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "records")]
+        "records.Percentile" => RecordsPercentile::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "records")]
+        "records.Percentiles" => RecordsPercentiles::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "records")]
         "records.Stats" => RecordsStats::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "records")]

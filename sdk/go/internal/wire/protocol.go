@@ -654,6 +654,12 @@ func NewMessage(name string) Message {
 		return &RecordsEvents{}
 	case "records.AggregateAsked":
 		return &RecordsAggregateAsked{}
+	case "records.Percents":
+		return &RecordsPercents{}
+	case "records.Percentile":
+		return &RecordsPercentile{}
+	case "records.Percentiles":
+		return &RecordsPercentiles{}
 	case "records.Stats":
 		return &RecordsStats{}
 	case "records.Row":
@@ -12413,6 +12419,8 @@ type RecordsAggregateAsked struct {
 	TimeZone *string `wire:"7,timeZone"`
 	// a row for every span of the range the stream keeps, an empty one counting 0
 	Fill bool `wire:"8,fill"`
+	// the percentiles of each field's numbers
+	Percentiles map[string]RecordsPercents `wire:"9,percentiles"`
 }
 
 func (m RecordsAggregateAsked) Write(w *Writer) {
@@ -12467,6 +12475,15 @@ func (m RecordsAggregateAsked) Write(w *Writer) {
 		w.Bool(m.Fill)
 		n++
 	}
+	if len(m.Percentiles) > 0 {
+		w.Uint(9)
+		w.Map(len(m.Percentiles))
+		for _, name0 := range SortedNames(m.Percentiles) {
+			w.Str(name0)
+			m.Percentiles[name0].Write(w)
+		}
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -12512,6 +12529,17 @@ func (m *RecordsAggregateAsked) Read(r *Reader) {
 			m.TimeZone = &v
 		case 8:
 			m.Fill = r.Bool()
+		case 9:
+			v := map[string]RecordsPercents{}
+			seen0 := map[string]struct{}{}
+			for k0 := r.Map(); k0 > 0; k0-- {
+				name0 := r.Name(seen0)
+				var item0 RecordsPercents
+				item0.Read(r)
+				v[name0] = item0
+			}
+			r.Leave()
+			m.Percentiles = v
 		default:
 			r.Skip()
 		}
@@ -12528,7 +12556,148 @@ func (m RecordsAggregateAsked) IsZero() bool {
 		len(m.Distinct) == 0 &&
 		m.Calendar == nil &&
 		m.TimeZone == nil &&
-		!m.Fill
+		!m.Fill &&
+		len(m.Percentiles) == 0
+}
+
+// RecordsPercents is the schema's records.Percents.
+//
+// The percentiles asked of a field, each above 0 and at most 100.
+type RecordsPercents struct {
+	Percents []float64 `wire:"1,percents"`
+}
+
+func (m RecordsPercents) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Percents) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Percents))
+		for _, item0 := range m.Percents {
+			w.Float(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *RecordsPercents) Read(r *Reader) {
+	*m = RecordsPercents{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []float64{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Float()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Percents = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether RecordsPercents writes as no field at all.
+func (m RecordsPercents) IsZero() bool {
+	return len(m.Percents) == 0
+}
+
+// RecordsPercentile is the schema's records.Percentile.
+//
+// A percentile of a field's numbers in a row: the number at its nearest rank
+// among them, a JSON number, an integer's exact.
+type RecordsPercentile struct {
+	Percent float64 `wire:"1,percent"`
+	Value   string  `wire:"2,value"`
+}
+
+func (m RecordsPercentile) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if math.Float64bits(m.Percent) != 0 {
+		w.Uint(1)
+		w.Float(m.Percent)
+		n++
+	}
+	if m.Value != "" {
+		w.Uint(2)
+		w.Str(m.Value)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *RecordsPercentile) Read(r *Reader) {
+	*m = RecordsPercentile{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Percent = r.Float()
+		case 2:
+			m.Value = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether RecordsPercentile writes as no field at all.
+func (m RecordsPercentile) IsZero() bool {
+	return math.Float64bits(m.Percent) == 0 &&
+		m.Value == ""
+}
+
+// RecordsPercentiles is the schema's records.Percentiles.
+//
+// A field's percentiles in a row, in the order they were asked.
+type RecordsPercentiles struct {
+	Percentiles []RecordsPercentile `wire:"1,percentiles"`
+}
+
+func (m RecordsPercentiles) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Percentiles) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Percentiles))
+		for _, item0 := range m.Percentiles {
+			item0.Write(w)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *RecordsPercentiles) Read(r *Reader) {
+	*m = RecordsPercentiles{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []RecordsPercentile{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 RecordsPercentile
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Percentiles = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether RecordsPercentiles writes as no field at all.
+func (m RecordsPercentiles) IsZero() bool {
+	return len(m.Percentiles) == 0
 }
 
 // RecordsStats is the schema's records.Stats.
@@ -12614,7 +12783,8 @@ type RecordsRow struct {
 	Stats    map[string]RecordsStats `wire:"4,stats"`
 	Distinct map[string]uint64       `wire:"5,distinct"`
 	// a calendar's row: the local date its span begins on, 2026-11-19
-	Date *string `wire:"6,date"`
+	Date        *string                       `wire:"6,date"`
+	Percentiles map[string]RecordsPercentiles `wire:"7,percentiles"`
 }
 
 func (m RecordsRow) Write(w *Writer) {
@@ -12660,6 +12830,15 @@ func (m RecordsRow) Write(w *Writer) {
 	if m.Date != nil {
 		w.Uint(6)
 		w.Str(*m.Date)
+		n++
+	}
+	if len(m.Percentiles) > 0 {
+		w.Uint(7)
+		w.Map(len(m.Percentiles))
+		for _, name0 := range SortedNames(m.Percentiles) {
+			w.Str(name0)
+			m.Percentiles[name0].Write(w)
+		}
 		n++
 	}
 	w.CloseMap(head, n)
@@ -12708,6 +12887,17 @@ func (m *RecordsRow) Read(r *Reader) {
 		case 6:
 			v := r.Str()
 			m.Date = &v
+		case 7:
+			v := map[string]RecordsPercentiles{}
+			seen0 := map[string]struct{}{}
+			for k0 := r.Map(); k0 > 0; k0-- {
+				name0 := r.Name(seen0)
+				var item0 RecordsPercentiles
+				item0.Read(r)
+				v[name0] = item0
+			}
+			r.Leave()
+			m.Percentiles = v
 		default:
 			r.Skip()
 		}
@@ -12722,7 +12912,8 @@ func (m RecordsRow) IsZero() bool {
 		len(m.By) == 0 &&
 		len(m.Stats) == 0 &&
 		len(m.Distinct) == 0 &&
-		m.Date == nil
+		m.Date == nil &&
+		len(m.Percentiles) == 0
 }
 
 // RecordsRows is the schema's records.Rows.

@@ -19,14 +19,15 @@ use super::protocol::{
     Empty, Failure, Handle, RecordsAggregateAsked, RecordsAppend, RecordsAppended, RecordsBatch, RecordsCondition,
     RecordsCount, RecordsDamage, RecordsDamages, RecordsDropped, RecordsEvent, RecordsEvents, RecordsFieldInfo,
     RecordsFieldNamesAsked, RecordsFieldsAsked, RecordsLargestAsked, RecordsNameCount, RecordsNames, RecordsNewEvent,
-    RecordsOpen, RecordsPage, RecordsPiece, RecordsPollAsked, RecordsQuery, RecordsRow, RecordsRows, RecordsSession,
-    RecordsSessions, RecordsSessionsAsked, RecordsStatement, RecordsStats, RecordsStream, RecordsStreamFields,
-    RecordsStreams, RecordsTailBatch, RecordsTop, RecordsTopAsked, RecordsTops, method,
+    RecordsOpen, RecordsPage, RecordsPercentile, RecordsPercentiles, RecordsPiece, RecordsPollAsked, RecordsQuery,
+    RecordsRow, RecordsRows, RecordsSession, RecordsSessions, RecordsSessionsAsked, RecordsStatement, RecordsStats,
+    RecordsStream, RecordsStreamFields, RecordsStreams, RecordsTailBatch, RecordsTop, RecordsTopAsked, RecordsTops,
+    method,
 };
 use super::{Lent, Link, Route};
 use crate::records::{
     Aggregate, AllEvents, Condition, Damage, Event, Events, FieldInfo, Fields, Level, Lines, List, NewEvent, Number,
-    Part, Sessions, SpanId, Stats, Tail, TailBatch, TraceId,
+    Part, Percentile, Sessions, SpanId, Stats, Tail, TailBatch, TraceId,
 };
 use crate::sync::lock;
 use crate::{Calendar, ErrorKind, Store, unix_nanos};
@@ -338,6 +339,9 @@ fn aggregate(reading: &Reading<'_>, asked: RecordsAggregateAsked) -> Answered {
     if asked.fill {
         aggregate = aggregate.fill();
     }
+    for (key, asked) in asked.percentiles {
+        aggregate = aggregate.percentiles([key], asked.percents);
+    }
     let rows = query(reading, &asked.query)?.aggregate(&aggregate)?;
     let rows = rows.into_iter().map(|row| RecordsRow {
         at: unix_nanos(row.at),
@@ -346,6 +350,7 @@ fn aggregate(reading: &Reading<'_>, asked: RecordsAggregateAsked) -> Answered {
         stats: row.stats.into_iter().map(|(key, stats)| (key, stats_of(stats))).collect(),
         distinct: row.distinct,
         date: row.date.map(|date| date.to_string()),
+        percentiles: row.percentiles.into_iter().map(|(key, ranked)| (key, percentiles_of(ranked))).collect(),
     });
     Ok(RecordsRows { rows: rows.collect() }.encode())
 }
@@ -543,6 +548,11 @@ fn object_of(fields: &Fields) -> Option<String> {
         return None;
     }
     Some(fields.object())
+}
+
+fn percentiles_of(ranked: Vec<Percentile>) -> RecordsPercentiles {
+    let one = |ranked: Percentile| RecordsPercentile { percent: ranked.percent, value: number_of(ranked.value) };
+    RecordsPercentiles { percentiles: ranked.into_iter().map(one).collect() }
 }
 
 fn stats_of(stats: Stats) -> RecordsStats {

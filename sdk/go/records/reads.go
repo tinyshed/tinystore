@@ -58,6 +58,10 @@ type Query struct {
 	Stats []string
 	// Distinct is fields whose different values a row counts.
 	Distinct []string
+	// Percentiles is fields whose percentiles a row gives, each percent
+	// above 0 and at most 100: {"ms": {50, 95, 99}}. Each is exact, the
+	// row's own number at the rank of percent × its numbers, rounded up.
+	Percentiles map[string][]float64
 	// Fill gives a row for every span of the range the stream keeps, an
 	// empty one counting 0; it needs Since or From.
 	Fill bool
@@ -424,7 +428,9 @@ func (r reads) aggregate(ctx context.Context, q Query) ([]Row, error) {
 		every = &ms
 	}
 	answer, err := r.ask(ctx, wire.MethodRecordsAggregate, q, func(asked wire.RecordsQuery) []byte {
-		message := wire.RecordsAggregateAsked{Query: asked, Every: every, By: q.By, Stats: q.Stats, Distinct: q.Distinct, Fill: q.Fill}
+		message := wire.RecordsAggregateAsked{
+			Query: asked, Every: every, By: q.By, Stats: q.Stats, Distinct: q.Distinct, Percentiles: percentsOf(q.Percentiles), Fill: q.Fill,
+		}
 		message.Calendar, message.TimeZone = core.CalendarOf(string(q.Calendar), q.TimeZone)
 		return wire.Encode(&message)
 	})
@@ -491,8 +497,22 @@ func (r reads) sessions(ctx context.Context, q Query) ([]Session, error) {
 	return out, nil
 }
 
+func percentsOf(fields map[string][]float64) map[string]wire.RecordsPercents {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make(map[string]wire.RecordsPercents, len(fields))
+	for field, percents := range fields {
+		out[field] = wire.RecordsPercents{Percents: percents}
+	}
+	return out
+}
+
 func rowOf(row wire.RecordsRow) (Row, error) {
-	out := Row{At: time.Unix(0, row.At).UTC(), Count: int(row.Count), By: map[string]any{}, Stats: map[string]Stats{}, Distinct: map[string]int{}}
+	out := Row{
+		At: time.Unix(0, row.At).UTC(), Count: int(row.Count), By: map[string]any{}, Stats: map[string]Stats{},
+		Distinct: map[string]int{}, Percentiles: map[string][]Percentile{},
+	}
 	for key, spelled := range row.By {
 		value, err := valueOf(spelled)
 		if err != nil {
@@ -507,6 +527,13 @@ func rowOf(row wire.RecordsRow) (Row, error) {
 	}
 	for key, count := range row.Distinct {
 		out.Distinct[key] = int(count)
+	}
+	for key, kept := range row.Percentiles {
+		percentiles := make([]Percentile, len(kept.Percentiles))
+		for i, percentile := range kept.Percentiles {
+			percentiles[i] = Percentile{Percent: percentile.Percent, Value: json.Number(percentile.Value)}
+		}
+		out.Percentiles[key] = percentiles
 	}
 	if row.Date != nil {
 		out.Date = *row.Date

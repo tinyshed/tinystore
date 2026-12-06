@@ -209,6 +209,7 @@ export type {
 	NameCount,
 	NewEvent,
 	Page as EventsPage,
+	Percentile as EventsPercentile,
 	PollBatch,
 	Query as EventsQuery,
 	Row as EventsRow,

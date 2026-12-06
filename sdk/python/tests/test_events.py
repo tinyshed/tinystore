@@ -303,6 +303,19 @@ async def test_counts_a_keys_top_values_and_rows_of_a_span_with_their_stats(stor
     ]
 
 
+async def test_a_rows_percentiles_are_its_own_numbers_at_their_nearest_rank(store: tinystore.Store) -> None:
+    checkout = store.events("checkout")
+    await checkout.append([Event("paid", {"ms": 20}) for _ in range(99)] + [Event("paid", {"ms": 4000})])
+    [row] = await checkout.aggregate(percentiles={"ms": [50, 95, 99, 100], "missing": [50]})
+    percentile = tinystore.Percentile
+    assert row.percentiles == {
+        "ms": [percentile(50, 20), percentile(95, 20), percentile(99, 20), percentile(100, 4000)]
+    }
+    assert isinstance(row.percentiles["ms"][0].value, int)
+    with pytest.raises(tinystore.InvalidError):
+        await checkout.aggregate(percentiles={"ms": [0]})
+
+
 async def test_a_store_says_its_streams_what_each_keeps_and_the_keys_events_hold(store: tinystore.Store) -> None:
     kept = store.events("kept", keep="30d")
     await kept.append("signup", {"plan": "pro", "user": 1})

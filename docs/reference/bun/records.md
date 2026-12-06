@@ -182,6 +182,17 @@ interface Stats {
 
 A field's numbers in a row: a sum of integers exact, a bigint past 2^53.
 
+## Percentile
+
+```ts
+interface Percentile {
+    percent: number
+    value: number | bigint
+}
+```
+
+A percentile of a field's numbers in a row: the number at its nearest rank, an integer exact.
+
 ## Row
 
 ```ts
@@ -192,6 +203,8 @@ interface Row {
     by: Record<string, unknown>
     stats: Record<string, Stats>
     distinct: Record<string, number>
+    /** each field's percentiles in the order asked; a field with no number in the row is absent */
+    percentiles: Record<string, Percentile[]>
     /** the local date a calendar's row begins on, '2026-11-19': a week's Monday, a month's first */
     date?: string
 }
@@ -213,6 +226,8 @@ interface Aggregate extends Counted {
     stats?: readonly string[]
     /** fields whose different values a row counts */
     distinct?: readonly string[]
+    /** the percentiles of each field's numbers, each above 0 and at most 100: { ms: [50, 95, 99] } */
+    percentiles?: Readonly<Record<string, readonly number[]>>
     /** a row for every span of the range the stream keeps, an empty one counting 0; it needs since or from */
     fill?: boolean
 }

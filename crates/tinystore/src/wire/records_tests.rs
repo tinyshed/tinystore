@@ -5,9 +5,9 @@ use crate::wire::frame::{Frame, Kind};
 use crate::wire::protocol::{
     Empty, Handle, RecordsAggregateAsked, RecordsAppend, RecordsAppended, RecordsBatch, RecordsCondition, RecordsCount,
     RecordsDamage, RecordsDamages, RecordsDropped, RecordsEvents, RecordsFieldNamesAsked, RecordsFieldsAsked,
-    RecordsLargestAsked, RecordsNames, RecordsNewEvent, RecordsOpen, RecordsPage, RecordsPiece, RecordsPollAsked,
-    RecordsQuery, RecordsRows, RecordsStreamFields, RecordsStreams, RecordsTailBatch, RecordsTopAsked, RecordsTops,
-    method,
+    RecordsLargestAsked, RecordsNames, RecordsNewEvent, RecordsOpen, RecordsPage, RecordsPercents, RecordsPiece,
+    RecordsPollAsked, RecordsQuery, RecordsRows, RecordsStreamFields, RecordsStreams, RecordsTailBatch,
+    RecordsTopAsked, RecordsTops, method,
 };
 use crate::{Options, Store};
 
@@ -117,6 +117,18 @@ fn a_query_reads_by_what_events_hold_and_counts_and_aggregates_them() {
     assert_eq!((a.count, a.by["route"].as_str()), (3, r#""/a""#));
     let ms = &a.stats["ms"];
     assert_eq!((ms.samples, ms.sum.as_str(), ms.min.as_str(), ms.max.as_str(), ms.avg), (3, "60", "0", "40", 20.0));
+    // contract: REC-28
+    let percents = |percents: &[f64]| RecordsPercents { percents: percents.to_vec() };
+    let ranked = RecordsAggregateAsked { percentiles: [("ms".to_owned(), percents(&[50.0, 100.0]))].into(), ..asked };
+    let rows: RecordsRows = client.call(method::RECORDS_AGGREGATE, &ranked).unwrap();
+    let of = |row: &crate::wire::protocol::RecordsRow| {
+        let ranked = row.percentiles["ms"].percentiles.iter();
+        ranked.map(|ranked| (ranked.percent, ranked.value.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(of(&rows.rows[0]), [(50.0, "20".to_owned()), (100.0, "40".to_owned())]);
+    assert_eq!(of(&rows.rows[1]), [(50.0, "30".to_owned()), (100.0, "50".to_owned())]);
+    let none = RecordsAggregateAsked { percentiles: [("ms".to_owned(), percents(&[0.0]))].into(), ..ranked };
+    assert_eq!(client.call::<RecordsRows>(method::RECORDS_AGGREGATE, &none).unwrap_err().code, "invalid");
 }
 
 // contract: REC-18
