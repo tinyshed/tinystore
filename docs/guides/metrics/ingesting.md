@@ -42,10 +42,13 @@ stats.ingest(&[Series::gauge("cpu").label("host", "web-1").sample(at, 0.42).samp
 - One call takes 100,000 samples, what one exporter's text takes: six
   hosts' 20 hours of a sample every five seconds is one call. From Bun, Node,
   Python or Go, a call past one message goes up in pieces, and is still one
-  write. A series takes 16,384 samples a call that its series has not packed
-  yet, so a long history of one series is sent in calls of a few hours. Past
-  either bound the call fails with a limit error, writing nothing; sent
-  again, a split call's samples change nothing.
+  write. Past either bound the call fails with a limit error, writing
+  nothing; sent again, a split call's samples change nothing.
+- A long history of one series is one call too. A series holds 16,384
+  samples that the store has not packed yet, and a call with more packs the
+  series as it writes, in the same write. What it packs lies before the
+  call's own later samples, so a backfill is one loop of calls in the order
+  of their times.
 - `ingest` returns once the samples are written, and a read finds them at
   once. A crash of the program loses none. A power loss may take the last
   ones, as [the durability of
@@ -305,7 +308,7 @@ of it.
 
 | What              | Limit                                                                      |
 |-------------------|----------------------------------------------------------------------------|
-| one `ingest`      | 100,000 samples or 32 MiB, one write; 16,384 a series not packed yet       |
+| one `ingest`      | 100,000 samples or 32 MiB, one write                                       |
 | one `replace`     | 10,000 samples or 4 MiB, and its range read within a query's bounds        |
 | one text          | 100,000 samples or 32 MiB, and 32 MiB of text from Bun, Node, Python or Go |
 | a series          | 128 labels with its name, 16 KiB; a label's value 4 KiB                    |

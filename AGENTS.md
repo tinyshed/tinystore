@@ -425,9 +425,12 @@ by a test at two sizes.
 **A sealed frontier is kept, and the compactor seals a prefix rather than a
 selection.** `sealed_before` is stored per series and only sealing moves it,
 inside the transaction that wrote the block. What is packed is what is strictly
-before the watermark, not what a `limit` returned. Ingest never moves
-`sealed_before`: it refuses what is behind it, keeps the rest, and moves
-`max_seen_ts` once at the end of a batch. A gauge's `replace` is the one call
+before the watermark, not what a `limit` returned. Ingest moves
+`sealed_before` only by sealing: it refuses what is behind it, keeps the
+rest, and moves `max_seen_ts` as it writes. A batch its series' head cannot
+hold whole is written a head's room at a time, the head's whole units before
+the batch's next sample sealed between, by packing's own code and in the
+ingest's one transaction (`ingest.rs`, `store_in_pieces`). A gauge's `replace` is the one call
 that rewrites what is behind it, and leaves `sealed_before` where it was: in
 one transaction its stretch's part behind it is made again as blocks and its
 part after goes into the head (`replace.rs`).

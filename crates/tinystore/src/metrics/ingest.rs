@@ -26,13 +26,16 @@ use super::head::{self, Extent};
 use super::labels::Kept;
 use super::ladder::{unit_end, unit_of};
 use super::names::{Changes, KEEP, Name, checked_keep, millis, write_changes};
+use super::pack::{Within, pack_within};
 use super::registry::Registering;
 use super::repeat::Packed;
 use super::retention::expires;
 use super::series::{Kind, Labels, Series};
 use super::timestamp::rfc3339;
 use crate::compress::frame::Zstd;
-use crate::limits::{INGEST_BYTES, INGEST_SAMPLES, Limit, REPLACE_BYTES, REPLACE_SAMPLES, TEXT_BYTES, TEXT_SAMPLES};
+use crate::limits::{
+    HEAD_SAMPLES, INGEST_BYTES, INGEST_SAMPLES, Limit, REPLACE_BYTES, REPLACE_SAMPLES, TEXT_BYTES, TEXT_SAMPLES,
+};
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Reservation, Result, unix_millis};
 
@@ -221,7 +224,7 @@ impl Engine {
         if batches.is_empty() {
             return Ok(());
         }
-        let (ready, made) = self.write(batches, (settling.changes(), described), bytes)?;
+        let (ready, made) = self.write(batches, (settling.changes(), described), bytes, now)?;
         settling.settled(made);
         if ready {
             self.wake();
@@ -238,6 +241,7 @@ impl Engine {
         mut batches: Vec<Batch>,
         (names, described): (Changes, Vec<(String, Description)>),
         bytes: usize,
+        now: i64,
     ) -> Result<(bool, HashMap<String, i64>)> {
         let zstd = self.codecs.take();
         let max_series = self.max_series;
@@ -249,7 +253,7 @@ impl Engine {
                 if let Some(id) = made.get(batch.kept.name()) {
                     batch.name = *id;
                 }
-                let written = write_series(tx, &mut zstd, &mut registering, batch);
+                let written = write_series(tx, &mut zstd, &mut registering, batch, now);
                 ready |= written.map_err(|error| error.within(format!("metrics {}", batch.kept)))?;
             }
             registering.finish(tx)?;
@@ -435,6 +439,15 @@ impl State {
         }
     }
 
+    /// The chunks of its head, none when it holds no sample.
+    fn chunks(&self, id: i64) -> Result<Vec<head::Chunk<'_>>> {
+        match &self.head {
+            Some(bytes) if self.extent.count > 0 => head::parse(id, self.extent, bytes),
+            None if self.extent.count == 0 => Ok(Vec::new()),
+            _ => Err(Error::corrupt("a head that is not its state's")),
+        }
+    }
+
     /// Refuses a write the series can no longer take.
     fn accepts(&self, points: &[Point]) -> Result<()> {
         if let Some(failure) = &self.failure {
@@ -456,14 +469,77 @@ impl State {
 /// Writes one series' samples into its head, and says whether it now holds
 /// a block's worth. Its samples sent again behind what it has packed leave
 /// the batch first, so that a call retried after packing changes nothing.
-fn write_series(tx: &Tx<'_>, zstd: &mut Zstd, registering: &mut Registering, batch: &mut Batch) -> Result<bool> {
+fn write_series(
+    tx: &Tx<'_>,
+    zstd: &mut Zstd,
+    registering: &mut Registering,
+    batch: &mut Batch,
+    now: i64,
+) -> Result<bool> {
     let (id, _) = registering.resolve(tx, batch)?;
     let state = State::read(tx, id)?;
     state.drop_repeats(tx, zstd, id, &mut batch.points)?;
     if batch.points.is_empty() {
         return Ok(false);
     }
-    store(tx, zstd, id, &state, batch)
+    if state.failure.is_some() || fits(zstd, id, &state, &batch.points)? {
+        return store(tx, zstd, id, &state, batch);
+    }
+    store_in_pieces(tx, zstd, id, state, batch, now)
+}
+
+/// Whether a head takes `points` whole: a sample it already holds at a time
+/// takes no room of it, so a batch sent again fits a full head.
+fn fits(zstd: &mut Zstd, id: i64, state: &State, points: &[Point]) -> Result<bool> {
+    if state.extent.count + points.len() <= head::MOST_SAMPLES {
+        return Ok(true);
+    }
+    let mut held = Vec::new();
+    head::decode(zstd, &state.chunks(id)?, i64::MIN, i64::MAX, &mut held)?;
+    Ok(head::merge(&held, points).len() <= head::MOST_SAMPLES)
+}
+
+/// Writes a batch its series' head cannot take whole, a history sent in one
+/// call or a series written faster than packing passes: as many samples as
+/// the head has room for, then the head's whole units before the batch's
+/// next sample packed in this same transaction, until the batch is written.
+/// The call is still whole, since its transaction is, and nothing is packed
+/// that a later sample of the batch could enter.
+///
+/// ```text
+/// head  [.......full]           batch [aaaaaaaa|bbbbbbbb|cc]
+/// head  [....][aaaaaaaa]  ─► packed before b ─► [a][bbbbbbbb]  ─► packed before c ─► [b][cc]
+/// ```
+fn store_in_pieces(
+    tx: &Tx<'_>,
+    zstd: &mut Zstd,
+    id: i64,
+    mut state: State,
+    batch: &mut Batch,
+    now: i64,
+) -> Result<bool> {
+    let mut rest = std::mem::take(&mut batch.points);
+    let mut ready = state.ready;
+    while !rest.is_empty() {
+        let room = head::MOST_SAMPLES.saturating_sub(state.extent.count).min(rest.len());
+        if room > 0 {
+            batch.points = rest.drain(..room).collect();
+            ready = store(tx, zstd, id, &state, batch)?;
+        }
+        let Some(next) = rest.first() else { break };
+        let packing = Within { id, keep: batch.keep, now, before: next.at };
+        if !pack_within(tx, zstd, &packing)? && room == 0 {
+            let count = state.extent.count + rest.len();
+            let refused = format!(
+                "{count} samples not packed yet, where a series holds {}: none of its whole units ends before \
+                 the next sample",
+                head::MOST_SAMPLES
+            );
+            return Err(HEAD_SAMPLES.refuse(count as u64, refused));
+        }
+        state = State::read(tx, id)?;
+    }
+    Ok(ready)
 }
 
 /// Writes the samples of `batch` into the head of series `id`, whose row
@@ -497,11 +573,7 @@ pub(super) fn store(tx: &Tx<'_>, zstd: &mut Zstd, id: i64, state: &State, batch:
 /// none when each sample is the one the head holds at its time, bit for bit,
 /// as a batch sent again is, so that its write moves not even the version.
 fn next_head(zstd: &mut Zstd, id: i64, state: &State, points: &[Point]) -> Result<Option<(Vec<u8>, Extent)>> {
-    let chunks = match &state.head {
-        Some(bytes) if state.extent.count > 0 => head::parse(id, state.extent, bytes)?,
-        None if state.extent.count == 0 => Vec::new(),
-        _ => return Err(Error::corrupt("a head that is not its state's")),
-    };
+    let chunks = state.chunks(id)?;
     let kept = head::kept_before(&chunks, points[0].at);
     let mut rest = Vec::new();
     head::decode(zstd, &chunks[kept..], i64::MIN, i64::MAX, &mut rest)?;

@@ -179,9 +179,10 @@ fn an_ingest_takes_what_one_text_takes_in_one_write_and_past_it_is_a_limit() {
     f.metrics().ingest(&hosts).unwrap();
     let read = f.metrics().query().name("many").since(DAY).limit(100_000).read().unwrap();
     assert_eq!(read.all().map(|series| series.unwrap().samples().len()).sum::<usize>(), 98_000);
-    // one series takes what its head holds before packing, 16,384 samples, whatever the call's bound
+    // one series past what its head holds, 16,384 samples, packs in the call's own write (MET-36)
     let one = f.gauge("one", 16_385, SECOND, |index| index as f64);
-    assert_eq!(f.metrics().ingest(&[one]).unwrap_err().kind(), ErrorKind::Limit);
+    f.metrics().ingest(&[one]).unwrap();
+    assert_eq!(f.metrics().query().name("one").since(DAY).limit(100_000).read().unwrap().all().count(), 1);
 }
 
 // contract: ERR-05, MET-07
@@ -296,4 +297,63 @@ fn a_call_refused_for_its_times_makes_no_name_and_moves_no_keep() {
         .unwrap();
     assert_eq!(names, 0, "every series or none");
     f.metrics().ingest(&[Series::gauge("fresh").sample(now, 1.0).keep(2 * week)]).unwrap();
+}
+
+/// The one number an aggregate of `name` gives over the fixture's last 30 days.
+fn whole(f: &crate::metrics::fixture::Fixture, name: &str, op: crate::metrics::Op) -> f64 {
+    let answer = f.metrics().query().name(name).since(30 * DAY).aggregate(op).unwrap().groups;
+    assert_eq!((answer.len(), answer[0].buckets.len()), (1, 1));
+    answer[0].buckets[0].value.exact().unwrap()
+}
+
+// contract: MET-36
+#[test]
+fn a_history_past_what_a_head_holds_is_one_call_which_packs_as_it_writes() {
+    use crate::metrics::Op;
+    let f = fixture();
+    // three days of a sample every 3 s: five heads' worth and a half
+    let history = f.gauge("temperature", 90_000, 3 * SECOND, |index| (index % 100) as f64);
+    f.metrics().ingest(std::slice::from_ref(&history)).unwrap();
+    assert_eq!(whole(&f, "temperature", Op::Count), 90_000.0);
+    assert_eq!(whole(&f, "temperature", Op::Sum), (0..90_000).map(|index| (index % 100) as f64).sum::<f64>());
+    assert!(f.value("select head_count from series_state") <= 16_384, "its head holds what a head holds");
+    assert!(f.rows("groups") > 0, "the rest is blocks");
+    // sent again, every sample is the one packed or held at its time
+    let (version, blocks) = (f.value("select version from series_state"), f.rows("payloads"));
+    f.metrics().ingest(&[history]).unwrap();
+    assert_eq!((f.value("select version from series_state"), f.rows("payloads")), (version, blocks));
+    assert_eq!(whole(&f, "temperature", Op::Count), 90_000.0);
+}
+
+// contract: MET-36
+#[test]
+fn a_history_behind_a_head_that_holds_newer_samples_packs_none_of_them_early() {
+    use crate::metrics::Op;
+    let f = fixture();
+    let now = f.now();
+    let live = Series::gauge("temperature").sample(now, 1.0).sample(now - MINUTE, 1.0);
+    f.metrics().ingest(&[live]).unwrap();
+    // two days ending an hour ago, every 4 s: 43,200 samples behind the two the head holds
+    let mut history = Series::gauge("temperature");
+    let first = now - HOUR - 4 * SECOND * 43_199;
+    history.extend((0..43_200).map(|index| (first + 4 * SECOND * index, 1.0)));
+    f.metrics().ingest(&[history]).unwrap();
+    assert_eq!(whole(&f, "temperature", Op::Count), 43_202.0);
+    // what is packed ends before the history's last piece began, so a late sample of the last hour is taken
+    f.metrics().ingest(&[Series::gauge("temperature").sample(now - 30 * MINUTE, 1.0)]).unwrap();
+    assert_eq!(whole(&f, "temperature", Op::Count), 43_203.0);
+}
+
+// contract: MET-36
+#[test]
+fn a_counters_increase_is_the_same_packed_as_it_was_written_in_pieces() {
+    use crate::metrics::Op;
+    let f = fixture();
+    let now = f.now();
+    let mut jobs = Series::counter("jobs_total");
+    let first = now - 5 * SECOND * 39_999;
+    // a restart every 1000 samples: each run counts 0 to 999
+    jobs.extend((0..40_000).map(|index| (first + 5 * SECOND * index, (index % 1000) as f64)));
+    f.metrics().ingest(&[jobs]).unwrap();
+    assert_eq!(whole(&f, "jobs_total", Op::Increase), 40.0 * 999.0);
 }

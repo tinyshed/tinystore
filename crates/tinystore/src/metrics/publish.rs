@@ -132,7 +132,7 @@ fn publish_isolated(tx: &Tx<'_>, zstd: &mut Zstd, series: &Staged, now: i64, don
 /// packed, which `seal` checks, so that a series written to without a pause
 /// still packs; one whose head packing must expire first is published only
 /// as packing read it, since that expiry goes by the head packing read.
-fn publish_series(tx: &Tx<'_>, zstd: &mut Zstd, series: &Staged) -> Result<u64> {
+pub(super) fn publish_series(tx: &Tx<'_>, zstd: &mut Zstd, series: &Staged) -> Result<u64> {
     let candidate = &series.candidate;
     let version: i64 = query_one(tx, VERSION, params![candidate.id], "read a series' version")?;
     if version != candidate.version && candidate.behind > 0 {

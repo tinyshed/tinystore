@@ -10,6 +10,10 @@
 //! a block never crosses its unit and no later sample can enter one; a unit
 //! holding more than 320 samples is cut every 320. A quiet series is never
 //! forced into a block, and its head may expire whole.
+//!
+//! An ingest whose series' head cannot hold its batch packs that series
+//! itself, `pack_within`, in its own transaction and before the batch's next
+//! sample, rather than refuse a history a pass has had no time to pack.
 
 use std::sync::atomic::Ordering;
 
@@ -22,12 +26,13 @@ use super::engine::{Engine, execute};
 use super::head::{self, Extent};
 use super::ladder::{unit_end, unit_of, unit_start};
 use super::names::{KEEP, millis};
+use super::publish::publish_series;
 use super::retention::PASS_SERIES;
 use super::series::Kind;
 use super::summary::summarize;
 use super::values;
 use crate::compress::frame::Zstd;
-use crate::sqlite::sql_error;
+use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Result};
 
 /// A publication's transaction carries at most this many series and bytes.
@@ -162,16 +167,7 @@ impl Engine {
         let row = self.file.read(|connection| read_candidate(connection, id))?;
         let Some(row) = row else { return Ok(None) };
         let keep = millis(self.names.get(&row.name).map_or(KEEP, |name| name.keeps()));
-        let mut points = Vec::new();
-        if let Some(bytes) = &row.head {
-            let chunks = head::parse(id, row.extent, bytes)?;
-            head::decode(zstd, &chunks, i64::MIN, i64::MAX, &mut points)?;
-        }
-        let cutoff = now.saturating_sub(keep);
-        let kind = Kind::parse(&row.kind).ok_or_else(|| Error::corrupt("a series whose name has no kind"))?;
-        let behind = points.partition_point(|point| point.at < cutoff);
-        let points = complete_units(&points, cutoff, row.max_seen);
-        Ok(Some(Candidate { id, version: row.version, keep, cutoff, scale: row.scale, kind, points, behind }))
+        cut_candidate(zstd, row, &Within { id, keep, now, before: i64::MAX }).map(Some)
     }
 
     /// Clears a series' ready flag when nothing has moved since it was read:
@@ -191,6 +187,53 @@ struct CandidateRow {
     head: Option<Vec<u8>>,
     kind: String,
     name: String,
+}
+
+/// A series' row cut to the complete units `asked` lets it pack.
+fn cut_candidate(zstd: &mut Zstd, row: CandidateRow, asked: &Within) -> Result<Candidate> {
+    let Within { id, keep, now, before } = *asked;
+    let mut points = Vec::new();
+    if let Some(bytes) = &row.head {
+        let chunks = head::parse(id, row.extent, bytes)?;
+        head::decode(zstd, &chunks, i64::MIN, i64::MAX, &mut points)?;
+    }
+    let cutoff = now.saturating_sub(keep);
+    let kind = Kind::parse(&row.kind).ok_or_else(|| Error::corrupt("a series whose name has no kind"))?;
+    let behind = points.partition_point(|point| point.at < cutoff);
+    let points = complete_units(&points, cutoff, row.max_seen.min(before));
+    Ok(Candidate { id, version: row.version, keep, cutoff, scale: row.scale, kind, points, behind })
+}
+
+/// A series to pack and how far: what its name keeps, in milliseconds, at
+/// the clock `now`, and the time before which its units must end, beside the
+/// newest time the series has seen.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Within {
+    pub(super) id: i64,
+    pub(super) keep: i64,
+    pub(super) now: i64,
+    pub(super) before: i64,
+}
+
+/// Packs a series inside the transaction of the write that filled its head,
+/// every complete unit `asked` lets it, and says whether it packed any. A
+/// pass encodes outside the writer and publishes what no write reached
+/// since; here the write itself waits, so nothing can have.
+pub(super) fn pack_within(tx: &Tx<'_>, zstd: &mut Zstd, asked: &Within) -> Result<bool> {
+    let mut packed = false;
+    loop {
+        let Some(row) = read_candidate(tx, asked.id)? else { return Ok(packed) };
+        let candidate = cut_candidate(zstd, row, asked)?;
+        if candidate.points.is_empty() {
+            return Ok(packed);
+        }
+        let staged = encode(zstd, candidate)?;
+        publish_series(tx, zstd, &staged)?;
+        packed = true;
+        if !staged.left {
+            return Ok(packed);
+        }
+    }
 }
 
 fn read_candidate(connection: &Connection, id: i64) -> Result<Option<CandidateRow>> {
