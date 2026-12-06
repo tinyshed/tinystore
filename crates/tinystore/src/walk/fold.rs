@@ -111,6 +111,7 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
     what: &str,
 ) -> Result<(F::Answer, Counted)> {
     let mut counted = Counted::default();
+    let room = Room { bytes: room.bytes.min(share(memory)), ..room };
     let mut held = memory.reserve_for_read(room.bytes as u64, what, PATIENCE)?;
     let mut from: Option<S::Place> = None;
     loop {
@@ -160,6 +161,13 @@ pub(crate) fn run<S: Source, F: Fold<S>>(
             return Ok((fold.finish()?, counted));
         }
     }
+}
+
+/// The most one snapshot's room takes of a store's memory, a quarter: a
+/// store given less memory than a walk's room still answers, a snapshot at a
+/// time, and four walks hold their rooms at once.
+fn share(memory: &Memory) -> usize {
+    usize::try_from(memory.limit() / 4).unwrap_or(usize::MAX).max(1)
 }
 
 /// A stretch as one snapshot took it, to be joined once the snapshot ended.

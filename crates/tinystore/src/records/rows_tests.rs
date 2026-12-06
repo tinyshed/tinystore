@@ -94,6 +94,19 @@ fn a_count_of_a_range_reads_no_row_the_range_holds_whole_whatever_the_stream_hol
     assert_eq!(read_of_a_cut[0], read_of_a_cut[1], "what a count reads is its range's, not its stream's");
 }
 
+// contract: REC-24
+#[test]
+fn a_count_answers_on_a_store_of_less_memory_than_a_walks_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = crate::Options { memory: Some(1 << 20), background: false, ..crate::Options::default() };
+    let store = crate::Store::open(dir.path(), options).unwrap();
+    let api = store.events("api").open().unwrap();
+    api.append_all((0..300).map(|n| NewEvent::new("line").fields(&json!({ "n": n })))).unwrap();
+    assert_eq!(api.list().count().unwrap(), 300);
+    assert_eq!(api.list().since(HOUR).count().unwrap(), 300, "a range that cuts the row, which is read");
+    assert_eq!(store.memory().used(), 0);
+}
+
 // contract: REC-06
 #[test]
 fn a_count_from_rows_finds_what_a_list_finds_packed_waiting_and_late() {

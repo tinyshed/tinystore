@@ -161,6 +161,12 @@ fn what_a_walk_holds_is_the_stores_memory_to_refuse_and_a_cancel_stops_it() {
     assert_eq!(refused.fact("limit"), Some(crate::limits::STORE_MEMORY.name), "{refused}");
     assert_eq!(small.used(), 0);
 
+    let (_dir, rows) = self::table(&[100; 10], |_| false);
+    let ((total, _), counted) = lengths_of(&rows, WIDE, &small).unwrap();
+    assert_eq!(total, 1000, "a store of less memory than a walk's room still answers");
+    assert_eq!(counted.snapshots, 4, "a snapshot takes a quarter of the store's memory, 256 bytes: 3, 3, 3 and 1");
+    assert_eq!(small.used(), 0);
+
     let token = CancellationToken::new();
     token.cancel();
     let cancelled = token.run(|| lengths_of(&table, WIDE, &Memory::new(u64::MAX))).unwrap_err();
