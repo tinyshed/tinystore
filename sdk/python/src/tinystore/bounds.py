@@ -53,14 +53,6 @@ EVENT_BYTES = Limit("event bytes", 256 << 10)
 """One event, its name, fields and text together."""
 APPEND_BYTES = Limit("append bytes", 4 << 20)
 """The events of one append together."""
-AGGREGATE_ROWS = Limit("aggregate rows", 10_000)
-"""The rows one ``aggregate`` answers."""
-COUNT_BYTES = Limit("count bytes", 64 << 20)
-"""The different values one ``top`` or ``distinct`` holds, as JSON."""
-SESSIONS = Limit("sessions", 10_000)
-"""The sessions one ``sessions`` holds while it cuts them, those still open among them, and answers."""
-SESSION_BYTES = Limit("session bytes", 64 << 20)
-"""What one ``sessions`` holds: the events each session keeps, and its values of ``by``."""
 WHERE_VALUE_BYTES = Limit("where value bytes", 4 << 10)
 """A value a ``where``'s statement gives, as JSON."""
 SUM_RANGE = Limit("sum range", 128)

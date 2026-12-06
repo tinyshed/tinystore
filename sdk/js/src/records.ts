@@ -473,8 +473,9 @@ abstract class Reads {
 
 	/**
 	 * The events the query finds cut into sessions by a pause, in the order of
-	 * their first events: the answer whole, not paged, and `LimitError` past
-	 * 10,000 sessions held, open ones among them, or 64 MiB of what they keep.
+	 * their first events: the answer whole, not paged, its sessions and the
+	 * events they keep held of the store's memory, which alone refuses it with
+	 * `LimitError`.
 	 *
 	 *     await events.sessions({ since: '30d', by: 'userId', gap: '30m', max: '4h', firstSessions: 1, maxEvents: 50 })
 	 */

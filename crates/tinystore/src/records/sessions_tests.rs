@@ -131,19 +131,17 @@ fn sessions_are_cut_in_the_order_of_times_whatever_the_order_appended_streams_an
     assert_eq!(streams, [(&json!("web"), 2), (&json!("api"), 1), (&json!("api"), 3)]);
 }
 
-// contract: REC-23
+// contract: REC-23, REC-27
 #[test]
-fn sessions_past_their_bound_are_limit_and_a_cut_out_of_bounds_is_invalid() {
+fn sessions_are_as_many_as_a_read_finds_and_a_cut_out_of_bounds_is_invalid() {
     let fixture = fixture();
     let activity = fixture.events("activity");
     let at = fixture.now() - HOUR;
     let people = (0..10_001).map(|user| used(user, "open", at + Duration::from_millis(user.unsigned_abs())));
     activity.append_all(people).unwrap();
     let cut = Sessions::by(["userId"]).gap(MINUTE);
-    let refused = activity.list().since(DAY).sessions(&cut).unwrap_err();
-    assert_eq!(refused.kind(), ErrorKind::Limit, "{refused}");
-    assert!(refused.to_string().contains("past the 10000 sessions one read holds"), "{refused}");
-    assert_eq!(refused.fact("limit"), Some("sessions"));
+    // 10,001 sessions, where 10,000 were the most a read held: the store's memory alone bounds them
+    assert_eq!(activity.list().since(DAY).sessions(&cut).unwrap().len(), 10_001);
     let fewer = activity.list().since(DAY).filter("userId", &(0..100).collect::<Vec<_>>()).sessions(&cut).unwrap();
     assert_eq!(fewer.len(), 100);
     for (wrong, why) in [

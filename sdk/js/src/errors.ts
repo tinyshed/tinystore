@@ -160,14 +160,6 @@ export const limits = Object.freeze({
 	eventBytes: limit('event bytes', 256 << 10),
 	/** The events of one append together. */
 	appendBytes: limit('append bytes', 4 << 20),
-	/** The rows one `aggregate` answers. */
-	aggregateRows: limit('aggregate rows', 10_000),
-	/** The different values one `top` or `distinct` holds, as JSON. */
-	countBytes: limit('count bytes', 64 << 20),
-	/** The sessions one `sessions` holds while it cuts them, those still open among them, and answers. */
-	sessions: limit('sessions', 10_000),
-	/** What one `sessions` holds: the events each session keeps, and its values of `by`. */
-	sessionBytes: limit('session bytes', 64 << 20),
 	/** A value a `where`'s statement gives, as JSON. */
 	whereValueBytes: limit('where value bytes', 4 << 10),
 	/** The bits an aggregate row's sum of integers is held in, its sign among them: a sum is exact, and past them a LimitError. */

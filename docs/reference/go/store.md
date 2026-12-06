@@ -438,16 +438,6 @@ var (
 	EventBytes = Limit{"event bytes", 256 << 10}
 	// AppendBytes is the events of one append together.
 	AppendBytes = Limit{"append bytes", 4 << 20}
-	// AggregateRows is the rows one Aggregate answers.
-	AggregateRows = Limit{"aggregate rows", 10_000}
-	// CountBytes is the different values one Top or Distinct holds, as JSON.
-	CountBytes = Limit{"count bytes", 64 << 20}
-	// Sessions is the sessions one Sessions holds while it cuts them, those
-	// still open among them, and answers.
-	Sessions = Limit{"sessions", 10_000}
-	// SessionBytes is what one Sessions holds: the events each session keeps,
-	// and its values of By.
-	SessionBytes = Limit{"session bytes", 64 << 20}
 	// WhereValueBytes is a value a Where's statement gives, as JSON.
 	WhereValueBytes = Limit{"where value bytes", 4 << 10}
 	// SumRange is the bits an aggregate row's sum of integers is held in, its

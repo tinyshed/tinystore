@@ -131,20 +131,6 @@ pub const EVENT_BYTES: Limit = Limit::of("event bytes", 256 << 10, Kind::Item);
 /// The events of one append together.
 #[cfg(feature = "records")]
 pub const APPEND_BYTES: Limit = Limit::of("append bytes", 4 << 20, Kind::Item);
-/// The rows one `aggregate` answers.
-#[cfg(feature = "records")]
-pub const AGGREGATE_ROWS: Limit = Limit::of("aggregate rows", 10_000, Kind::Answer);
-/// The different values one `top` or `distinct` holds, as JSON.
-#[cfg(feature = "records")]
-pub const COUNT_BYTES: Limit = Limit::of("count bytes", 64 << 20, Kind::Memory);
-/// The sessions one `sessions` holds while it cuts them, those still open
-/// among them, and answers.
-#[cfg(feature = "records")]
-pub const SESSIONS: Limit = Limit::of("sessions", 10_000, Kind::Answer);
-/// What one `sessions` holds: the events each session keeps, and its values
-/// of `by`.
-#[cfg(feature = "records")]
-pub const SESSION_BYTES: Limit = Limit::of("session bytes", 64 << 20, Kind::Memory);
 /// A value a `where`'s statement gives, as JSON.
 #[cfg(feature = "records")]
 pub const WHERE_VALUE_BYTES: Limit = Limit::of("where value bytes", 4 << 10, Kind::Item);
@@ -337,10 +323,6 @@ const ALL: &[Limit] = &[
     MIRROR_ROWS,
     EVENT_BYTES,
     APPEND_BYTES,
-    AGGREGATE_ROWS,
-    COUNT_BYTES,
-    SESSIONS,
-    SESSION_BYTES,
     WHERE_VALUE_BYTES,
     SUM_RANGE,
     INGEST_SAMPLES,
@@ -471,10 +453,6 @@ mod tests {
     const LEAVING: &[&str] = &[
         "bytes of a call's rows",
         "mirror rows",
-        "aggregate rows",
-        "count bytes",
-        "sessions",
-        "session bytes",
         "series",
         "bytes read",
         "samples decoded",
@@ -540,10 +518,6 @@ mod tests {
         (MIRROR_ROWS, "parts: a mirror's run, begin, add and commit"),
         (EVENT_BYTES, "item: one event"),
         (APPEND_BYTES, "split: appends, each whole"),
-        (AGGREGATE_ROWS, "later: 0.14.0 pages an aggregate's rows"),
-        (COUNT_BYTES, "memory: top counts its whole range first; a shorter range or a where"),
-        (SESSIONS, "later: 0.14.0 pages sessions"),
-        (SESSION_BYTES, "memory: the sessions open within one gap; fewer max_events or a where"),
         (WHERE_VALUE_BYTES, "item: one value a statement gives"),
         (SUM_RANGE, "item: an exact sum, never a float"),
         (INGEST_SAMPLES, "split: ingests, each whole"),

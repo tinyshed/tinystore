@@ -12774,7 +12774,7 @@ func (m RecordsRows) IsZero() bool {
 //
 // The events a query finds cut into sessions: those of one value of each key
 // of by, each within gap of the one before. The query takes no newest, limit
-// or after; the answer is whole, 10,000 sessions at most.
+// or after; the answer is whole, held of the store's memory.
 type RecordsSessionsAsked struct {
 	Query RecordsQuery `wire:"1,query"`
 	// fields', contexts', or stream, name or level

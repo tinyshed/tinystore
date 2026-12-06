@@ -237,10 +237,6 @@ Each constant has the name below in its language's case:
 | `MIRROR_ROWS`        | `mirror rows`            | 100,000   | the rows of a mirror's list, and the rows in its scope          |
 | `EVENT_BYTES`        | `event bytes`            | 256 KiB   | one event                                                       |
 | `APPEND_BYTES`       | `append bytes`           | 4 MiB     | the events of one append                                        |
-| `AGGREGATE_ROWS`     | `aggregate rows`         | 10,000    | the rows of one `aggregate` of events                           |
-| `COUNT_BYTES`        | `count bytes`            | 64 MiB    | the different values one `top` or `distinct` holds              |
-| `SESSIONS`           | `sessions`               | 10,000    | the sessions one `sessions` call keeps, open ones included      |
-| `SESSION_BYTES`      | `session bytes`          | 64 MiB    | the events and `by` values one `sessions` call keeps            |
 | `WHERE_VALUE_BYTES`  | `where value bytes`      | 4 KiB     | a value that a statement of a records `where` gives, as JSON    |
 | `SUM_RANGE`          | `sum range`              | 128       | the bits a sum of integers in an aggregate's `stats` is held in |
 | `INGEST_SAMPLES`     | `ingest samples`         | 100,000   | the samples of one `ingest`, in one write                       |

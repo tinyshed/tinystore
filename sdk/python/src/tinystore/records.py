@@ -629,7 +629,8 @@ class _Reads:
         """The events the query finds cut into sessions by a pause, in the order of their first events.
 
         A session is the events of one value of each key of by, each within gap of the one before. The answer is whole,
-        not paged, and LimitError past 10,000 sessions held, open ones among them, or 64 MiB of what they keep.
+        not paged, its sessions and the events they keep held of the store's memory, which alone refuses it with
+        LimitError.
 
             await events.sessions(since="30d", by="userId", gap="30m", max="4h", first_sessions=1, max_events=50)
         """

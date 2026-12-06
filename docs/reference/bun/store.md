@@ -748,14 +748,6 @@ const limits: Readonly<{
     eventBytes: Limit
     /** The events of one append together. */
     appendBytes: Limit
-    /** The rows one `aggregate` answers. */
-    aggregateRows: Limit
-    /** The different values one `top` or `distinct` holds, as JSON. */
-    countBytes: Limit
-    /** The sessions one `sessions` holds while it cuts them, those still open among them, and answers. */
-    sessions: Limit
-    /** What one `sessions` holds: the events each session keeps, and its values of `by`. */
-    sessionBytes: Limit
     /** A value a `where`'s statement gives, as JSON. */
     whereValueBytes: Limit
     /** The bits an aggregate row's sum of integers is held in, its sign among them: a sum is exact, and past them a LimitError. */

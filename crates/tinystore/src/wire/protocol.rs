@@ -11152,7 +11152,7 @@ impl Message for RecordsRows {
 
 /// The events a query finds cut into sessions: those of one value of each key
 /// of by, each within gap of the one before. The query takes no newest, limit
-/// or after; the answer is whole, 10,000 sessions at most.
+/// or after; the answer is whole, held of the store's memory.
 #[cfg(feature = "records")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RecordsSessionsAsked {

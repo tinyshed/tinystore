@@ -414,9 +414,12 @@ let hourly = store
   `max` and `avg` over the events whose value there is a number. `distinct`
   gives how many different values a field has.
 - A sum of integers is exact, a `bigint` past 2⁵³.
-- An answer is whole or an error: past 10,000 rows, or 64 MiB of different
-  values held for `top` or `distinct`, it is `limit`, never a smaller answer.
-  Ask for a shorter range or a wider `every`.
+- An answer is whole or an error, however many rows it has. The store holds
+  the rows, and the different values of a `top` or a `distinct`, in its own
+  memory while it counts. Only when they don't fit there does the call fail
+  with `limit`, never with a smaller answer. Ask for a shorter range or a
+  wider `every`, or give the store more
+  [memory](../../handbook/inside/memory.md).
 
 ## Every span, and its local date
 
@@ -451,8 +454,8 @@ let days = api.list().names(["call"]).since(Duration::from_hours(30 * 24))
 - With `by`, every span gets a row for each value of the keys that the
   answer holds. A filled row has `count: 0`, no `stats`, and 0 for each
   `distinct`. With `by` and no events at all, there is no row to fill.
-- Filled rows count toward the 10,000 rows of an aggregate, and more spans
-  than that are refused before anything is read.
+- Filled rows are held in the store's memory like any other row of an
+  aggregate.
 - `date` is `YYYY-MM-DD`: a day's own date, a week's Monday, a month's first.
   It is a `datetime.date` in Python and text elsewhere. Rows of `every` have
   none, since a span of UTC needs no time zone.
@@ -548,10 +551,10 @@ let visits = events.list().since(day * 30).filter("userId", &newcomers).sessions
   has no end, the end is now.
 - It reads the range once and holds one open session per value of `by`. The
   answer comes whole, sorted by the sessions' first events and then by their
-  `by`. It contains 10,000 sessions at most, open ones included, and 64 MiB
-  of what they keep. Past either limit the call fails with `limit`, and
-  never returns fewer sessions. It isn't paged yet. To stay within the
-  limits, use a shorter range, `firstSessions` or a `where`.
+  `by`. The store holds the sessions and the events they keep in its own
+  memory. When they don't fit there, the call fails with `limit`, and never
+  returns fewer sessions. To hold less, use a shorter range, `firstSessions`,
+  fewer `maxEvents` or a `where`.
 - `maxEvents` is 1,000 per session at most. `sessions` accepts the same
   query as `count`, except `newest`, `limit` and `after`.
 - Not built yet: a funnel over sessions, and a link from a metric's sample to

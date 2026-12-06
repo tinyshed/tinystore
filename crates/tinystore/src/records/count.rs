@@ -31,7 +31,7 @@ use super::events::AllEvents;
 use super::read::{EVENT_HELD, List, OWN};
 use super::rows::Entry;
 use crate::calendar::{Calendar, LocalDate, Zoned};
-use crate::limits::{AGGREGATE_ROWS, COUNT_BYTES, SUM_RANGE};
+use crate::limits::SUM_RANGE;
 use crate::sqlite::sql_error;
 use crate::{Error, Reservation, Result, unix_nanos};
 
@@ -39,18 +39,14 @@ use crate::{Error, Reservation, Result, unix_nanos};
 /// says, and at most.
 const TOP: usize = 10;
 const MOST_TOP: usize = 1000;
-/// The rows `aggregate` gives at most.
-const MOST_ROWS: usize = AGGREGATE_ROWS.bound as usize;
-/// What the different values a count holds may weigh at most: of the key
-/// `top` counts, or of every field `distinct` names in every row, each its
-/// JSON and what its map spends on it.
-///
-/// It bounds working memory, about a million short values, and is owed no
-/// page: `top` must count every value of its range before it knows the
-/// first, and two ranges' tops do not add up to the top of both, so a
-/// shorter range or a `where` is the way on, as it is for `distinct`.
-const MOST_HELD: usize = COUNT_BYTES.bound as usize;
+/// What a different value a count holds weighs beside its JSON, in its map.
 const HELD_EACH: usize = 64;
+/// What an aggregate's row weighs beside its keys' values, a field's sums and
+/// a set of different values: its place in its span's map.
+const ROW_HELD: usize = 160;
+/// What a span of an aggregate weighs before its first row: its place among
+/// the spans and a map of its own, which begins with room for three rows.
+const SPAN_HELD: usize = 448;
 
 /// A value of a key and how many events hold it.
 #[derive(Clone, Debug, PartialEq)]
@@ -222,11 +218,11 @@ impl List {
         if !(1..=MOST_TOP).contains(&limit) {
             return Err(Error::invalid(format!("top {limit} values: it gives 1 to {MOST_TOP}")));
         }
-        let (mut counts, mut held): (HashMap<String, Top>, Held) = (HashMap::new(), Held::default());
+        let (mut counts, mut held) = (HashMap::<String, Top>::new(), Held::of(self.nothing_held(), "records: top"));
         let mut count = |entry: Option<&Entry>| -> Result<()> {
             let Some(entry) = entry else { return Ok(()) };
             if !counts.contains_key(entry.json.as_str()) {
-                held.add(&entry.json, true).map_err(|error| error.within(key))?;
+                held.add(entry.json.len() + HELD_EACH).map_err(|error| error.within(key))?;
                 counts.insert(entry.json.clone(), Top { value: entry.value.clone(), count: 0 });
             }
             if let Some(top) = counts.get_mut(entry.json.as_str()) {
@@ -273,15 +269,16 @@ impl List {
     }
 
     /// A row for each span and each value of the keys `by` names, in the
-    /// order of their spans: an answer whole, or an error of kind `limit`
-    /// past 10,000 rows.
+    /// order of their spans: an answer whole, however many its rows, held of
+    /// the store's memory as it fills, which alone refuses it.
     pub fn aggregate(&self, aggregate: &Aggregate) -> Result<Vec<Row>> {
         let spans = Spans::of(aggregate)?;
         let (first, _) = self.span()?;
-        let filled =
-            if aggregate.fill { self.kept_span()?.map(|kept| spans.within(kept, first)).transpose()? } else { None };
-        let mut rows =
-            Rows { asked: aggregate, rows: HashMap::new(), count: 0, held: Held::default(), key: String::new() };
+        let held = Held::of(self.nothing_held(), "records: an aggregate");
+        let mut rows = Rows { asked: aggregate, rows: HashMap::new(), held, key: String::new() };
+        let kept = if aggregate.fill { self.kept_span()? } else { None };
+        let filled = kept.map(|kept| spans.within(kept, first, &mut rows.held)).transpose();
+        let filled = filled.map_err(|error| self.within(error))?;
         let events = self.walk_for("aggregate", &aggregate.keys())?;
         if aggregate.only_counts() && self.asks_a_range_alone() {
             // from the rows' own counts where a span holds a row whole, its times alone otherwise
@@ -307,7 +304,7 @@ impl List {
             }
         }
         if let Some(starts) = filled {
-            rows.fill(&starts)?;
+            rows.fill(&starts).map_err(|error| self.within(error))?;
         }
         Ok(rows.finish(&spans))
     }
@@ -345,15 +342,13 @@ impl Spans {
     }
 
     /// Where every span of the range from `kept`'s first to its last begins,
-    /// the spans that cut it included: refused before a read once they are
-    /// more than an aggregate's rows. `first` is the one row's start.
-    fn within(&self, (from, to): (i64, i64), first: i64) -> Result<Vec<i64>> {
+    /// the spans that cut it included, held of the store's memory. `first` is
+    /// the one row's start.
+    fn within(&self, (from, to): (i64, i64), first: i64, held: &mut Held) -> Result<Vec<i64>> {
         let mut starts = Vec::new();
         let mut at = self.start(from, first);
         while at <= to {
-            if starts.len() == MOST_ROWS {
-                return Err(past_rows());
-            }
+            held.add(size_of::<i64>())?;
             starts.push(at);
             if matches!(self, Spans::Range) {
                 break;
@@ -380,13 +375,6 @@ impl Spans {
             Spans::Range | Spans::Every(_) => None,
         }
     }
-}
-
-/// An aggregate's answer past the rows it gives, which no smaller answer
-/// stands for.
-fn past_rows() -> Error {
-    let refused = format!("past the {MOST_ROWS} rows an aggregate gives: ask a shorter range or a wider every");
-    AGGREGATE_ROWS.refuse(MOST_ROWS as u64 + 1, refused)
 }
 
 impl AllEvents {
@@ -576,28 +564,25 @@ fn integer_against(integer: i128, float: f64) -> Ordering {
     }
 }
 
-/// What the different values a count holds weigh, and the most they may.
+/// What a count holds of the store's memory as it fills: the different
+/// values of the key `top` counts, an aggregate's rows and the different
+/// values `distinct` keeps in each. The store's memory alone refuses it:
+/// `top` must count every value of its range before it knows the first, and
+/// two ranges' tops do not add up to the top of both, so no cut of the
+/// answer would shrink what the call holds.
 struct Held {
-    bytes: usize,
-    most: usize,
-}
-
-impl Default for Held {
-    fn default() -> Held {
-        Held { bytes: 0, most: MOST_HELD }
-    }
+    held: Reservation,
+    what: &'static str,
 }
 
 impl Held {
-    /// Counts a value's JSON in when it is a new one: past the most a count
-    /// may hold, `limit`.
-    fn add(&mut self, json: &str, new: bool) -> Result<()> {
-        self.bytes += if new { json.len() + HELD_EACH } else { 0 };
-        if self.bytes > self.most {
-            let refused = format!("past the {} bytes of different values one count holds", self.most);
-            return Err(COUNT_BYTES.at(self.most as u64).refuse(self.bytes as u64, refused));
-        }
-        Ok(())
+    fn of(held: Reservation, what: &'static str) -> Held {
+        Held { held, what }
+    }
+
+    /// Holds `bytes` more, now or not at all.
+    fn add(&mut self, bytes: usize) -> Result<()> {
+        self.held.grow(bytes as u64, self.what)
     }
 }
 
@@ -639,8 +624,6 @@ struct Rows<'a> {
     asked: &'a Aggregate,
     /// By the start of a row's span, then by its keys' values as JSON.
     rows: HashMap<i64, HashMap<String, Filling>>,
-    /// How many rows there are.
-    count: usize,
     held: Held,
     /// The JSON of its keys' values of the event being counted, written
     /// here so that an event of a row there is makes no string.
@@ -656,6 +639,12 @@ struct Filling {
 }
 
 impl Filling {
+    /// What a row of the keys' values `json` holds before any event: its
+    /// values twice, in its map and beside it, and each field's sums.
+    fn weight(asked: &Aggregate, json: &str) -> usize {
+        ROW_HELD + 2 * json.len() + asked.stats.len() * size_of::<Summing>() + asked.distinct.len() * HELD_EACH
+    }
+
     /// A row of no event yet, of the values `by` of its keys.
     fn empty(asked: &Aggregate, by: Vec<Value>) -> Filling {
         Filling {
@@ -692,12 +681,12 @@ impl Rows<'_> {
     /// of `entry_of`'s values when there is none yet.
     fn row<'e>(&mut self, at: i64, entry_of: &dyn Fn(&str) -> Option<&'e Entry>) -> Result<&mut Filling> {
         let asked = self.asked;
+        if !self.rows.contains_key(&at) {
+            self.held.add(SPAN_HELD)?;
+        }
         let span = self.rows.entry(at).or_default();
         if !span.contains_key(self.key.as_str()) {
-            if self.count == MOST_ROWS {
-                return Err(past_rows());
-            }
-            self.count += 1;
+            self.held.add(Filling::weight(asked, &self.key))?;
             let value = |key: &String| entry_of(key).map_or(Value::Null, |entry| entry.value.clone());
             span.insert(self.key.clone(), Filling::empty(asked, asked.by.iter().map(value).collect()));
         }
@@ -717,7 +706,7 @@ impl Rows<'_> {
             self.key.push_str(entry_of(key).map_or("null", |entry| entry.json.as_str()));
         }
         self.key.push(']');
-        let mut held = std::mem::take(&mut self.held);
+        let mut more = 0;
         let counted = self.row(at, entry_of).and_then(|row| {
             row.count += 1;
             for (summing, key) in row.stats.iter_mut().zip(&asked.stats) {
@@ -727,14 +716,15 @@ impl Rows<'_> {
             }
             for (values, key) in row.distinct.iter_mut().zip(&asked.distinct) {
                 if let Some(entry) = entry_of(key).filter(|entry| !values.contains(entry.json.as_str())) {
-                    held.add(&entry.json, true).map_err(|error| error.within(key.as_str()))?;
+                    more += entry.json.len() + HELD_EACH;
                     values.insert(entry.json.clone());
                 }
             }
             Ok(())
         });
-        self.held = held;
-        counted
+        counted?;
+        // the row is borrowed while it fills: what it took in is held once it is let go
+        self.held.add(more)
     }
 
     /// Gives every span that begins at one of `starts` a row of each value
@@ -749,12 +739,12 @@ impl Rows<'_> {
         }
         for (json, by) in values {
             for at in starts {
+                if !self.rows.contains_key(at) {
+                    self.held.add(SPAN_HELD)?;
+                }
                 let span = self.rows.entry(*at).or_default();
                 if !span.contains_key(&json) {
-                    if self.count == MOST_ROWS {
-                        return Err(past_rows());
-                    }
-                    self.count += 1;
+                    self.held.add(Filling::weight(self.asked, &json))?;
                     span.insert(json.clone(), Filling::empty(self.asked, by.clone()));
                 }
             }

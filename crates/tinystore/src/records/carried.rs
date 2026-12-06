@@ -35,9 +35,8 @@ use super::pack::{CONTEXT_KEY, FIELD_KEY, HELD, NAME_KEY, PATIENCE, insert_keys}
 use super::read::EVENT_HELD;
 use super::repair::Part;
 use super::segment::Schema;
-use crate::Result;
-use crate::limits::COUNT_BYTES;
 use crate::sqlite::sql_error;
+use crate::{Reservation, Result};
 
 /// What a stream's events carry, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -235,20 +234,15 @@ impl Tally {
         StreamFields { event_names: names, fields: fields(self.fields), context: fields(self.context) }
     }
 
-    /// Past the most a listing holds of different keys, `limit`.
+    /// Holds what its different keys weigh in `held`, of the store's memory,
+    /// which alone bounds a listing.
     ///
-    /// The bound is of working memory, near a million keys, and is owed no
-    /// page: a stream's keys are what its events carry, and one past it
-    /// keeps values in its keys, a user's id as a field's name, which belong
-    /// in a field's value. The listing merges every segment's counts in
-    /// memory, so a page would cost the whole merge each time.
-    fn bounded(&self) -> Result<()> {
-        let most = COUNT_BYTES.bound as usize;
-        if self.bytes <= most {
-            return Ok(());
-        }
-        let refused = format!("past the {most} bytes of different keys a stream's fields hold");
-        Err(COUNT_BYTES.refuse(self.bytes as u64, refused))
+    /// It is owed no page: a stream's keys are what its events carry, and one
+    /// with millions keeps values in its keys, a user's id as a field's name,
+    /// which belong in a field's value. The listing merges every segment's
+    /// counts in memory, so a page would cost the whole merge each time.
+    fn hold(&self, held: &mut Reservation) -> Result<()> {
+        held.grow((self.bytes as u64).saturating_sub(held.bytes()), "records: fields")
     }
 }
 
@@ -295,8 +289,9 @@ impl Records {
         let Some(stream) = self.stream(name) else { return Ok(StreamFields::default()) };
         let cutoff = self.now().saturating_sub(nanos(stream.keeps()));
         let failed = |error| sql_error("read what a stream's events carry", error);
+        let mut keys = self.memory.nothing();
         let (mut tally, heads) = self.file.read(|connection| {
-            let tally = segments_carry(connection, stream.id, cutoff)?;
+            let tally = segments_carry(connection, stream.id, cutoff, &mut keys)?;
             let mut select = connection.prepare_cached(HEADS_OF).map_err(failed)?;
             let rows = select.query_map(params![stream.id, cutoff], |row| {
                 Ok((row.get(0)?, row.get::<_, i64>(1)?.unsigned_abs(), row.get(2)?))
@@ -312,7 +307,7 @@ impl Records {
             // a head row that no longer reads is damage, as a read over it lists it
             let events = head::parse(&body, &mut codec).map_err(|error| self.met((Part::HeadRow, id), name, error))?;
             events.iter().for_each(|event| tally.add(event));
-            tally.bounded()?;
+            tally.hold(&mut keys)?;
         }
         Ok(tally.carried())
     }
@@ -320,7 +315,7 @@ impl Records {
 
 /// The keys of a stream's segments that reach past `cutoff`, with their
 /// counts summed.
-fn segments_carry(connection: &Connection, stream: i64, cutoff: i64) -> Result<Tally> {
+fn segments_carry(connection: &Connection, stream: i64, cutoff: i64, keys: &mut Reservation) -> Result<Tally> {
     let failed = |error| sql_error("read what a stream's events carry", error);
     let mut select = connection.prepare_cached(SEGMENTS_CARRY).map_err(failed)?;
     let mut rows = select.query(params![stream, cutoff]).map_err(failed)?;
@@ -330,7 +325,7 @@ fn segments_carry(connection: &Connection, stream: i64, cutoff: i64) -> Result<T
             (row.get(0).map_err(failed)?, row.get(1).map_err(failed)?, row.get(2).map_err(failed)?);
         let events: i64 = row.get(3).map_err(failed)?;
         tally.add_row(kind, &key, events.unsigned_abs(), kinds);
-        tally.bounded()?;
+        tally.hold(keys)?;
     }
     Ok(tally)
 }

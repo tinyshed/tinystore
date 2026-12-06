@@ -910,40 +910,6 @@ pub const APPEND_BYTES: Limit
 
 The events of one append together.
 
-## AGGREGATE_ROWS
-
-```rust
-pub const AGGREGATE_ROWS: Limit
-```
-
-The rows one `aggregate` answers.
-
-## COUNT_BYTES
-
-```rust
-pub const COUNT_BYTES: Limit
-```
-
-The different values one `top` or `distinct` holds, as JSON.
-
-## SESSIONS
-
-```rust
-pub const SESSIONS: Limit
-```
-
-The sessions one `sessions` holds while it cuts them, those still open
-among them, and answers.
-
-## SESSION_BYTES
-
-```rust
-pub const SESSION_BYTES: Limit
-```
-
-What one `sessions` holds: the events each session keeps, and its values
-of `by`.
-
 ## WHERE_VALUE_BYTES
 
 ```rust

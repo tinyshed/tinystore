@@ -56,9 +56,9 @@ func (e *Events) Aggregate(ctx context.Context, q Query) ([]Row, error) {
 
 // Sessions is the events the query finds cut into sessions by a pause: the
 // events of one value of each key of By, each within Gap of the one before,
-// in the order of their first events. The answer is whole, not paged, and
-// ErrLimit past 10,000 sessions held, open ones among them, or 64 MiB of
-// what they keep.
+// in the order of their first events. The answer is whole, not paged, its
+// sessions and the events they keep held of the store's memory, which alone
+// refuses it with ErrLimit.
 //
 //	visits, err := events.Sessions(ctx, records.Query{Since: 30 * 24 * time.Hour,
 //		By: []string{"userId"}, Gap: 30 * time.Minute, Max: 4 * time.Hour, FirstSessions: 1, MaxEvents: 50})

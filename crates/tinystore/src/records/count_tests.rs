@@ -197,19 +197,38 @@ fn a_sum_of_integers_is_exact_and_a_fraction_makes_it_a_floats() {
     assert_eq!(stats.sum, Number::Float(3.0 * huge as f64 + 1.5));
 }
 
-// contract: ERR-05
+// contract: ERR-05, REC-27
 #[test]
-fn an_aggregate_past_ten_thousand_rows_is_limit_and_never_a_smaller_answer() {
-    let fixture = fixture();
-    let ticks = fixture.events("ticks");
-    let start = fixture.now() - HOUR;
-    for batch in 0..11_u32 {
-        let tick = |n: u32| NewEvent::new("tick").at(start + Duration::from_millis(u64::from(batch * 1000 + n)));
-        ticks.append_all((0..1000).map(tick)).unwrap();
-    }
+fn an_aggregate_of_any_number_of_rows_is_whole_and_the_stores_memory_alone_refuses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = |memory| crate::Options { memory, background: false, ..crate::Options::default() };
     let every = Aggregate::new().every(Duration::from_millis(1));
-    assert_eq!(ticks.list().aggregate(&every).unwrap_err().kind(), ErrorKind::Limit);
-    assert_eq!(ticks.list().aggregate(&Aggregate::new().every(SECOND)).unwrap().len(), 11);
+    let rows = |memory: Option<u64>| {
+        let store = crate::Store::open(dir.path(), options(memory)).unwrap();
+        let ticks = store.events("ticks").open().unwrap();
+        let answer = (ticks.list().aggregate(&every), ticks.list().aggregate(&Aggregate::new().every(DAY)));
+        store.close().unwrap();
+        answer
+    };
+    {
+        let store = crate::Store::open(dir.path(), options(None)).unwrap();
+        let ticks = store.events("ticks").open().unwrap();
+        let start = SystemTime::now() - HOUR;
+        for batch in 0..11_u32 {
+            let tick = |n: u32| NewEvent::new("tick").at(start + Duration::from_millis(u64::from(batch * 1000 + n)));
+            ticks.append_all((0..1000).map(tick)).unwrap();
+        }
+        store.close().unwrap();
+    }
+    // 11,000 rows, a millisecond each, where 10,000 were the most an aggregate gave
+    let (by_millisecond, by_day) = rows(None);
+    assert_eq!(by_millisecond.unwrap().iter().map(|row| row.count).collect::<Vec<_>>(), vec![1; 11_000]);
+    assert_eq!(by_day.unwrap().iter().map(|row| row.count).sum::<u64>(), 11_000);
+    // a store of 1 MiB cannot hold them, and says its memory is why; the rows it can hold it answers
+    let (by_millisecond, by_day) = rows(Some(1 << 20));
+    let refused = by_millisecond.unwrap_err();
+    assert_eq!((refused.kind(), refused.fact("limit")), (ErrorKind::Limit, Some(crate::limits::STORE_MEMORY_NOW.name)));
+    assert_eq!(by_day.unwrap().iter().map(|row| row.count).sum::<u64>(), 11_000);
 }
 
 #[test]
@@ -277,16 +296,25 @@ fn field_names_hold_the_heads_they_read_of_the_stores_memory() {
     assert_eq!(api.list().since(MINUTE).limit(1).field_names_prefix("n").unwrap_err().kind(), ErrorKind::Limit);
 }
 
-// contract: ERR-05
+// contract: ERR-05, REC-27
 #[test]
-fn what_a_count_holds_of_different_values_is_bounded_in_bytes_and_a_sum_past_128_bits_is_limit() {
-    let mut held = Held { bytes: 0, most: 200 };
-    let value = "\"0123456789012345678901234567890123456789\"";
-    // a value it holds already weighs nothing more; a new one its JSON and its map's
-    held.add(value, true).unwrap();
-    held.add(value, false).unwrap();
-    held.add("\"another\"", true).unwrap();
-    assert_eq!(held.add("\"a third\"", true).unwrap_err().kind(), ErrorKind::Limit);
+fn what_a_count_holds_of_different_values_is_the_stores_memory_and_a_sum_past_128_bits_is_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = crate::Options { memory: Some(1 << 20), background: false, ..crate::Options::default() };
+    let store = crate::Store::open(dir.path(), options).unwrap();
+    let api = store.events("api").open().unwrap();
+    // 11,000 different values of 100 bytes: more than a store of 1 MiB holds, each with its place in a map
+    for batch in 0..11 {
+        let event = |n: u32| NewEvent::new("e").fields(&json!({ "id": format!("{batch:02}-{n:0>97}"), "lane": n % 3 }));
+        api.append_all((0..1000).map(event)).unwrap();
+    }
+    for refused in [api.list().top("id"), api.list().aggregate(&Aggregate::new().distinct(["id"])).map(|_| Vec::new())]
+    {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.fact("limit"), Some(crate::limits::STORE_MEMORY_NOW.name), "{refused}");
+    }
+    // a value it holds already weighs nothing more
+    assert_eq!(api.list().top("lane").unwrap().iter().map(|top| top.count).sum::<u64>(), 11_000);
     let mut summing = Summing::default();
     summing.add(Number::Integer(i128::MAX)).unwrap();
     let past = summing.add(Number::Integer(1)).unwrap_err();
@@ -334,7 +362,7 @@ fn fill_gives_a_row_for_every_span_of_the_range_and_a_calendars_rows_their_local
 
 // contract: REC-16
 #[test]
-fn fill_needs_a_start_keeps_to_what_the_stream_keeps_and_is_bounded_before_the_read() {
+fn fill_needs_a_start_and_keeps_to_what_the_stream_keeps() {
     let fixture = fixture();
     let short = fixture.store.events("short").keep(DAY).open().unwrap();
     short.append_all([NewEvent::new("call")]).unwrap();
@@ -344,8 +372,10 @@ fn fill_needs_a_start_keeps_to_what_the_stream_keeps_and_is_bounded_before_the_r
     let rows = short.list().since(3 * DAY).aggregate(&Aggregate::new().every(HOUR).fill()).unwrap();
     assert!((24..=25).contains(&rows.len()), "{} rows", rows.len());
     assert_eq!(rows.iter().map(|row| row.count).sum::<u64>(), 1);
-    let seconds = short.list().since(DAY).aggregate(&Aggregate::new().every(SECOND).fill()).unwrap_err();
-    assert_eq!(seconds.kind(), ErrorKind::Limit, "{seconds}");
+    // a day of seconds is 86,400 rows, where 10,000 were the most an aggregate gave
+    let seconds = short.list().since(DAY).aggregate(&Aggregate::new().every(SECOND).fill()).unwrap();
+    assert!((86_400..=86_401).contains(&seconds.len()), "{} rows", seconds.len());
+    assert_eq!(seconds.iter().map(|row| row.count).sum::<u64>(), 1);
 }
 
 #[test]

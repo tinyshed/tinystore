@@ -21,12 +21,8 @@ use super::count::{value_of, weight};
 use super::engine::nanos;
 use super::event::Event;
 use super::read::List;
-use crate::limits::{SESSION_BYTES, SESSIONS};
 use crate::{Error, Reservation, Result, unix_nanos};
 
-/// The sessions one cut holds at most, open and closed, and what they weigh.
-const MOST_SESSIONS: usize = SESSIONS.bound as usize;
-const MOST_BYTES: u64 = SESSION_BYTES.bound;
 /// The events a session keeps at most.
 const MOST_KEPT: usize = 1000;
 /// What a session, or a value of `by` that has its first sessions, weighs
@@ -124,9 +120,9 @@ impl Sessions {
 impl List {
     /// The events the read finds cut into sessions by a pause, as
     /// [`Sessions`] says, in the order of their first events and those of
-    /// one time by their values of `by`: an answer whole, not paged, or an
-    /// error of kind `limit` past 10,000 sessions held, open ones among
-    /// them, or past 64 MiB of what they keep.
+    /// one time by their values of `by`: an answer whole, not paged, its
+    /// sessions and the events they keep held of the store's memory, which
+    /// alone refuses it.
     ///
     /// A session cut by the range is answered with `partial`. A count is of
     /// every event of its session, however few it keeps.
@@ -174,13 +170,12 @@ struct Cut<'a> {
     /// How many sessions each value closed, while `first_sessions` counts them.
     ended: HashMap<String, usize>,
     held: Reservation,
-    bytes: u64,
 }
 
 impl<'a> Cut<'a> {
     fn new(asked: &'a Sessions, (gap, max): (i64, Option<i64>), held: Reservation) -> Cut<'a> {
         let (open, closed, ended) = (HashMap::new(), Vec::new(), HashMap::new());
-        Cut { asked, gap, max, open, closed, ended, held, bytes: 0 }
+        Cut { asked, gap, max, open, closed, ended, held }
     }
 
     /// Adds an event to its value's open session, or begins one: after a
@@ -199,7 +194,7 @@ impl<'a> Cut<'a> {
             if within {
                 open.last = at;
                 open.count += 1;
-                return keep(open, event, self.asked.max_events, (&mut self.held, &mut self.bytes));
+                return keep(open, event, self.asked.max_events, &mut self.held);
             }
             self.close(&key)?;
             if self.has_its_first(&key) {
@@ -213,18 +208,11 @@ impl<'a> Cut<'a> {
         self.asked.first_sessions.is_some_and(|first| self.ended.get(key).is_some_and(|ended| *ended >= first))
     }
 
-    /// Begins a session of the value `key` with its first event, within the
-    /// sessions a cut holds.
+    /// Begins a session of the value `key` with its first event.
     fn begin(&mut self, key: String, by: Vec<Value>, (at, event): (i64, Event)) -> Result<()> {
-        if self.open.len() + self.closed.len() >= MOST_SESSIONS {
-            let refused = format!(
-                "past the {MOST_SESSIONS} sessions one read holds: ask a shorter range or fewer first sessions"
-            );
-            return Err(SESSIONS.refuse(MOST_SESSIONS as u64 + 1, refused));
-        }
-        grow((&mut self.held, &mut self.bytes), HELD_EACH + key.len() as u64)?;
+        grow(&mut self.held, HELD_EACH + 2 * key.len() as u64)?;
         let mut open = Open { by, first: at, last: at, count: 1, kept: Vec::new() };
-        keep(&mut open, event, self.asked.max_events, (&mut self.held, &mut self.bytes))?;
+        keep(&mut open, event, self.asked.max_events, &mut self.held)?;
         self.open.insert(key, open);
         Ok(())
     }
@@ -236,7 +224,7 @@ impl<'a> Cut<'a> {
         self.closed.push(open);
         if self.asked.first_sessions.is_some() {
             if !self.ended.contains_key(key) {
-                grow((&mut self.held, &mut self.bytes), HELD_EACH + key.len() as u64)?;
+                grow(&mut self.held, HELD_EACH + key.len() as u64)?;
             }
             *self.ended.entry(key.to_owned()).or_default() += 1;
         }
@@ -266,8 +254,8 @@ impl<'a> Cut<'a> {
 }
 
 /// Keeps an event in its session while it keeps fewer than `most`, its
-/// weight held of the store's memory and of a cut's bound.
-fn keep(open: &mut Open, event: Event, most: usize, held: (&mut Reservation, &mut u64)) -> Result<()> {
+/// weight held of the store's memory.
+fn keep(open: &mut Open, event: Event, most: usize, held: &mut Reservation) -> Result<()> {
     if open.kept.len() >= most {
         return Ok(());
     }
@@ -276,20 +264,11 @@ fn keep(open: &mut Open, event: Event, most: usize, held: (&mut Reservation, &mu
     Ok(())
 }
 
-/// Grows what a cut holds by `bytes`: past its bound `limit`, as past the
-/// store's memory.
-///
-/// The bound is of working memory, the events the sessions keep and one
-/// open session a value of `by`: fewer `max_events`, a shorter range or a
-/// `where` is the way on, since how many values are active within one `gap`
-/// of each other is the read's own and no cut of the answer shrinks it.
-fn grow((held, bytes): (&mut Reservation, &mut u64), more: u64) -> Result<()> {
-    *bytes += more;
-    if *bytes > MOST_BYTES {
-        let refused =
-            format!("past the {MOST_BYTES} bytes one read's sessions hold: ask fewer events or a shorter range");
-        return Err(SESSION_BYTES.refuse(*bytes, refused));
-    }
+/// Grows what a cut holds by `more` bytes of the store's memory, which
+/// alone bounds it: the events the sessions keep, and one open session a
+/// value of `by`. How many values are active within one `gap` of each other
+/// is the read's own, and no cut of the answer shrinks it.
+fn grow(held: &mut Reservation, more: u64) -> Result<()> {
     held.grow(more, "records: sessions")
 }
 

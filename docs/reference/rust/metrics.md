@@ -1272,9 +1272,9 @@ no samples and `partial` as its span gives it: a chart draws every
 hour of a day, an empty one as it chooses. A group without a sample
 is still left out, since nothing names it. It takes `since` or
 `from`. Without `limit`, more buckets a group than the store's memory
-holds is `limit`, before anything is read; with `limit` each page fills the stretch of
-each group it holds, and its `limit` counts the empty buckets too, so
-that the pages give the buckets one call gives.
+holds is `limit`, before anything is read; with `limit` each page
+fills the stretch of each group it holds, and its `limit` counts the
+empty buckets too, so that the pages give the buckets one call gives.
 
 ```rust
 use tinystore::metrics::Op;

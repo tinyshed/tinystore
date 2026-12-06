@@ -1103,8 +1103,8 @@ pub fn aggregate(&self, aggregate: &Aggregate) -> Result<Vec<Row>>
 ```
 
 A row for each span and each value of the keys `by` names, in the
-order of their spans: an answer whole, or an error of kind `limit`
-past 10,000 rows.
+order of their spans: an answer whole, however many its rows, held of
+the store's memory as it fills, which alone refuses it.
 
 ### List.since
 
@@ -1309,9 +1309,9 @@ pub fn sessions(&self, sessions: &Sessions) -> Result<Vec<Session>>
 
 The events the read finds cut into sessions by a pause, as
 `Sessions` says, in the order of their first events and those of
-one time by their values of `by`: an answer whole, not paged, or an
-error of kind `limit` past 10,000 sessions held, open ones among
-them, or past 64 MiB of what they keep.
+one time by their values of `by`: an answer whole, not paged, its
+sessions and the events they keep held of the store's memory, which
+alone refuses it.
 
 A session cut by the range is answered with `partial`. A count is of
 every event of its session, however few it keeps.

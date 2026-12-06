@@ -283,8 +283,9 @@ fn an_aggregate_that_only_counts_reads_no_row_one_span_holds_whole() {
 
     let (from_rows, from_events) = spans_both_ways(&api.list(), &Aggregate::new().every(HOUR));
     assert_eq!(from_rows, from_events);
-    let past = api.list().aggregate(&Aggregate::new().every(Duration::from_millis(10))).unwrap_err();
-    assert_eq!((past.kind(), past.fact("limit")), (ErrorKind::Limit, Some("aggregate rows")), "{past}");
+    // 16,384 rows of a second each, where 10,000 were the most an aggregate gave
+    let (from_rows, from_events) = spans_both_ways(&api.list(), &Aggregate::new().every(SECOND));
+    assert_eq!((from_rows.len(), &from_rows), (16 * BLOCK as usize, &from_events));
 }
 
 // contract: REC-06, REC-25
