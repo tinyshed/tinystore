@@ -4,6 +4,11 @@ What changed in each version of TinyStore, with code in every language. One
 version covers the Rust crates, the Bun and Node, Python and Go SDKs, the
 command line and the server image.
 
+- **[TinyStore 0.14.0](v0.14.0.md)** · 7 December 2026\
+  A budget of memory for every store in place of ten bounds on its reads,
+  a count of events that reads no event, reads of metrics of any number of
+  series, percentiles of a field, and a command line that counts events and
+  answers Prometheus' scrape.
 - **[TinyStore 0.13.1](v0.13.1.md)** · 27 November 2026\
   Requests and answers past 2 MiB, a mirror's list in parts, marks in
   seconds, aliases of one document, a page of a group in `store.search`,

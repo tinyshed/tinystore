@@ -234,6 +234,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 ## Releases
 
 - [All releases](releases/README.md)
+- [0.14.0](releases/v0.14.0.md)
 - [0.13.1](releases/v0.13.1.md)
 - [0.13.0](releases/v0.13.0.md)
 - [0.12.0](releases/v0.12.0.md)
