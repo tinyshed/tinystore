@@ -37,7 +37,7 @@ tinystore kv ./data set flags beta on --ttl 1h
 |         | `files [dir] list <set>`              | a set's files; `get <set> <path> <file>` writes one to a path            |
 |         | `sql [dir] <db> "<query>"`            | a query's rows; reads only unless `--write`                              |
 |         | `search list [dir]`                   | the store's search indexes; `drop <dir> <name>` drops one                |
-|         | `metrics [dir] read <name>`           | a metric's samples; also `names`, `aggregate` and `export`               |
+|         | `metrics [dir] read <name>`           | a metric's samples; also `names`, `aggregate`, `export` and `scrape`     |
 |         | `events [dir] list <stream>`          | a stream's events; `export <stream>` writes a range as JSON lines        |
 |         | `events [dir] count <stream>`         | how many events, by a field and a span; `sessions` cuts them into visits |
 | Write   | `kv <dir> set <bucket> <key> <v>`     | set a key's value; `delete` deletes one                                  |
@@ -233,7 +233,7 @@ tinystore metrics ./data read ping_rtt_ms --since 30d --json --after "$next"
 | [channels](channels.md)                | a message published, a channel listened to                  |
 | [lock](lock.md)                        | a command run while it holds a key                          |
 | [config](config.md)                    | a config explained, its live settings changed               |
-| [metrics](metrics.md)                  | names, samples, aggregates, export, ingest, replace, delete |
+| [metrics](metrics.md)                  | names, samples, aggregates, export, scrape, ingest, replace |
 | [events](events.md)                    | events appended, listed, exported, counted, cut in sessions |
 | [Backup and restore](backup.md)        | the zip, the key, a restore that checks every byte          |
 | [Nodes](nodes.md)                      | `node status`, `promote`, `demote`, the witness             |

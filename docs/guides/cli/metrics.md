@@ -150,6 +150,38 @@ If Prometheus scrapes a program's own handler instead, it keeps the times,
 as [To Prometheus](../metrics/exposition.md#give-the-metrics-to-a-prometheus)
 shows.
 
+## Answer Prometheus' scrape
+
+`scrape` is `export` behind an HTTP address. Prometheus, or a Grafana agent,
+scrapes it like any exporter:
+
+```sh
+tinystore metrics ./data scrape --listen 127.0.0.1:9464
+```
+
+```text
+tinystore metrics scrape: answering Prometheus on http://127.0.0.1:9464/metrics · Ctrl+C stops
+```
+
+```yaml
+scrape_configs:
+  - job_name: shop
+    static_configs:
+      - targets: ['127.0.0.1:9464']
+```
+
+- `GET /metrics` answers what `export` writes at that moment. Any other
+  path is `404`, and any other method `405`. Nothing is written to the store.
+- It reads beside the program or server that holds the directory, at each
+  request. So it also answers for a store that a program holds in its own
+  process, with no change to the program.
+- `--only-prefix shop_` and `--since 5m` filter the same way as in `export`.
+- It takes no token and speaks no TLS, as an exporter does. Whoever reaches
+  the address reads the newest sample of every series. Give `--listen` an
+  address that only the scraper reaches: loopback, or a private network.
+- With `--self-metrics` on the server, or `selfMetrics` in a program's
+  `open`, the scrape also carries the store's own `tinystore_*` numbers.
+
 ## Write a scrape or a file
 
 ```sh

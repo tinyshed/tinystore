@@ -611,6 +611,25 @@ pub(crate) const METRICS_EXPORT: Command = Command {
            write their totals every 15 seconds, so its last seconds may not be in the text yet.",
 };
 
+pub(crate) const METRICS_SCRAPE: Command = Command {
+    name: "metrics scrape",
+    takes: "[dir] scrape",
+    does: "answer Prometheus' scrape over HTTP with what export writes, until Ctrl+C",
+    flags: &[
+        flag("--listen", "<host>:<port>", "where it answers GET /metrics, as 127.0.0.1:9464"),
+        flag("--only-prefix", "<prefix>", "only the names that start with it"),
+        flag("--since", "<span>", "only the series whose newest sample is at most this old; every series otherwise"),
+    ],
+    examples: &[
+        "tinystore metrics ./data scrape --listen 127.0.0.1:9464",
+        "tinystore metrics ./data scrape --listen 0.0.0.0:9464 --only-prefix shop_ --since 5m",
+    ],
+    more: "It reads beside the program or server that holds the directory, at each request, so it answers for a \
+           store a program holds in its own process too. It takes no token and speaks no TLS, as an exporter \
+           does: whoever reaches the address reads every series' newest sample, so name an address only the \
+           scraper reaches. Nothing but GET /metrics is answered, and nothing is written.",
+};
+
 pub(crate) const METRICS_DELETE: Command = Command {
     name: "metrics delete",
     takes: "<dir> delete <name> [label=value]...",
@@ -835,6 +854,7 @@ pub(crate) const GROUPS: [(&str, &[&Command]); 5] = [
             &METRICS_READ,
             &METRICS_AGGREGATE,
             &METRICS_EXPORT,
+            &METRICS_SCRAPE,
             &EVENTS_LIST,
             &EVENTS_EXPORT,
             &EVENTS_COUNT,

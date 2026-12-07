@@ -2,9 +2,11 @@
 
 The Metrics engine can write the newest sample of every series it stores in
 Prometheus' text format. This is the page that Prometheus scrapes, so an
-existing Prometheus or Grafana can see what the store keeps. TinyStore
-doesn't serve HTTP. Your program's own server answers the scrape, and one
-call gives it the bytes.
+existing Prometheus or Grafana can see what the store keeps. The
+library doesn't serve HTTP. Your program's own server answers the scrape,
+and one call gives it the bytes. Without a server of your own,
+[`tinystore metrics ./data scrape`](../cli/metrics.md#answer-prometheus-scrape)
+answers it beside your program.
 
 ```rust
 let stats = store.metrics()?;

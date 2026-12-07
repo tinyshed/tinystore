@@ -226,6 +226,67 @@ fn a_counter_is_aggregated_by_what_it_grew_and_its_read_says_its_samples_are_tot
     assert!(!said(&other).contains(note), "a gauge's samples are what they say");
 }
 
+/// What an HTTP request of `method` for `path` is answered at `address`: the
+/// status line and the body.
+fn asked(address: &str, method: &str, path: &str) -> (String, String) {
+    use std::io::{Read as _, Write as _};
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_else(|| panic!("{method} {path}: {answer:?}"));
+    (head.lines().next().unwrap().to_owned(), body.to_owned())
+}
+
+// contract: CLI-11
+#[test]
+fn a_scrape_is_answered_with_what_export_writes_beside_a_store_its_program_holds() {
+    use std::io::BufRead as _;
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    filled(&data);
+    // a program holds the store in its own process, as an embedded one does
+    let held = Store::open(&data, Options::default()).unwrap();
+    let scraping = Command::new(BINARY)
+        .args([&"metrics" as &dyn AsRef<std::ffi::OsStr>, &data, &"scrape", &"--listen", &"127.0.0.1:0"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // ended whatever the test meets: a scrape left running holds the test's pipes open
+    let mut scraping = Ended(scraping);
+    let mut said = String::new();
+    std::io::BufReader::new(scraping.0.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    let address = said.split("http://").nth(1).and_then(|rest| rest.split('/').next()).expect(&said).to_owned();
+    let exported = tinystore(&[&"metrics", &data, &"export"]);
+    let (status, body) = asked(&address, "GET", "/metrics");
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert_eq!(body, String::from_utf8_lossy(&exported.stdout), "what export writes");
+    assert!(body.contains("ping_rtt_ms{target=\"poland\"}"), "{body}");
+    assert_eq!(asked(&address, "GET", "/metrics?x=1").0, "HTTP/1.1 200 OK", "a query changes nothing");
+    assert_eq!(asked(&address, "GET", "/").0, "HTTP/1.1 404 Not Found");
+    assert_eq!(asked(&address, "POST", "/metrics").0, "HTTP/1.1 405 Method Not Allowed");
+    assert_eq!(asked(&address, "HEAD", "/metrics"), ("HTTP/1.1 200 OK".to_owned(), String::new()));
+    drop(scraping);
+    held.close().unwrap();
+    let nowhere = tinystore(&[&"metrics", &data, &"scrape"]);
+    assert!(!nowhere.status.success() && said_of(&nowhere).contains("--listen"), "{}", said_of(&nowhere));
+}
+
+/// A command that runs until it is stopped, stopped when the test lets go.
+struct Ended(std::process::Child);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+fn said_of(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
 // contract: CLI-01
 #[test]
 fn a_read_and_an_aggregate_print_a_page_and_where_the_next_one_begins() {

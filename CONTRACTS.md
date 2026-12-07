@@ -402,6 +402,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **CLI-08** `lock hold` MUST run its command only once it holds the key, MUST stop the command once the lease is lost, and MUST let the key go and end with the command's exit once it ends.
 - **CLI-09** `events export` MUST write every event of its range once, oldest first, each as `events list --json` prints it, holding a page at a time; `events list` given a `--limit` past what a page holds MUST be refused, naming the bound.
 - **CLI-10** `events count` MUST answer the rows an SDK's `aggregate` of the same range, `by`, `every` and `stats` answers, and `events sessions` the sessions an SDK's `sessions` of the same `by`, `gap`, `max` and first sessions cuts, a session's events as `events list --json` prints each; `metrics aggregate` without `--op` MUST answer a counter's `increase` and refuse any other kind, naming the ops, and `metrics read` MUST say on stderr, and never on stdout, that a counter's samples are totals since a start.
+- **CLI-11** `metrics scrape` MUST answer `GET /metrics` on the address it was given with what `metrics export` writes at that moment, read beside whoever holds the directory, a program that holds its store in its own process among them; it MUST answer any other path or method with no series, and MUST write nothing to the store.
 
 ### MCP
 

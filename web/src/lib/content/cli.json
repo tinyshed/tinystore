@@ -479,6 +479,34 @@
       "takes": "[dir] export"
     },
     {
+      "does": "answer Prometheus' scrape over HTTP with what export writes, until Ctrl+C",
+      "examples": [
+        "tinystore metrics ./data scrape --listen 127.0.0.1:9464",
+        "tinystore metrics ./data scrape --listen 0.0.0.0:9464 --only-prefix shop_ --since 5m"
+      ],
+      "flags": [
+        {
+          "means": "where it answers GET /metrics, as 127.0.0.1:9464",
+          "name": "--listen",
+          "value": "<host>:<port>"
+        },
+        {
+          "means": "only the names that start with it",
+          "name": "--only-prefix",
+          "value": "<prefix>"
+        },
+        {
+          "means": "only the series whose newest sample is at most this old; every series otherwise",
+          "name": "--since",
+          "value": "<span>"
+        }
+      ],
+      "group": "Look",
+      "more": "It reads beside the program or server that holds the directory, at each request, so it answers for a store a program holds in its own process too. It takes no token and speaks no TLS, as an exporter does: whoever reaches the address reads every series' newest sample, so name an address only the scraper reaches. Nothing but GET /metrics is answered, and nothing is written.",
+      "name": "metrics scrape",
+      "takes": "[dir] scrape"
+    },
+    {
       "does": "a stream's events, oldest first",
       "examples": [
         "tinystore events ./data list audit --since 1h",
