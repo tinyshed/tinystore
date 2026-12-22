@@ -67,8 +67,8 @@ func All() []Way {
 				// and Windows refuses to remove a file it still holds: the test's
 				// own removal of dir would fail on a busy machine.
 				t.Cleanup(func() {
-					until(func() bool { _, err := os.Stat(filepath.Join(dir, "server", "SERVE")); return err != nil })
-					until(func() bool { return os.RemoveAll(dir) == nil })
+					within(letGo, func() bool { _, err := os.Stat(filepath.Join(dir, "server", "SERVE")); return err != nil })
+					within(letGo, func() bool { return os.RemoveAll(dir) == nil })
 				})
 				return store
 			}},
@@ -129,8 +129,15 @@ func remote(t *testing.T, dir string) *tinystore.Store {
 	return store
 }
 
-func until(done func() bool) {
-	deadline := time.Now().Add(10 * time.Second)
+// letGo is how long a sidecar is given to close its store once its client
+// left: its last checkpoint copies what the WAL holds, 70 MiB in a test, and
+// took more than ten seconds on a CI runner whose disk every package shares.
+const letGo = time.Minute
+
+func until(done func() bool) { within(10*time.Second, done) }
+
+func within(patience time.Duration, done func() bool) {
+	deadline := time.Now().Add(patience)
 	for !done() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
