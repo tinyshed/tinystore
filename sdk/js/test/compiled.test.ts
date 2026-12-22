@@ -14,7 +14,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { platformPackage } from '../src/runtime/shared.ts'
 import { removed } from './ways.ts'
@@ -26,7 +25,8 @@ const library = process.env.TINYSTORE_LIBRARY
 const compiles = typeof Bun !== 'undefined'
 const ready = compiles && binary !== undefined && binary !== 'unused' && library !== undefined
 
-const index = pathToFileURL(join(import.meta.dirname, '..', 'src', 'index.ts')).href
+// a path with forward slashes, on Windows too: Bun 1.4's bundler resolves no file: URL
+const index = join(import.meta.dirname, '..', 'src', 'index.ts').replaceAll('\\', '/')
 
 /** Opens a store each way in a directory of its own, and prints what came of it. */
 const program = `
