@@ -59,6 +59,17 @@ export const maxMessage = 64 << 20
 /** The largest body a WELCOME may come in, before a body is agreed. */
 const welcomeMost = 1 << 20
 
+/**
+ * The streams the SDK keeps open for itself as long as the store is: what
+ * follows a config, and what an instrument's changes go on. A program that
+ * did all it had to must end though they are open, so each keeps the event
+ * loop alive only while the server owes it an answer.
+ */
+const ownStreams: ReadonlySet<number> = new Set([
+	methods['config.follow'],
+	methods['metrics.instruments'],
+])
+
 /** A frame past this leaves by itself, so that what a turn's calls are written into stays small. */
 const largeFrame = 1 << 15
 
@@ -125,12 +136,23 @@ export class Stream {
 	#granting = 0
 	#cancelled = false
 	#finishing: (() => void)[] = []
+	/**
+	 * The answers the server owes one of the SDK's own streams, its REQUEST's
+	 * and each DATA's; undefined on any other, which is under way to its end.
+	 */
+	#owed: number | undefined
 
 	constructor(session: Session, id: number, method: number, uploadCredit: number) {
 		this.#session = session
 		this.id = id
 		this.method = method
 		this.#uploadCredit = uploadCredit
+		this.#owed = ownStreams.has(method) ? 1 : undefined
+	}
+
+	/** Whether the program waits for the stream, and so the event loop must run on. */
+	get underWay(): boolean {
+		return !this.finished && this.#owed !== 0
 	}
 
 	/** The next frame of the answer, or its error. */
@@ -160,6 +182,9 @@ export class Stream {
 			throw this.#failure ?? new ClosedError('the stream ended before its upload did')
 		}
 		this.#uploadCredit -= body.length
+		if (this.#owed !== undefined) {
+			this.#session.changing(this, () => this.#owed!++)
+		}
 		this.#session.enqueue(this, frame(Kind.data, end ? Flag.end : 0, 0, this.id, body), body.length)
 	}
 
@@ -205,6 +230,9 @@ export class Stream {
 	}
 
 	deliver(event: Event): void {
+		if (this.#owed !== undefined && this.#owed > 0) {
+			this.#session.changing(this, () => this.#owed!--)
+		}
 		if (this.#cancelled) {
 			return
 		}
@@ -291,6 +319,7 @@ interface Queued {
  */
 export class Session {
 	readonly #send: (bytes: Uint8Array) => void
+	readonly #holdLoop: (held: boolean) => void
 	readonly #options: SessionOptions
 	/** resolves with what the WELCOME agreed, or rejects with why there is none */
 	readonly welcomed: Promise<Agreed>
@@ -298,6 +327,9 @@ export class Session {
 	#agreed: Agreed | undefined
 
 	#streams = new Map<number, Stream | Direct>()
+	// the calls and streams the program waits for, the handshake the first:
+	// the event loop is held from the first of them to the last
+	#underWay = 1
 	#next = 0
 	#waitingToOpen: Waiter<void>[] = []
 	#queue: Queued[] = []
@@ -323,8 +355,18 @@ export class Session {
 	#ended: Error | undefined
 	readonly #endListeners: ((err: Error) => void)[] = []
 
-	constructor(send: (bytes: Uint8Array) => void, options: SessionOptions) {
+	/**
+	 * `hold` keeps the program's event loop running for the server's answers,
+	 * or lets it go: held as the session begins, let go once nothing is under
+	 * way, and held again by the next call.
+	 */
+	constructor(
+		send: (bytes: Uint8Array) => void,
+		options: SessionOptions,
+		hold: (held: boolean) => void = () => {},
+	) {
 		this.#send = send
+		this.#holdLoop = hold
 		this.#options = options
 		let welcome!: Waiter<Agreed>
 		this.welcomed = new Promise<Agreed>((resolve, reject) => {
@@ -370,6 +412,33 @@ export class Session {
 		return this.#streams.size
 	}
 
+	#began(): void {
+		this.#underWay++
+		if (this.#underWay === 1) {
+			this.#holdLoop(true)
+		}
+	}
+
+	#done(): void {
+		this.#underWay--
+		if (this.#underWay === 0) {
+			this.#holdLoop(false)
+		}
+	}
+
+	/** Makes a change that may begin or end a stream's being under way, and holds the event loop accordingly. */
+	changing(stream: Stream, change: () => void): void {
+		const before = stream.underWay
+		change()
+		if (stream.underWay !== before) {
+			if (before) {
+				this.#done()
+			} else {
+				this.#began()
+			}
+		}
+	}
+
 	onEnd(listener: (err: Error) => void): void {
 		if (this.#ended !== undefined) {
 			listener(this.#ended)
@@ -409,6 +478,7 @@ export class Session {
 		}
 		const stream = new Stream(this, this.#nextID(), method, agreed.streamCredit)
 		this.#streams.set(stream.id, stream)
+		this.#began()
 		if (inPieces) {
 			this.#sendInPieces(stream, body, end ? Flag.end : 0, agreed.maxBody)
 		} else {
@@ -547,6 +617,7 @@ export class Session {
 		putHeader(out.buffer, start, Kind.request, Flag.end, method, id, length)
 		this.#credit -= length
 		this.#streams.set(id, new Direct(read, resolve as (value: never) => void, reject))
+		this.#began()
 		this.#soon()
 		return true
 	}
@@ -650,7 +721,7 @@ export class Session {
 	// REQUEST too: its number may be named again at once, and a REQUEST left
 	// queued would leave on a number the session no longer knows
 	#release(stream: Stream): void {
-		stream.finish()
+		this.changing(stream, () => stream.finish())
 		if (this.#streams.get(stream.id) === stream) {
 			this.#streams.delete(stream.id)
 		}
@@ -856,6 +927,7 @@ export class Session {
 		this.#agreed = agreed
 		this.#credit = agreed.connectionCredit
 		this.#welcome.resolve(agreed)
+		this.#done()
 	}
 
 	#answer(
@@ -904,6 +976,7 @@ export class Session {
 			)
 		}
 		this.#streams.delete(h.stream)
+		this.#done()
 		this.#waitingToOpen.shift()?.resolve()
 		if ((h.flags & Flag.error) !== 0) {
 			call.reject(failureOf(bytes.slice(from, to)))

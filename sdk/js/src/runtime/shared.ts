@@ -1,13 +1,13 @@
 // What Bun's runtime and Node's do alike: the loop's turns between the answers
 // of the core in this process, an endpoint read into an address, a sidecar
-// started through node:child_process, which both implement, and the last
-// lines of a child's stderr.
+// and a private child started through node:child_process, which both
+// implement, and the last lines of a child's stderr.
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 
 import { ClosedError, InUseError, type TinystoreError } from '../errors.ts'
-import type { Detached } from '../runtime.ts'
+import type { Detached, PrivateChild, TransportEvents } from '../runtime.ts'
 
 /**
  * The error of an open in this process that failed, which the core gives as a
@@ -17,6 +17,29 @@ import type { Detached } from '../runtime.ts'
 export function openFailure(dir: string, message: string): TinystoreError {
 	const failure = message.includes('in use') ? InUseError : ClosedError
 	return new failure(`cannot open ${dir}: ${message}`)
+}
+
+/**
+ * What keeps an event loop running while it is open, unless told not to: a
+ * socket, a child process and its pipes. One without the calls, as a child's
+ * stdin under Bun, keeps none.
+ */
+export interface Holding {
+	ref?(): unknown
+	unref?(): unknown
+}
+
+/** A transport's hold over the handles it is made of. */
+export function heldBy(handles: Holding[]): (held: boolean) => void {
+	return held => {
+		for (const handle of handles) {
+			if (held) {
+				handle.ref?.()
+			} else {
+				handle.unref?.()
+			}
+		}
+	}
 }
 
 /** The writes in a row an event loop's one turn sends the core in this process. */
@@ -155,6 +178,53 @@ export function spawnDetached(argv: string[]): Detached {
 	exited.catch(() => {})
 	child.unref()
 	return { exited, stderr: () => kept, release: () => stderr.destroy() }
+}
+
+/**
+ * Starts a private child through node:child_process, in Bun too: a read of
+ * Bun.spawn's stdout holds Bun's loop until the child exits, and nothing
+ * lets it go.
+ */
+export async function spawnPrivate(argv: string[], events: TransportEvents): Promise<PrivateChild> {
+	const proc = spawn(argv[0]!, argv.slice(1), { stdio: 'pipe', windowsHide: true })
+	// a child that cannot start says so after the spawn, by its error
+	await new Promise((resolve, reject) => {
+		proc.once('spawn', resolve)
+		proc.once('error', reject)
+	})
+	let kept = ''
+	// a pipe nobody drains stops the server once it fills, so stderr is read to its end
+	proc.stderr.setEncoding('utf8')
+	proc.stderr.on('data', (text: string) => {
+		kept = (kept + text).slice(-stderrKept)
+	})
+	proc.stdout.on('data', (data: Uint8Array) => events.data(data))
+	// a write to a child that has exited fails here; its exit says why
+	proc.stdin.on('error', () => {})
+	// close comes once the child has exited and its stdout and stderr have ended
+	const exited = new Promise<number>(resolve => {
+		proc.once('close', code => resolve(code ?? -1))
+		proc.once('error', err => {
+			kept += err.message
+			resolve(-1)
+		})
+	})
+	void exited.then(code => events.end(exitedWith(code, kept)))
+	// its pipes are sockets, whose ref and unref the types leave out
+	const hold = heldBy([proc, proc.stdin, proc.stdout, proc.stderr] as unknown as Holding[])
+	return {
+		transport: {
+			write: bytes => void proc.stdin.write(bytes),
+			hold,
+			close: () => {
+				hold(true)
+				proc.stdin.end()
+			},
+		},
+		exited,
+		kill: () => void proc.kill(),
+		stderr: () => kept,
+	}
 }
 
 /** Why a process did not start, in the words every SDK uses: not found, permission denied, or the system's own. */

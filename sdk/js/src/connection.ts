@@ -94,6 +94,7 @@ export class Connection {
 	readonly #transport: Transport
 	/** what close waits for once the transport has ended: a private child's exit */
 	readonly #closing: () => Promise<unknown>
+	#transportClosed = false
 	/** the handles this connection opened, by what they are: a bucket's name and options */
 	readonly handles = new Map<string, Promise<number>>()
 	/** the handle each open was answered, once it was: what a call made in place reads without waiting */
@@ -144,7 +145,7 @@ export class Connection {
 				}
 				throw new ClosedError(`cannot reach ${endpoint}: ${(err as Error).message}`)
 			})
-		session = new Session(bytes => transport.write(bytes), options)
+		session = sessionOver(transport, options)
 		for (const bytes of early) {
 			session.receive(bytes)
 		}
@@ -193,21 +194,46 @@ export class Connection {
 		try {
 			await this.session.welcomed
 		} catch (err) {
-			this.#transport.close()
+			this.#closeTransport()
 			throw err
 		} finally {
 			clearTimeout(timer)
 			signal?.removeEventListener('abort', abort)
 		}
-		this.session.onEnd(() => this.#transport.close())
+		this.session.onEnd(() => this.#closeTransport())
 	}
 
 	/** Ends the connection; a private child is waited for until it has exited. */
 	async close(): Promise<void> {
 		this.session.end(new ClosedError('the store closed'))
-		this.#transport.close()
+		this.#closeTransport()
 		await this.#closing()
 	}
+
+	/** Ends the connection without waiting for the server, which no longer keeps the program running. */
+	abandon(why: Error): void {
+		this.session.end(why)
+		this.#closeTransport()
+		this.#transport.hold(false)
+	}
+
+	// once: a close holds the event loop until the transport has gone, which
+	// one after an abandon must not do again
+	#closeTransport(): void {
+		if (!this.#transportClosed) {
+			this.#transportClosed = true
+			this.#transport.close()
+		}
+	}
+}
+
+/** A session that writes to a transport, and holds the event loop through it while a call is under way. */
+function sessionOver(transport: Transport, options: SessionOptions): Session {
+	return new Session(
+		bytes => transport.write(bytes),
+		options,
+		held => transport.hold(held),
+	)
 }
 
 /**
@@ -406,7 +432,8 @@ function nodeFlags(node: NodeOptions | undefined, config: string): string[] {
  * Starts a sidecar and waits for SERVE to name one that answers, its own or
  * another client's that won the start. One that exits with 3 found the
  * directory held, by a winner about to publish or by a sidecar still letting
- * go, and is started again after a pause; any other exit is an error. A
+ * go, and is started again after a pause; still held at the end of the wait,
+ * the directory is in use. Any other exit is an error. A
  * sidecar told to stop answers for a moment after it agreed, until SERVE
  * goes, so the one of the instance stopped is passed over. The dial's signal
  * stops it at its next turn, before it starts another, and a sidecar already
@@ -421,7 +448,8 @@ async function startSidecar(
 	stoppedInstance?: string,
 ): Promise<Connection> {
 	const deadline = Date.now() + startTime
-	let held = false
+	/** what the last start that found the directory held said, which names the holder's pid */
+	let held: string | undefined
 	for (let pause = heldPause; ; pause = Math.min(pause * 2, 1000)) {
 		// a probe of SERVE that the close cut short finds nothing, and says
 		// nothing of it: before the first start and between two, start none
@@ -432,17 +460,29 @@ async function startSidecar(
 			if (reached !== undefined) {
 				return reached
 			}
-			held ||= child.exited?.code === 3
+			if (child.exited?.code === 3) {
+				held = await child.failure()
+			}
 			if (Date.now() >= deadline) {
-				const why = held
-					? 'another process holds the directory but no sidecar answers'
-					: 'no sidecar answered'
-				throw new ClosedError(`${why} in ${startTime / 1000} s: ${await child.failure()}`)
+				if (held !== undefined) {
+					throw heldElsewhere(join(serve, '..', '..'), held)
+				}
+				throw new ClosedError(
+					`no sidecar answered in ${startTime / 1000} s: ${await child.failure()}`,
+				)
 			}
 		} finally {
 			child.release()
 		}
 	}
+}
+
+/** Why a directory another process kept through the whole wait does not open, and the way to share it. */
+function heldElsewhere(dir: string, said: string): InUseError {
+	return new InUseError(
+		`another process holds ${dir}, and no sidecar answered in ${startTime / 1000} s: ` +
+			`to share a directory between processes, open it without \`embedded\` in each: ${said}`,
+	)
 }
 
 /** A sidecar this process started, and how it ended once it has, read without waiting. */
@@ -762,7 +802,7 @@ export function privateChild(
 			.catch((err: unknown) => {
 				throw new ClosedError(`cannot start the private server ${argv[0]}: ${notStarted(err)}`)
 			})
-		session = new Session(bytes => child.transport.write(bytes), { client: runtime.client })
+		session = sessionOver(child.transport, { client: runtime.client })
 		session.onEnd(() => {
 			child.transport.close()
 			// a child told to leave by the end of its stdin drains and exits; one that does not is killed
@@ -820,22 +860,24 @@ export function embedded(
 		cli,
 		clock: clock?.getTime(),
 	})
+	// no directory is no store: a connection that loads a config and nothing else
+	const at = dir === '' ? '' : resolve(dir)
 	return async dialling => {
 		dialling.waiting('the store opens')
 		let session: Session | undefined
 		const end = (err: Error) => session?.end(err)
 		const transport =
 			typeof Bun === 'undefined'
-				? (await import('./runtime/addon.ts')).openAddon(library(), resolve(dir), options, {
+				? (await import('./runtime/addon.ts')).openAddon(library(), at, options, {
 						data: bytes => session?.receive(bytes),
 						end,
 					})
-				: (await import('./runtime/pipe.ts')).openPipe(library(), resolve(dir), options, {
+				: (await import('./runtime/pipe.ts')).openPipe(library(), at, options, {
 						frames: (bytes, length) => session?.read(bytes, length) ?? length,
 						frame: bytes => session?.read(bytes, bytes.length, true),
 						end,
 					})
-		session = new Session(bytes => transport.write(bytes), { client: runtime.client })
+		session = sessionOver(transport, { client: runtime.client })
 		return await Connection.overPipe(session, transport, dialling.signal)
 	}
 }
@@ -862,6 +904,8 @@ export class Link {
 	readonly #followers = new Set<Stream>()
 	#current: Promise<Connection> | undefined
 	#dialled: Connection | undefined
+	/** the last connection made, which its close leaves to its peer and an abandon does not */
+	#last: Connection | undefined
 	/** the cancel of the dial under way, which only close aborts */
 	#dialling: AbortController | undefined
 	/** what the dial under way waits for, which a caller who gives up on it is told */
@@ -924,6 +968,7 @@ export class Link {
 		this.#dialled = undefined
 		dialled.then(
 			connection => {
+				this.#last = connection
 				if (this.#current === dialled) {
 					this.#dialled = connection
 				}
@@ -1013,6 +1058,24 @@ export class Link {
 		}
 		this.#followers.add(stream)
 		return () => this.#followers.delete(stream)
+	}
+
+	/** Keeps the event loop running until what it returns is called: for work under way between calls, as a lock's hold. */
+	hold(): () => void {
+		// far off and never meant to fire: only its being armed counts
+		const holding = setInterval(() => {}, 2 ** 30)
+		return () => clearInterval(holding)
+	}
+
+	/**
+	 * Gives up on a close that takes too long, or on a server that never hangs
+	 * up after one: every call waiting fails with `why`, no connection is
+	 * dialled again, and the last one no longer keeps the program running.
+	 */
+	abandon(why: Error): void {
+		this.#closed = true
+		this.#dialling?.abort(why)
+		this.#last?.abandon(why)
 	}
 
 	/**

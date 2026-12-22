@@ -70,7 +70,8 @@ running keeps its own.
 ## What an SDK finds
 
 In this order: what the program gives, the variable, then this platform's
-package, then `PATH` for the executable alone:
+package, then, in a program `bun build --compile` or Node made one executable
+of, the file beside it, then `PATH` for the executable alone:
 
 | What           | Given     | Variable            | Packaged                                                          |
 |----------------|-----------|---------------------|-------------------------------------------------------------------|

@@ -88,6 +88,20 @@ await using remote = await connect('tls://db.internal:7070', { token })
 [One directory, many engines](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/directory.md#four-ways-to-open-a-store)
 explains each one.
 
+## From CommonJS (NestJS)
+
+The package contains ES modules only. A program that compiles to CommonJS, as
+a NestJS application does, imports it like any other package with this in
+`tsconfig.json`:
+
+```json
+{ "compilerOptions": { "module": "nodenext" } }
+```
+
+With `module: node16`, TypeScript refuses the import with the error TS1479. At
+run time, Node has to load an ES module through `require`. Node 22 does that
+without a flag from [22.12.0](https://nodejs.org/en/blog/release/v22.12.0) on.
+
 ## The command line
 
 The package also installs the `tinystore` command. It shows what a store

@@ -4,8 +4,8 @@
 //! Every call comes on Node's one thread, so that thread is the pipe's one
 //! reader: `send` hands back what is ready at once, and the core's wake, a
 //! threadsafe function, tells the loop to read the rest with `recv`. The
-//! wake keeps the loop alive while the pipe is open, as a socket would, so
-//! that a program awaiting a write does not exit before its commit.
+//! wake is weak: it keeps no loop alive, since only the SDK knows whether a
+//! call is under way, and holds the loop itself while one is.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,8 +15,9 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use tinystore::pipe::{Pipe, Wake};
 
-/// The host's wake: called with nothing, its errors the host's to throw.
-type NodeWake = ThreadsafeFunction<(), (), (), Status, false>;
+/// The host's wake: called with nothing, its errors the host's to throw, and
+/// weak, so that an open store lets its program end.
+type NodeWake = ThreadsafeFunction<(), (), (), Status, false, true>;
 
 /// A connection in memory to the store in one directory.
 #[napi(js_name = "Pipe")]

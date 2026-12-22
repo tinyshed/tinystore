@@ -209,6 +209,8 @@ export interface EnvLayer {
 	readonly vars: Readonly<Record<string, string>>
 	readonly files: readonly string[]
 	readonly from: Readonly<Record<string, string | undefined>> | undefined
+	readonly empty: 'unset' | undefined
+	readonly unknown: 'refuse' | undefined
 }
 
 /** A layer of a config's list: an object in code, a file, the environment, or nothing. */
@@ -231,12 +233,23 @@ export interface Vars {
 }
 
 export interface EnvOptions {
-	/** a setting's variable of its own, in place of its prefixed one */
+	/** the variable a setting reads instead of its prefixed one: `{ port: 'PORT' }` */
 	vars?: Vars | undefined
-	/** .env files, whose variables count where the process has none; Bun reads .env itself */
+	/** `.env` files to read; a variable of the process wins over theirs. Bun loads `.env` itself. */
 	files?: readonly string[] | undefined
-	/** these variables in place of the process's, the only environment read, as a test gives them */
+	/** variables to read instead of `process.env`, for tests; `files` are still read */
 	from?: Readonly<Record<string, string | undefined>> | undefined
+	/**
+	 * what `PORT=` is, as docker compose's `${PORT:-}` passes a variable nobody
+	 * set: `'unset'` reads it as if it were not there. When absent, it is the
+	 * setting's text, `''`, which a number and a boolean refuse.
+	 */
+	empty?: 'unset' | undefined
+	/**
+	 * what a misspelt variable does: `'refuse'` keeps the config from opening.
+	 * When absent, it is said once on stderr, and in the notes of `explain`.
+	 */
+	unknown?: 'refuse' | undefined
 }
 
 export interface ConfigOptions<V> {
@@ -637,8 +650,9 @@ export function file(path: string, options: FileOptions = {}): FileLayer {
 }
 
 /**
- * The environment a config reads: `env('APP')` reads APP_ and each setting's
- * path in upper snake case, `APP_LIMITS_RPS` for limits.rps.
+ * Reads settings from environment variables: `env('APP')` reads
+ * `APP_LIMITS_RPS` for `limits.rps`. An empty prefix reads the plain names:
+ * `env('')` reads `LIMITS_RPS`.
  */
 export function env(prefix: string, options: EnvOptions = {}): EnvLayer {
 	return Object.freeze({
@@ -647,6 +661,8 @@ export function env(prefix: string, options: EnvOptions = {}): EnvLayer {
 		vars: flattened(options.vars ?? {}, ''),
 		files: [...(options.files ?? [])],
 		from: options.from,
+		empty: options.empty,
+		unknown: options.unknown,
 	})
 }
 
@@ -820,9 +836,10 @@ async function layerData(
 }
 
 /**
- * What the environment gives, read here: the variables of every setting and
- * those with the prefix, never the rest of the process's, the files their
- * NAME_FILE names, and the .env files' text.
+ * What the environment gives, read here: the variables of every setting,
+ * those with the prefix and, with none, those a letter from a setting's,
+ * never the rest of the process's, the files their NAME_FILE names, and the
+ * .env files' text.
  */
 async function envData(layer: EnvLayer, declared: Group): Promise<object> {
 	const windows = process.platform === 'win32'
@@ -837,7 +854,11 @@ async function envData(layer: EnvLayer, declared: Group): Promise<object> {
 	const variables: Record<string, string> = {}
 	for (const [name, value] of Object.entries(layer.from ?? process.env)) {
 		const k = key(name)
-		if (value !== undefined && (wanted.has(k) || starts.some(start => k.startsWith(start)))) {
+		const read = () =>
+			wanted.has(k) ||
+			starts.some(start => k.startsWith(start)) ||
+			(layer.prefix === '' && named.some(setting => isMisspelt(k, key(setting))))
+		if (value !== undefined && read()) {
 			variables[k] = value
 		}
 	}
@@ -858,7 +879,27 @@ async function envData(layer: EnvLayer, declared: Group): Promise<object> {
 			}
 		}
 	}
-	return { prefix: layer.prefix, vars: layer.vars, variables, files, dotenv }
+	const { prefix, vars, empty, unknown } = layer
+	return { prefix, vars, variables, files, dotenv, empty, unknown }
+}
+
+/**
+ * Whether a name is one edit from a setting's: a letter added, dropped or
+ * changed, or two neighbours swapped. The core says which it may have meant;
+ * this picks what it is sent.
+ */
+function isMisspelt(name: string, setting: string): boolean {
+	const [long, short] = name.length < setting.length ? [setting, name] : [name, setting]
+	let at = 0
+	while (at < short.length && long[at] === short[at]) {
+		at++
+	}
+	const [rest, other] = [long.slice(at), short.slice(at)]
+	if (long.length > short.length) {
+		return rest.slice(1) === other
+	}
+	const swapped = rest[0] === other[1] && rest[1] === other[0] && rest.slice(2) === other.slice(2)
+	return name !== setting && (rest.slice(1) === other.slice(1) || swapped)
 }
 
 /** The NAME_FILE lines of a .env file's text, whose files the core cannot read. */
@@ -1043,10 +1084,14 @@ export class Config<D> {
 	readonly #check: ((value: unknown) => Promise<void>) | undefined
 	readonly #handles = new WeakMap<Connection, Promise<number>>()
 	readonly #watchers = new Set<Watcher<Value<D>>>()
+	/** what lets the event loop go for each watch of the program's */
+	readonly #holding = new Set<() => void>()
 	#value: Value<D>
 	#version = 0
 	#lines: ExplainLine[] = []
 	#notes: string[] = []
+	/** the notes of variables that name no setting, until they were said */
+	#unknown: string[] = []
 	/** why validate refused the newest value the store sent, a change another program made */
 	#refused: InvalidError | undefined
 	#taking: Promise<void> = Promise.resolve()
@@ -1078,26 +1123,23 @@ export class Config<D> {
 		layers: readonly unknown[],
 		options: ConfigOptions<Value<D>>,
 	): Promise<Config<D>> {
-		const [declaration, ...rest] = layers
-		if (!isPlainObject(declaration)) {
-			throw new InvalidError(`config ${name}: the list's first entry is its declaration, an object`)
-		}
-		const declared = declaredGroup(declaration, '')
-		const data = await Promise.all(rest.map((layer, at) => layerData(layer, at + 2, declared)))
-		const open = ConfigOpen.encode({
-			name,
-			declaration: JSON.stringify(declared),
-			layers: JSON.stringify(data.filter(layer => layer !== undefined)),
-			strict: options.strict === true,
-		})
+		const { declared, open } = await opening(name, layers, options.strict === true)
 		const config = new Config<D>(link, name, declared, open, checkerOf(name, options.validate))
 		await link.run('read', connection => config.#handleOn(connection))
 		await config.#taking
 		if (config.#refused !== undefined) {
 			throw config.#refused
 		}
+		config.#sayUnknown()
 		config.#following = config.#follow()
 		return config
+	}
+
+	/** Says each variable that names no setting where the program's own warnings go. */
+	#sayUnknown(): void {
+		for (const note of this.#unknown.splice(0)) {
+			process.stderr.write(`config ${this.name}: ${note}\n`)
+		}
 	}
 
 	/** The settings as they are now: a read of memory, so read it where it is used. */
@@ -1149,6 +1191,19 @@ export class Config<D> {
 	 * before it, made in this process or another. It returns the call that stops it.
 	 */
 	watch(watcher: (next: Value<D>, previous: Value<D> | undefined) => void): () => void {
+		const unhear = this.hear(watcher)
+		// a program that watches goes on running for the next change
+		const letGo = this.#stopped ? () => {} : this.#link.hold()
+		this.#holding.add(letGo)
+		return () => {
+			unhear()
+			this.#holding.delete(letGo)
+			letGo()
+		}
+	}
+
+	/** Calls `watcher` as `watch` does, for the SDK's own use: it keeps no program running. */
+	hear(watcher: Watcher<Value<D>>): () => void {
 		this.#watchers.add(watcher)
 		watcher(this.#value, undefined)
 		return () => {
@@ -1175,6 +1230,10 @@ export class Config<D> {
 	stop(): Promise<void> {
 		this.#stopped = true
 		this.#watchers.clear()
+		for (const letGo of this.#holding) {
+			letGo()
+		}
+		this.#holding.clear()
 		this.#stream?.cancel()
 		for (const wake of this.#newer.splice(0)) {
 			wake()
@@ -1243,6 +1302,7 @@ export class Config<D> {
 		this.#version = version
 		this.#lines = (answer.lines ?? []).map(explainLine)
 		this.#notes = answer.notes ?? []
+		this.#unknown = answer.unknown ?? []
 		for (const wake of this.#newer.splice(0)) {
 			wake()
 		}
@@ -1319,11 +1379,56 @@ export class Config<D> {
 					err instanceof UnavailableError ||
 					err instanceof CancelledError
 				if (!passing) {
-					await new Promise(resolve => setTimeout(resolve, 1000))
+					// a config whose server died keeps no program running
+					await new Promise(resolve => setTimeout(resolve, 1000).unref())
 				}
 			}
 		}
 	}
+}
+
+/** A config's declaration read from its list, and the open that sends it with its layers. */
+async function opening(name: string, layers: readonly unknown[], strict: boolean) {
+	const [declaration, ...rest] = layers
+	if (!isPlainObject(declaration)) {
+		throw new InvalidError(`config ${name}: the list's first entry is its declaration, an object`)
+	}
+	const declared = declaredGroup(declaration, '')
+	const data = await Promise.all(rest.map((layer, at) => layerData(layer, at + 2, declared)))
+	const open = ConfigOpen.encode({
+		name,
+		declaration: JSON.stringify(declared),
+		layers: JSON.stringify(data.filter(layer => layer !== undefined)),
+		strict,
+	})
+	return { declared, open }
+}
+
+/** A program's settings read once, as `loadConfig` gives them: nothing changes them while it runs. */
+export interface LoadedConfig<D> {
+	readonly name: string
+	readonly value: Value<D>
+	/** Every setting with its value and the layer that gave it, as `Config`'s says. */
+	explain(): Explained
+}
+
+/** Reads a config from its list on a connection to no store. */
+export async function loadedOn<D>(
+	connection: Connection,
+	name: string,
+	layers: readonly unknown[],
+	validate: ConfigOptions<Value<D>>['validate'],
+): Promise<LoadedConfig<D>> {
+	const { declared, open } = await opening(name, layers, false)
+	const answer = ConfigValue.decode(await connection.session.call(methods['config.load'], open))
+	const value = viewed(declared, JSON.parse(answer.value ?? '{}')) as Value<D>
+	await checkerOf<Value<D>>(name, validate)?.(value)
+	for (const note of answer.unknown ?? []) {
+		process.stderr.write(`config ${name}: ${note}\n`)
+	}
+	const lines = (answer.lines ?? []).map(explainLine)
+	const notes = answer.notes ?? []
+	return { name, value, explain: () => Object.assign([...lines], { notes: [...notes] }) }
 }
 
 /** The check a config's validate makes of a whole value, throwing InvalidError when it refuses. */

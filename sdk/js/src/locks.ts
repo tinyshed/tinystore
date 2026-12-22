@@ -378,6 +378,8 @@ class Keys {
 		// rounded up, so that it is never less than the time the ask stood in line
 		const waited = spelled(Math.ceil(performance.now() - asked))
 		const lease = new Holding(this.#link, place, answer, this.#ttl, waited)
+		// a key held is work under way, whatever fn waits for
+		const letGo = this.#link.hold()
 		try {
 			const inside = [...(holding.getStore() ?? []), [this.#link, place] as const]
 			const value = await holding.run(inside, () => fn(viewOf(lease)))
@@ -386,6 +388,7 @@ class Keys {
 			return { acquired: true, value }
 		} finally {
 			await lease.end()
+			letGo()
 		}
 	}
 

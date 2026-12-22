@@ -77,11 +77,13 @@ export function openPipe(
 	// Bun's loop with no timer armed spins while it waits for a threadsafe
 	// callback from another thread: a write waiting for its sync burned a
 	// whole processor (research release-2026-10-23). A timer armed, however
-	// far off, lets the loop sleep until the core wakes it; it also keeps the
-	// process alive while the store is open, as a sidecar's socket does.
+	// far off, lets the loop sleep until the core wakes it. It is also what
+	// holds the loop, since a threadsafe callback does not: while a call is
+	// under way, as a sidecar's socket does.
 	const sleeps = setInterval(() => {}, 2 ** 30)
 	return {
 		write: turning(bytes => pipe.send(bytes)),
+		hold: held => void (held ? sleeps.ref() : sleeps.unref()),
 		close() {
 			const closing = pipe.connection
 			if (closing === null) {
@@ -103,7 +105,8 @@ function connect(lib: Core, dir: string, options: Uint8Array, wake: JSCallback):
 	const failure = new Uint8Array(1024)
 	const failed = Number(
 		lib.symbols.tinystore_open(
-			ptr(name),
+			// no directory is no store, and no bytes have no pointer
+			name.length === 0 ? null : ptr(name),
 			name.length,
 			ptr(options),
 			options.length,

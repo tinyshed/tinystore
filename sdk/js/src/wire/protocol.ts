@@ -67,6 +67,12 @@ export const methods = {
 	'config.follow': 0x0702,
 	'config.update': 0x0703,
 	'config.reset': 0x0704,
+	/**
+	 * A config read once from its layers and kept nowhere: its handle is 0 and its
+	 * version 0, and a live setting is refused. The one call of a connection to no
+	 * store, which a pipe opened on no directory is.
+	 */
+	'config.load': 0x0705,
 	'jobs.queue.open': 0x0201,
 	'jobs.schedule.open': 0x0202,
 	'jobs.add': 0x0203,
@@ -17295,6 +17301,8 @@ export const ConfigValue = message(
 		lines: [4, list(ConfigLine)],
 		/** what was read and not used, each with why */
 		notes: [5, list(str)],
+		/** the notes among them of variables that name no setting, which the SDK that */
+		unknown: [6, list(str)],
 	},
 	{
 		write(w, v) {
@@ -17331,6 +17339,14 @@ export const ConfigValue = message(
 				}
 				n++
 			}
+			if (v.unknown !== undefined) {
+				w.field(6)
+				w.array(v.unknown.length)
+				for (const item0 of v.unknown) {
+					w.str(item0)
+				}
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -17339,6 +17355,7 @@ export const ConfigValue = message(
 			let $value: string | undefined
 			let $lines: Read<typeof ConfigLine.fields>[] | undefined
 			let $notes: string[] | undefined
+			let $unknown: string[] | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -17368,12 +17385,28 @@ export const ConfigValue = message(
 						$notes = items0
 						break
 					}
+					case 6: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$unknown = items0
+						break
+					}
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle, version: $version, value: $value, lines: $lines, notes: $notes }
+			return {
+				handle: $handle,
+				version: $version,
+				value: $value,
+				lines: $lines,
+				notes: $notes,
+				unknown: $unknown,
+			}
 		},
 	},
 )

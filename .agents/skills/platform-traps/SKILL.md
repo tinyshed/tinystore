@@ -108,8 +108,8 @@ Each line cost a debugging session once. The fix named is the one in the code.
 ## Node, Bun and npm
 
 - **Node's test runner runs each file in a process of its own, and waits for
-  it to exit**: a store left open keeps the addon's threadsafe function, and
-  so the process, alive, and the run looks slow when it is stuck.
+  it to exit**: a worker, a subscription, a watch or a lock left open keeps
+  the process alive, and the run looks slow when it is stuck.
 - **Bun installs an import from the registry by itself when there is no
   `node_modules`**: a script run beside an install that failed loads the
   published package, today the Go candidate's, and fails far from the cause.

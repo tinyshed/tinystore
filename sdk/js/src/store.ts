@@ -1,12 +1,19 @@
 import { type Stats, statSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { type Backup, type BackupOptions, backup } from './backup.ts'
 import { bytesOf, type Files, type FilesOptions, openFiles, type Size } from './blobs.ts'
 import { currentSignal } from './cancel.ts'
 import { Channel } from './channels.ts'
 import { Clock } from './clock.ts'
-import { Config, type ConfigOptions, type Layer, type Value } from './config.ts'
+import {
+	Config,
+	type ConfigOptions,
+	type Layer,
+	type LoadedConfig,
+	loadedOn,
+	type Value,
+} from './config.ts'
 import {
 	asking,
 	checkDurability,
@@ -64,6 +71,7 @@ import {
 	storeLogger,
 } from './records.ts'
 import { bunRuntime } from './runtime/bun.ts'
+import { closeAtExit, closedBefore } from './runtime/exit.ts'
 import { nodeRuntime } from './runtime/node.ts'
 import { platformPackage } from './runtime/shared.ts'
 import type { Runtime, TlsOptions } from './runtime.ts'
@@ -92,7 +100,8 @@ export interface OpenOptions {
 	private?: boolean
 	/**
 	 * The core inside this process, loaded from its library, rather than a
-	 * server beside it: no process and no socket.
+	 * server beside it: no process and no socket. No other process can open
+	 * the directory meanwhile: to share it, leave `embedded` out in each.
 	 */
 	embedded?: boolean
 	/**
@@ -105,7 +114,8 @@ export interface OpenOptions {
 	/**
 	 * The core for `embedded`: under Bun the C library, TINYSTORE_LIBRARY when
 	 * absent, and under Node its addon, tinystore.node, TINYSTORE_ADDON when
-	 * absent; then this platform's package's.
+	 * absent; then this platform's package's, or the one beside a program
+	 * `bun build --compile` made.
 	 */
 	library?: string | undefined
 	/**
@@ -126,7 +136,7 @@ export interface OpenOptions {
 	 * given; a sidecar found running keeps its own.
 	 */
 	memory?: Size
-	/** The tinystore binary: TINYSTORE_BIN, this platform's package, or PATH's when absent. */
+	/** The tinystore binary: when absent TINYSTORE_BIN, this platform's package's, the one beside a compiled program, or PATH's. */
 	binary?: string
 	/**
 	 * How long a sidecar this process starts stays once its last connection
@@ -282,7 +292,7 @@ export class Store implements AsyncDisposable {
 		const [logger, log] = storeLogger(this.#link, stream, options)
 		this.#loggers.add(logger)
 		this.config('log', log.layers).then(
-			config => void config.watch(value => log.take(value.level)),
+			config => void config.hear(value => log.take(value.level)),
 			(err: unknown) => {
 				if (!this.#closing) {
 					saidUnfollowed(err)
@@ -557,9 +567,14 @@ export class Store implements AsyncDisposable {
 	 * connection. A private child is waited for until it has exited, so that
 	 * the directory is free once this returns; the directory's sidecar goes
 	 * once it has been idle.
+	 *
+	 * A store left open keeps no program running: one that has nothing left
+	 * to wait for, no call, worker, subscription, watch, tail or held lock,
+	 * closes its stores and ends. `process.exit()` and a signal close nothing.
 	 */
 	async close(): Promise<void> {
 		this.#closing = true
+		closedBefore(this)
 		await Promise.all([...this.#workers].map(worker => worker.stop()))
 		await this.#instruments.stop()
 		await Promise.all([...this.#loggers].map(logger => logger.stop()))
@@ -657,7 +672,7 @@ export async function openWith<S extends Store = Store>(
 	}
 	const dial =
 		options.embedded === true
-			? embedded(runtime, dir, () => findLibrary(runtime, options.library), started, {
+			? embedded(runtime, resolve(dir), () => findLibrary(runtime, options.library), started, {
 					clock,
 					cli: options.cli,
 				})
@@ -666,7 +681,37 @@ export async function openWith<S extends Store = Store>(
 				: sidecar(runtime, dir, binary, { idle, ...started })
 	const link = new Link(asking(dial, dir, durability))
 	await reached(link, `open ${dir}`)
-	return make(link)
+	const store = make(link)
+	closeAtExit(store, link)
+	return store
+}
+
+export interface LoadOptions<V> extends Pick<ConfigOptions<V>, 'validate'> {
+	/** the core's library, as `open`'s `library` is */
+	library?: string | undefined
+}
+
+/**
+ * Reads a program's settings as `store.config` does, with no store: no
+ * directory, nothing written, and nothing to close. It reads its layers once,
+ * so a `live` setting is refused.
+ *
+ *     const { value } = await loadConfig('worker', [
+ *       { redis: { url: secret(String) }, concurrency: int(4) },
+ *       env('WORKER'),
+ *     ])
+ */
+export async function loadConfig<D extends object>(
+	name: string,
+	layers: readonly [D, ...NoInfer<Layer<D>>[]],
+	options: LoadOptions<Value<D>> = {},
+): Promise<LoadedConfig<D>> {
+	const link = new Link(embedded(runtime, '', () => findLibrary(runtime, options.library)))
+	try {
+		return await loadedOn<D>(await link.connection(), name, layers, options.validate)
+	} finally {
+		await link.close()
+	}
 }
 
 /**
@@ -678,7 +723,9 @@ export async function openWith<S extends Store = Store>(
 export async function connect(url: string, options: ConnectOptions): Promise<Store> {
 	const link = new Link(remote(runtime, url, options.token, options.tls))
 	await reached(link, `connect ${url}`)
-	return new Store(link)
+	const store = new Store(link)
+	closeAtExit(store, link)
+	return store
 }
 
 /**
@@ -758,11 +805,11 @@ function findBinary(runtime: Runtime, given: string | undefined): string {
 		given ??
 		process.env.TINYSTORE_BIN ??
 		runtime.packaged(`bin/${executable}`) ??
+		besideProgram(executable) ??
 		runtime.which('tinystore')
 	if (found === undefined || found === '') {
 		throw new ClosedError(
-			`no tinystore binary: ${platformPackage()} is not installed; ` +
-				'install it, put tinystore on PATH, or set TINYSTORE_BIN',
+			`no tinystore binary: ${notPackaged(`bin/${executable}`)}, put tinystore on PATH, or set TINYSTORE_BIN`,
 		)
 	}
 	return found
@@ -770,7 +817,8 @@ function findBinary(runtime: Runtime, given: string | undefined): string {
 
 /**
  * The core an embedded store loads: under Bun the C library, under Node its
- * addon; the one given, the variable's, or this platform's package's.
+ * addon; the one given, the variable's, this platform's package's, or the
+ * one beside a compiled program.
  */
 function findLibrary(runtime: Runtime, library: string | undefined): string {
 	const node = typeof Bun === 'undefined'
@@ -780,11 +828,47 @@ function findLibrary(runtime: Runtime, library: string | undefined): string {
 		: ({ win32: 'tinystore_ffi.dll', darwin: 'libtinystore_ffi.dylib' }[
 				process.platform as string
 			] ?? 'libtinystore_ffi.so')
-	const found = library ?? process.env[variable] ?? runtime.packaged(`lib/${file}`)
+	const found =
+		library ?? process.env[variable] ?? runtime.packaged(`lib/${file}`) ?? besideProgram(file)
 	if (found === undefined || found === '') {
 		throw new InvalidError(
-			`an embedded store needs the core: ${platformPackage()} is not installed; pass library or set ${variable}`,
+			`an embedded store needs the core: ${notPackaged(`lib/${file}`)}, pass library, or set ${variable}`,
 		)
 	}
 	return found
+}
+
+/**
+ * Whether this program is one executable: made by `bun build --compile`, or
+ * Node's single executable application. It runs where nothing is installed.
+ */
+function isCompiled(): boolean {
+	return typeof Bun === 'undefined'
+		? process.getBuiltinModule?.('node:sea')?.isSea() === true
+		: Bun.isStandaloneExecutable
+}
+
+/**
+ * A file of the platform's package copied beside a compiled program. Any
+ * other program runs in bun or node, whose folder is not its own: npm puts
+ * its global commands there, and one may be another version's `tinystore`.
+ */
+function besideProgram(file: string): string | undefined {
+	const path = join(dirname(process.execPath), file)
+	// a program named tinystore would start itself for its server
+	const itself = path.toLowerCase() === process.execPath.toLowerCase()
+	if (!isCompiled() || itself) {
+		return undefined
+	}
+	// a folder of that name may be the program's data
+	return statSync(path, { throwIfNoEntry: false })?.isFile() ? path : undefined
+}
+
+/** What an error says of a file of the platform's package that was not found: where it was looked for, and what to do. */
+function notPackaged(file: string): string {
+	const from = platformPackage()
+	return isCompiled()
+		? `${from} is not installed, and ${basename(file)} is not beside this program in ` +
+				`${dirname(process.execPath)}; copy ${file} of that package there`
+		: `${from} is not installed; install it`
 }

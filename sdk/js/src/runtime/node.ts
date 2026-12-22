@@ -1,8 +1,6 @@
 // The runtime of Node: every transport through node:net and node:tls, a
-// Windows named pipe and a Unix socket included, and a private child through
-// node:child_process.
+// Windows named pipe and a Unix socket included.
 
-import { spawn } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -12,8 +10,8 @@ import tls from 'node:tls'
 
 import manifest from '../../package.json' with { type: 'json' }
 import { ClosedError } from '../errors.ts'
-import type { PrivateChild, Runtime, TlsOptions, Transport, TransportEvents } from '../runtime.ts'
-import { address, exitedWith, platformPackage, spawnDetached, stderrKept } from './shared.ts'
+import type { Runtime, TlsOptions, Transport, TransportEvents } from '../runtime.ts'
+import { address, heldBy, platformPackage, spawnDetached, spawnPrivate } from './shared.ts'
 
 export const nodeRuntime: Runtime = {
 	client: `tinystore-js/${manifest.version} node/${process.versions.node}`,
@@ -109,7 +107,15 @@ function connected(
 		socket.once(ready, () => {
 			open = true
 			signal?.removeEventListener('abort', abort)
-			resolve({ write: bytes => void socket.write(bytes), close: () => void socket.end() })
+			const hold = heldBy([socket])
+			resolve({
+				write: bytes => void socket.write(bytes),
+				hold,
+				close: () => {
+					hold(true)
+					socket.end()
+				},
+			})
 		})
 		socket.on('data', (data: Uint8Array) => events.data(data))
 		socket.on('error', err => {
@@ -123,42 +129,6 @@ function connected(
 		socket.on('end', () => end(new ClosedError('the server ended the connection')))
 		socket.on('close', () => end(new ClosedError('the connection closed')))
 	})
-}
-
-async function spawnPrivate(argv: string[], events: TransportEvents): Promise<PrivateChild> {
-	const proc = spawn(argv[0]!, argv.slice(1), { stdio: 'pipe', windowsHide: true })
-	// a child that cannot start says so after the spawn, by its error
-	await new Promise((resolve, reject) => {
-		proc.once('spawn', resolve)
-		proc.once('error', reject)
-	})
-	let kept = ''
-	// a pipe nobody drains stops the server once it fills, so stderr is read to its end
-	proc.stderr.setEncoding('utf8')
-	proc.stderr.on('data', (text: string) => {
-		kept = (kept + text).slice(-stderrKept)
-	})
-	proc.stdout.on('data', (data: Uint8Array) => events.data(data))
-	// a write to a child that has exited fails here; its exit says why
-	proc.stdin.on('error', () => {})
-	// close comes once the child has exited and its stdout and stderr have ended
-	const exited = new Promise<number>(resolve => {
-		proc.once('close', code => resolve(code ?? -1))
-		proc.once('error', err => {
-			kept += err.message
-			resolve(-1)
-		})
-	})
-	void exited.then(code => events.end(exitedWith(code, kept)))
-	return {
-		transport: {
-			write: bytes => void proc.stdin.write(bytes),
-			close: () => void proc.stdin.end(),
-		},
-		exited,
-		kill: () => void proc.kill(),
-		stderr: () => kept,
-	}
 }
 
 /** The executable a name finds on PATH, with an extension of PATHEXT on Windows. */

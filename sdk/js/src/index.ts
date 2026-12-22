@@ -51,6 +51,7 @@ export {
 	file,
 	int,
 	type Layer,
+	type LoadedConfig,
 	list,
 	live,
 	type Overlay,
@@ -272,6 +273,8 @@ export {
 export {
 	type ConnectOptions,
 	connect,
+	type LoadOptions,
+	loadConfig,
 	type NodeOptions,
 	type OpenOptions,
 	open,

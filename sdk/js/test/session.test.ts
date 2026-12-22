@@ -46,9 +46,17 @@ interface Frame {
 class Peer {
 	writes: Uint8Array[] = []
 	session: Session
+	/** whether the session keeps the event loop running, as a transport begins */
+	held = true
 
 	constructor(options: Partial<SessionOptions> = {}) {
-		this.session = new Session(bytes => this.writes.push(bytes), { client: 'test', ...options })
+		this.session = new Session(
+			bytes => this.writes.push(bytes),
+			{ client: 'test', ...options },
+			held => {
+				this.held = held
+			},
+		)
 	}
 
 	/** Every frame written since the last look, once the turn's writes have left. */
@@ -281,6 +289,59 @@ describe('streams', () => {
 	})
 })
 
+describe('the event loop', () => {
+	test('is held by the handshake, by each call and by a stream to its end', async () => {
+		const peer = new Peer()
+		expect(peer.held).toBe(true)
+		peer.welcome()
+		expect(peer.held).toBe(false)
+
+		const calls = [1, 2].map(() => peer.session.call(protocol.methods['kv.get'], Empty.encode({})))
+		await peer.frames()
+		peer.answer(1, entry(true))
+		expect(peer.held).toBe(true)
+		peer.answer(2, entry(true))
+		expect(peer.held).toBe(false)
+		await Promise.all(calls)
+
+		const subscribed = protocol.methods['channels.subscribe']
+		const stream = await peer.session.open(subscribed, Empty.encode({}), true)
+		await peer.frames()
+		peer.answer(stream.id, Empty.encode({}), 0)
+		expect(peer.held).toBe(true)
+		stream.cancel()
+		expect(peer.held).toBe(true)
+		peer.answer(stream.id, Empty.encode({}), Flag.end, Kind.data)
+		expect(peer.held).toBe(false)
+	})
+
+	test('is held by a stream of the SDK’s own only while it is owed an answer', async () => {
+		const peer = new Peer()
+		peer.welcome()
+		const instruments = protocol.methods['metrics.instruments']
+		const stream = await peer.session.open(instruments, Empty.encode({}), false)
+		await peer.frames()
+		expect(peer.held).toBe(true)
+		peer.answer(stream.id, Empty.encode({}), 0)
+		expect(peer.held).toBe(false)
+
+		// two batches, each answered
+		await stream.send(Uint8Array.of(0x80), false)
+		await stream.send(Uint8Array.of(0x80), false)
+		peer.answer(stream.id, Empty.encode({}), 0, Kind.data)
+		expect(peer.held).toBe(true)
+		peer.answer(stream.id, Empty.encode({}), 0, Kind.data)
+		expect(peer.held).toBe(false)
+
+		// what nobody asked for owes nothing
+		peer.answer(stream.id, Empty.encode({}), 0, Kind.data)
+		await stream.send(Uint8Array.of(0x80), false)
+		expect(peer.held).toBe(true)
+		peer.answer(stream.id, Empty.encode({}), Flag.end, Kind.data)
+		expect(peer.held).toBe(false)
+	})
+})
+
 describe('the end of a connection', () => {
 	test('a GOAWAY refuses new streams and the REQUESTs that have not left', async () => {
 		const peer = new Peer()
@@ -405,7 +466,8 @@ describe('a subscription', () => {
 		let dials = 0
 		const link = new Link(() => {
 			const peer = peers[dials++]!
-			return Connection.overPipe(peer.session, { write: () => {}, close: () => {} })
+			const transport = { write: () => {}, hold: () => {}, close: () => {} }
+			return Connection.overPipe(peer.session, transport)
 		})
 		const [lost, next] = peers as [Peer, Peer]
 		lost.welcome()

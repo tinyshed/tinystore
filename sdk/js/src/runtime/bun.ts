@@ -1,20 +1,19 @@
 // The runtime of Bun: sockets through Bun.connect, a Windows named pipe
-// through node:net, which Bun implements, and a private child through
-// Bun.spawn. Nothing here touches Bun until it is called, so that Node can
-// load this file beside its own.
+// through node:net, which Bun implements. Nothing here touches Bun until it
+// is called, so that Node can load this file beside its own.
 
 import net from 'node:net'
 
 import manifest from '../../package.json' with { type: 'json' }
 import { ClosedError } from '../errors.ts'
-import type { PrivateChild, Runtime, TlsOptions, Transport, TransportEvents } from '../runtime.ts'
+import type { Runtime, TlsOptions, Transport, TransportEvents } from '../runtime.ts'
 import {
 	address,
 	connecting,
-	exitedWith,
+	heldBy,
 	platformPackage,
 	spawnDetached,
-	stderrKept,
+	spawnPrivate,
 } from './shared.ts'
 
 export const bunRuntime: Runtime = {
@@ -122,7 +121,9 @@ async function connectSocket(
 		close: (_, err) => end(err ?? new ClosedError('the connection closed')),
 		error: (_, err) => end(err),
 	})
-	socket = await connecting(dialled, signal, late => late.end())
+	const connected = await connecting(dialled, signal, late => late.end())
+	socket = connected
+	const hold = heldBy([connected])
 	return {
 		write: bytes => {
 			waiting.push(bytes)
@@ -130,7 +131,11 @@ async function connectSocket(
 				pump()
 			}
 		},
-		close: () => socket?.end(),
+		hold,
+		close: () => {
+			hold(true)
+			connected.end()
+		},
 	}
 }
 
@@ -161,7 +166,15 @@ function connectPipe(
 		socket.once('connect', () => {
 			connected = true
 			signal?.removeEventListener('abort', abort)
-			resolve({ write: bytes => socket.write(bytes), close: () => socket.end() })
+			const hold = heldBy([socket])
+			resolve({
+				write: bytes => socket.write(bytes),
+				hold,
+				close: () => {
+					hold(true)
+					socket.end()
+				},
+			})
 		})
 		socket.on('data', (data: Uint8Array) => events.data(data))
 		socket.on('error', err => {
@@ -174,43 +187,6 @@ function connectPipe(
 		})
 		socket.on('close', () => end(new ClosedError('the pipe closed')))
 	})
-}
-
-// async, so that the throw of a Bun.spawn that cannot start is its rejection
-async function spawnPrivate(argv: string[], events: TransportEvents): Promise<PrivateChild> {
-	const proc = Bun.spawn(argv, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true })
-	let kept = ''
-	// a pipe nobody drains stops the server once it fills, so stderr is read to its end
-	const draining = (async () => {
-		const decoder = new TextDecoder()
-		for await (const chunk of proc.stderr) {
-			kept = (kept + decoder.decode(chunk, { stream: true })).slice(-stderrKept)
-		}
-	})()
-	void (async () => {
-		try {
-			for await (const chunk of proc.stdout) {
-				events.data(chunk)
-			}
-		} finally {
-			await draining.catch(() => {})
-			events.end(exitedWith(await proc.exited, kept))
-		}
-	})()
-	return {
-		transport: {
-			write: bytes => {
-				proc.stdin.write(bytes)
-				void proc.stdin.flush()
-			},
-			close: () => {
-				void proc.stdin.end()
-			},
-		},
-		exited: proc.exited,
-		kill: () => proc.kill(),
-		stderr: () => kept,
-	}
 }
 
 /** A file of the platform's package, installed beside this one. */

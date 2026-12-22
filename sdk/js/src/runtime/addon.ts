@@ -46,14 +46,19 @@ export function openAddon(
 	} catch (err) {
 		throw openFailure(dir, (err as Error).message)
 	}
+	// the addon's wake is weak and holds no loop: a timer that never means to
+	// fire does while the session is owed an answer
+	const holding = setInterval(() => {}, 2 ** 30)
 	return {
 		write: turning(bytes => reader.send(bytes)),
+		hold: held => void (held ? holding.ref() : holding.unref()),
 		close() {
 			const closing = reader.pipe
 			if (closing === undefined) {
 				return
 			}
 			reader.pipe = undefined
+			clearInterval(holding)
 			closing.close()
 			events.end(new ClosedError('the store closed'))
 		},

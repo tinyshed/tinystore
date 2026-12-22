@@ -14,7 +14,8 @@ interface OpenOptions {
     private?: boolean
     /**
      * The core inside this process, loaded from its library, rather than a
-     * server beside it: no process and no socket.
+     * server beside it: no process and no socket. No other process can open
+     * the directory meanwhile: to share it, leave `embedded` out in each.
      */
     embedded?: boolean
     /**
@@ -27,7 +28,8 @@ interface OpenOptions {
     /**
      * The core for `embedded`: under Bun the C library, TINYSTORE_LIBRARY when
      * absent, and under Node its addon, tinystore.node, TINYSTORE_ADDON when
-     * absent; then this platform's package's.
+     * absent; then this platform's package's, or the one beside a program
+     * `bun build --compile` made.
      */
     library?: string | undefined
     /**
@@ -48,7 +50,7 @@ interface OpenOptions {
      * given; a sidecar found running keeps its own.
      */
     memory?: Size
-    /** The tinystore binary: TINYSTORE_BIN, this platform's package, or PATH's when absent. */
+    /** The tinystore binary: when absent TINYSTORE_BIN, this platform's package's, the one beside a compiled program, or PATH's. */
     binary?: string
     /**
      * How long a sidecar this process starts stays once its last connection
@@ -481,6 +483,10 @@ connection. A private child is waited for until it has exited, so that
 the directory is free once this returns; the directory's sidecar goes
 once it has been idle.
 
+A store left open keeps no program running: one that has nothing left
+to wait for, no call, worker, subscription, watch, tail or held lock,
+closes its stores and ends. `process.exit()` and a signal close nothing.
+
 ### Store.[Symbol.asyncDispose]
 
 ```ts
@@ -500,6 +506,30 @@ withSignal it stops waiting once the signal aborts, CancelledError saying
 what it waited for, and keeps no connection:
 
     const store = await withSignal(AbortSignal.timeout(2000), () => open('./data'))
+
+## LoadOptions
+
+```ts
+interface LoadOptions<V> extends Pick<ConfigOptions<V>, 'validate'> {
+    /** the core's library, as `open`'s `library` is */
+    library?: string | undefined
+}
+```
+
+## loadConfig
+
+```ts
+function loadConfig<D extends object>(name: string, layers: readonly [D, ...NoInfer<Layer<D>>[]], options?: LoadOptions<Value<D>>): Promise<LoadedConfig<D>>
+```
+
+Reads a program's settings as `store.config` does, with no store: no
+directory, nothing written, and nothing to close. It reads its layers once,
+so a `live` setting is refused.
+
+    const { value } = await loadConfig('worker', [
+      { redis: { url: secret(String) }, concurrency: int(4) },
+      env('WORKER'),
+    ])
 
 ## connect
 
@@ -588,6 +618,24 @@ Keeps a stream that follows the store until it closes, a subscription's,
 a loop's, a tail's or a watch's, for close to cancel; it returns what
 lets the stream go. Once the link is closed it cancels the stream at
 once.
+
+### Link.hold
+
+```ts
+hold(): () => void
+```
+
+Keeps the event loop running until what it returns is called: for work under way between calls, as a lock's hold.
+
+### Link.abandon
+
+```ts
+abandon(why: Error): void
+```
+
+Gives up on a close that takes too long, or on a server that never hangs
+up after one: every call waiting fails with `why`, no connection is
+dialled again, and the last one no longer keeps the program running.
 
 ### Link.close
 

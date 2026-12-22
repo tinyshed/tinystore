@@ -48,9 +48,9 @@ which checks ran, where, and which could not.
 - A test that passes alone and fails under load usually times something
   from the wrong start: take the start before the thing whose clock you
   compare with, or give the store a `TestClock`.
-- A test that hangs under Node, where Bun passed: a store the test never
-  closed keeps Node's loop alive through the addon's wake, so the file's
-  process never exits.
+- A test file whose process never exits: a call, a worker, a subscription,
+  a watch or a lock is still open. A store left open holds no loop by itself
+  (STORE-16).
 - Prove a new test tests something: break the code it guards for a moment,
   watch it fail, put the code back, and check with `git diff` that it is.
 - Never weaken or delete a test to make a change pass; when behaviour

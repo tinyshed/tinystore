@@ -5,7 +5,7 @@
 // .env files and durations every language reads alike (testdata/config/env.json).
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspect } from 'node:util'
@@ -23,6 +23,7 @@ import {
 	int,
 	list,
 	live,
+	loadConfig,
 	ms,
 	oneOf,
 	optional,
@@ -616,3 +617,66 @@ for (const way of ways) {
 		})
 	})
 }
+
+// contract: CFG-10
+describe.skipIf(!ways.some(way => way.name === 'the core in this process' && way.ready))(
+	'settings loaded with no store',
+	() => {
+		const settings = { redis: { url: secret('') }, concurrency: int(4), host: 'localhost' }
+
+		test('read the same layers and rules, and write nothing', async () => {
+			const cwd = readdirSync('.').sort()
+			const from = { WORKER_CONCURRENCY: '8', WORKER_REDIS_URL: 'redis://a:b@c' }
+			const config = await loadConfig('worker', [settings, { host: 'a' }, env('WORKER', { from })])
+			expect([config.value.concurrency, config.value.host]).toEqual([8, 'a'])
+			expect(config.value.redis.url.reveal()).toBe('redis://a:b@c')
+			expect(config.explain().find(line => line.path === 'concurrency')?.from).toBe(
+				'WORKER_CONCURRENCY',
+			)
+			expect(String(JSON.stringify(config))).not.toContain('redis://')
+			expect(readdirSync('.').sort()).toEqual(cwd)
+		})
+
+		test('refuse a live setting, a value that does not read and what validate refuses', async () => {
+			const refused = async (loading: Promise<unknown>) => {
+				const err = await caught(loading)
+				expect(err).toBeInstanceOf(InvalidError)
+				return (err as Error).message
+			}
+			expect(await refused(loadConfig('worker', [{ rps: live(5) }]))).toContain('rps is live')
+			const eighty = env('', { from: { CONCURRENCY: 'eighty' } })
+			expect(await refused(loadConfig('worker', [settings, eighty]))).toContain(
+				'CONCURRENCY: "eighty"',
+			)
+			const validate = () => {
+				throw new Error('no redis')
+			}
+			expect(await refused(loadConfig('worker', [settings], { validate }))).toContain('no redis')
+		})
+
+		// contract: CFG-17
+		test('read a variable set to nothing as absent, and refuse an unknown one, when told', async () => {
+			const from = { PORT: '', HOST: '', TOKEN_FILE: '' }
+			const declared = { port: 8080, host: 'localhost', token: secret('') }
+			const config = await loadConfig('app', [declared, env('', { from, empty: 'unset' })])
+			expect([config.value.port, config.value.host]).toEqual([8080, 'localhost'])
+			expect(config.explain().notes).toContain('PORT: set to nothing, read as absent')
+			const unknown = env('APP', { from: { APP_PROT: '1' }, unknown: 'refuse' })
+			const err = await caught(loadConfig('app', [declared, unknown]))
+			expect((err as Error).message).toContain(
+				'APP_PROT: a variable with the prefix that names no setting',
+			)
+		})
+
+		test('note a name a letter from an unset setting with no prefix, and an entry no layer made', async () => {
+			const declared = { port: 8080, clients: entries({ token: secret(String) }) }
+			const from = { PROT: '9000', PATH: '/bin', CLIENTS_SHOP_TOKEN: 's3cret' }
+			const { notes } = (await loadConfig('app', [declared, env('', { from })])).explain()
+			expect(notes).toEqual([
+				'CLIENTS_SHOP_TOKEN: a variable that names no setting: no layer made the entry SHOP; ' +
+					'give it in a file, or in CLIENTS as JSON',
+				'PROT: a variable that names no setting; did you mean PORT?',
+			])
+		})
+	},
+)

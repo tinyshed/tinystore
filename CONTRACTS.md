@@ -34,6 +34,7 @@ These contracts are what does not.
 - **STORE-13** A store opened with `cli` MUST remove its `SERVE` before it lets go of its `LOCK`, so that a client never finds a `SERVE` whose endpoint another process may hold.
 - **STORE-14** A store opened beside its holder MUST refuse a file whose migrations the holder has not yet run to this release's steps `unavailable`, naming the step it lacks and saying that the program which holds the store applies it; it MUST NOT speak of a copy or a home, which only a node has.
 - **STORE-15** A store opened with `wait` MUST take a directory another process lets go of within it, and MUST be `in_use` past it; without `wait` an open of a held directory MUST fail `in_use` at once.
+- **STORE-16** An open store MUST NOT keep a Bun or Node program running once no call is under way and no worker, subscription, watch, tail or lock of the program's is open, and a program that ends so MUST close its stores first; a program that ends by `process.exit()` or a signal closes none.
 
 ## 2. Durability and transactions
 

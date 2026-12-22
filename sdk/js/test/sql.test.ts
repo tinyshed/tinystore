@@ -1465,6 +1465,7 @@ function scripted(script: (sent: Sent) => Uint8Array[] | 'end', dialled: (s: Ses
 		}
 		const transport = {
 			write: (bytes: Uint8Array) => queueMicrotask(() => answer(bytes)),
+			hold: () => {},
 			close: () => {},
 		}
 		session = new Session(bytes => transport.write(bytes), { client: 'test/0' })

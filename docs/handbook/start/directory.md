@@ -69,14 +69,18 @@ store, err := tinystore.Open(ctx, "data")
 ```
 
 ```rust
-// Store::open never waits: a directory another process holds fails at once with ErrorKind::InUse.
-let store = Store::open("data", Options::default())?;
+// the old process may still hold data: wait five seconds at most, then ErrorKind::InUse.
+// Without `wait`, a directory another process holds fails at once.
+let options = Options { wait: Some(Duration::from_secs(5)), ..Options::default() };
+let store = Store::open("data", options)?;
 ```
 
 When another process holds the directory without a sidecar, for example a
 program that opened it `embedded`, `open` keeps starting a sidecar and waits
-for one to answer, for up to 15 seconds. Give `open` the cancel you give any
-call, and it stops waiting at once:
+for one to answer, for up to 15 seconds. Then it fails with `InUseError`, Go's
+`ErrInUse`, which names the id of the process that holds the directory. To
+share a directory between processes, open it without `embedded` in each of
+them. Give `open` the cancel you give any call, and it stops waiting at once:
 
 | Language  | What `open` fails with                                                      |
 |-----------|-----------------------------------------------------------------------------|
@@ -104,6 +108,7 @@ what `cli` does.
 ```tree
 data/
 ├── LOCK              held by the one process that owns the store
+├── LOCK.pid          that process's id, which an open it refuses names
 ├── server/
 │   └── SERVE         the sidecar's address, so other programs find it
 ├── kv.db             buckets, counters, limits, `once`, live settings
@@ -234,6 +239,12 @@ once.
 
 In TypeScript, `await using store = await open(…)` closes the store at the
 end of the block, and `async with` does the same in Python.
+
+A Bun or Node program that never calls `close` still ends. An open store
+keeps it running only while a call is under way, or while a worker, a
+subscription, a watch, a tail or a lock of yours is open. The program then
+closes its stores before it exits, so no logged line is lost (contract
+STORE-16). `process.exit()` and a signal skip that: call `close` first.
 
 ## Why this design?
 

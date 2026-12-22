@@ -13,7 +13,15 @@ export interface TransportEvents {
 export interface Transport {
 	/** Writes bytes whole and in order; what the stream does not take yet waits for it. */
 	write(bytes: Uint8Array): void
-	/** Ends the stream: a socket's close, or a child's stdin, which is its end. */
+	/**
+	 * Keeps the event loop running for what the server sends, or lets the
+	 * program end while the stream stays open. A transport begins held.
+	 */
+	hold(held: boolean): void
+	/**
+	 * Ends the stream: a socket's close, or a child's stdin, which is its end.
+	 * The event loop runs on until the stream has gone, held or not.
+	 */
 	close(): void
 }
 
