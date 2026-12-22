@@ -100,6 +100,9 @@ impl Locks {
     /// refused, naming both, as counters refuse an open that counts another
     /// way.
     pub(crate) fn keep_shape(&self, name: &str, given: Shape) -> Result<()> {
+        // background holds that may take every place are bounded by the limit alone
+        let background = given.background.filter(|places| *places < given.limit);
+        let given = Shape { background, ..given };
         let first = *lock(&self.opened).entry(name.to_owned()).or_insert(given);
         if first.limit != given.limit {
             let (first, given) = (first.limit, given.limit);

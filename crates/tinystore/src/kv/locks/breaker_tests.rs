@@ -382,6 +382,14 @@ fn a_breaker_is_checked_and_kept_by_its_name() {
 /// `cargo test --release -p tinystore --lib --features testing
 /// hold_and_release_with_and_without -- --ignored --nocapture`.
 #[test]
+fn a_background_of_the_whole_limit_is_the_same_semaphore_as_none() {
+    let f = fixture();
+    let _first = f.store.semaphore("uploads").limit(3).background(3).open().unwrap();
+    f.store.semaphore("uploads").limit(3).open().unwrap();
+    assert_eq!(f.store.semaphore("uploads").limit(3).background(2).open().unwrap_err().kind(), ErrorKind::Invalid);
+}
+
+#[test]
 #[ignore = "a timing, run by hand"]
 fn hold_and_release_with_and_without_a_background_and_a_breaker() {
     const PAIRS: u32 = 100_000;
