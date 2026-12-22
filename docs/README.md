@@ -138,6 +138,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Integrity](guides/blobs/integrity.md)
 - [Caching](guides/blobs/caching.md)
 - [Reservations](guides/blobs/reservations.md)
+- [Files in S3](guides/blobs/s3.md)
 - [Get or create](guides/blobs/get-or-create.md)
 - [Directories](guides/blobs/directories.md)
 
@@ -241,6 +242,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 ## Releases
 
 - [All releases](releases/README.md)
+- [0.15.0](releases/v0.15.0.md)
 - [0.14.0](releases/v0.14.0.md)
 - [0.13.1](releases/v0.13.1.md)
 - [0.13.0](releases/v0.13.0.md)

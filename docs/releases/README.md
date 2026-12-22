@@ -4,6 +4,10 @@ What changed in each version of TinyStore, with code in every language. One
 version covers the Rust crates, the Bun and Node, Python and Go SDKs, the
 command line and the server image.
 
+- **[TinyStore 0.15.0](v0.15.0.md)** · 23 December 2026\
+  Alerts that tell a queue, a row's past versions, one query over several
+  databases, a place reserved for a file before its bytes, a quota for each
+  folder, files in S3, and a page in the browser that shows how a store stands.
 - **[TinyStore 0.14.0](v0.14.0.md)** · 7 December 2026\
   A budget of memory for every store in place of ten bounds on its reads,
   a count of events that reads no event, reads of metrics of any number of

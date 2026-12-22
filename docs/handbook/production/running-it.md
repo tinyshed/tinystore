@@ -13,7 +13,7 @@ tinystore status ./data
 ```
 
 ```text
-● ./data  served by tinystore 0.14.0 · pid 37420 · up 12m · durability full
+● ./data  served by tinystore 0.15.0 · pid 37420 · up 12m · durability full
 
   kv         36 KiB
   jobs       60 KiB
@@ -55,16 +55,16 @@ the server that holds the store, once, and a store that a program opened
 Open the store with `selfMetrics` (`tinystore serve --self-metrics`), and it
 measures itself into `metrics.db`:
 
-| Watch                             | Series                                                        | A problem looks like             |
-|-----------------------------------|---------------------------------------------------------------|----------------------------------|
-| how long writes wait for a commit | `tinystore_commit_ms`                                         | a p95 that climbs with load      |
-| jobs piling up                    | `tinystore_jobs_waiting`                                      | a line that only goes up         |
-| how long jobs take                | `tinystore_jobs_run_ms`                                       | a p95 near the queue's `timeout` |
-| retries and failures              | `tinystore_jobs_retried_total`, `tinystore_jobs_failed_total` | a rate above zero for long       |
+| Watch                             | Series                                                        | A problem looks like              |
+|-----------------------------------|---------------------------------------------------------------|-----------------------------------|
+| how long writes wait for a commit | `tinystore_commit_ms`                                         | a p95 that climbs with load       |
+| jobs piling up                    | `tinystore_jobs_waiting`                                      | a line that only goes up          |
+| how long jobs take                | `tinystore_jobs_run_ms`                                       | a p95 near the queue's `timeout`  |
+| retries and failures              | `tinystore_jobs_retried_total`, `tinystore_jobs_failed_total` | a rate above zero for long        |
 | the disk                          | `tinystore_disk_free_bytes`, `tinystore_file_bytes`           | free space falling to `keep_free` |
-| memory                            | `tinystore_memory_used_bytes`                                 | near its budget                  |
-| lost log lines                    | `tinystore_records_lines_dropped_total`                       | any increase                     |
-| background work                   | `tinystore_background_failures_total`                         | any increase                     |
+| memory                            | `tinystore_memory_used_bytes`                                 | near its budget                   |
+| lost log lines                    | `tinystore_records_lines_dropped_total`                       | any increase                      |
+| background work                   | `tinystore_background_failures_total`                         | any increase                      |
 
 [The store's own metrics](../../guides/metrics/self-metrics.md) says what
 each series measures, and [How fast it is](../chat/how-fast-it-is.md) reads
