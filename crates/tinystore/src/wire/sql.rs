@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::Link;
 use super::codec::{Cell, Map, Message};
 use super::protocol::{
     Empty, Failure, Handle, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed, SqlDescribedColumn,
@@ -42,20 +43,6 @@ pub(crate) fn route(called: u16) -> Route {
         method::SQL_TX => Route::Transaction,
         _ => Route::Worker,
     }
-}
-
-/// What a stream that sends DATA needs of its session: a DATA, the last, and
-/// a grant of credit for the DATA its client sent.
-#[derive(Clone)]
-pub(crate) struct Link {
-    pub(crate) send: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
-    pub(crate) finish: Arc<dyn Fn(Answered) + Send + Sync>,
-    /// Gives the client back the credit of DATA bytes the stream let go of:
-    /// a transaction's call, once it is answered.
-    pub(crate) grant: Arc<dyn Fn(u32) + Send + Sync>,
-    /// The DATA bytes the client takes before it grants more.
-    pub(crate) credit: u64,
-    pub(crate) max_body: usize,
 }
 
 /// What a connection opened, by handle, and its streams that send DATA.

@@ -53,5 +53,5 @@ workspace = true
 tempfile = "3.27"
 rcgen = "0.14.10"
 # a test checks SERVE's proof with an HMAC of its own, beside the library's
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"

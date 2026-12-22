@@ -18,9 +18,8 @@ use rusqlite::params;
 use super::Metrics;
 use super::engine::{Engine, execute};
 use super::matching::{Found, Row, labelled};
-use super::publish::SUSPEND;
 use super::series::Labels;
-use crate::sqlite::sql_error;
+use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Result};
 
 /// The damaged series one answer gives at most; deleting them shows the
@@ -28,6 +27,7 @@ use crate::{Error, ErrorKind, Result};
 const MOST_DAMAGED: i64 = 1000;
 /// What a failure keeps of its error.
 const MOST_FAILURE: usize = 1024;
+const SUSPEND: &str = "update series_state set failed_at = ?2, failure = ?3 where series_id = ?1 and failed_at is null";
 
 const DAMAGED: &str = "select s.id, n.kind, s.label_ids, st.failure from series_state st
     join series s on s.id = st.series_id join names n on n.id = s.name
@@ -60,19 +60,36 @@ impl Metrics {
     }
 }
 
+/// Stops a series taking samples in a write under way, with what broke, said
+/// once; whether it was not stopped already.
+pub(super) fn suspend_in(tx: &Tx<'_>, id: i64, now: i64, failure: &str) -> Result<bool> {
+    let failure: String = failure.chars().take(MOST_FAILURE).collect();
+    let stopped = execute(tx, SUSPEND, params![id, now, failure], "suspend a series")? == 1;
+    if stopped {
+        tracing::warn!(target: "tinystore", series = id, failure, "metrics: a series stopped taking samples");
+    }
+    Ok(stopped)
+}
+
+/// Runs `work` on one series in a savepoint of its own, so that its failure
+/// undoes its changes alone and the write's others go on.
+pub(super) fn isolated<T>(tx: &Tx<'_>, work: impl FnOnce() -> Result<T>) -> Result<std::result::Result<T, Error>> {
+    execute(tx, "savepoint metrics_series", params![], "start a series' write")?;
+    let done = work();
+    if done.is_err() {
+        execute(tx, "rollback to metrics_series", params![], "undo a series' write")?;
+    }
+    execute(tx, "release metrics_series", params![], "end a series' write")?;
+    Ok(done)
+}
+
 impl Engine {
     /// Stops a series taking samples, with what broke, said once; its
     /// neighbours go on.
     pub(super) fn suspend(&self, id: i64, failure: &str) -> Result<u64> {
         let now = self.now();
-        let failure: String = failure.chars().take(MOST_FAILURE).collect();
-        let reason = failure.clone();
-        let changed =
-            self.file.write(0, move |tx| execute(tx, SUSPEND, params![id, now, reason], "suspend a series"))?;
-        if changed == 1 {
-            tracing::warn!(target: "tinystore", series = id, failure, "metrics: a series stopped taking samples");
-        }
-        Ok(changed as u64)
+        let failure = failure.to_owned();
+        self.file.write(0, move |tx| suspend_in(tx, id, now, &failure)).map(u64::from)
     }
 
     /// Names an error a read met in a series as the series, and suspends the

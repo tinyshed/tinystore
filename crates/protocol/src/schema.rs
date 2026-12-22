@@ -164,6 +164,24 @@ impl Method {
     }
 }
 
+/// The messages with each declared after the ones it names, as a constant of
+/// TypeScript's and a name of Python's must be.
+pub(crate) fn in_order(schema: &Schema) -> Vec<&Message> {
+    let mut written: Vec<&Message> = Vec::new();
+    while written.len() < schema.messages.len() {
+        let before = written.len();
+        for message in &schema.messages {
+            let done = |name: &str| written.iter().any(|written| written.name == name);
+            let ready = message.fields.iter().filter_map(|field| field.kind.message()).all(done);
+            if ready && !done(&message.name) {
+                written.push(message);
+            }
+        }
+        assert!(written.len() > before, "the schema's messages name each other in a cycle");
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -53,21 +53,18 @@ pub(crate) fn part_bound(max_body: usize, credit: u64, own: usize) -> usize {
 pub(crate) type Answered = Result<Vec<u8>, protocol::Failure>;
 
 /// What a connection opened of one kind, by the handle each was given.
-#[cfg(any(feature = "blobs", feature = "config", feature = "records", feature = "search", feature = "sql"))]
 #[derive(Debug)]
 pub(crate) struct ByHandle<T> {
     last: std::sync::atomic::AtomicU64,
     open: std::sync::Mutex<std::collections::HashMap<u64, T>>,
 }
 
-#[cfg(any(feature = "blobs", feature = "config", feature = "records", feature = "search", feature = "sql"))]
 impl<T> Default for ByHandle<T> {
     fn default() -> Self {
         ByHandle { last: Default::default(), open: Default::default() }
     }
 }
 
-#[cfg(any(feature = "blobs", feature = "config", feature = "records", feature = "search", feature = "sql"))]
 impl<T: Clone> ByHandle<T> {
     /// Keeps `value` under a handle no other the connection opened has.
     pub(crate) fn keep(&self, value: T) -> u64 {
@@ -159,10 +156,13 @@ pub(crate) enum Route {
 pub(crate) type Spawn = std::sync::Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
 /// What a stream whose DATA goes either way needs of its session: a file's
-/// bytes, a tail's batches, a writer's lines, a read's parts, the answers to
-/// a client's instruments, a text's pieces, a config's values.
+/// bytes, a query's rows, a worker's jobs, a tail's batches, a writer's
+/// lines, a read's parts, the answers to a client's instruments, a text's
+/// pieces, a config's values.
 #[cfg(any(
     feature = "blobs",
+    feature = "jobs",
+    feature = "sql",
     feature = "records",
     feature = "metrics",
     feature = "config",
@@ -177,8 +177,8 @@ pub(crate) struct Link {
     pub(crate) finish: std::sync::Arc<dyn Fn(Result<Vec<u8>, protocol::Failure>) + Send + Sync>,
     /// Credit given back to the client for DATA it sent on the stream.
     #[cfg_attr(
-        not(any(feature = "blobs", feature = "records", feature = "metrics")),
-        expect(dead_code, reason = "only blobs', records' and metrics' streams take DATA from a client")
+        not(any(feature = "blobs", feature = "sql", feature = "records", feature = "metrics")),
+        expect(dead_code, reason = "only blobs', sql's, records' and metrics' streams take DATA from a client")
     )]
     pub(crate) grant: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
     /// Work on the session's workers, where a file is read or written.

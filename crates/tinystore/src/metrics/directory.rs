@@ -25,7 +25,7 @@ use crate::compress::varint::{Reader, put_count};
 use crate::limits::DIRECTORY_BYTES;
 use crate::{Error, Result};
 
-/// The directory's format: 1 until v0.1.0, since nothing before it is kept.
+/// The directory's format, v0.1.0's.
 pub(super) const VERSION: u8 = 1;
 const HEADER: usize = 10;
 /// A body this long or shorter lives in its directory.

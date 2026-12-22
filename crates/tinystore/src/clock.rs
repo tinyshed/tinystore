@@ -98,11 +98,12 @@ pub(crate) fn from_unix_millis(millis: i64) -> SystemTime {
     }
 }
 
-/// The time `nanos` nanoseconds after the Unix epoch; the epoch for a time
-/// before it.
-#[cfg(feature = "records")]
+/// The time `nanos` nanoseconds after the Unix epoch, before it when negative:
+/// 1677 to 2262, which every platform's `SystemTime` holds.
+#[cfg(any(feature = "records", feature = "blobs"))]
 pub(crate) fn from_unix_nanos(nanos: i64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_nanos(nanos.max(0) as u64)
+    let since = Duration::from_nanos(nanos.unsigned_abs());
+    if nanos >= 0 { UNIX_EPOCH + since } else { UNIX_EPOCH - since }
 }
 
 /// A span in whole milliseconds, saturating.

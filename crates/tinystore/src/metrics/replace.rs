@@ -574,13 +574,18 @@ fn decode_reached(
         return decode_block(zstd, block, out);
     }
     reads.bytes(block.body_len)?;
+    decode_block(zstd, &with_body(connection, block)?, out)
+}
+
+/// A block whose body lives in a payload, with it.
+pub(super) fn with_body(connection: &Connection, block: &Block) -> Result<Block> {
     let read = connection
         .prepare_cached(PAYLOAD)
         .and_then(|mut select| select.query_row(params![block.payload], |row| row.get::<_, Vec<u8>>(0)).optional());
     let body = read.map_err(|error| sql_error("read a block's values", error))?;
     let body = body.filter(|body| body.len() == block.body_len);
     let body = body.ok_or_else(|| Error::corrupt("a block's payload is missing or of another length"))?;
-    decode_block(zstd, &Block { body, ..block.clone() }, out)
+    Ok(Block { body, ..block.clone() })
 }
 
 /// Samples as new blocks, cut where the units of their ladder begin as

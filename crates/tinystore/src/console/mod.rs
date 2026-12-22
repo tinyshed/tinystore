@@ -88,7 +88,7 @@ mod env;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod layer;
-mod line;
+pub(crate) mod line;
 mod redact;
 mod terminal;
 

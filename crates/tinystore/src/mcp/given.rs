@@ -23,7 +23,8 @@ pub fn span(text: &str) -> Result<Duration, String> {
         "" if number == 0 => 0,
         _ => return Err(format!("the span {text}: a unit of ms, s, m, h or d")),
     };
-    Ok(Duration::from_millis(number.saturating_mul(millis)))
+    let millis = number.checked_mul(millis).ok_or_else(|| format!("the span {text}: past what a u64 holds"))?;
+    Ok(Duration::from_millis(millis))
 }
 
 /// What follows a refusal of a name that may be misspelt, a command's, a

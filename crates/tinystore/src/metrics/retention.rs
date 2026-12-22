@@ -10,6 +10,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::clock;
+use super::damage::{isolated, suspend_in};
 use super::engine::{Engine, execute, query_one};
 use super::head::{self, Extent};
 use super::ingest::{VERSIONS, ready};
@@ -45,10 +46,6 @@ const DUE: &str = "select st.series_id, n.name from series_state st
     order by st.due, st.series_id limit cast(?2 as integer)";
 const HEAD: &str = "select st.version, st.max_seen, st.head_count, st.head_start, st.head_end, h.body
     from series_state st left join heads h on h.series_id = st.series_id where st.series_id = ?1";
-const SAVEPOINT: &str = "savepoint metrics_expiry";
-const RELEASE: &str = "release metrics_expiry";
-const ROLLBACK_TO: &str = "rollback to metrics_expiry";
-const SUSPEND: &str = "update series_state set failed_at = ?2, failure = ?3 where series_id = ?1 and failed_at is null";
 const DROP_HEAD: &str = "delete from heads where series_id = ?1";
 const SAVE_STATE: &str = "update series_state set version = version + 1, ready = ?2,
     head_count = ?3, head_start = ?4, head_end = ?5 where series_id = ?1";
@@ -108,25 +105,15 @@ impl Engine {
 /// Expires one series, or suspends it when its bytes no longer read or its
 /// version cannot move; any other failure fails the whole write.
 fn expire_isolated(tx: &Tx<'_>, zstd: &mut Zstd, series: &Due) -> Result<Option<Expired>> {
-    execute(tx, SAVEPOINT, params![], "start a series' expiry")?;
-    let expired = expire_series(tx, zstd, series).map_err(|error| error.within(format!("series {}", series.id)));
+    let expired = isolated(tx, || expire_series(tx, zstd, series))?;
     let error = match expired {
-        Ok(done) => {
-            execute(tx, RELEASE, params![], "end a series' expiry")?;
-            return Ok(Some(done));
-        }
-        Err(error) => error,
+        Ok(done) => return Ok(Some(done)),
+        Err(error) => error.within(format!("series {}", series.id)),
     };
-    execute(tx, ROLLBACK_TO, params![], "undo a series' expiry")?;
-    execute(tx, RELEASE, params![], "end a series' expiry")?;
     if !matches!(error.kind(), ErrorKind::Corrupt | ErrorKind::Limit) {
         return Err(error);
     }
-    let failure: String = error.to_string().chars().take(1024).collect();
-    let now = series.cutoff.saturating_add(series.keep);
-    if execute(tx, SUSPEND, params![series.id, now, failure], "suspend a series")? == 1 {
-        tracing::warn!(target: "tinystore", series = series.id, failure, "metrics: a series stopped taking samples");
-    }
+    suspend_in(tx, series.id, series.cutoff.saturating_add(series.keep), &error.to_string())?;
     Ok(None)
 }
 

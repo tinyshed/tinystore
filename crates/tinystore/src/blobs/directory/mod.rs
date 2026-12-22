@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rusqlite::OptionalExtension;
 
@@ -460,19 +460,9 @@ pub(crate) fn version_etag(size: u64, modified: i64) -> String {
     format!("\"d-{size:x}-{:x}\"", modified.cast_unsigned())
 }
 
-/// A modification time as the list keeps it: nanoseconds since 1970, before
-/// it below zero, past 2262 its last.
-pub(crate) fn nanos_of(time: SystemTime) -> i64 {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
-        Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |nanos| -nanos),
-    }
-}
-
-pub(crate) fn time_of(nanos: i64) -> SystemTime {
-    let since = Duration::from_nanos(nanos.unsigned_abs());
-    if nanos >= 0 { UNIX_EPOCH + since } else { UNIX_EPOCH - since }
-}
+/// A modification time as the list keeps it, in nanoseconds since 1970, and
+/// the time again.
+pub(crate) use crate::clock::{from_unix_nanos as time_of, unix_nanos as nanos_of};
 
 #[cfg(test)]
 pub(crate) mod fixture;

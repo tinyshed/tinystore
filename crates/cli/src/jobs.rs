@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use serde_json::json;
 use tinystore::Store;
 use tinystore::client::NewJob;
-use tinystore::mcp::jobs::{Listing, counted, listed, state_word};
+use tinystore::mcp::jobs::{Listing, counted, listed};
 
 use crate::asked::{self, Asked, Done, Verb, failed, wrong};
 use crate::window::{self};
@@ -153,7 +153,7 @@ fn list(asked: Asked) -> Done {
         let error = job.error.as_deref().map_or_else(String::new, |error| format!("  {error}"));
         outln!(
             "{id:width$}  {:9}  {}  attempt {}{error}",
-            state_word(job.state),
+            job.state.as_str(),
             window::clock(job.at, true),
             job.attempt
         )?;

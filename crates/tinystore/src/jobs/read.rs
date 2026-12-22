@@ -41,6 +41,30 @@ pub enum State {
     Cancelled,
 }
 
+impl State {
+    /// Its word in every language: `scheduled`, `waiting`, `running`, `done`,
+    /// `failed` or `cancelled`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Scheduled => "scheduled",
+            State::Waiting => "waiting",
+            State::Running => "running",
+            State::Done => "done",
+            State::Failed => "failed",
+            State::Cancelled => "cancelled",
+        }
+    }
+
+    /// The state a page of jobs may be asked for by its word.
+    #[cfg(any(feature = "wire", feature = "mcp"))]
+    pub(crate) fn listed(word: &str) -> Result<State> {
+        [State::Scheduled, State::Waiting, State::Running, State::Failed]
+            .into_iter()
+            .find(|state| state.as_str() == word)
+            .ok_or_else(|| Error::invalid(format!("no state {word}: scheduled, waiting, running or failed")))
+    }
+}
+
 /// A job as its queue holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job<V> {

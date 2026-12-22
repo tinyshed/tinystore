@@ -22,6 +22,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::clock::{self, MOST_BLOCKS, Times};
 use super::codec::Point;
+use super::damage::{isolated, suspend_in};
 use super::directory::{Group, MOST_ENTRIES, Row};
 use super::engine::{Engine, execute, query_one};
 use super::head::{self, Extent};
@@ -33,9 +34,6 @@ use crate::limits::PAYLOAD_IDS;
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Result};
 
-const SAVEPOINT: &str = "savepoint metrics_series";
-const RELEASE: &str = "release metrics_series";
-const ROLLBACK_TO: &str = "rollback to metrics_series";
 const VERSION: &str = "select version from series_state where series_id = ?1";
 const BEFORE: &str = "select id, start_ts, end_ts, clock, directory from groups
     where series_id = ?1 and start_ts < ?2 order by start_ts desc limit 1";
@@ -65,8 +63,6 @@ thread_local! {
 }
 const SEAL: &str = "update series_state set sealed_before = ?2, version = version + 1, ready = ?3, scale = ?4,
     head_count = ?5, head_start = ?6, head_end = ?7, due = ?8 where series_id = ?1";
-pub(super) const SUSPEND: &str =
-    "update series_state set failed_at = ?2, failure = ?3 where series_id = ?1 and failed_at is null";
 
 impl Engine {
     /// Publishes staged series in one write, each in a savepoint, so that a
@@ -98,10 +94,8 @@ impl Engine {
 }
 
 fn publish_isolated(tx: &Tx<'_>, zstd: &mut Zstd, series: &Staged, now: i64, done: &mut Packed) -> Result<()> {
-    execute(tx, SAVEPOINT, params![], "start a series' publication")?;
-    let error = match publish_series(tx, zstd, series) {
+    let error = match isolated(tx, || publish_series(tx, zstd, series))? {
         Ok(expired) => {
-            execute(tx, RELEASE, params![], "end a series' publication")?;
             done.samples += series.candidate.points.len() as u64;
             done.blocks += series.group.blocks.len() as u64;
             done.expired += expired;
@@ -109,17 +103,10 @@ fn publish_isolated(tx: &Tx<'_>, zstd: &mut Zstd, series: &Staged, now: i64, don
         }
         Err(error) => error,
     };
-    execute(tx, ROLLBACK_TO, params![], "undo a series' publication")?;
-    execute(tx, RELEASE, params![], "end a series' publication")?;
     match error.kind() {
         ErrorKind::Conflict => done.conflicts += 1,
         ErrorKind::Corrupt | ErrorKind::Limit => {
-            let failure: String = error.to_string().chars().take(1024).collect();
-            let id = series.candidate.id;
-            if execute(tx, SUSPEND, params![id, now, failure], "suspend a series")? == 1 {
-                tracing::warn!(target: "tinystore", series = id, failure, "metrics: a series stopped taking samples");
-                done.suspended += 1;
-            }
+            done.suspended += u64::from(suspend_in(tx, series.candidate.id, now, &error.to_string())?);
         }
         _ => return Err(error),
     }

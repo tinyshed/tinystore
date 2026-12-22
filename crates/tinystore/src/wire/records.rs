@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::value::RawValue;
 
@@ -25,6 +25,7 @@ use super::protocol::{
     method,
 };
 use super::{Lent, Link, Route};
+use crate::clock::from_unix_nanos as time_of;
 use crate::records::{
     Aggregate, AllEvents, Condition, Damage, Event, Events, FieldInfo, Fields, Level, Lines, List, NewEvent, Number,
     Part, Percentile, Sessions, SpanId, Stats, Tail, TailBatch, TraceId,
@@ -585,14 +586,6 @@ fn level_of(number: i64) -> Result<Level, Failure> {
 /// An id of `N` bytes: a trace's sixteen, a span's eight.
 fn sized<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Failure> {
     bytes.try_into().map_err(|_| Failure::invalid(format!("an id of {} bytes, where it has {N}", bytes.len())))
-}
-
-/// A time of nanoseconds since 1970, before it when negative.
-fn time_of(nanos: i64) -> SystemTime {
-    match u64::try_from(nanos) {
-        Ok(after) => UNIX_EPOCH + Duration::from_nanos(after),
-        Err(_) => UNIX_EPOCH - Duration::from_nanos(nanos.unsigned_abs()),
-    }
 }
 
 /// Starts the tail a `records.tail` asks for, on stream `number`; a read

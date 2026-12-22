@@ -7,11 +7,12 @@
 //! a call that reaches behind what its series has packed: the blocks holding
 //! those times are decoded, one at a time, and no other.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use super::codec::Point;
 use super::directory::{Block, Row};
 use super::publish::read_group;
+use super::replace::with_body;
 use super::snapshot::decode_block;
 use super::timestamp::rfc3339;
 use crate::compress::frame::Zstd;
@@ -24,7 +25,6 @@ const GROUPS: &str = "select start_ts, end_ts, clock, directory from groups wher
     and start_ts >= coalesce((select start_ts from groups where series_id = ?1 and start_ts <= ?2
         order by start_ts desc limit 1), ?2)
     and start_ts <= ?3 order by start_ts";
-const PAYLOAD: &str = "select body from payloads where id = ?1";
 
 /// What series `id` has packed, every sample before `sealed`, as a write
 /// compares a call's samples with it.
@@ -94,14 +94,7 @@ impl<'c, 'z> Packed<'c, 'z> {
         if !block.external() {
             return decode_block(self.zstd, block, &mut self.decoded);
         }
-        let read = self
-            .connection
-            .prepare_cached(PAYLOAD)
-            .and_then(|mut select| select.query_row(params![block.payload], |row| row.get::<_, Vec<u8>>(0)).optional());
-        let body = read.map_err(|error| sql_error("read a block's values", error))?;
-        let body = body.filter(|body| body.len() == block.body_len);
-        let body = body.ok_or_else(|| Error::corrupt("a block's payload is missing or of another length"))?;
-        decode_block(self.zstd, &Block { body, ..block.clone() }, &mut self.decoded)
+        decode_block(self.zstd, &with_body(self.connection, block)?, &mut self.decoded)
     }
 
     /// Refuses the first of `given` that is not, bit for bit, the sample of

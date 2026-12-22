@@ -49,7 +49,7 @@ impl Shared {
     /// hands the client and the client's answers, as DATA both ways.
     #[cfg(feature = "jobs")]
     pub(super) fn exchange(self: &Arc<Self>, input: &Input, stream: u32, body: &[u8]) {
-        match guarded(|| jobs::work(&self.jobs, stream, body, self.link(input, stream))) {
+        match guarded(|| jobs::work(&self.jobs, stream, body, self.stream_link(input, stream))) {
             Ok(work) => {
                 self.send(&[Frame::new(Kind::Response, stream, Empty {}.encode())]);
                 work.begin();
@@ -62,7 +62,7 @@ impl Shared {
     /// each time the job changes, until it ends.
     #[cfg(feature = "jobs")]
     pub(super) fn watch(self: &Arc<Self>, input: &Input, stream: u32, body: &[u8]) {
-        match guarded(|| jobs::watch(&self.jobs, stream, body, self.link(input, stream))) {
+        match guarded(|| jobs::watch(&self.jobs, stream, body, self.stream_link(input, stream))) {
             Ok(watch) => {
                 self.send(&[Frame::new(Kind::Response, stream, Empty {}.encode())]);
                 watch.begin();
@@ -71,35 +71,12 @@ impl Shared {
         }
     }
 
-    /// What a stream the server sends DATA on needs of the session.
-    #[cfg(feature = "jobs")]
-    fn link(self: &Arc<Self>, input: &Input, stream: u32) -> jobs::Link {
-        let (sending, finishing, spawning) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
-        let send: jobs::Sender = Arc::new(move |body| {
-            if let Some(shared) = sending.upgrade() {
-                shared.send(&[Frame::new(Kind::Data, stream, body)]);
-            }
-        });
-        let finish: jobs::Finisher = Arc::new(move |last| {
-            if let Some(shared) = finishing.upgrade() {
-                shared.end_stream(stream, last);
-            }
-        });
-        let spawn: jobs::Spawn = Arc::new(move |task| {
-            if let Some(shared) = spawning.upgrade() {
-                shared.workers.run(task);
-            }
-        });
-        let max_body = input.max_body.unwrap_or(HELLO_MOST);
-        jobs::Link { send, finish, spawn, credit: input.stream_credit, max_body }
-    }
-
     /// Answers a query on a worker: its rows in the RESPONSE when they fit
     /// one message, else a RESPONSE and their parts as DATA within the
     /// client's credit.
     #[cfg(feature = "sql")]
     pub(super) fn download(self: &Arc<Self>, input: &Input, stream: u32, called: u16, body: Vec<u8>) {
-        let link = self.sql_link(input, stream);
+        let link = self.stream_link(input, stream);
         let (shared, reading) = (Arc::clone(self), self.reading(stream, called));
         self.run_call(Box::new(move || {
             let (answering, sending) = (Arc::clone(&shared), link.clone());
@@ -133,7 +110,7 @@ impl Shared {
     /// client's calls come as DATA.
     #[cfg(feature = "sql")]
     pub(super) fn transaction(self: &Arc<Self>, input: &Input, stream: u32, body: &[u8]) {
-        let link = self.sql_link(input, stream);
+        let link = self.stream_link(input, stream);
         match guarded(|| sql::transaction(&self.sql, stream, body, &link)) {
             Ok((txing, running)) => {
                 self.send(&[Frame::new(Kind::Response, stream, Empty {}.encode())]);
@@ -289,6 +266,8 @@ impl Shared {
     /// values or a backup's zip needs of the session.
     #[cfg(any(
         feature = "blobs",
+        feature = "jobs",
+        feature = "sql",
         feature = "records",
         feature = "metrics",
         feature = "config",
@@ -335,31 +314,6 @@ impl Shared {
                     }
                 })
             },
-        }
-    }
-
-    /// What an sql stream that sends DATA needs of the session.
-    #[cfg(feature = "sql")]
-    fn sql_link(self: &Arc<Self>, input: &Input, stream: u32) -> sql::Link {
-        let (sending, finishing, granting) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
-        sql::Link {
-            send: Arc::new(move |body| {
-                if let Some(shared) = sending.upgrade() {
-                    shared.send(&[Frame::new(Kind::Data, stream, body)]);
-                }
-            }),
-            finish: Arc::new(move |last| {
-                if let Some(shared) = finishing.upgrade() {
-                    shared.end_stream(stream, last);
-                }
-            }),
-            grant: Arc::new(move |bytes: u32| {
-                if let Some(shared) = granting.upgrade() {
-                    shared.send(&[Frame::new(Kind::Credit, stream, bytes.to_le_bytes().to_vec())]);
-                }
-            }),
-            credit: input.stream_credit,
-            max_body: input.max_body.unwrap_or(HELLO_MOST),
         }
     }
 }

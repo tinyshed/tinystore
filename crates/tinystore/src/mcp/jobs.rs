@@ -19,7 +19,7 @@ pub(super) fn tools(open: &Opener) -> Vec<Tool> {
     let takes = with_database(json!({
         "queue": text("the queue"),
         "prefix": text("the jobs whose ids start with it"),
-        "state": text("scheduled, waiting, running, done or failed"),
+        "state": text("scheduled, waiting, running or failed"),
         "limit": count("200 at most"),
         "after": text("the next of the page before, to read on"),
     }));
@@ -118,14 +118,7 @@ pub fn listed(store: &Store, listing: &Listing, limit: usize, after: Option<&str
         filter = filter.after(after);
     }
     if let Some(state) = listing.state {
-        filter = filter.state(match state {
-            "scheduled" => State::Scheduled,
-            "waiting" => State::Waiting,
-            "running" => State::Running,
-            "done" => State::Done,
-            "failed" => State::Failed,
-            other => return Err(format!("no state {other}: scheduled, waiting, running, done or failed")),
-        });
+        filter = filter.state(State::listed(state).map_err(|error| error.to_string())?);
     }
     opened.list(&filter).map_err(|error| error.to_string())
 }
@@ -153,22 +146,11 @@ fn queue(store: &Store, name: &str, database: Option<&str>) -> Result<Queue<Valu
 pub fn json(job: &Job<Value>) -> Value {
     json!({
         "id": job.id,
-        "state": state_word(job.state),
+        "state": job.state.as_str(),
         "at": utc(job.at),
         "attempt": job.attempt,
         "error": job.error,
         "group": job.group,
         "value": job.value,
     })
-}
-
-pub fn state_word(state: State) -> &'static str {
-    match state {
-        State::Scheduled => "scheduled",
-        State::Waiting => "waiting",
-        State::Running => "running",
-        State::Done => "done",
-        State::Failed => "failed",
-        _ => "cancelled",
-    }
 }

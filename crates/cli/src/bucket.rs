@@ -25,7 +25,7 @@ struct Written {
     prefix: Option<String>,
     access_key: String,
     secret_key: String,
-    /// How long an object stays once no file names it, `168h`.
+    /// How long an object stays once no file names it, `7d`.
     keep: Option<String>,
     #[serde(default)]
     adopt: bool,
@@ -45,7 +45,7 @@ pub(crate) fn read(path: &Path) -> Result<S3, String> {
         bucket = bucket.prefix(prefix);
     }
     if let Some(keep) = written.keep {
-        bucket = bucket.keep(crate::args::span(&keep).map_err(|why| format!("--s3 {shown}: keep: {why}"))?);
+        bucket = bucket.keep(crate::asked::span(&keep).map_err(|why| format!("--s3 {shown}: keep: {why}"))?);
     }
     Ok(if written.adopt { bucket.adopt() } else { bucket })
 }
@@ -70,7 +70,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("s3.toml");
         let good =
-            "endpoint = \"https://s3\"\nbucket = \"app\"\naccess_key = \"AK\"\nsecret_key = \"hush\"\nkeep = \"24h\"\n";
+            "endpoint = \"https://s3\"\nbucket = \"app\"\naccess_key = \"AK\"\nsecret_key = \"hush\"\nkeep = \"1d\"\n";
         std::fs::write(&file, good).unwrap();
         let shown = format!("{:?}", read(&file).unwrap());
         assert!(shown.contains("86400s") && !shown.contains("hush"), "{shown}");

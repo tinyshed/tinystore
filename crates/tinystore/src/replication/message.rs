@@ -16,8 +16,8 @@ use super::witness::Holder;
 use crate::{Error, ErrorKind, Result};
 
 /// The link's version, which a node's hello names: a node refuses a link of
-/// another. It stays 1 until v0.1.0, since nothing before it is compatible,
-/// and moves after it with every change of a message.
+/// another. It moves with every change of a message; none has changed since
+/// v0.1.0.
 pub(crate) const VERSION: u32 = 1;
 /// A message at most: an entry of the largest commit and its name.
 const LARGEST: usize = (1 << 30) + (1 << 20);
@@ -41,7 +41,6 @@ pub(crate) struct LeaseHolder {
     pub(crate) holder: Holder,
 }
 
-/// A message of the link.
 /// A write the home refused, as the link carries it: its kind, what it says
 /// and its facts by name, so that a program on a copy reads the constraint or
 /// the bound it would read at the home.
@@ -75,6 +74,7 @@ impl Refusal {
     }
 }
 
+/// A message of the link.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Message {
     /// The first a node says to the one it takes files from.

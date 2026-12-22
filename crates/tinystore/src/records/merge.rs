@@ -70,7 +70,9 @@ const SMALL: &str = "select id, first_at, last_at, held, weight
 const MEMBER_ROW: &str = "select body from segments where id = ?1 and holder is null";
 const MEMBER_BLOCKS: &str = "select id, body from blocks where segment = ?1 order by id";
 /// A segment's blocks with their filters, and what it held: a merge's
-/// member's, or a holder's a delete writes again.
+/// member's, a holder's a delete writes again, or a damaged one dropped. A
+/// table a block's rows are added to is named here, and by its span in
+/// `maintain.rs`, where a stream's segments go together.
 pub(super) const DROP_MEMBER: [&str; 4] = [
     "delete from block_traces where block in (select id from blocks where segment = ?1)",
     "delete from block_filters where block in (select id from blocks where segment = ?1)",

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::value::RawValue;
 
+use super::Link;
 use super::codec::Message;
 use super::protocol::{
     Empty, Failure, Handle, JobsAlert, JobsAlertOpen, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts,
@@ -38,15 +39,6 @@ use crate::{Calendar, Error, ErrorKind, Store, Transaction, unix_millis};
 type Raw = Box<RawValue>;
 
 use super::Answered;
-
-/// Puts a DATA of a work stream on its connection.
-pub(crate) type Sender = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
-
-/// Ends a work stream with its last frame.
-pub(crate) type Finisher = Arc<dyn Fn(Answered) + Send + Sync>;
-
-/// Runs a task on the session's workers, off the thread that asked.
-pub(crate) use super::Spawn;
 
 /// A connection's workers, by stream.
 type Works = Mutex<HashMap<u32, Arc<Work>>>;
@@ -78,8 +70,7 @@ pub(crate) fn route(called: u16) -> Route {
 /// What a connection opened, by handle, and its workers, by stream.
 #[derive(Default)]
 pub(crate) struct Handles {
-    open: Mutex<HashMap<u64, Opened>>,
-    last: AtomicU64,
+    open: super::ByHandle<Opened>,
     works: Arc<Works>,
     watches: Arc<Watches>,
     /// The last run given: a run's number names its job on the connection, to
@@ -523,7 +514,7 @@ fn list(handles: &Handles, list: JobsList, max_body: usize) -> Answered {
     let queue = handles.opened(list.handle)?.queue;
     let mut filter = Filter::prefix(list.prefix.unwrap_or_default());
     if let Some(state) = &list.state {
-        filter = filter.state(state_of(state)?);
+        filter = filter.state(State::listed(state)?);
     }
     if let Some(after) = list.after {
         filter = filter.after(after);
@@ -573,7 +564,7 @@ fn job_of(job: Job<Raw>) -> JobsJob {
         found: true,
         id: job.id,
         value: Some(text_of(job.value)),
-        state: state_name(job.state).to_owned(),
+        state: job.state.as_str().to_owned(),
         at: Some(unix_millis(job.at)),
         attempt: u64::from(job.attempt),
         ahead: u64::from(job.ahead),
@@ -588,39 +579,6 @@ fn job_of(job: Job<Raw>) -> JobsJob {
         failure: None,
         expires_at: job.expires_at.map(unix_millis),
     }
-}
-
-fn state_name(state: State) -> &'static str {
-    match state {
-        State::Scheduled => "scheduled",
-        State::Waiting => "waiting",
-        State::Running => "running",
-        State::Done => "done",
-        State::Failed => "failed",
-        State::Cancelled => "cancelled",
-    }
-}
-
-fn state_of(name: &str) -> Result<State, Failure> {
-    match name {
-        "scheduled" => Ok(State::Scheduled),
-        "waiting" => Ok(State::Waiting),
-        "running" => Ok(State::Running),
-        "failed" => Ok(State::Failed),
-        other => Err(Failure::invalid(format!("a page of {other:?} jobs: scheduled, waiting, running or failed"))),
-    }
-}
-
-/// What a work stream needs of its connection.
-pub(crate) struct Link {
-    pub(crate) send: Sender,
-    /// Ends the stream with its last frame, when the server ends it.
-    pub(crate) finish: Finisher,
-    pub(crate) spawn: Spawn,
-    /// The DATA bytes the client's HELLO lets the server send before it grants
-    /// more.
-    pub(crate) credit: u64,
-    pub(crate) max_body: usize,
 }
 
 /// A client's worker: the loop on the server, and the stream that hands its
@@ -1064,17 +1022,13 @@ impl Stream {
 
 impl Handles {
     fn open(&self, queue: Queue<Raw>, kind: Kind) -> Answered {
-        let handle = self.last.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(handle, Opened { queue, kind });
-        Ok(Handle { handle }.encode())
+        Ok(Handle { handle: self.open.keep(Opened { queue, kind }) }.encode())
     }
 
     /// The queue a handle names, as this process holds it open now: a read
     /// connection's opened before the program's open takes that open's state.
     fn opened(&self, handle: u64) -> Result<Opened, Failure> {
-        let opened = self.lock().get(&handle).cloned();
-        let opened =
-            opened.ok_or_else(|| Failure::invalid(format!("handle {handle} names no queue this connection opened")))?;
+        let opened = self.open.get(handle, || format!("handle {handle} names no queue this connection opened"))?;
         Ok(Opened { queue: opened.queue.as_open_now(), ..opened })
     }
 
@@ -1131,10 +1085,6 @@ impl Handles {
         for work in works {
             work.halt();
         }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Opened>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_works(&self) -> MutexGuard<'_, HashMap<u32, Arc<Work>>> {

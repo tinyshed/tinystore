@@ -75,6 +75,11 @@ const CYAN: &str = "\x1b[36m";
 /// to the millisecond, as JavaScript's Date gives it; a field keeps its
 /// spelling, and a key repeated stays repeated.
 pub(crate) fn json(line: &Line) -> String {
+    json_of(line, None)
+}
+
+/// The JSON line of an event a stream keeps, its `event_id` after its name.
+pub(crate) fn json_of(line: &Line, id: Option<&str>) -> String {
     let mut out = String::from("{\"time\":\"");
     out.push_str(&stamp(line.at, &TimeZone::UTC, true));
     out.push('"');
@@ -87,6 +92,10 @@ pub(crate) fn json(line: &Line) -> String {
     if line.name != LOG {
         out.push_str(",\"event\":");
         quote(&mut out, &line.name);
+    }
+    if let Some(id) = id {
+        out.push_str(",\"event_id\":");
+        quote(&mut out, id);
     }
     if let Some(message) = &line.message {
         out.push_str(",\"msg\":");

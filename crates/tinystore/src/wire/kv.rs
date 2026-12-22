@@ -2,9 +2,6 @@
 //! opened, and the calls on it. A handle holds rows, nil, an integer or bin,
 //! so that the server reads what any language wrote.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::codec::{Message, Row};
@@ -30,8 +27,7 @@ use crate::{Error, Store, unix_millis};
 /// What a connection opened, by handle.
 #[derive(Debug, Default)]
 pub(crate) struct Handles {
-    open: Mutex<HashMap<u64, Opened>>,
-    last: AtomicU64,
+    open: super::ByHandle<Opened>,
 }
 
 #[derive(Clone, Debug)]
@@ -283,16 +279,11 @@ pub(crate) fn unkept(raw: &Raw) -> Run {
 
 impl Handles {
     fn open(&self, opened: Opened) -> Answered {
-        let handle = self.last.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(handle, opened);
-        Ok(Handle { handle }.encode())
+        Ok(Handle { handle: self.open.keep(opened) }.encode())
     }
 
     fn opened(&self, handle: u64) -> Result<Opened, Failure> {
-        self.lock()
-            .get(&handle)
-            .cloned()
-            .ok_or_else(|| Failure::invalid(format!("handle {handle} names nothing this connection opened")))
+        self.open.get(handle, || format!("handle {handle} names nothing this connection opened"))
     }
 
     fn bucket(&self, handle: u64, under: &[String]) -> Result<Bucket<()>, Failure> {
@@ -329,10 +320,6 @@ impl Handles {
             Opened::Once(..) => self.once(handle, under),
             _ => self.bucket(handle, under),
         }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Opened>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use super::names::{const_name, rust_field, type_name};
+use super::names::{capitalized, const_name, rust_field, type_name};
 use super::schema::{Access, Field, Kind, Message, Schema};
 
 pub(crate) fn write(schema: &Schema) -> String {
@@ -330,14 +330,6 @@ fn field_doc(field: &Field) -> Option<String> {
         (Some(doc), Some(unit)) => Some(format!("{}. {unit}", capitalized(doc))),
         (Some(doc), None) => Some(format!("{}.", capitalized(doc))),
         (None, unit) => unit.map(str::to_owned),
-    }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

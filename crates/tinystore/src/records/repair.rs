@@ -23,6 +23,7 @@ use super::engine::{Records, execute};
 use super::events::AllEvents;
 use super::head::{self, Codec};
 use super::maintain::forget_ids;
+use super::merge::DROP_MEMBER;
 use super::pack::{HELD, PATIENCE, settle};
 use super::segment::Schema;
 use crate::sqlite::sql_error;
@@ -86,14 +87,9 @@ const SEGMENT_BLOCKS: &str = "select id, body from blocks where segment = ?1 ord
 /// behind it, as expiry notes what it removes, its holes left out.
 const NOTE_DROPPED: &str = "insert or replace into expired (segment, events, at)
     select id, count - erased, ?2 from segments where id = ?1 or holder = ?1";
-const DROP_SEGMENT: [(&str, &str); 6] = [
-    ("delete from block_traces where block in (select id from blocks where segment = ?1)", "blocks' traces"),
-    ("delete from block_filters where block in (select id from blocks where segment = ?1)", "blocks' filters"),
-    ("delete from segment_keys where segment = ?1", "keys"),
-    ("delete from blocks where segment = ?1", "blocks"),
-    ("delete from segments where holder = ?1", "places"),
-    ("delete from segments where id = ?1", "row"),
-];
+/// The rows of a segment itself, once what its blocks keep went
+/// ([`DROP_MEMBER`]): its places', then its own.
+const DROP_ROWS: [&str; 2] = ["delete from segments where holder = ?1", "delete from segments where id = ?1"];
 
 impl AllEvents {
     /// What reads, packing, merges and polls met that no longer reads,
@@ -240,9 +236,9 @@ impl Records {
         self.file.write(0, move |tx| {
             let held = held_span(tx, SEGMENT_SPAN, id)?;
             execute(tx, NOTE_DROPPED, params![id, now], "note what a dropped segment held")?;
-            DROP_SEGMENT.iter().try_for_each(|(sql, what)| {
-                execute(tx, sql, [id], &format!("remove a dropped segment's {what}")).map(drop)
-            })?;
+            for sql in DROP_MEMBER.iter().chain(&DROP_ROWS) {
+                execute(tx, sql, [id], "remove a dropped segment")?;
+            }
             held.map_or(Ok(()), |(stream, span)| forget_ids(tx, stream, span))
         })
     }

@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 
 use super::names::{python_field, type_name};
-use super::schema::{Field, Kind, Message, Schema};
+use super::schema::{Field, Kind, Message, Schema, in_order};
 
 /// The widest line the SDK's lint takes.
 const WIDTH: usize = 120;
@@ -261,23 +261,6 @@ fn codec(kind: &Kind) -> String {
         Kind::Names(item) => format!("names({})", codec(item)),
         Kind::Message(name) => type_name(name),
     }
-}
-
-/// The messages with each declared after the ones it names, as a name must be.
-fn in_order(schema: &Schema) -> Vec<&Message> {
-    let mut written: Vec<&Message> = Vec::new();
-    while written.len() < schema.messages.len() {
-        let before = written.len();
-        for message in &schema.messages {
-            let done = |name: &str| written.iter().any(|written| written.name == name);
-            let ready = message.fields.iter().filter_map(|field| field.kind.message()).all(done);
-            if ready && !done(&message.name) {
-                written.push(message);
-            }
-        }
-        assert!(written.len() > before, "the schema's messages name each other in a cycle");
-    }
-    written
 }
 
 #[cfg(test)]

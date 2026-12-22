@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tinystore::Durability;
 
+use crate::asked::span;
 use crate::help;
 use crate::node_config::NodeConfig;
 use crate::remote::Address;
@@ -342,69 +343,15 @@ pub(crate) fn size(text: &str) -> Result<u64, String> {
     number.checked_mul(unit).ok_or_else(|| format!("the size {text}: past what a u64 holds"))
 }
 
-/// A span as `--idle` takes it: a number and its unit, `0` for ever.
-///
-/// ```text
-/// 30000ms → 30 s     30s → 30 s     5m → 300 s     0 → for ever
-/// ```
-pub(crate) fn span(text: &str) -> Result<Duration, String> {
-    let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
-    let (number, unit) = text.split_at(digits);
-    let number: u64 = number.parse().map_err(|_| format!("the span {text}: a number and a unit, as 30s"))?;
-    let millis = match unit {
-        "ms" => 1,
-        "s" => 1_000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "" if number == 0 => 0,
-        _ => return Err(format!("the span {text}: a unit of ms, s, m or h")),
-    };
-    let millis = number.checked_mul(millis).ok_or_else(|| format!("the span {text}: past what a u64 holds"))?;
-    Ok(Duration::from_millis(millis))
-}
-
-/// A time as JavaScript's `toISOString` writes it, in UTC.
+/// A time as JavaScript's `toISOString` writes it, in UTC, from 1970 on.
 ///
 /// ```text
 /// 2026-10-09T12:00:00.000Z → 1,791,547,200,000 ms     2026-10-09T12:00:00Z → the same
 /// ```
 fn time(text: &str) -> Result<SystemTime, String> {
-    let refused = || format!("the time {text}: as 2026-10-09T12:00:00.000Z");
-    let (date, rest) = text.split_once('T').ok_or_else(refused)?;
-    let clock = rest.strip_suffix('Z').ok_or_else(refused)?;
-    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
-    let number = |part: &str| part.parse::<i64>().map_err(|_| refused());
-    let day: Vec<i64> = date.split('-').map(number).collect::<Result<_, _>>()?;
-    let hms: Vec<i64> = clock.split(':').map(number).collect::<Result<_, _>>()?;
-    let (&[year, month, day], &[hour, minute, second]) = (&day[..], &hms[..]) else {
-        return Err(refused());
-    };
-    // A byte slice of a fraction that is not digits could cut a character.
-    // Each field within its range, so that no product below can overflow.
-    let ranged = (0..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-        && (0..=23).contains(&hour)
-        && (0..=59).contains(&minute)
-        && (0..=60).contains(&second);
-    if !ranged || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(refused());
-    }
-    let millis = format!("{fraction:0<3}")[..3].parse::<i64>().map_err(|_| refused())?;
-    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
-    let unix = u64::try_from(seconds * 1_000 + millis).map_err(|_| refused())?;
-    Ok(UNIX_EPOCH + Duration::from_millis(unix))
-}
-
-/// The days from 1970-01-01 to a date of the proleptic Gregorian calendar,
-/// Howard Hinnant's `days_from_civil`.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year - era * 400;
-    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + of_cycle - 719_468
+    let read = text.parse::<jiff::Timestamp>().ok().filter(|at| at.as_second() >= 0 && text.ends_with('Z'));
+    let at = read.ok_or_else(|| format!("the time {text}: as 2026-10-09T12:00:00.000Z"))?;
+    Ok(UNIX_EPOCH + Duration::from_millis(at.as_millisecond().unsigned_abs()))
 }
 
 /// `--directory`'s `name=path`: a directory's name and its folder on this machine.

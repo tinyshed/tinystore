@@ -42,7 +42,7 @@ pub(crate) fn python_field(name: &str) -> String {
     snake(name)
 }
 
-fn capitalized(part: &str) -> String {
+pub(crate) fn capitalized(part: &str) -> String {
     let mut chars = part.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
