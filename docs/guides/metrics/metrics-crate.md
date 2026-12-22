@@ -25,6 +25,9 @@ metrics::histogram!("http_request_ms").record(started.elapsed().as_secs_f64() * 
 - The recorder's buckets are given by name, as a timer's are, or
   `Buckets::Exponential`. A histogram without buckets keeps its count, sum and
   longest, and has no percentile.
+- `default_buckets` gives buckets to every histogram that `buckets` doesn't
+  name, so one that you add later has a percentile too:
+  `stats.recorder().default_buckets(Buckets::Exponential)`.
 - A process has one global recorder, which the crate lets be set once: a
   program that opens two stores, as a test may, records into the first.
 - A call never waits and never writes: the recorder's series are written

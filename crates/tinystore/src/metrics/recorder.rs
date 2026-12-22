@@ -14,7 +14,7 @@
 //!
 //! A counter is a counter, a gauge a gauge, and a histogram a histogram of
 //! the unit `describe_histogram!` gives, with the buckets the recorder was
-//! given for its name. A macro returns nothing: a name the store refuses,
+//! given for its name, else its default ones. A macro returns nothing: a name the store refuses,
 //! one of another kind, is said once and counts nowhere.
 
 use std::collections::HashMap;
@@ -51,6 +51,8 @@ macro_rules! told {
 pub struct Recorder {
     stats: Metrics,
     buckets: HashMap<String, Buckets>,
+    /// Those of a histogram `buckets` does not name.
+    default_buckets: Option<Buckets>,
     opened: Mutex<HashMap<String, Opened>>,
     /// The names a macro of another kind was called on, said once each.
     mixed: Mutex<std::collections::HashSet<String>>,
@@ -60,7 +62,10 @@ pub struct Recorder {
 
 impl std::fmt::Debug for Recorder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Recorder").field("buckets", &self.buckets).finish_non_exhaustive()
+        f.debug_struct("Recorder")
+            .field("buckets", &self.buckets)
+            .field("default_buckets", &self.default_buckets)
+            .finish_non_exhaustive()
     }
 }
 
@@ -79,6 +84,7 @@ impl Metrics {
         Recorder {
             stats: self.clone(),
             buckets: HashMap::new(),
+            default_buckets: None,
             opened: Mutex::default(),
             mixed: Mutex::default(),
             described: Mutex::default(),
@@ -91,6 +97,22 @@ impl Recorder {
     #[must_use]
     pub fn buckets(mut self, name: impl Into<String>, buckets: impl Into<Buckets>) -> Recorder {
         self.buckets.insert(name.into(), buckets.into());
+        self
+    }
+
+    /// The buckets of every histogram [`buckets`](Recorder::buckets) does not
+    /// name, so that one added later has a percentile too: without them it
+    /// keeps its count, sum and longest value alone.
+    ///
+    /// ```no_run
+    /// # fn f(stats: tinystore::metrics::Metrics) {
+    /// use tinystore::metrics::Buckets;
+    /// let recorder = stats.recorder().default_buckets(Buckets::Exponential).buckets("frame_ms", &[4.0, 8.0, 16.0]);
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn default_buckets(mut self, buckets: impl Into<Buckets>) -> Recorder {
+        self.default_buckets = Some(buckets.into());
         self
     }
 
@@ -141,7 +163,7 @@ impl Recorder {
     fn histogram(&self, name: &str) -> Option<Histogram> {
         let open = |said: Told| {
             let mut builder = told!(self.stats.histogram(name), said);
-            if let Some(buckets) = self.buckets.get(name) {
+            if let Some(buckets) = self.buckets.get(name).or(self.default_buckets.as_ref()) {
                 builder = builder.buckets(buckets.clone());
             }
             builder.open().map(Opened::Histogram)

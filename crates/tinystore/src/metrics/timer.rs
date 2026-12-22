@@ -105,7 +105,9 @@ fn wanted(op: Op, timer: &str, held: &[String]) -> Result<Vec<Part>> {
     let missing = parts.iter().find(|part| !held.contains(&part.name(timer)));
     let why = match missing {
         None => return Ok(parts),
-        Some(Part::Buckets) => "a timer without buckets has no percentile".to_owned(),
+        Some(Part::Buckets) => {
+            "a timer without buckets has no percentile: give it buckets where it opens, or in the recorder".to_owned()
+        }
         Some(part) => format!("{op} of a timer that keeps no {}", part.name(timer)),
     };
     Err(Error::invalid(why).within(timer))

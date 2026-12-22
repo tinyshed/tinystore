@@ -78,3 +78,18 @@ fn a_description_after_a_name_is_open_is_written_at_the_next_write() {
     assert_eq!(help.unwrap(), "Tickets not closed yet.");
     assert_eq!(last(&f, "open_tickets", &[]), Some(3.0));
 }
+
+#[test]
+fn a_histogram_the_recorder_does_not_name_takes_its_default_buckets() {
+    let f = fixture();
+    let stats = f.metrics();
+    let recorder = stats.recorder().default_buckets(&[10.0, 100.0]).buckets("frame_ms", &[4.0, 8.0]);
+    ::metrics::with_local_recorder(&recorder, || {
+        ::metrics::histogram!("frame_ms").record(5.0);
+        ::metrics::histogram!("physics_ms").record(5.0);
+    });
+    stats.flush().unwrap();
+    let bucket = |name: &str, le: &str| last(&f, &format!("{name}_bucket"), &[("le", le)]);
+    assert_eq!((bucket("frame_ms", "4"), bucket("frame_ms", "8")), (Some(0.0), Some(1.0)), "its own come first");
+    assert_eq!((bucket("physics_ms", "10"), bucket("physics_ms", "8")), (Some(1.0), None));
+}

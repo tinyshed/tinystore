@@ -1403,6 +1403,21 @@ pub fn buckets(self, name: impl Into<String>, buckets: impl Into<Buckets>) -> Re
 
 The buckets of the histogram of `name`, as a timer's are.
 
+### Recorder.default_buckets
+
+```rust
+pub fn default_buckets(self, buckets: impl Into<Buckets>) -> Recorder
+```
+
+The buckets of every histogram `buckets` does not
+name, so that one added later has a percentile too: without them it
+keeps its count, sum and longest value alone.
+
+```rust
+use tinystore::metrics::Buckets;
+let recorder = stats.recorder().default_buckets(Buckets::Exponential).buckets("frame_ms", &[4.0, 8.0, 16.0]);
+```
+
 ## Kind
 
 ```rust
