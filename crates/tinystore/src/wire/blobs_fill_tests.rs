@@ -141,13 +141,15 @@ fn a_failure_the_client_sends_is_the_answer_of_every_call_that_waited_and_the_ne
     assert_eq!(failed.code, "conflict", "a code the core does not know: {failed:?}");
     assert!(failed.message.contains("files pages: \"bad.pdf\": the document does not parse"), "{failed:?}");
 
-    let next = ask(&mut connected[1], &claim(b, "bad.pdf"));
-    handed(&mut connected[1], next);
-    let waited = ask(&mut connected[0], &claim(a, "bad.pdf"));
-    until_waiting(&store, 1);
-    let limit = Failure { code: "limit".to_owned(), message: "a file past its bound".to_owned(), what: None };
-    end(&mut connected[1], next, Some(limit));
-    assert_eq!(got(&mut connected[0], waited).unwrap_err().code, "limit", "a kind of the core's is kept");
+    for code in ["limit", "not_found", "outcome_unknown"] {
+        let next = ask(&mut connected[1], &claim(b, "bad.pdf"));
+        handed(&mut connected[1], next);
+        let waited = ask(&mut connected[0], &claim(a, "bad.pdf"));
+        until_waiting(&store, 1);
+        let failure = Failure { code: code.to_owned(), message: "its document".to_owned(), what: None };
+        end(&mut connected[1], next, Some(failure));
+        assert_eq!(got(&mut connected[0], waited).unwrap_err().code, code, "a kind of the core's is kept");
+    }
     drop(connected);
     store.close().unwrap();
 }

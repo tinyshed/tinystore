@@ -338,7 +338,7 @@ pub(crate) fn run_ended(handed: Box<Handed>, body: &[u8]) -> Answered {
 /// The error a client's failure names, its kind by its code: a code the
 /// core does not know is `conflict`, as any failure of a function is.
 fn error_of(failure: Failure) -> Error {
-    let kind = ErrorKind::named(&failure.code).unwrap_or(ErrorKind::Conflict);
+    let kind = super::message::kind_of(&failure.code).unwrap_or(ErrorKind::Conflict);
     Error::new(kind, failure.message)
 }
 
