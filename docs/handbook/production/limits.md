@@ -13,7 +13,7 @@ of repeating them.
 | durability                                                 | `'full'` for kv, jobs, sql and blobs; `'os'` for records and metrics |
 | memory budget                                              | 256 MiB unless set; 1 GiB for `tinystore serve --listen`             |
 | a call waiting for memory                                  | 10 seconds, then `limit`                                             |
-| free disk the store keeps                                  | 1 GiB, `keepFree`                                                    |
+| free disk the store keeps                                  | 1 GiB, `keep_free`                                                   |
 | a time in the future                                       | 10 minutes ahead of the store's clock                                |
 | a sidecar with no clients                                  | exits after 30 seconds                                               |
 | command line connections a store opened with `cli` serves  | 4 at once; the next is told `GOAWAY` `limit`                         |

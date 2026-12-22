@@ -25,12 +25,9 @@ should be a fact a ten-second grep would answer.
 ## Status
 
 Every engine is built in the Rust core, over the wire and in the Bun and
-Node, Python and Go SDKs. `v0.1.0`, the first release, was published on
-20 October to npm, PyPI, crates.io, GHCR and GitHub, after the candidates
-`v0.1.0-rc.6` and `rc.7`; then `v0.1.1` on 24 October, `v0.2.0` on 26
-October, `v0.3.0` and `v0.4.0` on 27 October, `v0.4.1` on 31 October,
-`v0.5.0` on 1 November, `v0.5.1` on 2 November, `v0.6.0` and `v0.7.0` on
-3 November, and `v0.7.1` on 6 November. npm and PyPI also hold the
+Node, Python and Go SDKs. `v0.1.0`, the first release, was published on 20
+October 2026 to npm, PyPI, crates.io, GHCR and GitHub; every release since
+has its page in [docs/releases/](docs/releases/README.md). npm and PyPI also hold the
 Go engine's `0.1.0-rc.1` to `rc.5`, the tags of the same names stay, and
 research's submodule is pinned to `v0.1.0-rc.5`.
 
@@ -41,7 +38,7 @@ research's submodule is pinned to `v0.1.0-rc.5`.
 | sql            | the application's databases, migrations, tables, a query builder, batches, transactions, a read over several, deleted rows, versions, mirrors | [sql](docs/guides/sql/README.md)                     |
 | kv             | buckets, branches, expiry, versions, encrypted values, counters, rate limits, quotas, `once`                                                  | [kv](docs/guides/kv/README.md)                       |
 | jobs           | queues, ids, gathers, repeats and cron, schedules, alerts, quiet hours, limits, retries, steps, workers                                       | [jobs](docs/guides/jobs/README.md)                   |
-| blobs          | files by path, uploads, reservations, a bucket of S3, conditions, copies, expiry, ceilings, checked reads, a scrub, directories                               | [blobs](docs/guides/blobs/README.md)                 |
+| blobs          | files by path, uploads, reservations, a bucket of S3, conditions, copies, expiry, ceilings, checked reads, a scrub, directories               | [blobs](docs/guides/blobs/README.md)                 |
 | search         | words, vectors or both, filters, typos, synonyms, aliases, prefixes, layouts, matches, snippets, rebuilds, a table's index, many at once      | [search](docs/guides/search/README.md)               |
 | channels       | messages to whoever listens now, a transaction's at its commit, how many listen                                                               | [channels](docs/guides/channels/README.md)           |
 | locks          | locks and semaphores with fences, urgent and background holds, a breaker, leases over the wire                                                | [locks](docs/guides/locks/README.md)                 |
@@ -432,7 +429,7 @@ selection.** `sealed_before` is stored per series and only sealing moves it,
 inside the transaction that wrote the block. What is packed is what is strictly
 before the watermark, not what a `limit` returned. Ingest moves
 `sealed_before` only by sealing: it refuses what is behind it, keeps the
-rest, and moves `max_seen_ts` as it writes. A batch its series' head cannot
+rest, and moves `max_seen` as it writes. A batch its series' head cannot
 hold whole is written a head's room at a time, the head's whole units before
 the batch's next sample sealed between, by packing's own code and in the
 ingest's one transaction (`ingest.rs`, `store_in_pieces`). A gauge's `replace` is the one call

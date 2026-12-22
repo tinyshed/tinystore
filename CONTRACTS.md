@@ -71,7 +71,7 @@ These contracts are what does not.
 - **KV-05** A version MUST never repeat, and a write on a stale version MUST be `conflict`.
 - **KV-06** A clear MUST empty a branch and every branch under it, and MUST NOT bring back a counter waiting to flush.
 - **KV-07** A key with idle expiry read in its last minute MUST be renewed; a renewal MUST NOT extend a newer incarnation of the key.
-- **KV-08** Counters kept in memory MUST reach the file at a flush, at close and when the store is dropped unclosed; `LoseAtMost` MUST lose no more than its interval.
+- **KV-08** Counters kept in memory MUST reach the file at a flush, at close and when the store is dropped unclosed; a flush every so often, `flush_every`, MUST lose no more than its interval.
 - **KV-09** A rate limit MUST let its burst through and then its rate, racing callers included.
 - **KV-10** A quota MUST count a use in every window or in none; `peek` MUST count nothing, and a refund MUST NOT go below zero.
 - **KV-11** `once` MUST run a key's function once and keep its answer; other callers MUST wait for it and get its answer, one too large to keep included, and a run that failed or was abandoned MUST let the next caller run.
@@ -452,7 +452,7 @@ The server `tinystore mcp` runs, and a program's own through the `mcp` feature.
 - **NOT-04** A copy's reads are stale by its lag (REPL-05).
 - **NOT-05** A `node promote` made while the old home still writes — during a network split — may lose the commits the old home took after the promotion; the new home counts them as lost and the old one is fenced once it hears of it.
 - **NOT-06** `committed_locally` means no copy held the write: a failover may lose it.
-- **NOT-07** `LoseAtMost` counters may lose up to their interval at a crash.
+- **NOT-07** Counters with `flush_every` may lose up to their interval at a crash.
 - **NOT-08** An ingest's metrics sample behind its series' sealed frontier is refused, not stored, unless it is bit for bit the sample packed at its time (MET-16); a gauge's samples behind it change only through `replace` (MET-19), and a counter's never.
 - **NOT-09** A log line that finds its buffer full is dropped and counted, never waited for.
 - **NOT-10** A search with `recall` may miss some of the exact best; without it a vector search is exact.

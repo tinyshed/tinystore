@@ -61,7 +61,7 @@ measures itself into `metrics.db`:
 | jobs piling up                    | `tinystore_jobs_waiting`                                      | a line that only goes up         |
 | how long jobs take                | `tinystore_jobs_run_ms`                                       | a p95 near the queue's `timeout` |
 | retries and failures              | `tinystore_jobs_retried_total`, `tinystore_jobs_failed_total` | a rate above zero for long       |
-| the disk                          | `tinystore_disk_free_bytes`, `tinystore_file_bytes`           | free space falling to `keepFree` |
+| the disk                          | `tinystore_disk_free_bytes`, `tinystore_file_bytes`           | free space falling to `keep_free` |
 | memory                            | `tinystore_memory_used_bytes`                                 | near its budget                  |
 | lost log lines                    | `tinystore_records_lines_dropped_total`                       | any increase                     |
 | background work                   | `tinystore_background_failures_total`                         | any increase                     |
@@ -72,7 +72,7 @@ the chat's own: `aggregate` with `rate`, `p95` or `last`.
 
 ## When the disk fills
 
-The store keeps part of the disk free, as much as `keepFree`
+The store keeps part of the disk free, as much as `keep_free`
 (`--keep-free`) says ([Limits and defaults](limits.md#the-store)). A write
 that would leave less fails with a `limit` error and writes nothing, so the
 store's files are never left half written by a full disk. Free space by
