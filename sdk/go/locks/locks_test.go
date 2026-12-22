@@ -89,6 +89,51 @@ func TestAKeyStillHeldPastTheWaitIsInUseAndAnErrorLetsTheKeyGo(t *testing.T) {
 	})
 }
 
+func TestAHoldThatWouldNotWaitForAHeldKeyIsInUseAndRunsNothing(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		refused := func(context.Context, *locks.Lease) error {
+			t.Error("a hold ran without its key")
+			return nil
+		}
+		reports := ways.Must(locks.OpenLock(store, "reports"))
+		cabinet := ways.Must(locks.OpenSemaphore(store, "cabinet", locks.Limit(1)))
+		fences, letGo, ended := holding(t, reports.Hold, "sales")
+		permits, letGoPlace, placeEnded := holding(t, cabinet.Hold, "sales")
+		<-fences
+		<-permits
+		is(t, reports.Hold(ctx, "sales", refused, locks.Wait(0)), tinystore.ErrInUse)
+		is(t, cabinet.Hold(ctx, "sales", refused, locks.Wait(0)), tinystore.ErrInUse)
+		if ways.Must(reports.TryHold(ctx, "sales", refused)) || ways.Must(cabinet.TryHold(ctx, "sales", refused)) {
+			t.Fatal("a held key was taken")
+		}
+		close(letGo)
+		close(letGoPlace)
+		ways.Must(0, <-ended)
+		ways.Must(0, <-placeEnded)
+		ways.Must(0, reports.Hold(ctx, "sales", nothing, locks.Wait(0)))
+	})
+}
+
+func TestAHoldInsideAHoldOfTheSameKeyOfAnotherStoreIsTaken(t *testing.T) {
+	ways.EachWay(t, func(t *testing.T, way ways.Way) {
+		ctx := context.Background()
+		here := ways.Must(locks.OpenLock(ways.Open(t, way), "invoices"))
+		there := ways.Must(locks.OpenLock(ways.Open(t, way), "invoices"))
+		ran := false
+		ways.Must(0, here.Hold(ctx, "42", func(ctx context.Context, _ *locks.Lease) error {
+			return there.Hold(ctx, "42", func(ctx context.Context, _ *locks.Lease) error {
+				ran = true
+				is(t, here.Hold(ctx, "42", nothing), tinystore.ErrInvalid)
+				return nil
+			})
+		}))
+		if !ran {
+			t.Fatal("the hold of the other store's key did not run")
+		}
+	})
+}
+
 func TestAHoldInsideItsOwnHoldOfTheKeyIsInvalid(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
 		ctx := context.Background()

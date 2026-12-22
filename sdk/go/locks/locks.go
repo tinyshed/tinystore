@@ -127,7 +127,9 @@ type HoldOption func(*asked)
 // asked is how a hold asks for its key: how long it waits, in which line, and
 // how long it may keep it.
 type asked struct {
-	wait       time.Duration
+	wait time.Duration
+	// tries says a key held is an answer, TryHold's false, rather than ErrInUse
+	tries      bool
 	background bool
 	timeout    *time.Duration
 }
@@ -275,7 +277,7 @@ func (l *Lock) Hold(ctx context.Context, key any, fn func(ctx context.Context, l
 
 // TryHold holds key while fn runs if nobody holds it, and says whether it did.
 func (l *Lock) TryHold(ctx context.Context, key any, fn func(ctx context.Context, lease *Lease) error) (bool, error) {
-	return l.keys.hold(ctx, key, asked{}, fn)
+	return l.keys.hold(ctx, key, asked{tries: true}, fn)
 }
 
 // Semaphore is keys held by up to their limit at a time.
@@ -304,16 +306,16 @@ func (s *Semaphore) Hold(ctx context.Context, key any, fn func(ctx context.Conte
 // whether it did; a Wait among opts is passed by, since it waits for none.
 func (s *Semaphore) TryHold(ctx context.Context, key any, fn func(ctx context.Context, lease *Lease) error, opts ...HoldOption) (bool, error) {
 	a := askedOf(opts)
-	a.wait = 0
+	a.wait, a.tries = 0, true
 	return s.keys.hold(ctx, key, a, fn)
 }
 
 // holding is the keys a ctx holds or waits for, so that a hold inside its own hold is refused.
 type holdingKey struct{}
 
-func held(ctx context.Context, place string) bool {
+func held(ctx context.Context, store *core.Store, place string) bool {
 	for at, ok := ctx.Value(holdingKey{}).(*holdingPlace); ok && at != nil; at = at.outer {
-		if at.place == place {
+		if at.store == store && at.place == place {
 			return true
 		}
 	}
@@ -321,6 +323,7 @@ func held(ctx context.Context, place string) bool {
 }
 
 type holdingPlace struct {
+	store *core.Store
 	place string
 	outer *holdingPlace
 }
@@ -335,7 +338,7 @@ func (k *keys) hold(ctx context.Context, given any, a asked, fn func(context.Con
 		return false, err
 	}
 	place := k.place(key)
-	if held(ctx, place) {
+	if held(ctx, k.store, place) {
 		return false, core.Errorf(core.Invalid, "%s: a hold of a key inside its own hold would wait for itself", place)
 	}
 	// the store counts a hold's time in milliseconds: less would reach it as none
@@ -349,13 +352,13 @@ func (k *keys) hold(ctx context.Context, given any, a asked, fn func(context.Con
 	}
 	waited := time.Since(started)
 	if !answer.Acquired {
-		if a.wait == 0 {
+		if a.tries {
 			return false, nil
 		}
-		return false, core.Errorf(core.InUse, "%s: held for all of the wait", place)
+		return false, core.Errorf(core.InUse, "%s: held, and the hold would not wait", place)
 	}
 	outer, _ := ctx.Value(holdingKey{}).(*holdingPlace)
-	inner, cancel := context.WithCancelCause(context.WithValue(ctx, holdingKey{}, &holdingPlace{place, outer}))
+	inner, cancel := context.WithCancelCause(context.WithValue(ctx, holdingKey{}, &holdingPlace{k.store, place, outer}))
 	defer cancel(nil)
 	lease := newLeasing(k, place, answer, cancel)
 	defer lease.stop()
