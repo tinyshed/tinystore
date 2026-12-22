@@ -274,6 +274,10 @@ impl Base {
         self.clock.now()
     }
 
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
     /// Fails once a transaction that started at `started` has held the writer
     /// past its bound, which then rolls back.
     pub(crate) fn within_bound(&self, started: SystemTime) -> Result<()> {

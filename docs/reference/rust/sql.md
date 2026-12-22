@@ -22,6 +22,36 @@ first time it opens:
 let db = store.database("app").migrations("migrations").open()?;
 ```
 
+### Store.reader
+
+```rust
+pub fn reader<'a>(&self, databases: impl IntoIterator<Item = &'a Database>) -> Result<Reader>
+```
+
+Reads several of the store's databases in one statement, each by its
+name as SQL's schema, up to ten. It only reads: what writes goes
+through a database of its own, and no transaction is over two.
+
+```rust
+let lms = store.database("lms").open()?;
+let university = store.database("university").open()?;
+let both = store.reader([&lms, &university])?;
+let enrolled: Vec<Enrolled> = both.all(sql!(
+    "select e.user_id, c.title from lms.enrolments e
+     join university.courses c on c.id = e.course_id where e.user_id = ?",
+    user_id
+))?;
+```
+
+Each database is read in a snapshot of its own, begun as the statement
+first reads it: a write to one that commits meanwhile may show where a
+write to the other before it does not. A name SQL reads as something
+else is quoted, `"my-app".notes`, and a table without its database's
+name is the first database's that has one.
+
+Its connections are its own, apart from each database's readers: open
+it once, beside the databases.
+
 ## aio::Store
 
 ```rust
@@ -39,6 +69,23 @@ directory, as `crate::Store::database` opens it:
 
 ```rust
 let db = store.database("app").migrations("migrations").open()?;
+```
+
+### aio::Store.reader
+
+```rust
+pub fn reader<'a>(&self, databases: impl IntoIterator<Item = &'a Database>) -> Result<Reader>
+```
+
+Reads several of the store's databases in one statement, each by its
+name as SQL's schema, as `crate::Store::reader` does: a plain call,
+made once beside the databases, whose reads are awaited.
+
+```rust
+let both = store.reader([&lms, &university])?;
+let enrolled: i64 = both
+    .scalar("select count(*) from lms.enrolments e join university.courses c on c.id = e.course_id")
+    .await?;
 ```
 
 ## Write
@@ -430,6 +477,65 @@ pub struct Each<T> { /* private fields */ }
 The rows of a statement, each as a `T`, as `Database::each` and
 `Query::each` give them. Dropped, it stops its read
 and gives its reader back.
+
+## History
+
+```rust
+pub struct History { /* private fields */ }
+```
+
+Where a table's handle keeps the past versions of its rows, and how many:
+`History::table("tasks_history").keep(50)`, for
+`Table::keep_history`.
+
+### History.table
+
+```rust
+pub fn table(name: impl Into<String>) -> History
+```
+
+The table the program's migration made for them: every column of the
+table it is the history of, `changed_at`, an integer, and the primary
+key of that table with its version column last.
+
+### History.keep
+
+```rust
+pub fn keep(self, versions: u64) -> History
+```
+
+The past versions kept of a row, the newest ones; every one unless said.
+
+### History.merge
+
+```rust
+pub fn merge(self, span: Duration) -> History
+```
+
+Edits this close to a row's newest past version add none of their own,
+so that a person who saves every few seconds leaves one version and
+not fifty: with `History::by`, only while the same one edits.
+
+### History.by
+
+```rust
+pub fn by(self, column: impl Into<String>) -> History
+```
+
+The table's column that names who made a version. An update and an
+upsert must set it: one that forgot would pass for the one before.
+
+## Past
+
+```rust
+pub struct Past<T> {
+    pub row: T,
+    pub at: SystemTime,
+}
+```
+
+A past version of a row: the row as it was, its version with it, and when
+an edit replaced it.
 
 ## Mark
 
@@ -1184,6 +1290,33 @@ version it names. The handle sets the column itself: an update or an
 upsert's update that names it is `Invalid`, and an insert starts a row
 at version 0 whatever the row gives for it.
 
+### Table.keep_history
+
+```rust
+pub fn keep_history(self, history: History) -> Self
+```
+
+Keeps each row of a versioned table as it was before an edit of the
+handle changed it, in a table of the program's own:
+
+```rust
+let history = History::table("tasks_history").keep(50).merge(Duration::from_secs(600)).by("updated_by");
+let tasks = db.table::<Task>("tasks").version("version").keep_history(history);
+for past in tasks.history(&1)? {
+    println!("{:?}: {}", past.at, past.row.title); // the newest first
+}
+```
+
+An update, a delete that marks, a restore and an upsert's update each
+keep the rows they change, in the same write: both or neither. A row
+deleted for good takes its history with it. A statement written by
+hand, a batch and a mirror keep nothing.
+
+The history's table has every column of the table, `changed_at`, an
+integer in the unit the deleted column marks in, milliseconds without
+one, and the primary key of the table with the version column last;
+an edit is `Invalid`, naming what lacks, until it has.
+
 ### Table.insert
 
 ```rust
@@ -1226,6 +1359,18 @@ as `Table::upsert` does one. It gives back the rows it wrote as the
 file keeps them, without a row whose key is held by a row the
 condition kept; SQLite refuses a list that holds one key twice.
 
+### Table.history
+
+```rust
+pub fn history<K: Serialize + ?Sized>(&self, key: &K) -> Result<Vec<Past<T>>>
+```
+
+The past versions of the row under `key`, the newest first, from the
+table `Table::keep_history` names: each the row as it was and when an
+edit replaced it. The key is the primary key's value, `&1`, or a tuple
+in its order, `&(7, "a")`. The row as it is now is not among them, nor
+need it be there: a marked row's history reads on.
+
 ## Upsert
 
 ```rust
@@ -1259,6 +1404,57 @@ pub fn only_if(self, condition: impl Into<Sql>) -> Upsert
 
 The condition the row that holds the key must meet, its owner's, or
 it stays as it is.
+
+## Reader
+
+```rust
+pub struct Reader { /* private fields */ }
+```
+
+Several databases read by one statement, from `Store::reader`. Clones
+share its connections, which close with the store.
+
+### Reader.all
+
+```rust
+pub fn all<T: DeserializeOwned>(&self, statement: impl Into<Sql>) -> Result<Vec<T>>
+```
+
+The rows a statement gives, as `Database::all` reads them.
+
+### Reader.one
+
+```rust
+pub fn one<T: DeserializeOwned>(&self, statement: impl Into<Sql>) -> Result<Option<T>>
+```
+
+The one row a statement gives, or none, as `Database::one` reads it.
+
+### Reader.scalar
+
+```rust
+pub fn scalar<T: DeserializeOwned>(&self, statement: impl Into<Sql>) -> Result<T>
+```
+
+The one value of the one row a statement gives, as
+`Database::scalar` reads it.
+
+### Reader.each
+
+```rust
+pub fn each<T: DeserializeOwned>(&self, statement: impl Into<Sql>) -> Result<Each<T>>
+```
+
+The rows a statement gives, one at a time, as `Database::each`
+walks them: five seconds at most.
+
+### Reader.describe
+
+```rust
+pub fn describe(&self, statement: impl Into<Sql>) -> Result<Vec<Column>>
+```
+
+The columns a statement answers, as `Database::describe` says them.
 
 ## BoundStatement
 
@@ -1428,6 +1624,77 @@ pub fn open(self) -> Result<Database>
 Opens the database as `sql::DatabaseBuilder::open` does: a plain
 call, made once at start, since a first open applies and checks the
 migrations.
+
+## aio::sql::Reader
+
+```rust
+pub struct Reader { /* private fields */ }
+```
+
+Several databases read by one statement, its calls awaited, from
+`Store::reader`. Clones share its connections.
+
+### aio::sql::Reader.all
+
+```rust
+pub fn all<T>(
+    &self,
+    statement: impl Into<Sql>,
+) -> impl Future<Output = Result<Vec<T>>> + Send + 'static
+where
+    T: DeserializeOwned + Send + 'static,
+```
+
+The rows a statement gives, as `Database::all` reads them.
+
+### aio::sql::Reader.one
+
+```rust
+pub fn one<T>(
+    &self,
+    statement: impl Into<Sql>,
+) -> impl Future<Output = Result<Option<T>>> + Send + 'static
+where
+    T: DeserializeOwned + Send + 'static,
+```
+
+The one row a statement gives, or none, as `Database::one` reads it.
+
+### aio::sql::Reader.scalar
+
+```rust
+pub fn scalar<T>(
+    &self,
+    statement: impl Into<Sql>,
+) -> impl Future<Output = Result<T>> + Send + 'static
+where
+    T: DeserializeOwned + Send + 'static,
+```
+
+The one value of the one row a statement gives, as
+`Database::scalar` reads it.
+
+### aio::sql::Reader.each
+
+```rust
+pub fn each<T>(&self, statement: impl Into<Sql>) -> Each<T>
+where
+    T: DeserializeOwned + Send + 'static,
+```
+
+The rows a statement gives, one at a time, as `Database::each`
+walks them.
+
+### aio::sql::Reader.describe
+
+```rust
+pub fn describe(
+    &self,
+    statement: impl Into<Sql>,
+) -> impl Future<Output = Result<Vec<Column>>> + Send + 'static
+```
+
+The columns a statement answers, as `Database::describe` says them.
 
 ## aio::sql::Database
 
@@ -1962,6 +2229,27 @@ pub fn version(self, column: &str) -> Self
 ```
 
 Counts a row's versions, as `sql::Table::version` does.
+
+### aio::sql::Table.keep_history
+
+```rust
+pub fn keep_history(self, history: History) -> Self
+```
+
+Keeps each row as it was before an edit changed it, as
+`sql::Table::keep_history` does.
+
+### aio::sql::Table.history
+
+```rust
+pub fn history<K: Serialize + ?Sized>(
+    &self,
+    key: &K,
+) -> impl Future<Output = Result<Vec<Past<T>>>> + Send + 'static
+```
+
+The past versions of the row under `key`, the newest first, as
+`sql::Table::history` reads them, on the store's pool.
 
 ### aio::sql::Table.insert
 

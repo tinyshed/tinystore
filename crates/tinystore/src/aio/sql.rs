@@ -594,6 +594,33 @@ impl<T> Table<T> {
         self.query.parts.track_version(column);
         self
     }
+
+    /// Keeps each row as it was before an edit changed it, as
+    /// [`sql::Table::keep_history`] does.
+    #[must_use]
+    pub fn keep_history(mut self, history: sql::History) -> Self {
+        let clock = self.query.database.db.clock();
+        self.query.parts.track_history(sql::Keeper { history, clock });
+        self
+    }
+}
+
+impl<T: DeserializeOwned + Send + 'static> Table<T> {
+    /// The past versions of the row under `key`, the newest first, as
+    /// [`sql::Table::history`] reads them, on the store's pool.
+    pub fn history<K: Serialize + ?Sized>(
+        &self,
+        key: &K,
+    ) -> impl Future<Output = Result<Vec<sql::Past<T>>>> + Send + 'static {
+        let (parts, key, database) = (self.query.parts.clone(), sql::key_of(key), self.query.database.clone());
+        let named = self.query.clone();
+        async move {
+            let columns = named.built(parts.key_sql())?;
+            let columns = database.rows(columns, Wanted::All, Rows::decode::<String>).await?;
+            let past = named.built(key.and_then(|key| parts.past_sql(&columns, key)))?;
+            database.rows(past, Wanted::All, move |rows| parts.past(rows)).await
+        }
+    }
 }
 
 impl<T: Serialize + DeserializeOwned + Send + 'static> Table<T> {

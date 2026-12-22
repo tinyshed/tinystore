@@ -1,14 +1,29 @@
 // Every query of testdata/sql/queries.json, built with this SDK's builder from
-// its steps: the text and the values it sends, which every SDK's builder must
-// write alike. A runner that records what it is given stands for a database.
+// its steps: the text, the values and what a write keeps in a history, which
+// every SDK's builder must send alike. A runner that records what it is given stands for a database.
 
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { CorruptError, InvalidError } from '../src/errors.ts'
-import { literalRows, namesOf, type Query, Table, type UpsertOptions } from '../src/query.ts'
-import { type Condition, type Done, type Runner, type Sql, type SqlArg, sql } from '../src/sql.ts'
+import {
+	literalRows,
+	namesOf,
+	type Query,
+	Table,
+	type TableOptions,
+	type UpsertOptions,
+} from '../src/query.ts'
+import {
+	type Condition,
+	type Done,
+	type Keeping,
+	type Runner,
+	type Sql,
+	type SqlArg,
+	sql,
+} from '../src/sql.ts'
 
 type Step = Record<string, unknown>
 
@@ -21,7 +36,7 @@ interface Upserting {
 interface Case {
 	name: string
 	table: string
-	options?: { deleted?: string; version?: string }
+	options?: TableOptions
 	steps?: Step[]
 	update?: [string, unknown][]
 	delete?: true
@@ -34,6 +49,7 @@ interface Case {
 	list?: { limit: number }
 	text?: string
 	values?: unknown[]
+	history?: Keeping
 	refused?: string
 }
 
@@ -142,7 +158,9 @@ function upserting(options: Upserting): UpsertOptions<Record<string, unknown>> {
 }
 
 /** What a vector's steps and the call it ends in send. */
-async function sent(vector: Case): Promise<{ text: string; values: readonly SqlArg[] }> {
+async function sent(
+	vector: Case,
+): Promise<{ text: string; values: readonly SqlArg[]; history?: Keeping | undefined }> {
 	const recorder = new Recorder()
 	const table = new Table<Record<string, unknown>>(recorder, vector.table, vector.options)
 	const query = (vector.steps ?? []).reduce(apply, table as Query<Record<string, unknown>>)
@@ -192,6 +210,7 @@ describe('the query vectors', () => {
 			const statement = await sent(vector)
 			expect(statement.text).toBe(vector.text!)
 			expect(statement.values.map(kept)).toEqual(vector.values!)
+			expect(statement.history).toEqual(vector.history)
 		})
 	}
 })

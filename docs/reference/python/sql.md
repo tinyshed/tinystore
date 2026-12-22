@@ -11,6 +11,7 @@ class Sql:
     values: tuple[SqlArg, ...] = ()
     bare: bool = False  # whether it stands beside others in an and or an or without parentheses: one column's comparison
     now: Unit | None = None  # the unit of the store's time that the first ? takes, before values: what a table's delete marks with
+    history: Keeping | None = None  # what a write of a table's handle keeps of the rows it changes, on a handle with a history
 ```
 
 A piece of SQL and the values of its ``?``s, which are always values and never SQL.
@@ -29,6 +30,21 @@ class Mark:
 A column that marks a row with when it was marked, by the store's clock, and the unit it keeps that time in.
 
 ``sql.Mark("deleted_at", unit="s")``: a column's name alone keeps milliseconds.
+
+## History
+
+```python
+@dataclass(frozen=True, slots=True)
+class History:
+    table: str  # the table a migration made for them: every column of the table it is the history of, ``changed_at``, an integer, and the primary key of that table with its version column last
+    keep: int | None = None  # the past versions kept of a row, the newest ones; every one unless said
+    merge: Duration | None = None  # edits this soon after a row's newest past version add none of their own, so that a person who saves every few seconds leaves one version and not fifty: with ``by``, only while the same one edits
+    by: str | None = None  # the table's column that names who made a version: an update and an upsert must set it, since one that forgot would pass for the one before
+```
+
+Where a table's handle keeps the past versions of its rows, and how many.
+
+``sql.History("tasks_history", keep=50, merge="10m", by="updated_by")``.
 
 ## sql
 
@@ -86,6 +102,14 @@ def label() -> str: ...
 ```python
 async def handle(connection: Connection) -> int: ...
 ```
+
+### Database.reached_by
+
+```python
+def reached_by(link: Link) -> bool: ...
+```
+
+Whether the database is one of the store the link reaches.
 
 ### Database.statement
 
@@ -463,6 +487,7 @@ def table[T](
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[T]: ...
 @overload
 def table(
@@ -471,6 +496,7 @@ def table(
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[dict[str, Any]]: ...
 def table(
     name: str,
@@ -478,6 +504,7 @@ def table(
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[Any]: ...
 ```
 
@@ -488,7 +515,9 @@ that owns it: ``notes = db.table("notes", Note)``. ``deleted`` and
 ``version`` name the columns that mark a deleted row and count a row's
 versions: ``db.table("tasks", Task, deleted="deleted_at", version="version")``.
 A delete marks with the store's clock, in milliseconds, or seconds
-with ``deleted=sql.Mark("deleted_at", unit="s")``.
+with ``deleted=sql.Mark("deleted_at", unit="s")``. ``history`` keeps
+each row as it was before an edit of the handle changed it, in a table
+beside this one: ``history=sql.History("tasks_history", keep=50)``.
 
 ### Database.exec
 
@@ -690,6 +719,7 @@ def table[T](
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[T]: ...
 @overload
 def table(
@@ -698,6 +728,7 @@ def table(
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[dict[str, Any]]: ...
 def table(
     name: str,
@@ -705,6 +736,7 @@ def table(
     *,
     deleted: str | Mark | None = None,
     version: str | None = None,
+    history: History | None = None,
 ) -> Table[Any]: ...
 ```
 
@@ -751,6 +783,81 @@ async def nested(method: int, body: bytes) -> bytes: ...
 
 A call of kv or jobs in the transaction: its method and its request, and the method's answer.
 
+## DatabaseReader
+
+```python
+class DatabaseReader:
+    ...
+```
+
+Several databases read by one statement, from ``store.reader``: each by its name as SQL's schema.
+
+It only reads: a write goes through a database of its own.
+
+### DatabaseReader.all
+
+```python
+@overload
+async def all[T](of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
+@overload
+async def all(statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
+async def all(first: Any, /, *rest: Any) -> list[Any]: ...
+```
+
+Every row a statement gives, as a database's ``all`` reads them.
+
+### DatabaseReader.one
+
+```python
+@overload
+async def one[T](of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
+@overload
+async def one(statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
+async def one(first: Any, /, *rest: Any) -> Any: ...
+```
+
+The one row a statement gives, or None, as a database's ``one`` reads it.
+
+### DatabaseReader.scalar
+
+```python
+@overload
+async def scalar[T](of: type[T], statement: Statement, /, *values: Any) -> T: ...
+@overload
+async def scalar(statement: Statement, /, *values: Any) -> Any: ...
+async def scalar(first: Any, /, *rest: Any) -> Any: ...
+```
+
+The one value of the one row a statement gives, as a database's ``scalar`` reads it.
+
+### DatabaseReader.columns
+
+```python
+async def columns(statement: Statement, /, *values: Any) -> dict[str, list[Any]]: ...
+```
+
+What ``all`` gives, by its columns, as a database's ``columns`` reads them.
+
+### DatabaseReader.describe
+
+```python
+async def describe(statement: Statement, /, *values: Any) -> list[Column]: ...
+```
+
+The columns a statement answers, its rows unread, as a database's ``describe`` says them.
+
+### DatabaseReader.each
+
+```python
+@overload
+def each[T](of: type[T], statement: Statement, /, *values: Any) -> AsyncIterator[T]: ...
+@overload
+def each(statement: Statement, /, *values: Any) -> AsyncIterator[dict[str, Any]]: ...
+def each(first: Any, /, *rest: Any) -> AsyncIterator[Any]: ...
+```
+
+The rows a statement gives, one at a time, as a database's ``each`` walks them: five seconds at most.
+
 ## RowPage
 
 ```python
@@ -761,6 +868,17 @@ class RowPage[T]:
 ```
 
 A page of a query's rows, and the cursor that reads the next; None when no row follows.
+
+## Past
+
+```python
+@dataclass(frozen=True, slots=True)
+class Past[T]:
+    row: T
+    at: datetime
+```
+
+A past version of a row: the row as it was, its version with it, and when an edit replaced it.
 
 ## Query
 
@@ -1044,7 +1162,13 @@ unit="s")``, seconds: every query and write of the handle passes the
 marked rows by, unless ``with_deleted()`` or ``deleted_only()`` asks for
 them, and ``delete`` marks rather than deletes. ``version`` names an
 integer column, not null, default 0, that every update of the handle
-raises by one, and that ``if_version`` checks.
+raises by one, and that ``if_version`` checks. ``history``, a
+``sql.History``, names a table beside this one that keeps each row as it
+was before an edit of the handle changed it, which ``history()`` reads: an
+update, a delete that marks, a restore and an upsert's update keep the
+rows they change in the same write, both or neither, and a row deleted for
+good takes its history with it. It needs ``version``. SQL by hand, a batch
+and a mirror keep nothing.
 
 ### Table.insert
 
@@ -1099,6 +1223,20 @@ statement, all of them or none, and gives back the rows it wrote,
 without those whose key where kept. On a table with a deleted column
 the update clears a row's mark, since the row came back, and on a
 versioned one it raises the version.
+
+### Table.history
+
+```python
+async def history(*key: Any) -> list[Past[T]]: ...
+```
+
+The past versions of the row under key, the newest first, from the table the history option names.
+
+Each is the row as it was, as ``all`` reads one, and when an edit
+replaced it. The key is the primary key's value, or the values of a
+key of several columns in its order, ``history(7, "a")``. The row as it
+is now is not among them, nor need it be there: a marked row's history
+reads on.
 
 ## Changed
 

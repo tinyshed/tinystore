@@ -183,7 +183,9 @@ export type { Diff, Mirror, MirrorOptions, MirrorRun, ReplaceOptions } from './m
 export type { Fetched, Once, OnceOptions } from './once.ts'
 export type {
 	ColumnType,
+	History,
 	Mark,
+	Past,
 	Query,
 	RowPage,
 	Table,

@@ -21,7 +21,7 @@ import struct
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast, overload
 
@@ -80,6 +80,8 @@ class Sql:
     """whether it stands beside others in an and or an or without parentheses: one column's comparison"""
     now: Unit | None = None
     """the unit of the store's time that the first ? takes, before values: what a table's delete marks with"""
+    history: Keeping | None = None
+    """what a write of a table's handle keeps of the rows it changes, on a handle with a history"""
 
 
 type Unit = Literal["s", "ms"]
@@ -95,6 +97,44 @@ class Mark:
 
     column: str
     unit: Unit = "ms"
+
+
+@dataclass(frozen=True, slots=True)
+class History:
+    """Where a table's handle keeps the past versions of its rows, and how many.
+
+    ``sql.History("tasks_history", keep=50, merge="10m", by="updated_by")``.
+    """
+
+    table: str
+    """the table a migration made for them: every column of the table it is the history of, ``changed_at``, an
+    integer, and the primary key of that table with its version column last"""
+    _: KW_ONLY
+    keep: int | None = None
+    """the past versions kept of a row, the newest ones; every one unless said"""
+    merge: Duration | None = None
+    """edits this soon after a row's newest past version add none of their own, so that a person who saves every
+    few seconds leaves one version and not fifty: with ``by``, only while the same one edits"""
+    by: str | None = None
+    """the table's column that names who made a version: an update and an upsert must set it, since one that
+    forgot would pass for the one before"""
+
+
+class Keeping(TypedDict):
+    """What the server keeps of the rows a write changes: each as it was, in the write's own savepoint.
+
+    The names are the tables' and columns' own, unquoted; ``merge`` is
+    milliseconds, None for a write that merges with none before it, and
+    ``unit`` what ``changed_at`` counts in, the table's mark's.
+    """
+
+    table: str
+    history: str
+    version: str
+    keep: int | None
+    merge: int | None
+    by: str | None
+    unit: Unit
 
 
 def mark_of(given: str | Mark | None, what: str) -> Mark | None:
@@ -113,14 +153,14 @@ def _stamped(piece: Sql, of_this_release: bool) -> dict[str, Any]:
     """A statement's text and values as they leave, and the store's time for its first ?.
 
     The server reads that time from its clock, a test's clock among them; a
-    server older than this SDK reads no ``now``, so it gets this process's.
+    server older than this SDK reads no ``now``, so it gets this process's. A
+    history leaves whatever the server's release: an older one refuses the
+    write, where one sent without it would lose the old rows unsaid.
     """
-    if piece.now is None:
-        return {"text": piece.text, "values": list(piece.values)}
-    if of_this_release:
-        return {"text": piece.text, "values": list(piece.values), "now": piece.now}
+    if piece.now is None or of_this_release:
+        return {"text": piece.text, "values": list(piece.values), "now": piece.now, "history": piece.history}
     now = time.time_ns() // (1_000_000_000 if piece.now == "s" else 1_000_000)
-    return {"text": piece.text, "values": [now, *piece.values]}
+    return {"text": piece.text, "values": [now, *piece.values], "history": piece.history}
 
 
 Condition = Sql | Mapping[str, Any]
@@ -471,6 +511,8 @@ class SqlMaker:
 
     Mark = Mark
     """``sql.Mark("deleted_at", unit="s")``: a table's deleted column or a mirror's gone, and its unit"""
+    History = History
+    """``sql.History("tasks_history", keep=50)``: where a table keeps its rows' past versions, and how many"""
 
     def __call__(self, text: str | Any, /, *values: Any) -> Sql:
         """A piece of SQL from text and the values of its ``?``s, or from a t-string of Python 3.14."""
@@ -1175,14 +1217,32 @@ class Database:
 
     @overload
     def table[T](
-        self, name: str, of: type[T], *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: type[T],
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[T]: ...
     @overload
     def table(
-        self, name: str, of: None = None, *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: None = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[dict[str, Any]]: ...
     def table(
-        self, name: str, of: Any = None, *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: Any = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[Any]:
         """A table of the database, typed where it opens: its rows' inserts and upserts, and queries.
 
@@ -1191,11 +1251,13 @@ class Database:
         ``version`` name the columns that mark a deleted row and count a row's
         versions: ``db.table("tasks", Task, deleted="deleted_at", version="version")``.
         A delete marks with the store's clock, in milliseconds, or seconds
-        with ``deleted=sql.Mark("deleted_at", unit="s")``.
+        with ``deleted=sql.Mark("deleted_at", unit="s")``. ``history`` keeps
+        each row as it was before an edit of the handle changed it, in a table
+        beside this one: ``history=sql.History("tasks_history", keep=50)``.
         """
         from .query import Table
 
-        return Table(self, name, of, deleted=deleted, version=version)
+        return Table(self, name, of, deleted=deleted, version=version, history=history)
 
     async def exec(self, statement: Statement, /, *values: Any) -> Done:
         """Runs a write once it is durable; writes from many callers share a commit, each failing alone."""
@@ -1279,7 +1341,10 @@ class Database:
 
     async def rows(self, statement: Sql, want: Want) -> Answered:
         def body(handle: int) -> bytes:
-            return SqlQuery.encode(handle=handle, text=statement.text, values=list(statement.values), want=want)
+            values = list(statement.values)
+            return SqlQuery.encode(
+                handle=handle, text=statement.text, values=values, want=want, history=statement.history
+            )
 
         return _joined(await self._answered(statement, methods["sql.query"], body))
 
@@ -1512,19 +1577,37 @@ class SqlTx:
 
     @overload
     def table[T](
-        self, name: str, of: type[T], *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: type[T],
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[T]: ...
     @overload
     def table(
-        self, name: str, of: None = None, *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: None = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[dict[str, Any]]: ...
     def table(
-        self, name: str, of: Any = None, *, deleted: str | Mark | None = None, version: str | None = None
+        self,
+        name: str,
+        of: Any = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
     ) -> Table[Any]:
         """A table inside the transaction: its calls are the transaction's."""
         from .query import Table
 
-        return Table(self, name, of, deleted=deleted, version=version)
+        return Table(self, name, of, deleted=deleted, version=version, history=history)
 
     async def rows(self, statement: Sql, want: Want) -> Answered:
         answer = await self._call(statement, want)

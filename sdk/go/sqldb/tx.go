@@ -131,7 +131,7 @@ func (tx *Tx) rows(ctx context.Context, statement Piece, want string) (answered,
 	}
 	// rows past one answer come in several, from a server that knows parts: 0.11 or later
 	parts := want == "all" && tx.conn.OfThisRelease()
-	answer, err := tx.send(ctx, wire.SqlTxCall{Text: statement.text, Values: statement.values, Want: want, Parts: parts})
+	answer, err := tx.send(ctx, wire.SqlTxCall{Text: statement.text, Values: statement.values, Want: want, Parts: parts, History: statement.history})
 	if err != nil || answer.Rows == nil {
 		return answered{}, err
 	}
@@ -143,7 +143,7 @@ func (tx *Tx) exec(ctx context.Context, statement Piece) (Result, error) {
 		return Result{}, statement.err
 	}
 	values, now := stamped(tx.conn, statement)
-	answer, err := tx.send(ctx, wire.SqlTxCall{Text: statement.text, Values: values, Want: "exec", Now: now})
+	answer, err := tx.send(ctx, wire.SqlTxCall{Text: statement.text, Values: values, Want: "exec", Now: now, History: statement.history})
 	if err != nil || answer.Done == nil {
 		return Result{}, err
 	}

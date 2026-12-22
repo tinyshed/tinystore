@@ -14419,6 +14419,107 @@ impl Message for SqlText {
     }
 }
 
+/// What a write of a table's handle keeps of the rows it changes: each as it
+/// was, in a table of the program's own beside it, with the store's time in
+/// changed_at, in the write's own savepoint. The history has every column of
+/// the table, changed_at, and the table's primary key with version last, or
+/// the write is invalid. A statement that begins with delete takes the rows'
+/// history with them.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlHistory {
+    /// The table the statement writes.
+    pub(crate) table: String,
+    pub(crate) history: String,
+    /// The table's version column.
+    pub(crate) version: String,
+    /// The newest past versions of a row kept; every one when absent.
+    pub(crate) keep: Option<u64>,
+    /// An update this close to the row's newest past version keeps none of its own; each keeps one when absent. Milliseconds.
+    pub(crate) merge: Option<u64>,
+    /// Merges only while this column stays as it was.
+    pub(crate) by: Option<String>,
+    /// S or ms: what changed_at counts in; ms when absent.
+    pub(crate) unit: Option<String>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlHistory {
+    const NAME: &'static str = "sql.History";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.table = codec::str(r, "table")?,
+                2 => message.history = codec::str(r, "history")?,
+                3 => message.version = codec::str(r, "version")?,
+                4 => message.keep = Some(codec::uint(r, "keep")?),
+                5 => message.merge = Some(codec::uint(r, "merge")?),
+                6 => message.by = Some(codec::str(r, "by")?),
+                7 => message.unit = Some(codec::str(r, "unit")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.table.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.table);
+        }
+        if !self.history.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.history);
+        }
+        if !self.version.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.version);
+        }
+        if let Some(keep) = &self.keep {
+            map.field(out, 4);
+            codec::write_uint(out, keep);
+        }
+        if let Some(merge) = &self.merge {
+            map.field(out, 5);
+            codec::write_uint(out, merge);
+        }
+        if let Some(by) = &self.by {
+            map.field(out, 6);
+            codec::write_str(out, by);
+        }
+        if let Some(unit) = &self.unit {
+            map.field(out, 7);
+            codec::write_str(out, unit);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.table.len()
+            + 1 + 5 + self.history.len()
+            + 1 + 5 + self.version.len()
+            + self.keep.map_or(0, |_| 10)
+            + self.merge.map_or(0, |_| 10)
+            + self.by.as_ref().map_or(0, |by| 1 + 5 + by.len())
+            + self.unit.as_ref().map_or(0, |unit| 1 + 5 + unit.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.table.is_empty()
+            && self.history.is_empty()
+            && self.version.is_empty()
+            && self.keep.is_none()
+            && self.merge.is_none()
+            && self.by.is_none()
+            && self.unit.is_none()
+    }
+}
+
 /// A statement on a database: a write, or a read answered by its columns.
 #[cfg(feature = "sql")]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -14428,6 +14529,8 @@ pub(crate) struct SqlStatement {
     pub(crate) values: Vec<Cell>,
     /// S or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it.
     pub(crate) now: Option<String>,
+    /// A write of a table's handle that keeps the rows it changes.
+    pub(crate) history: Option<SqlHistory>,
 }
 
 #[cfg(feature = "sql")]
@@ -14443,6 +14546,7 @@ impl Message for SqlStatement {
                 2 => message.text = codec::str(r, "text")?,
                 3 => message.values = codec::list(r, "values", codec::cell)?,
                 4 => message.now = Some(codec::str(r, "now")?),
+                5 => message.history = Some(SqlHistory::read(r)?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -14467,6 +14571,10 @@ impl Message for SqlStatement {
             map.field(out, 4);
             codec::write_str(out, now);
         }
+        if let Some(history) = &self.history {
+            map.field(out, 5);
+            codec::write_message(out, history);
+        }
         map.close(out);
     }
 
@@ -14476,6 +14584,7 @@ impl Message for SqlStatement {
             + 1 + 5 + self.text.len()
             + 1 + codec::list_size(&self.values, codec::cell_size)
             + self.now.as_ref().map_or(0, |now| 1 + 5 + now.len())
+            + self.history.as_ref().map_or(0, |history| 1 + history.size())
     }
 
     fn is_zero(&self) -> bool {
@@ -14483,6 +14592,7 @@ impl Message for SqlStatement {
             && self.text.is_empty()
             && self.values.is_empty()
             && self.now.is_none()
+            && self.history.is_none()
     }
 }
 
@@ -14596,6 +14706,8 @@ pub(crate) struct SqlQuery {
     /// All, one, scalar or each.
     pub(crate) want: String,
     pub(crate) order: Option<Vec<SqlOrder>>,
+    /// An upsert's, with want all or one.
+    pub(crate) history: Option<SqlHistory>,
 }
 
 #[cfg(feature = "sql")]
@@ -14612,6 +14724,7 @@ impl Message for SqlQuery {
                 3 => message.values = codec::list(r, "values", codec::cell)?,
                 4 => message.want = codec::str(r, "want")?,
                 5 => message.order = Some(codec::list(r, "order", codec::message::<SqlOrder>)?),
+                6 => message.history = Some(SqlHistory::read(r)?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -14640,6 +14753,10 @@ impl Message for SqlQuery {
             map.field(out, 5);
             codec::write_list(out, order, codec::write_message);
         }
+        if let Some(history) = &self.history {
+            map.field(out, 6);
+            codec::write_message(out, history);
+        }
         map.close(out);
     }
 
@@ -14650,6 +14767,7 @@ impl Message for SqlQuery {
             + 1 + codec::list_size(&self.values, codec::cell_size)
             + 1 + 5 + self.want.len()
             + self.order.as_ref().map_or(0, |order| 1 + codec::list_size(order, codec::message_size))
+            + self.history.as_ref().map_or(0, |history| 1 + history.size())
     }
 
     fn is_zero(&self) -> bool {
@@ -14658,6 +14776,7 @@ impl Message for SqlQuery {
             && self.values.is_empty()
             && self.want.is_empty()
             && self.order.is_none()
+            && self.history.is_none()
     }
 }
 
@@ -15068,6 +15187,8 @@ pub(crate) struct SqlTxCall {
     pub(crate) parts: bool,
     /// S or ms: the store's time in this unit is the first ?'s value, before values, as a statement's.
     pub(crate) now: Option<String>,
+    /// As a statement's.
+    pub(crate) history: Option<SqlHistory>,
 }
 
 #[cfg(feature = "sql")]
@@ -15087,6 +15208,7 @@ impl Message for SqlTxCall {
                 6 => message.body = Some(codec::bin(r, "body")?),
                 7 => message.parts = codec::bool(r, "parts")?,
                 8 => message.now = Some(codec::str(r, "now")?),
+                9 => message.history = Some(SqlHistory::read(r)?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -15127,6 +15249,10 @@ impl Message for SqlTxCall {
             map.field(out, 8);
             codec::write_str(out, now);
         }
+        if let Some(history) = &self.history {
+            map.field(out, 9);
+            codec::write_message(out, history);
+        }
         map.close(out);
     }
 
@@ -15140,6 +15266,7 @@ impl Message for SqlTxCall {
             + self.body.as_ref().map_or(0, |body| 1 + 5 + body.len())
             + 2
             + self.now.as_ref().map_or(0, |now| 1 + 5 + now.len())
+            + self.history.as_ref().map_or(0, |history| 1 + history.size())
     }
 
     fn is_zero(&self) -> bool {
@@ -15151,6 +15278,7 @@ impl Message for SqlTxCall {
             && self.body.is_none()
             && !self.parts
             && self.now.is_none()
+            && self.history.is_none()
     }
 }
 
@@ -17085,6 +17213,8 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "sql.Open" => SqlOpen::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]
         "sql.Text" => SqlText::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.History" => SqlHistory::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]
         "sql.Statement" => SqlStatement::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]

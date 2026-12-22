@@ -24,13 +24,16 @@ import {
 	type SqlTx,
 	type Store,
 	sql,
+	type TableOptions,
 	withSignal,
 } from '../src/index.ts'
 import { Session } from '../src/session.ts'
 import { openDatabase } from '../src/sql.ts'
+import type { OpenOptions } from '../src/store.ts'
+import { openTemp } from '../src/testing.ts'
 import { Flag, frame, headerSize, Kind, parseHeader } from '../src/wire/frame.ts'
 import { Empty, Handle, methods, SqlTxAnswer, SqlTxCall, Welcome } from '../src/wire/protocol.ts'
-import { caught, removed, until, ways } from './ways.ts'
+import { caught, removed, until, type Way, ways } from './ways.ts'
 
 /** A test that writes tens of MiB: a CI runner's disk once held 70 of them past the 5 s a test has. */
 const HEAVY_WRITE = 30_000
@@ -58,6 +61,58 @@ interface Task {
 	deleted_at: number | null
 	version: number
 }
+
+const PAST = `create table tasks (
+	id         integer primary key,
+	title      text not null,
+	done       integer not null default 0,
+	updated_by text,
+	deleted_at integer,
+	version    integer not null default 0
+) strict;
+create table tasks_history (
+	id         integer not null,
+	title      text not null,
+	done       integer not null,
+	updated_by text,
+	deleted_at integer,
+	version    integer not null,
+	changed_at integer not null,
+	primary key (id, version)
+) strict;
+create table grades (
+	student text not null,
+	course  integer not null,
+	mark    integer not null,
+	version integer not null default 0,
+	primary key (course, student)
+) strict;
+create table grades_history (
+	student    text not null,
+	course     integer not null,
+	mark       integer not null,
+	version    integer not null,
+	changed_at integer not null,
+	primary key (course, student, version)
+) strict`
+
+interface Versioned {
+	id: number
+	title: string
+	done: boolean
+	updated_by: string | null
+	deleted_at: Date | null
+	version: number
+}
+
+const tracked: TableOptions = {
+	deleted: 'deleted_at',
+	version: 'version',
+	types: { done: 'bool', deleted_at: 'time' },
+}
+
+/** The versions a history gave, the newest first: each its number and its title. */
+const versions = (past: { row: Versioned }[]) => past.map(({ row }) => [row.version, row.title])
 
 interface Note {
 	id: string
@@ -831,6 +886,169 @@ for (const way of ways) {
 			})
 			expect((await tasks.deletedOnly().where({ id: 1 }).one())?.title).toBe('in tx')
 			await sp.exec`delete from tasks`
+		})
+
+		// contract: SQL-29
+		test('every edit of a handle keeps the row as it was, as the table reads one, and when', async () => {
+			const db = await store.database('past', { migrations: { '0001_past.sql': PAST } })
+			const tasks = db.table<Versioned>('tasks', {
+				...tracked,
+				history: { table: 'tasks_history' },
+			})
+			await tasks.insert({ id: 1, title: 'v0' })
+			expect(await tasks.history(1)).toEqual([])
+			const one = tasks.where({ id: 1 })
+			const started = Date.now()
+			await one.update({ title: 'v1', done: true })
+			await one.update({ title: 'v2' }, { ifVersion: 1 })
+			await one.delete()
+			await one.restore()
+			const back = await tasks.upsert({ id: 1, title: 'v5' }, { conflict: 'id', update: ['title'] })
+			expect(back?.version).toBe(5)
+
+			const past = await tasks.history(1)
+			expect(versions(past)).toEqual([
+				[4, 'v2'],
+				[3, 'v2'],
+				[2, 'v2'],
+				[1, 'v1'],
+				[0, 'v0'],
+			])
+			expect(past.map(({ row }) => row.done)).toEqual([true, true, true, true, false])
+			expect(past[1]?.row.deleted_at).toBeInstanceOf(Date)
+			expect(past[2]?.row.deleted_at).toBeNull()
+			expect(past[0]?.row).not.toHaveProperty('changed_at')
+			for (const { at } of past) {
+				expect(at).toBeInstanceOf(Date)
+				expect(Math.abs(at.getTime() - started)).toBeLessThan(60_000)
+			}
+
+			await db.exec`update tasks set title = 'by hand' where id = 1`
+			await db.batch([sql`update tasks set title = 'in a batch' where id = 1`])
+			expect(await tasks.history(1)).toHaveLength(5)
+			await one.update({ title: 'v6' })
+			expect(versions(await tasks.history(1))[0]).toEqual([5, 'in a batch'])
+		})
+
+		// contract: SQL-29
+		test('an edit that conflicts, meets no row or rolls back keeps nothing', async () => {
+			const db = await store.database('past', { migrations: { '0001_past.sql': PAST } })
+			const options = { ...tracked, history: { table: 'tasks_history' } }
+			const tasks = db.table<Versioned>('tasks', options)
+			await tasks.insert({ id: 20, title: 'v0' })
+			const one = tasks.where({ id: 20 })
+			expect(await caught(one.update({ title: 'late' }, { ifVersion: 7 }))).toBeInstanceOf(
+				ConflictError,
+			)
+			expect((await tasks.where({ id: 21 }).update({ title: 'no one' })).changes).toBe(0)
+			const undone = await caught(
+				db.tx(async tx => {
+					const inside = tx.table<Versioned>('tasks', options)
+					await inside.where({ id: 20 }).update({ title: 'undone' }, { ifVersion: 0 })
+					await inside.upsert({ id: 20, title: 'too' }, { conflict: 'id', update: ['title'] })
+					expect(versions(await inside.history(20))).toEqual([
+						[1, 'undone'],
+						[0, 'v0'],
+					])
+					throw new Error('changed my mind')
+				}),
+			)
+			expect((undone as Error).message).toBe('changed my mind')
+			expect(await tasks.history(20)).toEqual([])
+			await db.tx(async tx => {
+				await tx.table<Versioned>('tasks', options).where({ id: 20 }).delete()
+			})
+			expect(versions(await tasks.history(20))).toEqual([[0, 'v0']])
+		})
+
+		// contract: SQL-30
+		test('a history holds the newest versions of each row, and a row deleted for good takes its own', async () => {
+			const db = await store.database('past', { migrations: { '0001_past.sql': PAST } })
+			const history = { table: 'tasks_history', keep: 3 }
+			const tasks = db.table<Versioned>('tasks', { ...tracked, history })
+			await tasks.insert([
+				{ id: 30, title: 'v0' },
+				{ id: 31, title: 'v0' },
+			])
+			for (let edit = 1; edit <= 5; edit++) {
+				const both = await tasks.where({ id: [30, 31] }).update({ title: `v${edit}` })
+				expect(both.changes).toBe(2)
+			}
+			const newest = [
+				[4, 'v4'],
+				[3, 'v3'],
+				[2, 'v2'],
+			]
+			expect(versions(await tasks.history(30))).toEqual(newest)
+			expect(versions(await tasks.history(31))).toEqual(newest)
+
+			await tasks.where({ id: 30 }).delete()
+			expect(await tasks.history(30)).toHaveLength(3)
+			expect((await tasks.deletedOnly().where({ id: 30 }).purge()).changes).toBe(1)
+			expect(await tasks.history(30)).toEqual([])
+			expect(await tasks.history(31)).toHaveLength(3)
+			const unmarked = db.table<Versioned>('tasks', { version: 'version', history })
+			expect((await unmarked.where({ id: 31 }).delete()).changes).toBe(1)
+			expect(await tasks.history(31)).toEqual([])
+		})
+
+		test('the history of a key of several columns takes their values in its order', async () => {
+			const db = await store.database('past', { migrations: { '0001_past.sql': PAST } })
+			const grades = db.table<{ student: string; course: number; mark: number }>('grades', {
+				version: 'version',
+				history: { table: 'grades_history' },
+			})
+			await grades.insert({ student: 'ada', course: 7, mark: 3 })
+			await grades.where({ student: 'ada' }).update({ mark: 5 })
+			expect((await grades.history(7, 'ada')).map(({ row }) => row.mark)).toEqual([3])
+			expect(await grades.history(8, 'ada')).toEqual([])
+			const short = await caught(grades.history(7))
+			expect(short).toBeInstanceOf(InvalidError)
+			expect((short as Error).message).toBe(
+				'sql past: table grades: its key is (course, student), and history was given 1 values',
+			)
+		})
+
+		// contract: SQL-31
+		test('a history that cannot hold its table, and an edit whose author is unsaid, are refused', async () => {
+			const db = await store.database('lacking', { migrations: { '0001_past.sql': PAST } })
+			const open = (options: TableOptions) => db.table<Versioned>('tasks', options)
+			const tasks = open({
+				version: 'version',
+				history: { table: 'tasks_history', by: 'updated_by' },
+			})
+			await tasks.insert({ id: 1, title: 'v0', updated_by: 'ann' })
+			const one = tasks.where({ id: 1 })
+			const unsaid = async (edit: Promise<unknown>, why: string) => {
+				const error = await caught(edit)
+				expect(error).toBeInstanceOf(InvalidError)
+				expect((error as Error).message).toBe(
+					`sql lacking: table tasks: ${why} sets updated_by, who makes it: the history tells versions by it`,
+				)
+			}
+			await unsaid(one.update({ title: 'whose?' }), 'an update')
+			const whose = { id: 1, title: 'whose?', updated_by: 'ben' }
+			await unsaid(tasks.upsert(whose, { conflict: 'id', update: ['title'] }), 'an upsert')
+
+			await db.exec`alter table tasks add column priority integer`
+			const lacks = await caught(one.update({ title: 'v1', updated_by: 'ben' }))
+			expect(lacks).toBeInstanceOf(InvalidError)
+			expect((lacks as Error).message).toContain(
+				'table tasks: its history tasks_history has no column priority: add it in a migration',
+			)
+			expect(await db.scalar<string>`select title from tasks`).toBe('v0')
+			expect(await db.scalar<number>`select count(*) from tasks_history`).toBe(0)
+
+			const history = { table: 'tasks_history' }
+			expect(() => open({ history })).toThrow('open the table with a version column')
+			for (const keep of [0, -1, 1.5]) {
+				expect(() => open({ version: 'version', history: { ...history, keep } })).toThrow(
+					'a history keeps 1 version at least',
+				)
+			}
+			expect(() => open({ version: 'version', history: { table: '' } })).toThrow(InvalidError)
+			const none = await caught(open({ version: 'version' }).history(1))
+			expect((none as Error).message).toContain('open the table with the history option')
 		})
 
 		test('an upsert sets only what it names, on the row its owner holds', async () => {
@@ -1611,4 +1829,67 @@ describe('a transaction whose connection is lost', () => {
 		expect(failed).toBeInstanceOf(ClosedError)
 		expect(failed).not.toBeInstanceOf(OutcomeUnknownError)
 	})
+})
+
+// contract: SQL-30, SQL-31
+describe("a history on the store's clock", () => {
+	const [inProcess, child] = ways as [Way, Way]
+	const clocked: { way: Way; options: OpenOptions }[] = [
+		{ way: inProcess, options: { embedded: true, library: process.env.TINYSTORE_LIBRARY } },
+		{ way: child, options: { private: true } },
+	]
+	for (const { way, options } of clocked) {
+		test.skipIf(!way.ready)(`merges one author's edits within its span: ${way.name}`, async () => {
+			const start = Date.parse('2026-12-01T09:00:00.750Z')
+			const minute = 60_000
+			await using store = await openTemp({ ...options, clock: new Date(start) })
+			const db = await store.database('past', { migrations: { '0001_past.sql': PAST } })
+			const tasks = db.table<Versioned>('tasks', {
+				...tracked,
+				history: { table: 'tasks_history', merge: '10m', by: 'updated_by' },
+			})
+			await tasks.insert({ id: 1, title: 'v0', updated_by: 'ann' })
+			const one = tasks.where({ id: 1 })
+			const edit = async (by: string, title: string) => {
+				await one.update({ title, updated_by: by })
+				await store.clock.advance('1m')
+			}
+			const kept = async () =>
+				(await tasks.history(1)).map(({ row, at }) => [
+					row.version,
+					row.title,
+					(at.getTime() - start) / minute,
+				])
+
+			await edit('ann', 'ann 1')
+			await edit('ann', 'ann 2')
+			await edit('ann', 'ann 3')
+			expect(await kept()).toEqual([[0, 'v0', 0]])
+			await edit('ben', 'ben 1')
+			await edit('ben', 'ben 2')
+			expect(await kept()).toEqual([
+				[3, 'ann 3', 3],
+				[0, 'v0', 0],
+			])
+			await store.clock.advance('10m')
+			await edit('ben', 'ben 3')
+			expect((await kept())[0]).toEqual([5, 'ben 2', 15])
+			// a delete names no one, and merges with nothing
+			await one.delete()
+			expect((await kept())[0]).toEqual([6, 'ben 3', 16])
+
+			const inSeconds = db.table<Versioned>('tasks', {
+				version: 'version',
+				deleted: { column: 'deleted_at', unit: 's' },
+				history: { table: 'tasks_history' },
+			})
+			await inSeconds.insert({ id: 2, title: 'v0' })
+			await inSeconds.where({ id: 2 }).update({ title: 'v1' })
+			const second = Math.floor((start + 16 * minute) / 1000)
+			expect(await db.scalar<number>`select changed_at from tasks_history where id = 2`).toBe(
+				second,
+			)
+			expect((await inSeconds.history(2))[0]?.at).toEqual(new Date(second * 1000))
+		})
+	}
 })

@@ -866,6 +866,7 @@ fn a_read_connection_opens_what_its_store_holds_as_it_is_and_binds_none_of_it() 
             text: "insert into notes values ('kept')".to_owned(),
             values: Vec::new(),
             now: None,
+            history: None,
         };
         owner.call::<SqlDone>(method::SQL_EXEC, &insert).unwrap();
         drop(owner);
@@ -898,6 +899,7 @@ fn a_read_connection_opens_what_its_store_holds_as_it_is_and_binds_none_of_it() 
         values: Vec::new(),
         want: "all".to_owned(),
         order: None,
+        history: None,
     };
     assert_eq!(reader.call::<SqlRows>(method::SQL_QUERY, &titles).unwrap().rows.len(), 1);
 
@@ -1001,8 +1003,14 @@ fn a_read_connection_makes_no_engines_tables_in_a_databases_file() {
     }
     let text = "select count(*) from sqlite_schema where substr(name, 1, 11) = '_tinystore_' \
                 and name <> '_tinystore_migrations'";
-    let tables =
-        SqlQuery { handle: app, text: text.to_owned(), values: Vec::new(), want: "all".to_owned(), order: None };
+    let tables = SqlQuery {
+        handle: app,
+        text: text.to_owned(),
+        values: Vec::new(),
+        want: "all".to_owned(),
+        order: None,
+        history: None,
+    };
     assert_eq!(reader.call::<SqlRows>(method::SQL_QUERY, &tables).unwrap().rows, vec![vec![Cell::Int(0)]]);
 }
 

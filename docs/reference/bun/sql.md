@@ -103,6 +103,7 @@ class Sql {
     readonly values: readonly SqlArg[]
     readonly bare: boolean
     readonly now: Unit | undefined
+    readonly history: Keeping | undefined
 }
 ```
 
@@ -425,6 +426,64 @@ exec(...statement: Statement): Promise<Done>
 
 Runs a write once it is durable; writes from many callers share a commit, each failing alone.
 
+## DatabaseReader
+
+```ts
+class DatabaseReader {}
+```
+
+Several databases read by one statement, from `store.reader`: each by its
+name as SQL's schema. It only reads: a write goes through a database of
+its own.
+
+### DatabaseReader.all
+
+```ts
+all<T = Row>(...statement: Statement): Promise<T[]>
+```
+
+Every row a statement gives, as a database's `all` reads them.
+
+### DatabaseReader.one
+
+```ts
+one<T = Row>(...statement: Statement): Promise<T | undefined>
+```
+
+The one row a statement gives, or undefined, as a database's `one` reads it.
+
+### DatabaseReader.scalar
+
+```ts
+scalar<T = SqlValue>(...statement: Statement): Promise<T>
+```
+
+The one value of the one row a statement gives, as a database's `scalar` reads it.
+
+### DatabaseReader.columns
+
+```ts
+columns<T = Row>(...statement: Statement): Promise<Columns<T>>
+```
+
+What `all` gives, by its columns, as a database's `columns` reads them.
+
+### DatabaseReader.describe
+
+```ts
+describe(...statement: Statement): Promise<Column[]>
+```
+
+The columns a statement answers, its rows unread, as a database's `describe` says them.
+
+### DatabaseReader.each
+
+```ts
+each<T = Row>(...statement: Statement): AsyncGenerator<T>
+```
+
+The rows a statement gives, one at a time, as a database's `each` walks them: five seconds at most.
+
 ## SqlTx
 
 ```ts
@@ -527,6 +586,46 @@ A column that marks a row with when it was marked, by the store's clock,
 and the unit it keeps that time in: `{ column: 'deleted_at', unit: 's' }`.
 A column's name alone, or no unit, keeps milliseconds.
 
+## History
+
+```ts
+interface History {
+    /**
+     * the table a migration made for them: every column of the table it is
+     * the history of, `changed_at`, an integer, and the primary key of that
+     * table with its version column last
+     */
+    table: string
+    /** the past versions kept of a row, the newest ones; every one when left out */
+    keep?: number | undefined
+    /**
+     * edits this soon after a row's newest past version add none of their
+     * own, so that a person who saves every few seconds leaves one version and
+     * not fifty: with `by`, only while the same one edits
+     */
+    merge?: Duration | undefined
+    /**
+     * the table's column that names who made a version: an update and an
+     * upsert must set it, since one that forgot would pass for the one before
+     */
+    by?: string | undefined
+}
+```
+
+Where a table's handle keeps the past versions of its rows, and how many:
+`{ table: 'tasks_history', keep: 50, merge: '10m', by: 'updated_by' }`.
+
+## Past
+
+```ts
+interface Past<T> {
+    row: T
+    at: Date
+}
+```
+
+A past version of a row: the row as it was, its version with it, and when an edit replaced it.
+
 ## TableOptions
 
 ```ts
@@ -549,6 +648,15 @@ interface TableOptions {
      * the version it names
      */
     version?: string
+    /**
+     * a table beside this one that keeps each row as it was before an edit
+     * of the handle changed it, which `history` reads: an update, a delete
+     * that marks, a restore and an upsert's update keep the rows they change
+     * in the same write, both or neither, and a row deleted for good takes
+     * its history with it. It needs `version`. SQL by hand, a batch and a
+     * mirror keep nothing
+     */
+    history?: History
 }
 ```
 
@@ -870,6 +978,21 @@ A list of rows is one statement, all of them or none, and gives back
 the rows it wrote, without those whose key `where` kept. On a table
 with a deleted column the update clears a row's mark, since the row
 came back, and on a versioned one it raises the version.
+
+### Table.history
+
+```ts
+history(...key: SqlArg[]): Promise<Past<T>[]>
+```
+
+The past versions of the row under `key`, the newest first, from the
+table the `history` option names: each the row as it was, as `all`
+reads one, and when an edit replaced it. The key is the primary key's
+value, or the values of a key of several columns in its order,
+`history(7, 'a')`. The row as it is now is not among them, nor need it
+be there: a marked row's history reads on.
+
+    for (const { row, at } of await tasks.history(1)) console.log(at, row.title)
 
 ## MirrorOptions
 

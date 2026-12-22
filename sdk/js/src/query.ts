@@ -15,6 +15,7 @@ import {
 	grouped,
 	identOf,
 	joinedWith,
+	type Keeping,
 	type Ordered,
 	placeholders,
 	type Row,
@@ -25,6 +26,7 @@ import {
 	type Unit,
 	walk,
 } from './sql.ts'
+import { type Duration, ms } from './time.ts'
 
 /** How a column SQLite keeps otherwise reads in JavaScript. */
 export type ColumnType = 'bool' | 'time' | 'json' | 'bigint'
@@ -37,6 +39,38 @@ export type ColumnType = 'bool' | 'time' | 'json' | 'bigint'
 export interface Mark {
 	column: string
 	unit?: Unit | undefined
+}
+
+/**
+ * Where a table's handle keeps the past versions of its rows, and how many:
+ * `{ table: 'tasks_history', keep: 50, merge: '10m', by: 'updated_by' }`.
+ */
+export interface History {
+	/**
+	 * the table a migration made for them: every column of the table it is
+	 * the history of, `changed_at`, an integer, and the primary key of that
+	 * table with its version column last
+	 */
+	table: string
+	/** the past versions kept of a row, the newest ones; every one when left out */
+	keep?: number | undefined
+	/**
+	 * edits this soon after a row's newest past version add none of their
+	 * own, so that a person who saves every few seconds leaves one version and
+	 * not fifty: with `by`, only while the same one edits
+	 */
+	merge?: Duration | undefined
+	/**
+	 * the table's column that names who made a version: an update and an
+	 * upsert must set it, since one that forgot would pass for the one before
+	 */
+	by?: string | undefined
+}
+
+/** A past version of a row: the row as it was, its version with it, and when an edit replaced it. */
+export interface Past<T> {
+	row: T
+	at: Date
 }
 
 export interface TableOptions {
@@ -58,6 +92,15 @@ export interface TableOptions {
 	 * the version it names
 	 */
 	version?: string
+	/**
+	 * a table beside this one that keeps each row as it was before an edit
+	 * of the handle changed it, which `history` reads: an update, a delete
+	 * that marks, a restore and an upsert's update keep the rows they change
+	 * in the same write, both or neither, and a row deleted for good takes
+	 * its history with it. It needs `version`. SQL by hand, a batch and a
+	 * mirror keep nothing
+	 */
+	history?: History
 }
 
 /** An edit made from the version a program saw: every row the where names must be at it. */
@@ -120,13 +163,14 @@ interface Included {
 	columns: string[]
 }
 
-/** How a table reads and writes: its runner, how its rows read, its version column, and the unit its delete marks in. */
+/** How a table reads and writes: its runner, how its rows read, its version column, the unit its delete marks in, and its history. */
 interface Source {
 	runner: Runner
 	types: Record<string, ColumnType>
 	schema?: StandardSchemaV1 | undefined
 	version?: string | undefined
 	unit: Unit
+	history?: Keeping | undefined
 }
 
 /**
@@ -396,7 +440,7 @@ export class Query<T = Row> implements Embeddable {
 		const out: SqlArg[] = []
 		for (const name of names) {
 			if (name === this.#source.version) {
-				throw this.#refusal("the version column is the handle's to raise: set the others")
+				throw this.refusal("the version column is the handle's to raise: set the others")
 			}
 			const value = values[name]
 			if (value instanceof Sql) {
@@ -408,7 +452,8 @@ export class Query<T = Row> implements Embeddable {
 				out.push(fieldOf(value, name, this.#source.types))
 			}
 		}
-		return this.#edit(sets, out, this.#parts.sees, options.ifVersion, undefined)
+		this.namesItsAuthor('an update', names)
+		return this.#edit(sets, out, this.#parts.sees, options.ifVersion, { merges: true })
 	}
 
 	/**
@@ -422,17 +467,14 @@ export class Query<T = Row> implements Embeddable {
 		const deleted = this.#parts.deleted
 		if (deleted === undefined) {
 			if (options.ifVersion !== undefined) {
-				throw this.#refusal(
+				throw this.refusal(
 					"ifVersion on a delete is a mark's: open the table with a deleted column",
 				)
 			}
-			const where = conditionsText(this.#parts.conditions)
-			return this.#source.runner.exec(
-				new Sql(`delete from ${tableName(this.#parts)} where ${where.text}`, where.values),
-			)
+			return this.#deleteForGood(this.#parts.conditions)
 		}
-		const now = this.#source.unit
-		return this.#edit([`${identOf(deleted)} = ?`], [], 'live', options.ifVersion, now)
+		const marking = { now: this.#source.unit, merges: false }
+		return this.#edit([`${identOf(deleted)} = ?`], [], 'live', options.ifVersion, marking)
 	}
 
 	/** The query of every row, those the deleted column marks among them. */
@@ -454,9 +496,11 @@ export class Query<T = Row> implements Embeddable {
 		this.#refuseEveryRow('a restore')
 		const deleted = this.#parts.deleted
 		if (deleted === undefined) {
-			throw this.#refusal('a restore clears a mark: open the table with a deleted column')
+			throw this.refusal('a restore clears a mark: open the table with a deleted column')
 		}
-		return this.#edit([`${identOf(deleted)} = null`], [], 'deleted', undefined, undefined)
+		return this.#edit([`${identOf(deleted)} = null`], [], 'deleted', undefined, {
+			merges: false,
+		})
 	}
 
 	/**
@@ -470,16 +514,45 @@ export class Query<T = Row> implements Embeddable {
 	async purge(): Promise<Done> {
 		this.#refuseEveryRow('a purge')
 		if (this.#parts.sees === 'live') {
-			throw this.#refusal(
+			throw this.refusal(
 				'a purge deletes for good, and only what deletedOnly() or withDeleted() shows: ask one first',
 			)
 		}
-		const where = conditionsText(
+		return this.#deleteForGood(
 			withMark(this.#parts.conditions, markOf(this.#parts, this.#parts.sees)),
 		)
-		return this.#source.runner.exec(
-			new Sql(`delete from ${tableName(this.#parts)} where ${where.text}`, where.values),
+	}
+
+	/** Deletes the rows the conditions match from the file, their history with them. */
+	#deleteForGood(conditions: readonly Kept[]): Promise<Done> {
+		const where = conditionsText(conditions)
+		const statement = new Sql(
+			`delete from ${tableName(this.#parts)} where ${where.text}`,
+			where.values,
 		)
+		return this.#source.runner.exec(this.keeping(statement, false))
+	}
+
+	/**
+	 * `statement`, a write of the handle's, keeping the rows it changes when
+	 * the handle has a history; `merges` is false for a delete and a restore,
+	 * which name no one.
+	 */
+	protected keeping(statement: Sql, merges: boolean): Sql {
+		const { history } = this.#source
+		if (history === undefined) {
+			return statement
+		}
+		const kept = merges ? history : { ...history, merge: undefined }
+		return new Sql(statement.text, statement.values, statement.bare, statement.now, kept)
+	}
+
+	/** Refuses a write that leaves unsaid who makes it, on a handle whose history says who made each version. */
+	protected namesItsAuthor(what: string, sets: readonly string[]): void {
+		const by = this.#source.history?.by
+		if (by !== undefined && !sets.includes(by)) {
+			throw this.refusal(`${what} sets ${by}, who makes it: the history tells versions by it`)
+		}
 	}
 
 	/** A row as the table's types and schema read it. */
@@ -520,13 +593,13 @@ export class Query<T = Row> implements Embeddable {
 
 	#seeing(sees: Sees): Query<T> {
 		if (this.#parts.deleted === undefined) {
-			throw this.#refusal('only a table with a deleted column has marked rows to show')
+			throw this.refusal('only a table with a deleted column has marked rows to show')
 		}
 		return this.#with({ sees })
 	}
 
-	#refusal(why: string): InvalidError {
-		return new InvalidError(`${this.#source.runner.label}: table ${this.#parts.table}: ${why}`)
+	protected refusal(why: string): InvalidError {
+		return refusalOf(this.#source.runner, this.#parts.table, why)
 	}
 
 	/**
@@ -536,14 +609,15 @@ export class Query<T = Row> implements Embeddable {
 	 * the conditions match or none, guarded by a read of a row at another
 	 * version, and after one that wrote none, the same read in the same
 	 * transaction tells a conflict from no row at all. With `now` the store's
-	 * time in that unit goes first, the value of the first set's ?.
+	 * time in that unit goes first, the value of the first set's ?. `merges`
+	 * is whether a history may take the edit into the one before it.
 	 */
 	async #edit(
 		sets: string[],
 		values: SqlArg[],
 		sees: Sees,
 		ifVersion: number | undefined,
-		now: Unit | undefined,
+		{ now, merges }: { now?: Unit; merges: boolean },
 	): Promise<Done> {
 		const version = this.#source.version === undefined ? undefined : identOf(this.#source.version)
 		if (version !== undefined) {
@@ -552,19 +626,16 @@ export class Query<T = Row> implements Embeddable {
 		const table = tableName(this.#parts)
 		const named = withMark(this.#parts.conditions, markOf(this.#parts, sees))
 		const runner = this.#source.runner
+		const updating = (conditions: readonly Kept[]): Sql => {
+			const where = conditionsText(conditions)
+			const text = `update ${table} set ${sets.join(', ')} where ${where.text}`
+			return this.keeping(new Sql(text, [...values, ...where.values], false, now), merges)
+		}
 		if (ifVersion === undefined) {
-			const where = conditionsText(named)
-			return runner.exec(
-				new Sql(
-					`update ${table} set ${sets.join(', ')} where ${where.text}`,
-					[...values, ...where.values],
-					false,
-					now,
-				),
-			)
+			return runner.exec(updating(named))
 		}
 		if (version === undefined) {
-			throw this.#refusal("ifVersion is a versioned table's: open the table with a version column")
+			throw this.refusal("ifVersion is a versioned table's: open the table with a version column")
 		}
 		const at = (test: string): Kept => ({
 			piece: new Sql(`${version} ${test} ?`, [whole(ifVersion, 'a version')]),
@@ -575,13 +646,7 @@ export class Query<T = Row> implements Embeddable {
 			piece: new Sql(`not exists (select 1 from ${table} where ${other.text})`, other.values),
 			bare: true,
 		}
-		const where = conditionsText([...named, at('='), guard])
-		const statement = new Sql(
-			`update ${table} set ${sets.join(', ')} where ${where.text}`,
-			[...values, ...where.values],
-			false,
-			now,
-		)
+		const statement = updating([...named, at('='), guard])
 		const why = new Sql(`select ${version} from ${table} where ${other.text} limit 1`, other.values)
 		const edit = async (on: Runner): Promise<Done> => {
 			const done = await on.exec(statement)
@@ -647,13 +712,19 @@ export class Table<T = Row> extends Query<T> {
 	constructor(runner: Runner, name: string, options: TableOptions = {}) {
 		const ref = tableRef(name)
 		const deleted = markOption(options.deleted, "a table's deleted option")
+		const version = columnOf(options.version, 'version')
+		const unit = deleted?.unit ?? 'ms'
 		super(
 			{
 				runner,
 				types: options.types ?? {},
 				schema: options.schema,
-				version: columnOf(options.version, 'version'),
-				unit: deleted?.unit ?? 'ms',
+				version,
+				unit,
+				history: historyOption(options.history, version, unit, {
+					table: ref.name,
+					refusal: why => refusalOf(runner, ref.name, why),
+				}),
 			},
 			{ ...emptyParts(ref.name, ref.alias), deleted: deleted?.column },
 		)
@@ -715,10 +786,9 @@ export class Table<T = Row> extends Query<T> {
 		const { deleted } = this.parts
 		const { version } = this.source
 		if (version !== undefined && options.update.includes(version as keyof T & string)) {
-			throw new InvalidError(
-				`${this.source.runner.label}: table ${this.name}: the version column is the handle's to raise: update the others`,
-			)
+			throw this.refusal("the version column is the handle's to raise: update the others")
 		}
+		this.namesItsAuthor('an upsert', options.update)
 		const named = options.update.map(name => `${identOf(name)} = excluded.${identOf(name)}`)
 		if (deleted !== undefined) {
 			named.push(`${identOf(deleted)} = null`)
@@ -736,11 +806,74 @@ export class Table<T = Row> extends Query<T> {
 			values.push(...where.values)
 		}
 		const answered = await this.source.runner.rows(
-			new Sql(`${text} returning *`, values),
+			this.keeping(new Sql(`${text} returning *`, values), true),
 			many ? 'all' : 'one',
 		)
 		const read = await this.#rowsOf(answered)
 		return many ? read : read[0]
+	}
+
+	/**
+	 * The past versions of the row under `key`, the newest first, from the
+	 * table the `history` option names: each the row as it was, as `all`
+	 * reads one, and when an edit replaced it. The key is the primary key's
+	 * value, or the values of a key of several columns in its order,
+	 * `history(7, 'a')`. The row as it is now is not among them, nor need it
+	 * be there: a marked row's history reads on.
+	 *
+	 *     for (const { row, at } of await tasks.history(1)) console.log(at, row.title)
+	 */
+	async history(...key: SqlArg[]): Promise<Past<T>[]> {
+		const { runner, history } = this.source
+		if (history === undefined) {
+			throw this.refusal(
+				"a history is a handle's that keeps one: open the table with the history option",
+			)
+		}
+		const values = key.map(value => cellOf(value, "a row's key"))
+		const named = await runner.rows(
+			new Sql('select name from pragma_table_info(?) where pk > 0 order by pk', [this.name]),
+			'all',
+		)
+		const columns = named.rows.map(([name]) => String(name))
+		if (columns.length === 0) {
+			throw this.refusal('a history needs a primary key, and the table has none')
+		}
+		if (columns.length !== values.length) {
+			throw this.refusal(
+				`its key is (${columns.join(', ')}), and history was given ${values.length} values`,
+			)
+		}
+		const row = columns.map(column => `${wholeIdentOf(column)} = ?`).join(' and ')
+		const text = `select * from ${wholeIdentOf(history.history)} where ${row} order by ${wholeIdentOf(history.version)} desc`
+		return this.#past(await runner.rows(new Sql(text, values), 'all'))
+	}
+
+	/** The past versions a history's rows hold, each with when it was replaced. */
+	async #past({ columns, rows }: Awaited<ReturnType<Runner['rows']>>): Promise<Past<T>[]> {
+		if (rows.length === 0) {
+			return []
+		}
+		const place = columns.indexOf(CHANGED_AT)
+		if (place < 0) {
+			throw this.refusal(`its history has no column ${CHANGED_AT}`)
+		}
+		const read = await this.#rowsOf({
+			columns: columns.toSpliced(place, 1),
+			rows: rows.map(row => row.toSpliced(place, 1)),
+		})
+		return read.map((row, nth) => ({
+			row,
+			at: this.#changedAt(rows[nth]![place] ?? null),
+		}))
+	}
+
+	/** When a past version was replaced, as `changed_at` keeps it in the unit of the table's mark. */
+	#changedAt(kept: SqlValue): Date {
+		if (typeof kept !== 'number' && typeof kept !== 'bigint') {
+			throw this.refusal(`a history's ${CHANGED_AT} that is no integer`)
+		}
+		return new Date(Number(kept) * (this.source.unit === 's' ? 1000 : 1))
 	}
 
 	/** The rows as an insert writes them: on a versioned table each at version 0, whatever it gave. */
@@ -764,6 +897,45 @@ export class Table<T = Row> extends Query<T> {
 			read.push(await this.read(row))
 		}
 		return read
+	}
+}
+
+/** The history's own column: when its row was replaced. */
+const CHANGED_AT = 'changed_at'
+
+/** A refusal of a table's handle, which names the database and the table. */
+function refusalOf(runner: Runner, table: string, why: string): InvalidError {
+	return new InvalidError(`${runner.label}: table ${table}: ${why}`)
+}
+
+/** What the handle's edits keep, from the table's history option: refused on a table that counts no versions. */
+function historyOption(
+	given: History | undefined,
+	version: string | undefined,
+	unit: Unit,
+	{ table, refusal }: { table: string; refusal: (why: string) => InvalidError },
+): Keeping | undefined {
+	if (given === undefined) {
+		return undefined
+	}
+	if (typeof given.table !== 'string' || given.table.length === 0) {
+		throw refusal("a history names its table: { table: 'tasks_history' }")
+	}
+	const { keep, merge } = given
+	if (keep !== undefined && !(Number.isSafeInteger(keep) && keep > 0)) {
+		throw refusal(`a history keeps 1 version at least, a whole number of them, not ${keep}`)
+	}
+	if (version === undefined) {
+		throw refusal("a history keeps a row's versions: open the table with a version column")
+	}
+	return {
+		table,
+		history: given.table,
+		version,
+		keep,
+		merge: merge === undefined ? undefined : ms(merge),
+		by: columnOf(given.by, 'history.by'),
+		unit,
 	}
 }
 
@@ -948,9 +1120,14 @@ function includedText(included: Included): Sql {
 	)
 }
 
+/** A name quoted as one, a point in it its own: as SQLite gave it, or as the server reads a history's names. */
+function wholeIdentOf(name: string): string {
+	return `"${name.replaceAll('"', '""')}"`
+}
+
 /** A column as an SQL literal that keeps it whole: quote() cuts a text at a zero byte, so such a text goes as its bytes. */
 function literalOf(column: string): string {
-	const c = `"${column.replaceAll('"', '""')}"`
+	const c = wholeIdentOf(column)
 	return `case when typeof(${c}) = 'text' and instr(cast(${c} as blob), x'00') > 0 then 'T' || quote(cast(${c} as blob)) else quote(${c}) end`
 }
 

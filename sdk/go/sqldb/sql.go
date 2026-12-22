@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"tinyshed.org/tinystore/internal/core"
+	"tinyshed.org/tinystore/internal/wire"
 )
 
 // Piece is a piece of SQL and the values of its ?s, which are always values
@@ -21,7 +22,10 @@ type Piece struct {
 	// now is the unit of the store's time that the first ? takes, before
 	// values: what a table's delete marks with
 	now Unit
-	err error
+	// history is what a write of a table keeps of the rows it changes, on a
+	// table with a History
+	history *wire.SqlHistory
+	err     error
 	// lent is a write of another engine a batch carries in the piece's
 	// place, a queue's Adding; err refuses it anywhere else
 	lent *core.Lent

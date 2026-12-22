@@ -21,11 +21,14 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from ._rows import SqlArg, SqlValue, check_columns, field_of, fields_of, reader, row_of, value_reader
+from ._rows import SqlArg, SqlValue, cell_of, check_columns, field_of, fields_of, reader, row_of, value_reader
+from ._time import moment, ms
 from .errors import ConflictError, CorruptError, InvalidError
 from .sql import (
     Condition,
     Done,
+    History,
+    Keeping,
     Mark,
     Sql,
     Unit,
@@ -40,7 +43,8 @@ from .sql import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncIterator, Container, Mapping, Sequence
+    from datetime import datetime
 
     from .sql import Answered, Ordered, Runner
 
@@ -54,6 +58,14 @@ class RowPage[T]:
 
     rows: list[T]
     next: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Past[T]:
+    """A past version of a row: the row as it was, its version with it, and when an edit replaced it."""
+
+    row: T
+    at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +114,8 @@ class _Parts:
     """the unit of the store's time a delete marks the deleted column with"""
     sees: _Sees = "live"
     """which rows a table with a deleted column shows"""
+    history: Keeping | None = None
+    """what the handle's edits keep of the rows they change"""
 
 
 class Query[T]:
@@ -318,7 +332,8 @@ class Query[T]:
             else:
                 texts.append(f"{ident_of(name)} = ?")
                 out.append(field_of(value, name))
-        return await self._edit(texts, out, self._parts.sees, if_version, None)
+        self._names_its_author("an update", sets)
+        return await self._edit(texts, out, self._parts.sees, if_version, merges=True)
 
     async def delete(self, *, if_version: int | None = None) -> Done:
         """Deletes the rows the conditions match, and says how many it deleted.
@@ -332,11 +347,9 @@ class Query[T]:
         if deleted is None:
             if if_version is not None:
                 raise self._refusal("if_version on a delete is a mark's: open the table with a deleted column")
-            where = _conditions_text(self._parts.conditions)
-            return await self._runner.exec_piece(
-                Sql(f"delete from {ident_of(self._parts.table)} where {where.text}", where.values)
-            )
-        return await self._edit([f"{ident_of(deleted)} = ?"], [], "live", if_version, self._parts.unit)
+            return await self._delete_for_good(self._parts.conditions)
+        marks = [f"{ident_of(deleted)} = ?"]
+        return await self._edit(marks, [], "live", if_version, now=self._parts.unit, merges=False)
 
     def with_deleted(self) -> Query[T]:
         """The query of every row, those the deleted column marks among them."""
@@ -355,7 +368,7 @@ class Query[T]:
         deleted = self._parts.deleted
         if deleted is None:
             raise self._refusal("a restore clears a mark: open the table with a deleted column")
-        return await self._edit([f"{ident_of(deleted)} = null"], [], "deleted", None, None)
+        return await self._edit([f"{ident_of(deleted)} = null"], [], "deleted", None, merges=False)
 
     async def purge(self) -> Done:
         """Deletes for good the rows the conditions match of those the handle shows.
@@ -369,13 +382,39 @@ class Query[T]:
             raise self._refusal(
                 "a purge deletes for good, and only what deleted_only() or with_deleted() shows: ask one first"
             )
-        where = _conditions_text(_with_mark(self._parts.conditions, _mark(self._parts, self._parts.sees)))
-        return await self._runner.exec_piece(
-            Sql(f"delete from {ident_of(self._parts.table)} where {where.text}", where.values)
-        )
+        return await self._delete_for_good(_with_mark(self._parts.conditions, _mark(self._parts, self._parts.sees)))
+
+    async def _delete_for_good(self, conditions: tuple[_Kept, ...]) -> Done:
+        """Deletes the rows the conditions match from the file, their history with them."""
+        where = _conditions_text(conditions)
+        statement = Sql(f"delete from {ident_of(self._parts.table)} where {where.text}", where.values)
+        return await self._runner.exec_piece(self._keeping(statement, merges=False))
+
+    def _keeping(self, statement: Sql, *, merges: bool) -> Sql:
+        """A write of the handle's, keeping the rows it changes when the handle has a history.
+
+        merges is false for a delete and a restore, which name no one.
+        """
+        history = self._parts.history
+        if history is None:
+            return statement
+        return replace(statement, history=history if merges else Keeping({**history, "merge": None}))
+
+    def _names_its_author(self, what: str, sets: Container[str]) -> None:
+        """Refuses a write that leaves unsaid who makes it, on a handle whose history says who made each version."""
+        by = None if self._parts.history is None else self._parts.history["by"]
+        if by is not None and by not in sets:
+            raise self._refusal(f"{what} sets {by}, who makes it: the history tells versions by it")
 
     async def _edit(
-        self, sets: list[str], values: list[SqlArg], sees: _Sees, if_version: int | None, now: Unit | None
+        self,
+        sets: list[str],
+        values: list[SqlArg],
+        sees: _Sees,
+        if_version: int | None,
+        *,
+        now: Unit | None = None,
+        merges: bool,
     ) -> Done:
         """An update of the rows sees shows of those the conditions match: update, a marking delete, restore.
 
@@ -384,24 +423,27 @@ class Query[T]:
         row at another version, and after one that wrote none, the same read
         in the same transaction tells a conflict from no row at all. With now
         the store's time in that unit goes first, the value of the first set's ?.
+        merges is whether a history may take the edit into the one before it.
         """
         version = None if self._version is None else ident_of(self._version)
         if version is not None:
             sets.append(f"{version} = {version} + 1")
         table = ident_of(self._parts.table)
         named = _with_mark(self._parts.conditions, _mark(self._parts, sees))
+
+        def updating(conditions: tuple[_Kept, ...]) -> Sql:
+            where = _conditions_text(conditions)
+            text = f"update {table} set {', '.join(sets)} where {where.text}"
+            return self._keeping(Sql(text, (*values, *where.values), now=now), merges=merges)
+
         if if_version is None:
-            where = _conditions_text(named)
-            return await self._runner.exec_piece(
-                Sql(f"update {table} set {', '.join(sets)} where {where.text}", (*values, *where.values), now=now)
-            )
+            return await self._runner.exec_piece(updating(named))
         if version is None:
             raise self._refusal("if_version is a versioned table's: open the table with a version column")
         at = _whole(if_version, "a version")
         other = _conditions_text((*named, _Kept(Sql(f"{version} is not ?", (at,)), True)))
         guard = _Kept(Sql(f"not exists (select 1 from {table} where {other.text})", other.values), True)
-        where = _conditions_text((*named, _Kept(Sql(f"{version} = ?", (at,)), True), guard))
-        statement = Sql(f"update {table} set {', '.join(sets)} where {where.text}", (*values, *where.values), now=now)
+        statement = updating((*named, _Kept(Sql(f"{version} = ?", (at,)), True), guard))
         why = Sql(f"select {version} from {table} where {other.text} limit 1", other.values)
         label, name = self._runner.label, self._parts.table
 
@@ -485,7 +527,13 @@ class Table[T](Query[T]):
     marked rows by, unless ``with_deleted()`` or ``deleted_only()`` asks for
     them, and ``delete`` marks rather than deletes. ``version`` names an
     integer column, not null, default 0, that every update of the handle
-    raises by one, and that ``if_version`` checks.
+    raises by one, and that ``if_version`` checks. ``history``, a
+    ``sql.History``, names a table beside this one that keeps each row as it
+    was before an edit of the handle changed it, which ``history()`` reads: an
+    update, a delete that marks, a restore and an upsert's update keep the
+    rows they change in the same write, both or neither, and a row deleted for
+    good takes its history with it. It needs ``version``. SQL by hand, a batch
+    and a mirror keep nothing.
     """
 
     def __init__(
@@ -496,6 +544,7 @@ class Table[T](Query[T]):
         *,
         deleted: str | Mark | None = None,
         version: str | None = None,
+        history: History | None = None,
     ) -> None:
         table, alias, _ = _table_ref(name)
         if version is not None and (not isinstance(version, str) or not version):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -504,6 +553,8 @@ class Table[T](Query[T]):
         parts = _Parts(table, alias) if mark is None else _Parts(table, alias, deleted=mark.column, unit=mark.unit)
         super().__init__(runner, of, parts, version)
         self.name = table
+        if history is not None:
+            self._parts = replace(parts, history=self._kept_in(history))
 
     @overload
     async def insert(self, row: T | Mapping[str, Any], /) -> T: ...
@@ -573,6 +624,7 @@ class Table[T](Query[T]):
         insert = _insert_of(self.name, [fields_of(row) for row in rows], self._version)
         if self._version is not None and self._version in update:
             raise self._refusal("the version column is the handle's to raise: update the others")
+        self._names_its_author("an upsert", update)
         named = [f"{ident_of(name)} = excluded.{ident_of(name)}" for name in update]
         if self._parts.deleted is not None:
             named.append(f"{ident_of(self._parts.deleted)} = null")
@@ -586,9 +638,85 @@ class Table[T](Query[T]):
             condition = checked(condition_of(where))
             text += f" where {condition.text}"
             values.extend(condition.values)
-        answered = await self._runner.rows(Sql(f"{text} returning *", tuple(values)), "all" if many else "one")
+        statement = self._keeping(Sql(f"{text} returning *", tuple(values)), merges=True)
+        answered = await self._runner.rows(statement, "all" if many else "one")
         read = self._rows(answered)
         return read if many else read[0] if read else None
+
+    async def history(self, *key: Any) -> list[Past[T]]:
+        """The past versions of the row under key, the newest first, from the table the history option names.
+
+        Each is the row as it was, as ``all`` reads one, and when an edit
+        replaced it. The key is the primary key's value, or the values of a
+        key of several columns in its order, ``history(7, "a")``. The row as it
+        is now is not among them, nor need it be there: a marked row's history
+        reads on.
+        """
+        history = self._parts.history
+        if history is None:
+            raise self._refusal("a history is a handle's that keeps one: open the table with the history option")
+        values = tuple(cell_of(value, "a row's key") for value in key)
+        named = await self._runner.rows(
+            Sql("select name from pragma_table_info(?) where pk > 0 order by pk", (self.name,)), "all"
+        )
+        columns = [str(row[0]) for row in named.rows]
+        if not columns:
+            raise self._refusal("a history needs a primary key, and the table has none")
+        if len(columns) != len(values):
+            raise self._refusal(f"its key is ({', '.join(columns)}), and history was given {len(values)} values")
+        row = " and ".join(f"{_whole_ident(column)} = ?" for column in columns)
+        kept, version = _whole_ident(history["history"]), _whole_ident(history["version"])
+        past = Sql(f"select * from {kept} where {row} order by {version} desc", values)
+        return self._past(await self._runner.rows(past, "all"))
+
+    def _past(self, answered: Answered) -> list[Past[T]]:
+        """The past versions a history's rows hold, each with when it was replaced."""
+        if not answered.rows:
+            return []
+        if _CHANGED_AT not in answered.columns:
+            raise self._refusal(f"its history has no column {_CHANGED_AT}")
+        place = answered.columns.index(_CHANGED_AT)
+        columns = [column for column in answered.columns if column != _CHANGED_AT]
+        times = [row[place] for row in answered.rows]
+        rows = self._rows(
+            replace(answered, columns=columns, rows=[[*r[:place], *r[place + 1 :]] for r in answered.rows])
+        )
+        return [Past(row, self._changed_at(at)) for row, at in zip(rows, times, strict=True)]
+
+    def _changed_at(self, kept: SqlValue) -> datetime:
+        """When a past version was replaced, as changed_at keeps it in the unit of the table's mark."""
+        if not isinstance(kept, int):
+            raise self._refusal(f"a history's {_CHANGED_AT} that is no integer")
+        return moment(kept * 1000 if self._parts.unit == "s" else kept)
+
+    def _kept_in(self, given: History) -> Keeping:
+        """What the handle's edits keep, from the table's history option."""
+        if not isinstance(given, History) or not isinstance(given.table, str) or not given.table:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise self._refusal("a history is a sql.History, which names its table")
+        if given.keep is not None and (not isinstance(given.keep, int) or given.keep < 1):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise self._refusal(f"a history keeps 1 version at least, a whole number of them, not {given.keep}")
+        if given.by is not None and (not isinstance(given.by, str) or not given.by):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise self._refusal("a history's by is a column's name")
+        if self._version is None:
+            raise self._refusal("a history keeps a row's versions: open the table with a version column")
+        return {
+            "table": self.name,
+            "history": given.table,
+            "version": self._version,
+            "keep": given.keep,
+            "merge": None if given.merge is None else ms(given.merge, "a history's merge"),
+            "by": given.by,
+            "unit": self._parts.unit,
+        }
+
+
+_CHANGED_AT = "changed_at"
+"""The history's own column: when its row was replaced."""
+
+
+def _whole_ident(name: str) -> str:
+    """A name quoted as one, a point in it its own: as SQLite gave it, or as the server reads a history's names."""
+    return '"' + name.replace('"', '""') + '"'
 
 
 _NAME = r'("(?:[^"]|"")+"|[A-Za-z_][\w$]*)'
@@ -664,7 +792,7 @@ def _included_text(included: _Included) -> Sql:
 
 def _literal_of(column: str) -> str:
     """A column as an SQL literal that keeps it whole: quote() cuts a text at a zero byte, so it goes as its bytes."""
-    c = '"' + column.replace('"', '""') + '"'
+    c = _whole_ident(column)
     return (
         f"case when typeof({c}) = 'text' and instr(cast({c} as blob), x'00') > 0 "
         f"then 'T' || quote(cast({c} as blob)) else quote({c}) end"

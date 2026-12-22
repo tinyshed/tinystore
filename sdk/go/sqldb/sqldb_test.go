@@ -1496,3 +1496,335 @@ func TestATablesDeleteAndAMirrorsGoneMarkWithTheStoresClockInTheUnitTheirColumnN
 		})
 	}
 }
+
+const pastTables = `create table tasks (
+    id         integer primary key,
+    title      text not null,
+    done       integer not null default 0,
+    updated_by text,
+    deleted_at integer,
+    version    integer not null default 0
+) strict;
+create table tasks_history (
+    id         integer not null,
+    title      text not null,
+    done       integer not null,
+    updated_by text,
+    deleted_at integer,
+    version    integer not null,
+    changed_at integer not null,
+    primary key (id, version)
+) strict;
+create table grades (
+    student text not null,
+    course  integer not null,
+    mark    integer not null,
+    version integer not null default 0,
+    primary key (course, student)
+) strict;
+create table grades_history (
+    student    text not null,
+    course     integer not null,
+    mark       integer not null,
+    version    integer not null,
+    changed_at integer not null,
+    primary key (course, student, version)
+) strict`
+
+type Versioned struct {
+	ID        int64
+	Title     string
+	Done      bool
+	UpdatedBy string
+	DeletedAt *time.Time
+	Version   int64
+}
+
+func past(t *testing.T, store *tinystore.Store) *sqldb.DB {
+	t.Helper()
+	migrations := fstest.MapFS{"0001_past.sql": {Data: []byte(pastTables)}}
+	return ways.Must(sqldb.Open(context.Background(), store, "past", sqldb.Migrations(migrations)))
+}
+
+// versioned is the tasks a handle keeps the past versions of, as history says.
+func versioned(r sqldb.Runner, history sqldb.History) *sqldb.Table[Versioned] {
+	return sqldb.OpenTable[Versioned](r, "tasks", sqldb.Deleted("deleted_at"), sqldb.Version("version"), history)
+}
+
+// versions are the versions a history gave, the newest first: each its number and its title.
+func versions(past []sqldb.Past[Versioned]) []string {
+	out := make([]string, len(past))
+	for i, each := range past {
+		out[i] = fmt.Sprintf("%d %s", each.Row.Version, each.Row.Title)
+	}
+	return out
+}
+
+func wantVersions(t *testing.T, past []sqldb.Past[Versioned], want ...string) {
+	t.Helper()
+	if got := versions(past); !slices.Equal(got, want) {
+		t.Fatalf("versions %q, want %q", got, want)
+	}
+}
+
+func refusedWith(t *testing.T, err error, why string) {
+	t.Helper()
+	is(t, err, tinystore.ErrInvalid)
+	if !strings.Contains(err.Error(), why) {
+		t.Fatalf("refused %v, want %s", err, why)
+	}
+}
+
+// contract: SQL-29
+func TestEveryEditOfAHandleKeepsTheRowAsItWasAsTheTableReadsOneAndWhen(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := past(t, store)
+		tasks := versioned(db, sqldb.History{Table: "tasks_history"})
+		ways.Must(tasks.Insert(ctx, Versioned{ID: 1, Title: "v0"}))
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)))
+		one := tasks.Where(sqldb.Eq{"id": 1})
+		started := time.Now()
+		ways.Must(one.Update(ctx, sqldb.Set{"title": "v1", "done": true}))
+		ways.Must(one.Update(ctx, sqldb.Set{"title": "v2"}, sqldb.IfVersion(1)))
+		ways.Must(one.Delete(ctx))
+		ways.Must(one.Restore(ctx))
+		ways.Must(tasks.Upsert(ctx, Versioned{ID: 1, Title: "v5"}, sqldb.Conflict("id"), sqldb.Update("title")))
+		if back, _ := ways.Must2(one.One(ctx)); back.Title != "v5" || back.Version != 5 {
+			t.Fatalf("back %+v", back)
+		}
+
+		kept := ways.Must(tasks.History(ctx, 1))
+		wantVersions(t, kept, "4 v2", "3 v2", "2 v2", "1 v1", "0 v0")
+		if !kept[0].Row.Done || kept[4].Row.Done {
+			t.Fatalf("done %+v", kept)
+		}
+		if kept[1].Row.DeletedAt == nil || kept[2].Row.DeletedAt != nil {
+			t.Fatalf("the mark is a version too: %+v", kept)
+		}
+		for _, each := range kept {
+			if away := each.At.Sub(started).Abs(); away > time.Minute {
+				t.Fatalf("replaced %v from now", away)
+			}
+		}
+		rows := sqldb.OpenTable[sqldb.Row](db, "tasks", sqldb.Version("version"), sqldb.History{Table: "tasks_history"})
+		if _, found := ways.Must(rows.History(ctx, 1))[0].Row["changed_at"]; found {
+			t.Fatal("changed_at is the entry's At, and no column of its row")
+		}
+
+		ways.Must(db.Exec(ctx, `update tasks set title = 'by hand' where id = 1`))
+		if err := db.Batch(ctx, sqldb.SQL(`update tasks set title = 'in a batch' where id = 1`)); err != nil {
+			t.Fatal(err)
+		}
+		if kept := ways.Must(tasks.History(ctx, 1)); len(kept) != 5 {
+			t.Fatalf("a statement by hand kept %q", versions(kept))
+		}
+		ways.Must(one.Update(ctx, sqldb.Set{"title": "v6"}))
+		wantVersions(t, ways.Must(tasks.History(ctx, 1))[:1], "5 in a batch")
+	})
+}
+
+// contract: SQL-29
+func TestAnEditThatConflictsMeetsNoRowOrRollsBackKeepsNothing(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := past(t, store)
+		history := sqldb.History{Table: "tasks_history"}
+		tasks := versioned(db, history)
+		ways.Must(tasks.Insert(ctx, Versioned{ID: 1, Title: "v0"}))
+		_, err := tasks.Where(sqldb.Eq{"id": 1}).Update(ctx, sqldb.Set{"title": "late"}, sqldb.IfVersion(7))
+		is(t, err, tinystore.ErrConflict)
+		if done := ways.Must(tasks.Where(sqldb.Eq{"id": 2}).Update(ctx, sqldb.Set{"title": "no one"})); done.Changes != 0 {
+			t.Fatalf("no one's %+v", done)
+		}
+
+		changed := errors.New("changed my mind")
+		var inside []sqldb.Past[Versioned]
+		err = db.Tx(ctx, func(tx *sqldb.Tx) error {
+			tasks := versioned(tx, history)
+			if _, err := tasks.Where(sqldb.Eq{"id": 1}).Update(ctx, sqldb.Set{"title": "undone"}, sqldb.IfVersion(0)); err != nil {
+				return err
+			}
+			if _, err := tasks.Upsert(ctx, Versioned{ID: 1, Title: "too"}, sqldb.Conflict("id"), sqldb.Update("title")); err != nil {
+				return err
+			}
+			var err error
+			if inside, err = tasks.History(ctx, 1); err != nil {
+				return err
+			}
+			return changed
+		})
+		is(t, err, changed)
+		wantVersions(t, inside, "1 undone", "0 v0")
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)))
+
+		err = db.Tx(ctx, func(tx *sqldb.Tx) error {
+			_, err := versioned(tx, history).Where(sqldb.Eq{"id": 1}).Delete(ctx)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)), "0 v0")
+	})
+}
+
+// contract: SQL-30
+func TestAHistoryHoldsTheNewestVersionsOfEachRowAndARowDeletedForGoodTakesItsOwn(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := past(t, store)
+		history := sqldb.History{Table: "tasks_history", Keep: 3}
+		tasks := versioned(db, history)
+		ways.Must(tasks.InsertMany(ctx, []Versioned{{ID: 1, Title: "v0"}, {ID: 2, Title: "v0"}}))
+		for edit := 1; edit <= 5; edit++ {
+			both := tasks.Where(sqldb.Eq{"id": []int{1, 2}})
+			if done := ways.Must(both.Update(ctx, sqldb.Set{"title": fmt.Sprintf("v%d", edit)})); done.Changes != 2 {
+				t.Fatalf("both %+v", done)
+			}
+		}
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)), "4 v4", "3 v3", "2 v2")
+		wantVersions(t, ways.Must(tasks.History(ctx, 2)), "4 v4", "3 v3", "2 v2")
+
+		ways.Must(tasks.Where(sqldb.Eq{"id": 1}).Delete(ctx))
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)), "5 v5", "4 v4", "3 v3")
+		if done := ways.Must(tasks.DeletedOnly().Where(sqldb.Eq{"id": 1}).Purge(ctx)); done.Changes != 1 {
+			t.Fatalf("purged %+v", done)
+		}
+		wantVersions(t, ways.Must(tasks.History(ctx, 1)))
+		wantVersions(t, ways.Must(tasks.History(ctx, 2)), "4 v4", "3 v3", "2 v2")
+		unmarked := sqldb.OpenTable[Versioned](db, "tasks", sqldb.Version("version"), history)
+		ways.Must(unmarked.Where(sqldb.Eq{"id": 2}).Delete(ctx))
+		wantVersions(t, ways.Must(tasks.History(ctx, 2)))
+	})
+}
+
+func TestTheHistoryOfAKeyOfSeveralColumnsTakesTheirValuesInItsOrder(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		type Course struct {
+			Student string
+			Course  int64
+			Mark    int64
+		}
+		ctx := context.Background()
+		grades := sqldb.OpenTable[Course](past(t, store), "grades", sqldb.Version("version"), sqldb.History{Table: "grades_history"})
+		ways.Must(grades.Insert(ctx, Course{"ada", 7, 3}))
+		ways.Must(grades.Where(sqldb.Eq{"student": "ada"}).Update(ctx, sqldb.Set{"mark": 5}))
+		if kept := ways.Must(grades.History(ctx, 7, "ada")); len(kept) != 1 || kept[0].Row != (Course{"ada", 7, 3}) {
+			t.Fatalf("kept %+v", kept)
+		}
+		if kept := ways.Must(grades.History(ctx, 8, "ada")); len(kept) != 0 {
+			t.Fatalf("another row's %+v", kept)
+		}
+		_, err := grades.History(ctx, 7)
+		refusedWith(t, err, "sql past: table grades: its key is (course, student), and History was given 1 values")
+	})
+}
+
+// contract: SQL-31
+func TestAHistoryThatCannotHoldItsTableAndAnEditWhoseAuthorIsUnsaidAreRefused(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := past(t, store)
+		tasks := versioned(db, sqldb.History{Table: "tasks_history", By: "updated_by"})
+		ways.Must(tasks.Insert(ctx, Versioned{ID: 1, Title: "v0", UpdatedBy: "ann"}))
+		one := tasks.Where(sqldb.Eq{"id": 1})
+		_, err := one.Update(ctx, sqldb.Set{"title": "whose?"})
+		refusedWith(t, err, "sql past: table tasks: an update sets updated_by, who makes it: the history tells versions by it")
+		_, err = tasks.Upsert(ctx, Versioned{ID: 1, Title: "whose?", UpdatedBy: "ben"}, sqldb.Conflict("id"), sqldb.Update("title"))
+		refusedWith(t, err, "sql past: table tasks: an upsert sets updated_by, who makes it: the history tells versions by it")
+
+		ways.Must(db.Exec(ctx, `alter table tasks add column priority integer`))
+		_, err = one.Update(ctx, sqldb.Set{"title": "v1", "updated_by": "ben"})
+		refusedWith(t, err, "table tasks: its history tasks_history has no column priority: add it in a migration")
+		if title := ways.Must(sqldb.Scalar[string](ctx, db, `select title from tasks`)); title != "v0" {
+			t.Fatalf("a refused edit wrote %s", title)
+		}
+		if n := ways.Must(sqldb.Scalar[int64](ctx, db, `select count(*) from tasks_history`)); n != 0 {
+			t.Fatalf("a refused edit kept %d", n)
+		}
+
+		for _, refused := range []struct {
+			opts []sqldb.TableOption
+			why  string
+		}{
+			{[]sqldb.TableOption{sqldb.History{Table: "tasks_history"}}, "open the table with a version column"},
+			{[]sqldb.TableOption{sqldb.Version("version"), sqldb.History{Table: "tasks_history", Keep: -1}}, "a history keeps 1 version at least"},
+			{[]sqldb.TableOption{sqldb.Version("version"), sqldb.History{Table: "tasks_history", Merge: -time.Second}}, "a history's merge of -1s"},
+			{[]sqldb.TableOption{sqldb.Version("version"), sqldb.History{}}, "a history names its table"},
+		} {
+			_, err := sqldb.OpenTable[Versioned](db, "tasks", refused.opts...).Where(sqldb.Eq{"id": 1}).Update(ctx, sqldb.Set{"title": "v1"})
+			refusedWith(t, err, refused.why)
+		}
+		_, err = sqldb.OpenTable[Versioned](db, "tasks", sqldb.Version("version")).History(ctx, 1)
+		refusedWith(t, err, "open the table with sqldb.History")
+	})
+}
+
+// contract: SQL-30, SQL-31
+func TestAHistoryMergesOneAuthorsEditsWithinItsSpanOnTheStoresClock(t *testing.T) {
+	start := time.Date(2026, 12, 1, 9, 0, 0, 750_000_000, time.UTC)
+	opens := []struct {
+		name  string
+		ready bool
+		opts  []tinystore.Option
+	}{
+		{"the core in this process", ways.Library() != "", []tinystore.Option{tinystore.Library(ways.Library())}},
+		{"a private child", ways.Binary() != "", []tinystore.Option{tinystore.Private(), tinystore.Binary(ways.Binary())}},
+	}
+	for _, way := range opens {
+		t.Run(way.name, func(t *testing.T) {
+			if !way.ready {
+				t.Skip("not built here")
+			}
+			defer ways.Recover(t)
+			ctx := context.Background()
+			store := ways.Must(tinystore.Open(ctx, t.TempDir(), append(way.opts, tinystore.Clock(start))...))
+			defer store.Close()
+			db := past(t, store)
+			tasks := versioned(db, sqldb.History{Table: "tasks_history", Merge: 10 * time.Minute, By: "updated_by"})
+			ways.Must(tasks.Insert(ctx, Versioned{ID: 1, Title: "v0", UpdatedBy: "ann"}))
+			one := tasks.Where(sqldb.Eq{"id": 1})
+			edit := func(by, title string) {
+				ways.Must(one.Update(ctx, sqldb.Set{"title": title, "updated_by": by}))
+				ways.Must(0, store.Clock().Advance(ctx, time.Minute))
+			}
+			// the newest version kept, and when it was replaced after the start
+			newest := func(want string, after time.Duration) {
+				t.Helper()
+				kept := ways.Must(tasks.History(ctx, 1))
+				wantVersions(t, kept[:1], want)
+				if at := kept[0].At.Sub(start); at != after {
+					t.Fatalf("%s replaced after %v, want %v", want, at, after)
+				}
+			}
+
+			edit("ann", "ann 1")
+			edit("ann", "ann 2")
+			edit("ann", "ann 3")
+			newest("0 v0", 0)
+			edit("ben", "ben 1")
+			edit("ben", "ben 2")
+			newest("3 ann 3", 3*time.Minute)
+			ways.Must(0, store.Clock().Advance(ctx, 10*time.Minute))
+			edit("ben", "ben 3")
+			newest("5 ben 2", 15*time.Minute)
+			// a delete names no one, and merges with nothing
+			ways.Must(one.Delete(ctx))
+			newest("6 ben 3", 16*time.Minute)
+			wantVersions(t, ways.Must(tasks.History(ctx, 1)), "6 ben 3", "5 ben 2", "3 ann 3", "0 v0")
+
+			inSeconds := sqldb.OpenTable[Versioned](db, "tasks", sqldb.Deleted("deleted_at", sqldb.Seconds), sqldb.Version("version"),
+				sqldb.History{Table: "tasks_history"})
+			ways.Must(inSeconds.Insert(ctx, Versioned{ID: 2, Title: "v0"}))
+			ways.Must(inSeconds.Where(sqldb.Eq{"id": 2}).Update(ctx, sqldb.Set{"title": "v1"}))
+			second := start.Add(16 * time.Minute).Truncate(time.Second)
+			if kept := ways.Must(sqldb.Scalar[int64](ctx, db, `select changed_at from tasks_history where id = 2`)); kept != second.Unix() {
+				t.Fatalf("kept %d, want the clock's second %d", kept, second.Unix())
+			}
+			if at := ways.Must(inSeconds.History(ctx, 2))[0].At; !at.Equal(second) {
+				t.Fatalf("replaced at %v, want %v", at, second)
+			}
+		})
+	}
+}

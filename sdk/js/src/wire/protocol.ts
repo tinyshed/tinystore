@@ -14158,6 +14158,121 @@ export const SqlText = message(
 )
 
 /**
+ * What a write of a table's handle keeps of the rows it changes: each as it
+ * was, in a table of the program's own beside it, with the store's time in
+ * changed_at, in the write's own savepoint. The history has every column of
+ * the table, changed_at, and the table's primary key with version last, or
+ * the write is invalid. A statement that begins with delete takes the rows'
+ * history with them.
+ */
+export const SqlHistory = message(
+	'sql.History',
+	{
+		/** the table the statement writes */
+		table: [1, str],
+		history: [2, str],
+		/** the table's version column */
+		version: [3, str],
+		/** the newest past versions of a row kept; every one when absent */
+		keep: [4, uint],
+		/** an update this close to the row's newest past version keeps none of its own; each keeps one when absent */
+		merge: [5, uint],
+		/** merges only while this column stays as it was */
+		by: [6, str],
+		/** s or ms: what changed_at counts in; ms when absent */
+		unit: [7, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.table !== undefined) {
+				w.field(1)
+				w.str(v.table)
+				n++
+			}
+			if (v.history !== undefined) {
+				w.field(2)
+				w.str(v.history)
+				n++
+			}
+			if (v.version !== undefined) {
+				w.field(3)
+				w.str(v.version)
+				n++
+			}
+			if (v.keep !== undefined) {
+				w.field(4)
+				w.uint(v.keep)
+				n++
+			}
+			if (v.merge !== undefined) {
+				w.field(5)
+				w.uint(v.merge)
+				n++
+			}
+			if (v.by !== undefined) {
+				w.field(6)
+				w.str(v.by)
+				n++
+			}
+			if (v.unit !== undefined) {
+				w.field(7)
+				w.str(v.unit)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $table: string | undefined
+			let $history: string | undefined
+			let $version: string | undefined
+			let $keep: number | undefined
+			let $merge: number | undefined
+			let $by: string | undefined
+			let $unit: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$table = r.str()
+						break
+					case 2:
+						$history = r.str()
+						break
+					case 3:
+						$version = r.str()
+						break
+					case 4:
+						$keep = r.uint()
+						break
+					case 5:
+						$merge = r.uint()
+						break
+					case 6:
+						$by = r.str()
+						break
+					case 7:
+						$unit = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				table: $table,
+				history: $history,
+				version: $version,
+				keep: $keep,
+				merge: $merge,
+				by: $by,
+				unit: $unit,
+			}
+		},
+	},
+)
+
+/**
  * A statement on a database: a write, or a read answered by its columns.
  */
 export const SqlStatement = message(
@@ -14168,6 +14283,8 @@ export const SqlStatement = message(
 		values: [3, list(sqlValue)],
 		/** s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it */
 		now: [4, str],
+		/** a write of a table's handle that keeps the rows it changes */
+		history: [5, SqlHistory],
 	},
 	{
 		write(w, v) {
@@ -14196,6 +14313,11 @@ export const SqlStatement = message(
 				w.str(v.now)
 				n++
 			}
+			if (v.history !== undefined) {
+				w.field(5)
+				SqlHistory.write(w, v.history)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -14203,6 +14325,7 @@ export const SqlStatement = message(
 			let $text: string | undefined
 			let $values: (SqlValue | boolean)[] | undefined
 			let $now: string | undefined
+			let $history: Read<typeof SqlHistory.fields> | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -14223,12 +14346,15 @@ export const SqlStatement = message(
 					case 4:
 						$now = r.str()
 						break
+					case 5:
+						$history = SqlHistory.read(r)
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle, text: $text, values: $values, now: $now }
+			return { handle: $handle, text: $text, values: $values, now: $now, history: $history }
 		},
 	},
 )
@@ -14344,6 +14470,8 @@ export const SqlQuery = message(
 		/** all, one, scalar or each */
 		want: [4, str],
 		order: [5, list(SqlOrder)],
+		/** an upsert's, with want all or one */
+		history: [6, SqlHistory],
 	},
 	{
 		write(w, v) {
@@ -14380,6 +14508,11 @@ export const SqlQuery = message(
 				}
 				n++
 			}
+			if (v.history !== undefined) {
+				w.field(6)
+				SqlHistory.write(w, v.history)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -14388,6 +14521,7 @@ export const SqlQuery = message(
 			let $values: (SqlValue | boolean)[] | undefined
 			let $want: string | undefined
 			let $order: Read<typeof SqlOrder.fields>[] | undefined
+			let $history: Read<typeof SqlHistory.fields> | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -14417,12 +14551,22 @@ export const SqlQuery = message(
 						$order = items0
 						break
 					}
+					case 6:
+						$history = SqlHistory.read(r)
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle, text: $text, values: $values, want: $want, order: $order }
+			return {
+				handle: $handle,
+				text: $text,
+				values: $values,
+				want: $want,
+				order: $order,
+				history: $history,
+			}
 		},
 	},
 )
@@ -14874,6 +15018,8 @@ export const SqlTxCall = message(
 		parts: [7, bool],
 		/** s or ms: the store's time in this unit is the first ?'s value, before values, as a statement's */
 		now: [8, str],
+		/** as a statement's */
+		history: [9, SqlHistory],
 	},
 	{
 		write(w, v) {
@@ -14922,6 +15068,11 @@ export const SqlTxCall = message(
 				w.str(v.now)
 				n++
 			}
+			if (v.history !== undefined) {
+				w.field(9)
+				SqlHistory.write(w, v.history)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -14933,6 +15084,7 @@ export const SqlTxCall = message(
 			let $body: Uint8Array | undefined
 			let $parts: boolean | undefined
 			let $now: string | undefined
+			let $history: Read<typeof SqlHistory.fields> | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -14965,6 +15117,9 @@ export const SqlTxCall = message(
 					case 8:
 						$now = r.str()
 						break
+					case 9:
+						$history = SqlHistory.read(r)
+						break
 					default:
 						r.skip()
 				}
@@ -14979,6 +15134,7 @@ export const SqlTxCall = message(
 				body: $body,
 				parts: $parts,
 				now: $now,
+				history: $history,
 			}
 		},
 	},

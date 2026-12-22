@@ -9,6 +9,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, Statement, params_from_iter};
 
 use super::database::Done;
+use super::history;
 #[cfg(feature = "search")]
 use super::rows::Rows;
 use super::rows::{Answer, Held, failure};
@@ -91,11 +92,12 @@ pub(crate) fn read<A: Answer>(connection: &Connection, statement: &Sql, wanted: 
 /// Runs `statement` on the writer and keeps its rows. Called in a savepoint,
 /// so a write whose rows break the call's shape, two for `one`, rolls back.
 pub(crate) fn write<A: Answer>(connection: &Connection, statement: &Sql, wanted: Wanted, held: Held) -> Result<A> {
-    given(statement.text(), || {
+    let answer = || {
         let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
         let writes = !prepared.readonly();
         answered(&mut prepared, statement, (wanted, writes), held)
-    })
+    };
+    history::kept(connection, statement, || given(statement.text(), answer))
 }
 
 /// The rows a compiled statement gives with its values, as `wanted` shapes
@@ -208,7 +210,7 @@ fn hit_rows<R>(
 
 /// Runs `statement` on the writer to its end and says what it changed.
 pub(crate) fn exec(connection: &Connection, statement: &Sql) -> Result<Done> {
-    given(statement.text(), || exec_given(connection, statement))
+    history::kept(connection, statement, || given(statement.text(), || exec_given(connection, statement)))
 }
 
 fn exec_given(connection: &Connection, statement: &Sql) -> Result<Done> {
@@ -221,7 +223,8 @@ fn exec_given(connection: &Connection, statement: &Sql) -> Result<Done> {
     // SQLite counts `changes` only for an insert, update or delete: a schema
     // change or a pragma would report another write's count otherwise.
     let total = connection.total_changes();
-    let same_rowid = writes.then(|| inserted_again(connection, before)).transpose()?;
+    let kept_in = statement.keeping().map(|keeping| keeping.history.clone());
+    let same_rowid = writes.then(|| inserted_again(connection, before, kept_in)).transpose()?;
     let ran = run_to_end(&mut prepared, statement);
     if same_rowid.is_some() {
         connection
@@ -249,13 +252,14 @@ fn run_to_end(prepared: &mut Statement<'_>, statement: &Sql) -> Result<()> {
 /// chat was row 1 of another, and comparing rowids alone would answer 0. The
 /// store's own tables take rows only from its triggers, never from the
 /// statement: a table's index notes an updated row's key as row 1 of a table
-/// emptied at every commit.
-fn inserted_again(connection: &Connection, before: i64) -> Result<Arc<AtomicBool>> {
+/// emptied at every commit. Nor is a row's past version, which goes into the
+/// table `kept_in`, the statement's.
+fn inserted_again(connection: &Connection, before: i64, kept_in: Option<String>) -> Result<Arc<AtomicBool>> {
     let seen = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&seen);
     connection
         .update_hook(Some(move |action, _: &str, table: &str, rowid| {
-            let own = table.starts_with("_tinystore_");
+            let own = table.starts_with("_tinystore_") || kept_in.as_deref() == Some(table);
             if action == rusqlite::hooks::Action::SQLITE_INSERT && rowid == before && !own {
                 flag.store(true, Ordering::Relaxed);
             }

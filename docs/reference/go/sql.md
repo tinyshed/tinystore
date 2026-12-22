@@ -13,7 +13,7 @@ All is every row a statement gives, read into T: a struct, a map, or one column'
 ## Columns
 
 ```go
-func Columns[T any](ctx context.Context, db *DB, text string, args ...any) (T, error)
+func Columns[T any](ctx context.Context, from Source, text string, args ...any) (T, error)
 ```
 
 Columns is what All gives, by its columns: T is a struct whose fields are slices, one a column, by the column's name; a nil pointer where a row holds NULL. For rows by the thousand, a chart's points: they come faster, and nobody turns rows into columns after.
@@ -101,7 +101,7 @@ Column is a column a statement answers: its name as its rows name it, and the ty
 ### Describe
 
 ```go
-func Describe(ctx context.Context, db *DB, text string, args ...any) ([]Column, error)
+func Describe(ctx context.Context, from Source, text string, args ...any) ([]Column, error)
 ```
 
 Describe is the columns a statement answers, in its order, whether or not it answers a row: the server compiles it and runs nothing. Text alone is described with its ?s left without values; a statement that writes is invalid.
@@ -280,6 +280,34 @@ type Eq map[string]any
 
 Eq is equal values by column, written in the order of the columns' names: nil is is null, and a slice in (...).
 
+## History
+
+```go
+type History struct {
+	// Table is the table a migration made for them: every column of the
+	// table it is the history of, changed_at, an integer, and the primary key
+	// of that table with its version column last.
+	Table string
+	// Keep is the past versions kept of a row, the newest ones; every one
+	// when 0.
+	Keep int
+	// Merge has edits this soon after a row's newest past version add none
+	// of their own, so that a person who saves every few seconds leaves one
+	// version and not fifty: with By, only while the same one edits.
+	Merge time.Duration
+	// By is the table's column that names who made a version: an Update and
+	// an upsert must set it, since one that forgot would pass for the one
+	// before.
+	By string
+}
+```
+
+History keeps each row of a versioned table as it was before an edit of the table changed it, in a table of the program's own beside it, which the table's History reads:
+
+	sqldb.History{Table: "tasks_history", Keep: 50, Merge: 10 * time.Minute, By: "updated_by"}
+
+An Update, a Delete that marks, a Restore and an upsert's update keep the rows they change in the same write, both or neither, and a row deleted for good takes its history with it. SQL by hand, a batch and a mirror keep nothing.
+
 ## ListOption
 
 ```go
@@ -442,6 +470,17 @@ type Page[T any] struct {
 ```
 
 Page is a page of a query's rows, and the cursor that reads the next: "" when no row follows.
+
+## Past
+
+```go
+type Past[T any] struct {
+	Row T
+	At  time.Time
+}
+```
+
+Past is a past version of a row: the row as it was, its version with it, and when an edit replaced it.
 
 ## Piece
 
@@ -711,6 +750,31 @@ func (q *Query[T]) WithDeleted() *Query[T]
 
 WithDeleted is the query of every row, those the deleted column marks among them.
 
+## Reader
+
+```go
+type Reader struct {
+	// contains filtered or unexported fields
+}
+```
+
+Reader reads several databases in one statement, each by its name as SQL's schema, from [OpenReader](#openreader). All, One, Scalar, Each, Columns and Describe take it as they take a database; a write goes through a database of its own.
+
+### OpenReader
+
+```go
+func OpenReader(ctx context.Context, store *tinystore.Store, databases ...*DB) (*Reader, error)
+```
+
+OpenReader reads several of the store's databases in one statement, up to ten. It only reads, and no transaction is over two. Each is read as it stood when the statement first read it, which is no one moment of them all.
+
+	both, err := sqldb.OpenReader(ctx, store, lms, university)
+	enrolled, err := sqldb.All[Enrolled](ctx, both, `
+		select e.user_id, c.title from lms.enrolments e
+		join university.courses c on c.id = e.course_id where e.user_id = ?`, userID)
+
+A name SQL reads as something else is quoted, "my-app".notes. Open it once, beside the databases.
+
 ## ReplaceOption
 
 ```go
@@ -798,6 +862,16 @@ type Set map[string]any
 
 Set is the columns an update sets: values, or pieces of SQL.
 
+## Source
+
+```go
+type Source interface {
+	// contains filtered or unexported methods
+}
+```
+
+Source is what Columns and Describe read: a database, or a reader of several.
+
 ## Statement
 
 ```go
@@ -834,6 +908,14 @@ func OpenTable[T any](r Runner, name string, opts ...TableOption) *Table[T]
 OpenTable is a table of a database, or of a transaction of it, "orders" or "orders as o", typed where it opens. It costs nothing until its first call.
 
 	tasks := sqldb.OpenTable[Task](db, "tasks", sqldb.Deleted("deleted_at"), sqldb.Version("version"))
+
+### Table.History
+
+```go
+func (t *Table[T]) History(ctx context.Context, key ...any) ([]Past[T], error)
+```
+
+History is the past versions of the row under key, the newest first, from the table the option History names: each the row as it was, as All reads one, and when an edit replaced it. The key is the primary key's value, or the values of a key of several columns in its order: History(ctx, 7, "a"). The row as it is now is not among them, nor need it be there: a marked row's history reads on.
 
 ### Table.Insert
 
@@ -883,7 +965,7 @@ type TableOption interface {
 }
 ```
 
-TableOption is how a table opens: Deleted, Version.
+TableOption is how a table opens: Deleted, Version, History.
 
 ### Deleted
 

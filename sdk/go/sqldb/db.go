@@ -241,7 +241,7 @@ func (db *DB) rows(ctx context.Context, statement Piece, want string) (answered,
 		return answered{}, statement.err
 	}
 	parts, err := db.download(ctx, statement, wire.MethodSqlQuery, func(handle uint64) []byte {
-		return wire.Encode(&wire.SqlQuery{Handle: handle, Text: statement.text, Values: statement.values, Want: want})
+		return wire.Encode(&wire.SqlQuery{Handle: handle, Text: statement.text, Values: statement.values, Want: want, History: statement.history})
 	})
 	if err != nil {
 		return answered{}, err
@@ -291,7 +291,10 @@ func (db *DB) exec(ctx context.Context, statement Piece) (Result, error) {
 			return err
 		}
 		values, now := stamped(c, statement)
-		answer, err := c.Session.Call(ctx, wire.MethodSqlExec, wire.Encode(&wire.SqlStatement{Handle: handle, Text: statement.text, Values: values, Now: now}))
+		// a history leaves whatever the server's release: an older one refuses the
+		// write, where one sent without it would lose the old rows unsaid
+		body := wire.SqlStatement{Handle: handle, Text: statement.text, Values: values, Now: now, History: statement.history}
+		answer, err := c.Session.Call(ctx, wire.MethodSqlExec, wire.Encode(&body))
 		if err != nil {
 			return err
 		}

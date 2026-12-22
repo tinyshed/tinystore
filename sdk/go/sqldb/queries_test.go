@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"tinyshed.org/tinystore/internal/core"
@@ -17,8 +18,8 @@ import (
 )
 
 // Every query of testdata/sql/queries.json, built with this SDK's builder
-// from its steps: the text and the values it sends, which every SDK's builder
-// must write alike. A runner that records what it is given stands for a database.
+// from its steps: the text, the values and what a write keeps in a history,
+// which every SDK's builder must send alike. A runner that records what it is given stands for a database.
 
 type recorder struct{ last *Piece }
 
@@ -42,8 +43,14 @@ type vector struct {
 	Name    string `json:"name"`
 	Table   string `json:"table"`
 	Options struct {
-		Deleted string `json:"deleted"`
+		Deleted any    `json:"deleted"`
 		Version string `json:"version"`
+		History *struct {
+			Table string `json:"table"`
+			Keep  int    `json:"keep"`
+			Merge string `json:"merge"`
+			By    string `json:"by"`
+		} `json:"history"`
 	} `json:"options"`
 	Steps   []json.RawMessage `json:"steps"`
 	Update  [][]any           `json:"update"`
@@ -57,9 +64,59 @@ type vector struct {
 	List    *struct {
 		Limit int `json:"limit"`
 	} `json:"list"`
-	Text    string `json:"text"`
-	Values  []any  `json:"values"`
-	Refused string `json:"refused"`
+	Text    string         `json:"text"`
+	Values  []any          `json:"values"`
+	History map[string]any `json:"history"`
+	Refused string         `json:"refused"`
+}
+
+// opening is a table's options as a vector gives them.
+func opening(t *testing.T, v vector) []TableOption {
+	t.Helper()
+	var opts []TableOption
+	switch deleted := v.Options.Deleted.(type) {
+	case string:
+		opts = append(opts, Deleted(deleted))
+	case map[string]any:
+		opts = append(opts, Deleted(deleted["column"].(string), Unit(deleted["unit"].(string))))
+	}
+	if v.Options.Version != "" {
+		opts = append(opts, Version(v.Options.Version))
+	}
+	if h := v.Options.History; h != nil {
+		history := History{Table: h.Table, Keep: h.Keep, By: h.By}
+		if h.Merge != "" {
+			merge, err := time.ParseDuration(h.Merge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history.Merge = merge
+		}
+		opts = append(opts, history)
+	}
+	return opts
+}
+
+// carried is what a statement carries of a history, as the vectors say it;
+// nil for a statement that carries none.
+func carried(h *wire.SqlHistory) map[string]any {
+	if h == nil {
+		return nil
+	}
+	out := map[string]any{"table": h.Table, "history": h.History, "version": h.Version}
+	if h.Keep != nil {
+		out["keep"] = float64(*h.Keep)
+	}
+	if h.Merge != nil {
+		out["merge"] = float64(*h.Merge)
+	}
+	if h.By != nil {
+		out["by"] = *h.By
+	}
+	if h.Unit != nil {
+		out["unit"] = *h.Unit
+	}
+	return out
 }
 
 // upserting is an upsert's options as a vector gives them: an absent update names none.
@@ -230,13 +287,7 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 			// each vector's own, so that the refusal of the one before stays there
 			var err error
 			r := &recorder{}
-			var opts []TableOption
-			if v.Options.Deleted != "" {
-				opts = append(opts, Deleted(v.Options.Deleted))
-			}
-			if v.Options.Version != "" {
-				opts = append(opts, Version(v.Options.Version))
-			}
+			opts := opening(t, v)
 			table := OpenTable[Row](r, v.Table, opts...)
 			q := table.Query
 			for _, step := range v.Steps {
@@ -285,9 +336,9 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 			case v.List != nil:
 				_, err = q.List(ctx, Limit(v.List.Limit))
 			}
-			gotText, gotValues := "", []any(nil)
+			gotText, gotValues, gotHistory := "", []any(nil), map[string]any(nil)
 			if err == nil && r.last != nil {
-				gotText, gotValues = r.last.text, r.last.values
+				gotText, gotValues, gotHistory = r.last.text, r.last.values, carried(r.last.history)
 			} else if err == nil {
 				gotText, gotValues, err = q.SQL()
 			}
@@ -310,6 +361,9 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 				if !reflect.DeepEqual(keptValue(gotValues[i]), v.Values[i]) {
 					t.Fatalf("value %d: %#v, want %#v", i, gotValues[i], v.Values[i])
 				}
+			}
+			if !reflect.DeepEqual(gotHistory, v.History) {
+				t.Fatalf("history %v, want %v", gotHistory, v.History)
 			}
 		})
 	}

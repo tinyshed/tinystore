@@ -30,6 +30,7 @@ mod each;
 mod engine;
 #[cfg(feature = "replication")]
 pub(crate) mod forward;
+mod history;
 mod included;
 mod mark;
 mod migrations;
@@ -48,6 +49,7 @@ pub use batch::Write;
 pub use database::{Database, DatabaseBuilder, Done};
 pub use describe::Column;
 pub use each::Each;
+pub use history::{History, Past};
 pub use mark::Mark;
 pub use migrations::Migrations;
 pub use mirror::{Changed, Diff, Guarded, Mirror, MirrorBuilder, Run, TxMirror};
@@ -66,6 +68,7 @@ pub use tx::Tx;
 pub(crate) use {
     columns::{Columns, Packed},
     database::is_query,
+    history::Keeping,
     mark::Unit,
     mirror::{Fits, Given, Listed, Shape, Staged, row_bytes},
     rows::{Answer, Held, Keep, Kept},
@@ -86,6 +89,7 @@ pub(crate) use {
 #[cfg(feature = "async")]
 pub(crate) use {
     each::PART_BYTES,
+    history::{Keeper, key_of},
     query::{Edit, Paging, Parts, Sees, insert_sql, plan_of, upsert_sql},
     rows::{Decoding, Nested},
 };

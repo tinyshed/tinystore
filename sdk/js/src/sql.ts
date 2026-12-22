@@ -149,14 +149,40 @@ export class Sql {
 	readonly bare: boolean
 	/** the unit of the store's time that the first ? takes, before values: what a table's delete marks with */
 	readonly now: Unit | undefined
+	/** what a write of a table's handle keeps of the rows it changes, on a handle with a history */
+	readonly history: Keeping | undefined
 
 	/** Pieces come from `sql`. */
-	constructor(text: string, values: readonly SqlArg[], bare = false, now?: Unit) {
+	constructor(
+		text: string,
+		values: readonly SqlArg[],
+		bare = false,
+		now?: Unit,
+		history?: Keeping,
+	) {
 		this.text = text
 		this.values = values
 		this.bare = bare
 		this.now = now
+		this.history = history
 	}
+}
+
+/**
+ * What the server keeps of the rows a write changes: each as it was, in the
+ * table `history`, in the write's own savepoint. The names are the tables'
+ * and columns' own, unquoted.
+ */
+export interface Keeping {
+	table: string
+	history: string
+	version: string
+	keep?: number | undefined
+	/** milliseconds; none for a write that merges with none before it */
+	merge?: number | undefined
+	by?: string | undefined
+	/** what `changed_at` counts in, the table's mark's unit */
+	unit: Unit
 }
 
 /** What a mark's number counts since 1970: seconds, as SQLite's `unixepoch()` gives them, or milliseconds. */
@@ -165,20 +191,19 @@ export type Unit = 's' | 'ms'
 /**
  * A statement as it leaves on a connection: the store's time for its first
  * ?, which the server reads from its clock, a test's clock among them; a
- * server older than this SDK, which reads no `now`, takes this process's.
+ * server older than this SDK, which reads no `now`, takes this process's. A
+ * history leaves whatever the server's release: an older one refuses the
+ * write, where one sent without it would lose the old rows unsaid.
  */
 function stampedOn(
 	connection: Connection,
-	piece: Sql,
-): { text: string; values: SqlArg[]; now?: Unit | undefined } {
-	if (piece.now === undefined) {
-		return { text: piece.text, values: [...piece.values] }
+	{ text, values, now, history }: Sql,
+): { text: string; values: SqlArg[]; now?: Unit | undefined; history?: Keeping | undefined } {
+	if (now === undefined || ofThisRelease(connection)) {
+		return { text, values: [...values], now, history }
 	}
-	if (ofThisRelease(connection)) {
-		return { text: piece.text, values: [...piece.values], now: piece.now }
-	}
-	const now = piece.now === 's' ? Math.floor(Date.now() / 1000) : Date.now()
-	return { text: piece.text, values: [now, ...piece.values] }
+	const taken = now === 's' ? Math.floor(Date.now() / 1000) : Date.now()
+	return { text, values: [taken, ...values], history }
 }
 
 /**
@@ -1291,8 +1316,9 @@ export class Database implements Runner, Home {
 	}
 
 	async rows(statement: Sql, want: Want): Promise<Answered> {
+		const { text, values, history } = statement
 		const parts = await this.#answered(statement, methods['sql.query'], handle =>
-			SqlQuery.encode({ handle, text: statement.text, values: [...statement.values], want }),
+			SqlQuery.encode({ handle, text, values: [...values], want, history }),
 		)
 		return joined(parts)
 	}

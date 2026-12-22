@@ -1,5 +1,5 @@
 {
-  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}, which reads one row more than its limit: the row says whether another page follows. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version}, are the columns it marks a deleted row in and counts a row's versions in; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in.",
+  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}, which reads one row more than its limit: the row says whether another page follows. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version, history}, are the column it marks a deleted row in, a name or {column, unit}, the column it counts a row's versions in, and where it keeps their past versions, {table, keep, merge, by}, merge a duration's text; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in. A query whose write keeps the rows it changes has a history: what its statement carries of it, {table, history, version, keep, merge, by, unit}, its names unquoted, merge in milliseconds and unit always said; the statement of a query without one carries none.",
   "queries": [
     {
       "name": "equal values in the order of their names, a group of alternatives, an order and a limit",
@@ -1520,6 +1520,456 @@
         }
       ],
       "refused": "the version column is the handle's to raise"
+    },
+    {
+      "name": "an update of a table with a history carries what the server keeps of the rows it changes",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "from b"
+        ],
+        [
+          "updated_by",
+          "ben"
+        ]
+      ],
+      "text": "update \"tasks\" set \"title\" = ?, \"updated_by\" = ?, \"version\" = \"version\" + 1 where \"id\" = ? and \"deleted_at\" is null",
+      "values": [
+        "from b",
+        "ben",
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "keep": 50,
+        "merge": 600000,
+        "by": "updated_by",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "a history that says its table alone keeps every version, and counts in the unit of the table's mark",
+      "table": "tasks",
+      "options": {
+        "deleted": {
+          "column": "deleted_at",
+          "unit": "s"
+        },
+        "version": "version",
+        "history": {
+          "table": "tasks_history"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "from b"
+        ]
+      ],
+      "text": "update \"tasks\" set \"title\" = ?, \"version\" = \"version\" + 1 where \"id\" = ? and \"deleted_at\" is null",
+      "values": [
+        "from b",
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "unit": "s"
+      }
+    },
+    {
+      "name": "a history's names go as they are, and the table's without its alias",
+      "table": "tasks as t",
+      "options": {
+        "version": "row\"version",
+        "history": {
+          "table": "tasks\"past"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "from b"
+        ]
+      ],
+      "text": "update \"tasks\" set \"title\" = ?, \"row\"\"version\" = \"row\"\"version\" + 1 where \"id\" = ?",
+      "values": [
+        "from b",
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks\"past",
+        "version": "row\"version",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "an upsert of a table with a history carries it, and names who makes the update",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "upsert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "back"
+          ],
+          [
+            "updated_by",
+            "ben"
+          ]
+        ],
+        {
+          "conflict": "id",
+          "update": [
+            "title",
+            "updated_by"
+          ]
+        }
+      ],
+      "text": "insert into \"tasks\" (\"id\", \"title\", \"updated_by\") values (?, ?, ?) on conflict (\"id\") do update set \"title\" = excluded.\"title\", \"updated_by\" = excluded.\"updated_by\", \"deleted_at\" = null, \"version\" = \"version\" + 1 returning *",
+      "values": [
+        1,
+        "back",
+        "ben"
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "keep": 50,
+        "merge": 600000,
+        "by": "updated_by",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "a restore of a table with a history merges with no version before it",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "restore": true,
+      "text": "update \"tasks\" set \"deleted_at\" = null, \"version\" = \"version\" + 1 where \"id\" = ? and \"deleted_at\" is not null",
+      "values": [
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "keep": 50,
+        "by": "updated_by",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "a purge of a table with a history carries it, for the server to take the rows' history with them",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "deletedOnly": true
+        },
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "purge": true,
+      "text": "delete from \"tasks\" where \"id\" = ? and \"deleted_at\" is not null",
+      "values": [
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "keep": 50,
+        "by": "updated_by",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "a delete for good of a table with a history carries it",
+      "table": "tasks",
+      "options": {
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "delete": true,
+      "text": "delete from \"tasks\" where \"id\" = ?",
+      "values": [
+        1
+      ],
+      "history": {
+        "table": "tasks",
+        "history": "tasks_history",
+        "version": "version",
+        "keep": 50,
+        "by": "updated_by",
+        "unit": "ms"
+      }
+    },
+    {
+      "name": "an insert into a table with a history carries none",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "insert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "a"
+          ],
+          [
+            "updated_by",
+            "ann"
+          ]
+        ]
+      ],
+      "text": "insert into \"tasks\" (\"id\", \"title\", \"updated_by\") values (?, ?, ?) returning *",
+      "values": [
+        1,
+        "a",
+        "ann"
+      ]
+    },
+    {
+      "name": "a read of a table with a history carries none",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "count": true,
+      "text": "select count(*) from \"tasks\" where \"id\" = ? and \"deleted_at\" is null",
+      "values": [
+        1
+      ]
+    },
+    {
+      "name": "an update that leaves unsaid who makes it is refused on a history told by authors",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "whose?"
+        ]
+      ],
+      "refused": "an update sets updated_by, who makes it: the history tells versions by it"
+    },
+    {
+      "name": "an upsert whose update leaves unsaid who makes it is refused on a history told by authors",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "version": "version",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "upsert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "whose?"
+          ],
+          [
+            "updated_by",
+            "ben"
+          ]
+        ],
+        {
+          "conflict": "id",
+          "update": [
+            "title"
+          ]
+        }
+      ],
+      "refused": "an upsert sets updated_by, who makes it: the history tells versions by it"
+    },
+    {
+      "name": "a write of a table with a history and no version column is refused",
+      "table": "tasks",
+      "options": {
+        "deleted": "deleted_at",
+        "history": {
+          "table": "tasks_history",
+          "keep": 50,
+          "merge": "10m",
+          "by": "updated_by"
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "id": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "a"
+        ],
+        [
+          "updated_by",
+          "ann"
+        ]
+      ],
+      "refused": "a history keeps a row's versions: open the table with a version column"
     }
   ]
 }

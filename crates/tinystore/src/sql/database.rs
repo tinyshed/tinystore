@@ -18,7 +18,7 @@ use super::tx::Tx;
 use crate::engine::SharedFile;
 use crate::sqlite::Drafts;
 use crate::text::is_device;
-use crate::{Durability, Error, Result, Store, Transaction};
+use crate::{Clock, Durability, Error, Result, Store, Transaction};
 
 impl Store {
     /// The application's database `name`, `sql/<name>.db` in the store's
@@ -501,6 +501,10 @@ impl Database {
 
     pub(crate) fn now(&self) -> SystemTime {
         self.base.now()
+    }
+
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        self.base.clock()
     }
 
     /// The store the database is open in, while it is open.

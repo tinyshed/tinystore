@@ -287,57 +287,109 @@ meantime.
 
 ## Keep a history of every version
 
-To keep past versions, add a table and a trigger in a migration. This trigger
-saves the old row, with the time of the change, each time the version goes
-up. It also trims each task's history to the last 50 versions, counting the
-current row:
+A handle with a `version` can also keep each row as it was before an edit
+changed it, in a second table. Use it for a task's or a page's past versions:
+who changed what, and what it said before. A migration makes the table, with
+every column of the first one, a `changed_at`, and the version as the last
+column of its primary key:
 
 ```sql
 -- 0002_tasks_history.sql
+alter table tasks add column updated_by text;
+
 create table tasks_history (
     id         integer not null,
-    version    integer not null,
     title      text not null,
+    deleted_at integer,
+    version    integer not null,
+    updated_by text,
     changed_at integer not null,
     primary key (id, version)
 ) strict;
-
-create trigger tasks_history after update on tasks
-when new.version > old.version
-begin
-    insert into tasks_history (id, version, title, changed_at)
-    values (old.id, old.version, old.title, cast(unixepoch('subsec') * 1000 as integer));
-    delete from tasks_history where id = old.id and version <= new.version - 50;
-end;
 ```
 
-Every update through a handle with `version` raises the version, so every
-edit, delete and restore adds one entry. An update written by hand adds none
-unless it raises the version too. `changed_at` comes from SQLite's clock,
-which is the system clock, not the store's clock.
+```ts
+const tasks = db.table<Task>('tasks', {
+	deleted: 'deleted_at',
+	version: 'version',
+	history: { table: 'tasks_history', keep: 50, merge: '10m', by: 'updated_by' },
+})
+await tasks.where({ id: 1 }).update({ title: 'Ship on Friday', updated_by: 'ann' })
 
-To merge a burst of edits by one person into one entry, add `edited_by` and
-`edited_at` columns that your program sets on each edit. Then skip the entry
-when the same person edited less than ten minutes before:
-
-```sql
--- 0003_tasks_history_merge.sql
-alter table tasks add column edited_by text;
-alter table tasks add column edited_at integer;
-
-drop trigger tasks_history;
-create trigger tasks_history after update on tasks
-when new.version > old.version
-    and not (new.edited_by is old.edited_by and new.edited_at - old.edited_at < 600000)
-begin
-    insert into tasks_history (id, version, title, changed_at)
-    values (old.id, old.version, old.title, cast(unixepoch('subsec') * 1000 as integer));
-    delete from tasks_history where id = old.id and version <= new.version - 50;
-end;
+const past = await tasks.history(1) // the newest first
+// [{ row: { id: 1, title: 'Ship it', version: 0, … }, at: 2026-10-09T12:00:00.000Z }]
 ```
 
-Read the history with SQL: `select * from tasks_history where id = ?
-order by version desc`. There is no `tasks.history(id)` call.
+```python
+tasks = db.table(
+    "tasks",
+    Task,
+    deleted="deleted_at",
+    version="version",
+    history=sql.History("tasks_history", keep=50, merge="10m", by="updated_by"),
+)
+await tasks.where(id=1).update(title="Ship on Friday", updated_by="ann")
+
+past = await tasks.history(1)  # the newest first
+# [Past(row=Task(id=1, title='Ship it', version=0, …), at=datetime(2026, 10, 9, 12, 0, tzinfo=UTC))]
+```
+
+```go
+tasks := sqldb.OpenTable[Task](db, "tasks", sqldb.Deleted("deleted_at"), sqldb.Version("version"),
+	sqldb.History{Table: "tasks_history", Keep: 50, Merge: 10 * time.Minute, By: "updated_by"})
+_, err := tasks.Where(sqldb.Eq{"id": 1}).Update(ctx, sqldb.Set{"title": "Ship on Friday", "updated_by": "ann"})
+
+past, err := tasks.History(ctx, 1) // the newest first
+// past[0].Row.Title == "Ship it", past[0].At
+```
+
+```rust
+let tasks = db.table::<Task>("tasks").deleted("deleted_at").version("version").keep_history(
+    History::table("tasks_history").keep(50).merge(Duration::from_mins(10)).by("updated_by"),
+);
+let edit = [("title", sql::value("Ship on Friday")), ("updated_by", sql::value("ann"))];
+tasks.filter(sql::eq("id", &1)).update(edit)?;
+
+let past = tasks.history(&1)?; // the newest first
+// past[0].row.title == "Ship it", past[0].at
+```
+
+`history` takes the row's primary key, or the values of a key of several
+columns in the key's order: `history(7, 'a')`, `history(7, "a")`,
+`History(ctx, 7, "a")` or `history(&(7, "a"))`. Each entry is a whole old
+row, its version among its columns, and `at`, when an edit replaced it by the
+store's clock. The row as it is now is not in the list.
+
+| Option  | Does                                                                                                                                          |
+|---------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `table` | names the history's table                                                                                                                     |
+| `keep`  | keeps this many past versions of a row, the newest; all of them when left out                                                                 |
+| `merge` | an edit this soon after the row's newest entry adds none, so a person who saves every few seconds leaves one                                  |
+| `by`    | names the column that says who made a version: edits merge only while it stays the same, and an update or an upsert that doesn't set it fails |
+
+What each write keeps, in the same commit as the write itself (contract
+SQL-29):
+
+| Write                                                         | Its history                                              |
+|---------------------------------------------------------------|----------------------------------------------------------|
+| an update, a delete that marks, a restore, an upsert's update | each row it changes, as it was                           |
+| an insert, or a row that an upsert's condition left alone     | nothing                                                  |
+| `purge`, or a delete on a table without `deleted`             | goes with the row: it is a delete for good               |
+| SQL by hand, a batch, a [mirror](mirror.md)                   | nothing; the next edit of the handle keeps what it finds |
+
+To take a row back to an old version, update it with that version's fields.
+That is an edit like any other, so it adds an entry of its own.
+
+When a migration adds a column to `tasks`, add it to `tasks_history` in the
+same migration. Until then every edit of the handle fails `invalid` and names
+the missing column, so that no version is kept without it (contract SQL-31).
+
+If you followed the recipe with a trigger that this page had before 0.15,
+drop the trigger in a migration, and add to the history's table the columns
+it lacks, `deleted_at` among them. The entries you have stay.
+
+An edit with a history costs more than one without: SQLite copies each row it
+changes, and the store reads both tables' columns before it writes.
 
 ## See also
 

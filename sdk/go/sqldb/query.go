@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"tinyshed.org/tinystore/internal/core"
 	"tinyshed.org/tinystore/internal/wire"
@@ -82,6 +84,8 @@ type parts struct {
 	deleted string
 	unit    Unit
 	sees    sees
+	// history is what the table's edits keep of the rows they change.
+	history *wire.SqlHistory
 	err     error
 }
 
@@ -143,12 +147,13 @@ type Table[T any] struct {
 
 var tableRef = regexp.MustCompile(`(?i)^\s*([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:as\s+)?([A-Za-z_][\w$]*))?\s*$`)
 
-// TableOption is how a table opens: Deleted, Version.
+// TableOption is how a table opens: Deleted, Version, History.
 type TableOption interface{ table(*tableOptions) }
 
 type tableOptions struct {
 	deleted, version string
 	units            []Unit
+	history          *History
 }
 
 // Unit is what a mark's number counts since 1970: Seconds, as SQLite's
@@ -184,6 +189,74 @@ func Version(column string) TableOption { return versionOption(column) }
 
 func (v versionOption) table(o *tableOptions) { o.version = string(v) }
 
+// History keeps each row of a versioned table as it was before an edit of the
+// table changed it, in a table of the program's own beside it, which the
+// table's History reads:
+//
+//	sqldb.History{Table: "tasks_history", Keep: 50, Merge: 10 * time.Minute, By: "updated_by"}
+//
+// An Update, a Delete that marks, a Restore and an upsert's update keep the
+// rows they change in the same write, both or neither, and a row deleted for
+// good takes its history with it. SQL by hand, a batch and a mirror keep
+// nothing.
+type History struct {
+	// Table is the table a migration made for them: every column of the
+	// table it is the history of, changed_at, an integer, and the primary key
+	// of that table with its version column last.
+	Table string
+	// Keep is the past versions kept of a row, the newest ones; every one
+	// when 0.
+	Keep int
+	// Merge has edits this soon after a row's newest past version add none
+	// of their own, so that a person who saves every few seconds leaves one
+	// version and not fifty: with By, only while the same one edits.
+	Merge time.Duration
+	// By is the table's column that names who made a version: an Update and
+	// an upsert must set it, since one that forgot would pass for the one
+	// before.
+	By string
+}
+
+func (h History) table(o *tableOptions) { o.history = &h }
+
+// keeping is what the edits of table keep, or why they cannot: the names
+// leave as they are, unquoted.
+func (h *History) keeping(table, version string, unit Unit) (*wire.SqlHistory, error) {
+	switch {
+	case h == nil:
+		return nil, nil
+	case h.Table == "":
+		return nil, errors.New(`a history names its table: sqldb.History{Table: "tasks_history"}`)
+	case h.Keep < 0:
+		return nil, fmt.Errorf("a history keeps 1 version at least, not %d", h.Keep)
+	case h.Merge < 0:
+		return nil, fmt.Errorf("a history's merge of %s, before nothing", h.Merge)
+	case version == "":
+		return nil, errors.New("a history keeps a row's versions: open the table with a version column")
+	}
+	counted := string(unit)
+	keeping := &wire.SqlHistory{Table: table, History: h.Table, Version: version, Unit: &counted}
+	if h.Keep > 0 {
+		keep := uint64(h.Keep)
+		keeping.Keep = &keep
+	}
+	if h.Merge > 0 {
+		merge := uint64(h.Merge.Milliseconds())
+		keeping.Merge = &merge
+	}
+	if h.By != "" {
+		keeping.By = &h.By
+	}
+	return keeping, nil
+}
+
+// Past is a past version of a row: the row as it was, its version with it,
+// and when an edit replaced it.
+type Past[T any] struct {
+	Row T
+	At  time.Time
+}
+
 // OpenTable is a table of a database, or of a transaction of it, "orders" or
 // "orders as o", typed where it opens. It costs nothing until its first call.
 //
@@ -205,6 +278,9 @@ func OpenTable[T any](r Runner, name string, opts ...TableOption) *Table[T] {
 		p.fail(core.Errorf(core.Invalid, "%s: table %s: %s", r.describeIt(), p.table, err))
 	}
 	p.unit = unit
+	if p.history, err = o.history.keeping(p.table, o.version, unit); err != nil {
+		p.fail(core.Errorf(core.Invalid, "%s: table %s: %s", r.describeIt(), p.table, err))
+	}
 	for _, column := range []string{o.deleted, o.version} {
 		if _, err := identOf(column); column != "" && err != nil {
 			p.fail(err)
@@ -748,7 +824,10 @@ func (q *Query[T]) Update(ctx context.Context, set Set, opts ...EditOption) (Res
 		texts = append(texts, column+" = ?")
 		values = append(values, cell)
 	}
-	return q.edit(ctx, assigned{texts: texts, values: values}, q.parts.sees, editOf(opts).ifVersion)
+	if err := q.namesItsAuthor("an update", names); err != nil {
+		return Result{}, err
+	}
+	return q.edit(ctx, assigned{texts: texts, values: values, merges: true}, q.parts.sees, editOf(opts).ifVersion)
 }
 
 // Delete deletes the rows the conditions match, and says how many it
@@ -764,8 +843,7 @@ func (q *Query[T]) Delete(ctx context.Context, opts ...EditOption) (Result, erro
 		if ifVersion != nil {
 			return Result{}, q.refusal("IfVersion on a delete is a mark's: open the table with a deleted column")
 		}
-		where := conditionsText(q.parts.conditions)
-		return q.runner.exec(ctx, Piece{text: "delete from " + mustIdent(q.parts.table) + " where " + where.text, values: where.values, err: where.err})
+		return q.deleteForGood(ctx, q.parts.conditions)
 	}
 	mark := assigned{texts: []string{mustIdent(q.parts.deleted) + " = ?"}, now: q.parts.unit}
 	return q.edit(ctx, mark, seesLive, ifVersion)
@@ -810,8 +888,40 @@ func (q *Query[T]) Purge(ctx context.Context) (Result, error) {
 	if q.parts.sees == seesLive {
 		return Result{}, q.refusal("a purge deletes for good, and only what DeletedOnly or WithDeleted shows: ask one first")
 	}
-	where := conditionsText(withMark(q.parts.conditions, markOf(q.parts, q.parts.sees, "")))
-	return q.runner.exec(ctx, Piece{text: "delete from " + mustIdent(q.parts.table) + " where " + where.text, values: where.values, err: where.err})
+	return q.deleteForGood(ctx, withMark(q.parts.conditions, markOf(q.parts, q.parts.sees, "")))
+}
+
+// deleteForGood deletes the rows the conditions match from the file, their
+// history with them.
+func (q *Query[T]) deleteForGood(ctx context.Context, conditions []kept) (Result, error) {
+	where := conditionsText(conditions)
+	statement := Piece{text: "delete from " + mustIdent(q.parts.table) + " where " + where.text, values: where.values, err: where.err}
+	return q.runner.exec(ctx, q.keeping(statement, false))
+}
+
+// keeping is statement, a write of the table's, keeping the rows it changes
+// when the table has a history; merges is false for a delete and a restore,
+// which name no one.
+func (q *Query[T]) keeping(statement Piece, merges bool) Piece {
+	if q.parts.history == nil {
+		return statement
+	}
+	keeping := *q.parts.history
+	if !merges {
+		keeping.Merge = nil
+	}
+	statement.history = &keeping
+	return statement
+}
+
+// namesItsAuthor refuses a write that leaves unsaid who makes it, on a table
+// whose history says who made each version.
+func (q *Query[T]) namesItsAuthor(what string, sets []string) error {
+	history := q.parts.history
+	if history == nil || history.By == nil || slices.Contains(sets, *history.By) {
+		return nil
+	}
+	return q.refusal(fmt.Sprintf("%s sets %s, who makes it: the history tells versions by it", what, *history.By))
 }
 
 // edit is an update of the rows s shows of those the conditions match, which
@@ -829,10 +939,13 @@ func (q *Query[T]) edit(ctx context.Context, set assigned, s sees, ifVersion *in
 	}
 	table := mustIdent(q.parts.table)
 	named := withMark(q.parts.conditions, markOf(q.parts, s, ""))
-	if ifVersion == nil {
-		where := conditionsText(named)
+	updating := func(conditions []kept) Piece {
+		where := conditionsText(conditions)
 		text := "update " + table + " set " + strings.Join(sets, ", ") + " where " + where.text
-		return q.runner.exec(ctx, Piece{text: text, values: append(values, where.values...), now: set.now, err: where.err})
+		return q.keeping(Piece{text: text, values: append(values, where.values...), now: set.now, err: where.err}, set.merges)
+	}
+	if ifVersion == nil {
+		return q.runner.exec(ctx, updating(named))
 	}
 	if version == "" {
 		return Result{}, q.refusal("IfVersion is a versioned table's: open the table with a version column")
@@ -842,11 +955,10 @@ func (q *Query[T]) edit(ctx context.Context, set assigned, s sees, ifVersion *in
 	}
 	other := conditionsText(append(append([]kept{}, named...), at("is not")))
 	guard := kept{Piece{text: "not exists (select 1 from " + table + " where " + other.text + ")", values: other.values}, true}
-	where := conditionsText(append(append([]kept{}, named...), at("="), guard))
-	if where.err != nil {
-		return Result{}, where.err
+	statement := updating(append(append([]kept{}, named...), at("="), guard))
+	if statement.err != nil {
+		return Result{}, statement.err
 	}
-	statement := Piece{text: "update " + table + " set " + strings.Join(sets, ", ") + " where " + where.text, values: append(values, where.values...), now: set.now}
 	why := Piece{text: "select " + version + " from " + table + " where " + other.text + " limit 1", values: other.values}
 	edit := func(on Runner) (Result, error) {
 		done, err := on.exec(ctx, statement)
@@ -873,11 +985,13 @@ func (q *Query[T]) edit(ctx context.Context, set assigned, s sees, ifVersion *in
 }
 
 // assigned is what an edit sets: its columns' assignments and their values,
-// and with now, the unit of the store's time its first ? takes, a mark's.
+// and with now, the unit of the store's time its first ? takes, a mark's;
+// merges is whether a history may take the edit into the one before it.
 type assigned struct {
 	texts  []string
 	values []any
 	now    Unit
+	merges bool
 }
 
 func (q *Query[T]) refusal(why string) error {
@@ -1125,7 +1239,7 @@ func includedText(each included) Piece {
 // literalOf is a column as an SQL literal that keeps it whole: quote() cuts a
 // text at a zero byte, so it goes as its bytes.
 func literalOf(column string) string {
-	c := `"` + strings.ReplaceAll(column, `"`, `""`) + `"`
+	c := wholeIdent(column)
 	return "case when typeof(" + c + ") = 'text' and instr(cast(" + c + " as blob), x'00') > 0 " +
 		"then 'T' || quote(cast(" + c + " as blob)) else quote(" + c + ") end"
 }
@@ -1715,6 +1829,9 @@ func (t *Table[T]) upsert(ctx context.Context, rows []any, want string, opts []U
 		}
 		sets = append(sets, mustIdent(name)+" = excluded."+mustIdent(name))
 	}
+	if err := t.namesItsAuthor("an upsert", o.update); err != nil {
+		return Result{}, err
+	}
 	if t.parts.deleted != "" {
 		sets = append(sets, mustIdent(t.parts.deleted)+" = null")
 	}
@@ -1733,9 +1850,105 @@ func (t *Table[T]) upsert(ctx context.Context, rows []any, want string, opts []U
 		values = append(values, condition.values...)
 	}
 	// returning, as every SDK writes it: a row comes back when one was written
-	got, err := t.runner.rows(ctx, Piece{text: text + " returning *", values: values}, want)
+	got, err := t.runner.rows(ctx, t.keeping(Piece{text: text + " returning *", values: values}, true), want)
 	return Result{Changes: int64(len(got.rows))}, err
 }
+
+// changedAt is the history's own column: when its row was replaced.
+const changedAt = "changed_at"
+
+// History is the past versions of the row under key, the newest first, from
+// the table the option History names: each the row as it was, as All reads
+// one, and when an edit replaced it. The key is the primary key's value, or
+// the values of a key of several columns in its order: History(ctx, 7, "a").
+// The row as it is now is not among them, nor need it be there: a marked
+// row's history reads on.
+func (t *Table[T]) History(ctx context.Context, key ...any) ([]Past[T], error) {
+	if t.parts.err != nil {
+		return nil, t.parts.err
+	}
+	history := t.parts.history
+	if history == nil {
+		return nil, t.refusal("a history is a table's that keeps one: open the table with sqldb.History")
+	}
+	values := make([]any, len(key))
+	for i, value := range key {
+		cell, err := cellOf(value, "a row's key")
+		if err != nil {
+			return nil, err
+		}
+		values[i] = cell
+	}
+	columns, err := t.keyColumns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(columns) != len(values) {
+		return nil, t.refusal(fmt.Sprintf("its key is (%s), and History was given %d values", strings.Join(columns, ", "), len(values)))
+	}
+	row := make([]string, len(columns))
+	for i, column := range columns {
+		row[i] = wholeIdent(column) + " = ?"
+	}
+	text := "select * from " + wholeIdent(history.History) + " where " + strings.Join(row, " and ") + " order by " + wholeIdent(history.Version) + " desc"
+	got, err := t.runner.rows(ctx, Piece{text: text, values: values}, "all")
+	if err != nil {
+		return nil, err
+	}
+	return t.past(got)
+}
+
+// keyColumns are the columns of the table's primary key, by their places in it.
+func (t *Table[T]) keyColumns(ctx context.Context) ([]string, error) {
+	named, err := t.runner.rows(ctx, SQL("select name from pragma_table_info(?) where pk > 0 order by pk", t.name), "all")
+	if err != nil {
+		return nil, err
+	}
+	if len(named.rows) == 0 {
+		return nil, t.refusal("a history needs a primary key, and the table has none")
+	}
+	columns := make([]string, len(named.rows))
+	for i, row := range named.rows {
+		columns[i] = fmt.Sprint(row[0])
+	}
+	return columns, nil
+}
+
+// past is the past versions a history's rows hold, each with when it was replaced.
+func (t *Table[T]) past(got answered) ([]Past[T], error) {
+	if len(got.rows) == 0 {
+		return nil, nil
+	}
+	place := slices.Index(got.columns, changedAt)
+	if place < 0 {
+		return nil, t.refusal("its history has no column " + changedAt)
+	}
+	versions := answered{columns: slices.Delete(slices.Clone(got.columns), place, place+1)}
+	out := make([]Past[T], len(got.rows))
+	for i, row := range got.rows {
+		at, ok := row[place].(int64)
+		if !ok {
+			return nil, t.refusal("a history's " + changedAt + " that is no integer")
+		}
+		if t.parts.unit == Seconds {
+			at *= 1000
+		}
+		out[i].At = core.Moment(at)
+		versions.rows = append(versions.rows, slices.Delete(slices.Clone(row), place, place+1))
+	}
+	rows, err := t.read(versions)
+	if err != nil {
+		return nil, err
+	}
+	for i, row := range rows {
+		out[i].Row = row
+	}
+	return out, nil
+}
+
+// wholeIdent is a name quoted as one, a point in it its own: as SQLite gave
+// it, or as the store reads a history's names.
+func wholeIdent(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
 // insertOf is an insert of rows of the same columns, the first row's, each
 // row's version 0 on a versioned table whatever the row gave.

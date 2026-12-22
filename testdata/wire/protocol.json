@@ -8590,8 +8590,67 @@
     },
     {
       "fields": {
+        "by": {
+          "str": "by"
+        },
+        "history": {
+          "str": "history"
+        },
+        "keep": {
+          "uint": "407"
+        },
+        "merge": {
+          "uint": "1500"
+        },
+        "table": {
+          "str": "table"
+        },
+        "unit": {
+          "str": "unit"
+        },
+        "version": {
+          "str": "version"
+        }
+      },
+      "hex": "8701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
+      "message": "sql.History",
+      "name": "sql.History with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.History",
+      "name": "sql.History with no field"
+    },
+    {
+      "fields": {
         "handle": {
           "uint": "107"
+        },
+        "history": {
+          "fields": {
+            "by": {
+              "str": "by"
+            },
+            "history": {
+              "str": "history"
+            },
+            "keep": {
+              "uint": "407"
+            },
+            "merge": {
+              "uint": "1500"
+            },
+            "table": {
+              "str": "table"
+            },
+            "unit": {
+              "str": "unit"
+            },
+            "version": {
+              "str": "version"
+            }
+          }
         },
         "now": {
           "str": "now"
@@ -8607,7 +8666,7 @@
           ]
         }
       },
-      "hex": "84016b02a4746578740391a676616c75657304a36e6f77",
+      "hex": "85016b02a4746578740391a676616c75657304a36e6f77058701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
       "message": "sql.Statement",
       "name": "sql.Statement with every field"
     },
@@ -8661,6 +8720,31 @@
         "handle": {
           "uint": "107"
         },
+        "history": {
+          "fields": {
+            "by": {
+              "str": "by"
+            },
+            "history": {
+              "str": "history"
+            },
+            "keep": {
+              "uint": "407"
+            },
+            "merge": {
+              "uint": "1500"
+            },
+            "table": {
+              "str": "table"
+            },
+            "unit": {
+              "str": "unit"
+            },
+            "version": {
+              "str": "version"
+            }
+          }
+        },
         "order": {
           "list": [
             {
@@ -8689,7 +8773,7 @@
           "str": "want"
         }
       },
-      "hex": "85016b02a4746578740391a676616c75657304a477616e7405918201a6636f6c756d6e02c3",
+      "hex": "86016b02a4746578740391a676616c75657304a477616e7405918201a6636f6c756d6e02c3068701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
       "message": "sql.Query",
       "name": "sql.Query with every field"
     },
@@ -8918,6 +9002,31 @@
         "commit": {
           "bool": true
         },
+        "history": {
+          "fields": {
+            "by": {
+              "str": "by"
+            },
+            "history": {
+              "str": "history"
+            },
+            "keep": {
+              "uint": "407"
+            },
+            "merge": {
+              "uint": "1500"
+            },
+            "table": {
+              "str": "table"
+            },
+            "unit": {
+              "str": "unit"
+            },
+            "version": {
+              "str": "version"
+            }
+          }
+        },
         "method": {
           "uint": "507"
         },
@@ -8941,7 +9050,7 @@
           "str": "want"
         }
       },
-      "hex": "8801a4746578740291a676616c75657303a477616e7404c305cd01fb06c40201ff07c308a36e6f77",
+      "hex": "8901a4746578740291a676616c75657303a477616e7404c305cd01fb06c40201ff07c308a36e6f77098701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
       "message": "sql.TxCall",
       "name": "sql.TxCall with every field"
     },

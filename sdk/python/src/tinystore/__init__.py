@@ -100,7 +100,7 @@ from .metrics import (
 )
 from .mirror import Changed, Diff, Mirror, MirrorRun
 from .once import Fetched, Once
-from .query import Query, RowPage, Table
+from .query import Past, Query, RowPage, Table
 from .records import (
     AllEvents,
     Appending,
@@ -140,7 +140,7 @@ from .search import (
     Total,
     Vectors,
 )
-from .sql import Column, Database, DatabaseReader, Done, Sql, SqlTx, TxQueue, sql
+from .sql import Column, Database, DatabaseReader, Done, History, Sql, SqlTx, TxQueue, sql
 from .store import SelfMetrics, Status, Store, connect, load_config, open
 from .trace import trace
 from .tx import Tx, TxBucket, TxCounters
@@ -200,6 +200,7 @@ __all__ = [
     "Gauge",
     "Given",
     "Histogram",
+    "History",
     "Hit",
     "Holding",
     "Hybrid",
@@ -243,6 +244,7 @@ __all__ = [
     "Outcome",
     "OutcomeUnknownError",
     "Page",
+    "Past",
     "Percentile",
     "PermissionDeniedError",
     "Permit",

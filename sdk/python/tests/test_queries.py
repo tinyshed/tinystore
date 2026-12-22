@@ -1,7 +1,7 @@
 """Every query of testdata/sql/queries.json, built with this SDK's builder from its steps.
 
-The text and the values it sends, which every SDK's builder must write
-alike. A runner that records what it is given stands for a database.
+The text, the values and what a write keeps in a history, which every SDK's
+builder must send alike. A runner that records what it is given stands for a database.
 """
 
 from __future__ import annotations
@@ -123,10 +123,21 @@ def upserting(options: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def sent(vector: dict[str, Any]) -> tuple[str, list[Any]]:
+def opening(options: dict[str, Any]) -> dict[str, Any]:
+    """A table's keywords as a vector's options give them."""
+    opened = dict(options)
+    if isinstance(opened.get("deleted"), dict):
+        opened["deleted"] = sql.Mark(**opened["deleted"])
+    if "history" in opened:
+        given = dict(opened["history"])
+        opened["history"] = sql.History(given.pop("table"), **given)
+    return opened
+
+
+async def sent(vector: dict[str, Any]) -> Sql:
     """What a vector's steps and the call it ends in send."""
     recorder = Recorder()
-    table: Table[Any] = Table(recorder, vector["table"], **vector.get("options", {}))
+    table: Table[Any] = Table(recorder, vector["table"], **opening(vector.get("options", {})))
     query: Query[Any] = table
     for step in vector.get("steps", []):
         query = applied(query, step)
@@ -151,8 +162,9 @@ async def sent(vector: dict[str, Any]) -> tuple[str, list[Any]]:
     elif "list" in vector:
         await query.list(limit=vector["list"]["limit"])
     if recorder.last is not None:
-        return recorder.last.text, list(recorder.last.values)
-    return query.to_sql()
+        return recorder.last
+    text, values = query.to_sql()
+    return Sql(text, tuple(values))
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])
@@ -161,9 +173,12 @@ async def test_a_query_vector(vector: dict[str, Any]) -> None:
         with pytest.raises(tinystore.InvalidError, match=re.escape(vector["refused"])):
             await sent(vector)
         return
-    text, values = await sent(vector)
-    assert text == vector["text"]
-    assert [kept(value) for value in values] == vector["values"]
+    statement = await sent(vector)
+    assert statement.text == vector["text"]
+    assert [kept(value) for value in statement.values] == vector["values"]
+    history = statement.history
+    carried = None if history is None else {name: value for name, value in history.items() if value is not None}
+    assert carried == vector.get("history")
 
 
 def test_a_piece_written_into_another_ends_its_comment_at_a_newline() -> None:

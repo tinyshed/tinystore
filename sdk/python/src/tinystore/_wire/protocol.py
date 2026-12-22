@@ -11631,6 +11631,93 @@ SqlText = Message(
 )
 
 
+def _write_sql_history(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("table")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("history")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("version")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("keep")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("merge")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
+    if (x := v.get("by")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("unit")) is not None:
+        w.uint(7)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_history(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["table"] = r.str()
+            case 2:
+                read["history"] = r.str()
+            case 3:
+                read["version"] = r.str()
+            case 4:
+                read["keep"] = r.uint()
+            case 5:
+                read["merge"] = r.uint()
+            case 6:
+                read["by"] = r.str()
+            case 7:
+                read["unit"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What a write of a table's handle keeps of the rows it changes: each as it
+# was, in a table of the program's own beside it, with the store's time in
+# changed_at, in the write's own savepoint. The history has every column of
+# the table, changed_at, and the table's primary key with version last, or
+# the write is invalid. A statement that begins with delete takes the rows'
+# history with them.
+SqlHistory = Message(
+    "sql.History",
+    {
+        # the table the statement writes
+        "table": (1, str_),
+        "history": (2, str_),
+        # the table's version column
+        "version": (3, str_),
+        # the newest past versions of a row kept; every one when absent
+        "keep": (4, uint),
+        # an update this close to the row's newest past version keeps none of its own; each keeps one when absent
+        "merge": (5, uint),
+        # merges only while this column stays as it was
+        "by": (6, str_),
+        # s or ms: what changed_at counts in; ms when absent
+        "unit": (7, str_),
+    },
+    _write_sql_history,
+    _read_sql_history,
+)
+
+
 def _write_sql_statement(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -11652,6 +11739,10 @@ def _write_sql_statement(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(4)
         w.str(x)
         n += 1
+    if (x := v.get("history")) is not None:
+        w.uint(5)
+        SqlHistory.write(w, x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -11670,6 +11761,8 @@ def _read_sql_statement(r: Reader) -> dict[str, Any]:
                 read["values"] = items0
             case 4:
                 read["now"] = r.str()
+            case 5:
+                read["history"] = SqlHistory.read(r)
             case _:
                 r.skip()
     r.leave()
@@ -11685,6 +11778,8 @@ SqlStatement = Message(
         "values": (3, list_(sql_value)),
         # s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it
         "now": (4, str_),
+        # a write of a table's handle that keeps the rows it changes
+        "history": (5, SqlHistory),
     },
     _write_sql_statement,
     _read_sql_statement,
@@ -11800,6 +11895,10 @@ def _write_sql_query(w: Writer, v: Mapping[str, Any]) -> None:
         for item0 in x:
             SqlOrder.write(w, item0)
         n += 1
+    if (x := v.get("history")) is not None:
+        w.uint(6)
+        SqlHistory.write(w, x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -11822,6 +11921,8 @@ def _read_sql_query(r: Reader) -> dict[str, Any]:
                 items0 = [SqlOrder.read(r) for _ in range(r.array())]
                 r.leave()
                 read["order"] = items0
+            case 6:
+                read["history"] = SqlHistory.read(r)
             case _:
                 r.skip()
     r.leave()
@@ -11843,6 +11944,8 @@ SqlQuery = Message(
         # all, one, scalar or each
         "want": (4, str_),
         "order": (5, list_(SqlOrder)),
+        # an upsert's, with want all or one
+        "history": (6, SqlHistory),
     },
     _write_sql_query,
     _read_sql_query,
@@ -12236,6 +12339,10 @@ def _write_sql_tx_call(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(8)
         w.str(x)
         n += 1
+    if (x := v.get("history")) is not None:
+        w.uint(9)
+        SqlHistory.write(w, x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -12262,6 +12369,8 @@ def _read_sql_tx_call(r: Reader) -> dict[str, Any]:
                 read["parts"] = r.bool()
             case 8:
                 read["now"] = r.str()
+            case 9:
+                read["history"] = SqlHistory.read(r)
             case _:
                 r.skip()
     r.leave()
@@ -12290,6 +12399,8 @@ SqlTxCall = Message(
         "parts": (7, bool_),
         # s or ms: the store's time in this unit is the first ?'s value, before values, as a statement's
         "now": (8, str_),
+        # as a statement's
+        "history": (9, SqlHistory),
     },
     _write_sql_tx_call,
     _read_sql_tx_call,
@@ -14392,6 +14503,7 @@ messages: dict[str, Message] = {
     "sql.Migration": SqlMigration,
     "sql.Open": SqlOpen,
     "sql.Text": SqlText,
+    "sql.History": SqlHistory,
     "sql.Statement": SqlStatement,
     "sql.Reader": SqlReader,
     "sql.Order": SqlOrder,

@@ -6,7 +6,7 @@
 
 # A migration as its file has it: the name that numbers it, and its SQL.
 message sql.Migration {
-  1 name: str             # 0001_notes.sql
+  1 name: str              # 0001_notes.sql
   2 sql: str
 }
 
@@ -14,10 +14,10 @@ message sql.Migration {
 # them the file opens as it is. One that backups leave out lies in local/
 # rather than sql/, and a name whose file lies in the other folder is invalid.
 message sql.Open {
-  1 name: str             # [a-z0-9][a-z0-9_-]{0,63}
+  1 name: str              # [a-z0-9][a-z0-9_-]{0,63}
   2 migrations: [sql.Migration]?
-  3 durability: str?      # full or os: how far its commits go before they return; the store's own when absent
-  4 backup: bool?         # false: no backup takes it, nor any node; true when absent
+  3 durability: str?       # full or os: how far its commits go before they return; the store's own when absent
+  4 backup: bool?          # false: no backup takes it, nor any node; true when absent
 }
 
 # A statement's text and the values of its ?s, in order. In a batch it may
@@ -28,8 +28,24 @@ message sql.Open {
 message sql.Text {
   1 text: str
   2 values: [cell]
-  3 method: uint?         # in a batch, jobs.add or records.append: the call in body
+  3 method: uint?          # in a batch, jobs.add or records.append: the call in body
   4 body: bin?
+}
+
+# What a write of a table's handle keeps of the rows it changes: each as it
+# was, in a table of the program's own beside it, with the store's time in
+# changed_at, in the write's own savepoint. The history has every column of
+# the table, changed_at, and the table's primary key with version last, or
+# the write is invalid. A statement that begins with delete takes the rows'
+# history with them.
+message sql.History {
+  1 table: str             # the table the statement writes
+  2 history: str
+  3 version: str           # the table's version column
+  4 keep: uint?            # the newest past versions of a row kept; every one when absent
+  5 merge: duration?       # an update this close to the row's newest past version keeps none of its own; each keeps one when absent
+  6 by: str?               # merges only while this column stays as it was
+  7 unit: str?             # s or ms: what changed_at counts in; ms when absent
 }
 
 # A statement on a database: a write, or a read answered by its columns.
@@ -37,14 +53,15 @@ message sql.Statement {
   1 handle: uint
   2 text: str
   3 values: [cell]
-  4 now: str?             # s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it
+  4 now: str?              # s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it
+  5 history: sql.History?  # a write of a table's handle that keeps the rows it changes
 }
 
 # Opens a reader of several databases, each named in a statement by its name
 # as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
 # as they take a database's, and every other call refuses. Ten at most.
 message sql.Reader {
-  1 databases: [uint]     # their handles, in the order a table named without one is looked for
+  1 databases: [uint]      # their handles, in the order a table named without one is looked for
 }
 
 # A column a statement's rows are ordered by, named as its rows name it.
@@ -63,8 +80,9 @@ message sql.Query {
   1 handle: uint
   2 text: str
   3 values: [cell]
-  4 want: str             # all, one, scalar or each
+  4 want: str              # all, one, scalar or each
   5 order: [sql.Order]?
+  6 history: sql.History?  # an upsert's, with want all or one
 }
 
 # Rows a statement gave, a part of them a message: the first part names the
@@ -82,9 +100,9 @@ message sql.Rows {
 # beside REALs, neither read as the other.
 message sql.Column {
   1 name: str
-  2 integers: bin?        # an int64 a row
-  3 reals: bin?           # a float64 a row
-  4 nulls: bin?           # a bit a row, a byte's lowest first, set where the row holds NULL; absent when none does
+  2 integers: bin?         # an int64 a row
+  3 reals: bin?            # a float64 a row
+  4 nulls: bin?            # a bit a row, a byte's lowest first, set where the row holds NULL; absent when none does
   5 values: [cell]?
 }
 
@@ -92,8 +110,8 @@ message sql.Column {
 # part holds every column, in the statement's order and as the same one of
 # three, for the same rows.
 message sql.Columns {
-  1 rows: uint            # the rows of this part
-  2 total: uint           # the rows of every part
+  1 rows: uint             # the rows of this part
+  2 total: uint            # the rows of every part
   3 columns: [sql.Column]
 }
 
@@ -134,12 +152,13 @@ message sql.TxOpen {
 message sql.TxCall {
   1 text: str
   2 values: [cell]
-  3 want: str             # all, one, scalar or exec; call for a method; nothing in the last
-  4 commit: bool          # in the last: true commits, false rolls back
-  5 method: uint?         # with want call: the method, its request in body
+  3 want: str              # all, one, scalar or exec; call for a method; nothing in the last
+  4 commit: bool           # in the last: true commits, false rolls back
+  5 method: uint?          # with want call: the method, its request in body
   6 body: bin?
-  7 parts: bool           # with want all: the rows may come in several answers, each within the client's credit
-  8 now: str?             # s or ms: the store's time in this unit is the first ?'s value, before values, as a statement's
+  7 parts: bool            # with want all: the rows may come in several answers, each within the client's credit
+  8 now: str?              # s or ms: the store's time in this unit is the first ?'s value, before values, as a statement's
+  9 history: sql.History?  # as a statement's
 }
 
 # A call's answer: its rows, what it changed, a method's answer, or why it
@@ -150,15 +169,15 @@ message sql.TxAnswer {
   1 rows: sql.Rows?
   2 done: sql.Done?
   3 failure: Failure?
-  4 body: bin?            # what a method answered, as its own answer
-  5 more: bool            # rows of the same call follow in the next answer
+  4 body: bin?             # what a method answered, as its own answer
+  5 more: bool             # rows of the same call follow in the next answer
 }
 
 # A column a statement answers, without its rows: its name, and the type its
 # table declares for it where it is a table's own column, as SQLite keeps it.
 message sql.DescribedColumn {
   1 name: str
-  2 declared: str?        # absent for an expression
+  2 declared: str?         # absent for an expression
 }
 
 # A statement's columns in its order, whether or not it answers a row: it is
@@ -176,14 +195,14 @@ message sql.Mirror {
   1 handle: uint
   2 table: str
   3 key: [str]
-  4 gone: str?            # the column that marks what the source dropped with the store's time, rather than a delete
-  5 changeOn: [str]?      # the columns whose change makes a row changed: every column of the rows but the key's when absent
-  6 mode: str             # replace or upsert
-  7 scope: [str]?         # replace: the columns of its scope
-  8 scopeValues: [cell]?  # and their values, in their order
-  9 rows: sql.Rows        # the list, one message at most
-  10 minKept: float?      # replace: writes nothing, and answers suspect, when fewer than this fraction of the live rows would stay live
-  11 goneUnit: str?       # s or ms: the unit gone marks the store's time in; ms when absent
+  4 gone: str?             # the column that marks what the source dropped with the store's time, rather than a delete
+  5 changeOn: [str]?       # the columns whose change makes a row changed: every column of the rows but the key's when absent
+  6 mode: str              # replace or upsert
+  7 scope: [str]?          # replace: the columns of its scope
+  8 scopeValues: [cell]?   # and their values, in their order
+  9 rows: sql.Rows         # the list, one message at most
+  10 minKept: float?       # replace: writes nothing, and answers suspect, when fewer than this fraction of the live rows would stay live
+  11 goneUnit: str?        # s or ms: the unit gone marks the store's time in; ms when absent
 }
 
 # What a mirror's call changed, each row by columns: the list's, or the
@@ -211,18 +230,18 @@ message sql.Begin {
   1 handle: uint
   2 table: str
   3 key: [str]
-  4 gone: str?            # as sql.Mirror's
-  5 goneUnit: str?        # s or ms; ms when absent
+  4 gone: str?             # as sql.Mirror's
+  5 goneUnit: str?         # s or ms; ms when absent
   6 changeOn: [str]?
-  7 scope: [str]?         # the columns of its scope
-  8 scopeValues: [cell]?  # and their values, in their order
-  9 minKept: float?       # the commit writes nothing, and answers suspect, when fewer than this fraction would stay live
+  7 scope: [str]?          # the columns of its scope
+  8 scopeValues: [cell]?   # and their values, in their order
+  9 minKept: float?        # the commit writes nothing, and answers suspect, when fewer than this fraction would stay live
 }
 
 # A part of a run's list, one message at most: rows of the first part's
 # columns, inside the scope, each key once in the whole run.
 message sql.Add {
-  1 run: uint             # the handle its begin answered
+  1 run: uint              # the handle its begin answered
   2 rows: sql.Rows
 }
 

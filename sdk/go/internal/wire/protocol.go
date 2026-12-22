@@ -771,6 +771,8 @@ func NewMessage(name string) Message {
 		return &SqlOpen{}
 	case "sql.Text":
 		return &SqlText{}
+	case "sql.History":
+		return &SqlHistory{}
 	case "sql.Statement":
 		return &SqlStatement{}
 	case "sql.Reader":
@@ -16352,6 +16354,112 @@ func (m SqlText) IsZero() bool {
 		m.Body == nil
 }
 
+// SqlHistory is the schema's sql.History.
+//
+// What a write of a table's handle keeps of the rows it changes: each as it
+// was, in a table of the program's own beside it, with the store's time in
+// changed_at, in the write's own savepoint. The history has every column of
+// the table, changed_at, and the table's primary key with version last, or
+// the write is invalid. A statement that begins with delete takes the rows'
+// history with them.
+type SqlHistory struct {
+	// the table the statement writes
+	Table   string `wire:"1,table"`
+	History string `wire:"2,history"`
+	// the table's version column
+	Version string `wire:"3,version"`
+	// the newest past versions of a row kept; every one when absent
+	Keep *uint64 `wire:"4,keep"`
+	// an update this close to the row's newest past version keeps none of its own; each keeps one when absent
+	Merge *uint64 `wire:"5,merge"`
+	// merges only while this column stays as it was
+	By *string `wire:"6,by"`
+	// s or ms: what changed_at counts in; ms when absent
+	Unit *string `wire:"7,unit"`
+}
+
+func (m SqlHistory) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Table != "" {
+		w.Uint(1)
+		w.Str(m.Table)
+		n++
+	}
+	if m.History != "" {
+		w.Uint(2)
+		w.Str(m.History)
+		n++
+	}
+	if m.Version != "" {
+		w.Uint(3)
+		w.Str(m.Version)
+		n++
+	}
+	if m.Keep != nil {
+		w.Uint(4)
+		w.Uint(*m.Keep)
+		n++
+	}
+	if m.Merge != nil {
+		w.Uint(5)
+		w.Uint(*m.Merge)
+		n++
+	}
+	if m.By != nil {
+		w.Uint(6)
+		w.Str(*m.By)
+		n++
+	}
+	if m.Unit != nil {
+		w.Uint(7)
+		w.Str(*m.Unit)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlHistory) Read(r *Reader) {
+	*m = SqlHistory{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Table = r.Str()
+		case 2:
+			m.History = r.Str()
+		case 3:
+			m.Version = r.Str()
+		case 4:
+			v := r.Uint()
+			m.Keep = &v
+		case 5:
+			v := r.Uint()
+			m.Merge = &v
+		case 6:
+			v := r.Str()
+			m.By = &v
+		case 7:
+			v := r.Str()
+			m.Unit = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlHistory writes as no field at all.
+func (m SqlHistory) IsZero() bool {
+	return m.Table == "" &&
+		m.History == "" &&
+		m.Version == "" &&
+		m.Keep == nil &&
+		m.Merge == nil &&
+		m.By == nil &&
+		m.Unit == nil
+}
+
 // SqlStatement is the schema's sql.Statement.
 //
 // A statement on a database: a write, or a read answered by its columns.
@@ -16361,6 +16469,8 @@ type SqlStatement struct {
 	Values []Cell `wire:"3,values"`
 	// s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it
 	Now *string `wire:"4,now"`
+	// a write of a table's handle that keeps the rows it changes
+	History *SqlHistory `wire:"5,history"`
 }
 
 func (m SqlStatement) Write(w *Writer) {
@@ -16389,6 +16499,11 @@ func (m SqlStatement) Write(w *Writer) {
 		w.Str(*m.Now)
 		n++
 	}
+	if m.History != nil {
+		w.Uint(5)
+		m.History.Write(w)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -16412,6 +16527,10 @@ func (m *SqlStatement) Read(r *Reader) {
 		case 4:
 			v := r.Str()
 			m.Now = &v
+		case 5:
+			var v SqlHistory
+			v.Read(r)
+			m.History = &v
 		default:
 			r.Skip()
 		}
@@ -16424,7 +16543,8 @@ func (m SqlStatement) IsZero() bool {
 	return m.Handle == 0 &&
 		m.Text == "" &&
 		len(m.Values) == 0 &&
-		m.Now == nil
+		m.Now == nil &&
+		m.History == nil
 }
 
 // SqlReader is the schema's sql.Reader.
@@ -16537,6 +16657,8 @@ type SqlQuery struct {
 	// all, one, scalar or each
 	Want  string      `wire:"4,want"`
 	Order *[]SqlOrder `wire:"5,order"`
+	// an upsert's, with want all or one
+	History *SqlHistory `wire:"6,history"`
 }
 
 func (m SqlQuery) Write(w *Writer) {
@@ -16573,6 +16695,11 @@ func (m SqlQuery) Write(w *Writer) {
 		}
 		n++
 	}
+	if m.History != nil {
+		w.Uint(6)
+		m.History.Write(w)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -16604,6 +16731,10 @@ func (m *SqlQuery) Read(r *Reader) {
 			}
 			r.Leave()
 			m.Order = &v
+		case 6:
+			var v SqlHistory
+			v.Read(r)
+			m.History = &v
 		default:
 			r.Skip()
 		}
@@ -16617,7 +16748,8 @@ func (m SqlQuery) IsZero() bool {
 		m.Text == "" &&
 		len(m.Values) == 0 &&
 		m.Want == "" &&
-		m.Order == nil
+		m.Order == nil &&
+		m.History == nil
 }
 
 // SqlRows is the schema's sql.Rows.
@@ -17069,6 +17201,8 @@ type SqlTxCall struct {
 	Parts bool `wire:"7,parts"`
 	// s or ms: the store's time in this unit is the first ?'s value, before values, as a statement's
 	Now *string `wire:"8,now"`
+	// as a statement's
+	History *SqlHistory `wire:"9,history"`
 }
 
 func (m SqlTxCall) Write(w *Writer) {
@@ -17117,6 +17251,11 @@ func (m SqlTxCall) Write(w *Writer) {
 		w.Str(*m.Now)
 		n++
 	}
+	if m.History != nil {
+		w.Uint(9)
+		m.History.Write(w)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -17150,6 +17289,10 @@ func (m *SqlTxCall) Read(r *Reader) {
 		case 8:
 			v := r.Str()
 			m.Now = &v
+		case 9:
+			var v SqlHistory
+			v.Read(r)
+			m.History = &v
 		default:
 			r.Skip()
 		}
@@ -17166,7 +17309,8 @@ func (m SqlTxCall) IsZero() bool {
 		m.Method == nil &&
 		m.Body == nil &&
 		!m.Parts &&
-		m.Now == nil
+		m.Now == nil &&
+		m.History == nil
 }
 
 // SqlTxAnswer is the schema's sql.TxAnswer.

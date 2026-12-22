@@ -3,12 +3,20 @@
 //!
 //! ```text
 //! name         the database's
-//! u8 call      0 one statement, 1 a batch of them
+//! u8 call      0 one statement, 1 a batch of them, 2 one that keeps the rows it changes
 //! statements   each its text, then its values: u8 0 null, 1 integer,
 //!              2 real, 3 text, 4 blob, and the value
+//! keeping      call 2's: its table, history and version column, then keep,
+//!              merge and by, each after u8 1, or 0 for none, then the time
+//!              and u8 0 milliseconds, 1 seconds
 //! ```
+//!
+//! A home of an earlier release refuses call 2, having written nothing: the
+//! bytes after its statement are none it knows.
 
 use super::database::Done;
+use super::history::Keeping;
+use super::mark::Unit;
 use super::statement::Sql;
 use super::values::Value;
 use crate::replication::{In, Out};
@@ -24,7 +32,11 @@ pub(crate) fn pass_on(store: &Store, name: &str, statements: &[Sql], batch: bool
     }
     let mut out = Out(vec![crate::replication::SQL]);
     out.text(name);
-    out.byte(u8::from(batch));
+    let keeping = statements.first().filter(|_| !batch).and_then(Sql::keeping);
+    out.byte(match keeping {
+        Some(_) => 2,
+        None => u8::from(batch),
+    });
     out.count(statements.len());
     for statement in statements {
         out.text(statement.text());
@@ -32,6 +44,9 @@ pub(crate) fn pass_on(store: &Store, name: &str, statements: &[Sql], batch: bool
         for value in statement.values() {
             value_out(&mut out, value);
         }
+    }
+    if let Some(keeping) = keeping {
+        keeping_out(&mut out, keeping);
     }
     let answer = crate::replication::pass_on(store, &file_of(name), out.0)?;
     let mut at = In { bytes: &answer, at: 0 };
@@ -43,12 +58,17 @@ pub(crate) fn pass_on(store: &Store, name: &str, statements: &[Sql], batch: bool
 pub(crate) fn run(store: &Store, bytes: &[u8]) -> Result<(Vec<u8>, String)> {
     let mut at = In { bytes, at: 0 };
     let name = at.text()?;
-    let batch = at.byte()? == 1;
+    let call = at.byte()?;
+    let batch = call == 1;
     let mut statements = Vec::new();
     for _ in 0..at.count()? {
         let text = at.text()?;
         let values = (0..at.count()?).map(|_| value_in(&mut at)).collect::<Result<Vec<_>>>()?;
         statements.push(Sql::with_values(text, values));
+    }
+    if call == 2 {
+        let keeping = keeping_in(&mut at)?;
+        statements = statements.into_iter().map(|statement| statement.keep(Some(keeping.clone()))).collect();
     }
     if !at.done() || (!batch && statements.len() != 1) {
         return Err(corrupt("its statements"));
@@ -60,6 +80,25 @@ pub(crate) fn run(store: &Store, bytes: &[u8]) -> Result<(Vec<u8>, String)> {
         out.long(one.changes).long(one.last_insert_rowid as u64);
     });
     Ok((out.0, file_of(&name)))
+}
+
+fn keeping_out(out: &mut Out, keeping: &Keeping) {
+    out.text(&keeping.table).text(&keeping.history).text(&keeping.version);
+    out.maybe_long(keeping.keep).maybe_long(keeping.merge.map(|merge| merge as u64)).maybe_text(keeping.by.as_deref());
+    out.long(keeping.now as u64).byte(u8::from(keeping.unit == Unit::Seconds));
+}
+
+fn keeping_in(at: &mut In<'_>) -> Result<Keeping> {
+    Ok(Keeping {
+        table: at.text()?,
+        history: at.text()?,
+        version: at.text()?,
+        keep: at.maybe_long()?,
+        merge: at.maybe_long()?.map(|merge| merge as i64),
+        by: at.maybe_text()?,
+        now: at.long()? as i64,
+        unit: if at.byte()? == 1 { Unit::Seconds } else { Unit::Millis },
+    })
 }
 
 fn value_out(out: &mut Out, value: &Value) {

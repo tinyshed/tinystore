@@ -190,6 +190,9 @@ These contracts are what does not.
 - **SQL-26** A mirror's run MUST write nothing before its commit, and its commit MUST write and answer what one `replace` of every part's rows would, in one write; a run never committed, closed, dropped, idle past five minutes, its connection gone or its store closed, MUST write nothing and leave nothing in the file; every SDK's `replace` MUST take a list or answer past one message, as a run.
 - **SQL-27** The pages of a query MUST together give every row it finds once, a page having a `next` only when a row follows it: by an order that ends in a unique column whatever is written between two pages, a row its cursor names gone among it; by an order whose last values rows share, at a page's edge too, while none of the rows that share them is written between the pages.
 - **SQL-28** A reader of several databases MUST answer a statement over them, each by its name, from what each had committed when the statement first read it, and MUST write to none of them however it is asked; it promises no one moment of them all. Inside a transaction of one of them it MUST be refused, as that database's own read is.
+- **SQL-29** An update, a marking delete, a restore and an upsert's update through a handle with a history MUST keep each row they change as it was, with the store's time in the unit of the table's mark, in the edit's own write: both or neither. A statement by hand, a batch and a mirror MUST keep nothing.
+- **SQL-30** A history MUST hold at most the newest `keep` past versions of a row after each edit of it, and a delete for good through the handle MUST remove the row's history.
+- **SQL-31** An edit MUST merge only within `merge` of its row's newest past version and only while `by` stays as it was; a delete and a restore MUST NOT merge; an update or an upsert that leaves `by` unset, and a history that cannot hold every column of its table, MUST be refused `invalid`, nothing written.
 
 ### Blobs
 

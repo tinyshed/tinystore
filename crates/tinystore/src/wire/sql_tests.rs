@@ -29,12 +29,19 @@ fn text(value: &str) -> Cell {
 }
 
 fn exec(client: &mut Client, handle: u64, sql: &str, values: Vec<Cell>) -> SqlDone {
-    let statement = SqlStatement { handle, text: sql.to_owned(), values, now: None };
+    let statement = SqlStatement { handle, text: sql.to_owned(), values, now: None, history: None };
     client.call(method::SQL_EXEC, &statement).unwrap()
 }
 
 fn query(client: &mut Client, handle: u64, sql: &str, want: &str) -> SqlRows {
-    let query = SqlQuery { handle, text: sql.to_owned(), values: Vec::new(), want: want.to_owned(), order: None };
+    let query = SqlQuery {
+        handle,
+        text: sql.to_owned(),
+        values: Vec::new(),
+        want: want.to_owned(),
+        order: None,
+        history: None,
+    };
     client.call(method::SQL_QUERY, &query).unwrap()
 }
 
@@ -116,6 +123,7 @@ fn a_client_opens_a_database_writes_it_and_reads_its_rows() {
             text: "insert into notes (id, title) values ('n1', 'again')".to_owned(),
             values: Vec::new(),
             now: None,
+            history: None,
         },
     );
     assert_eq!(taken.unwrap_err().code, "conflict");
@@ -142,6 +150,7 @@ fn rows_past_one_message_come_in_parts_within_the_clients_credit() {
         values: Vec::new(),
         want: "all".to_owned(),
         order: None,
+        history: None,
     };
     let stream = client.start(method::SQL_QUERY, &asked);
     let head = client.next_on(stream);
@@ -188,6 +197,7 @@ fn a_download_holds_the_stores_memory_until_its_last_part_is_sent() {
         values: Vec::new(),
         want: "all".to_owned(),
         order: None,
+        history: None,
     };
     let stream = client.start(method::SQL_QUERY, &asked);
     assert_eq!(client.next_on(stream).kind, Kind::Response);
@@ -225,7 +235,7 @@ fn walking_client(
 }
 
 fn each(handle: u64, text: &str, order: Option<Vec<SqlOrder>>) -> SqlQuery {
-    SqlQuery { handle, text: text.to_owned(), values: Vec::new(), want: "each".to_owned(), order }
+    SqlQuery { handle, text: text.to_owned(), values: Vec::new(), want: "each".to_owned(), order, history: None }
 }
 
 /// Reads a walk's parts to its last, granting back what each took once the
@@ -697,8 +707,14 @@ fn a_query_its_client_cancels_stops_and_frees_its_worker_and_reader() {
         select count(*) from c";
     let slow: Vec<u32> = (0..20)
         .map(|_| {
-            let asked =
-                SqlQuery { handle, text: text.to_owned(), values: Vec::new(), want: "scalar".to_owned(), order: None };
+            let asked = SqlQuery {
+                handle,
+                text: text.to_owned(),
+                values: Vec::new(),
+                want: "scalar".to_owned(),
+                order: None,
+                history: None,
+            };
             client.start(method::SQL_QUERY, &asked)
         })
         .collect();
@@ -729,8 +745,14 @@ fn the_queries_of_a_client_that_leaves_stop() {
     let text = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 1000000000) \
         select count(*) from c";
     for _ in 0..20 {
-        let asked =
-            SqlQuery { handle, text: text.to_owned(), values: Vec::new(), want: "scalar".to_owned(), order: None };
+        let asked = SqlQuery {
+            handle,
+            text: text.to_owned(),
+            values: Vec::new(),
+            want: "scalar".to_owned(),
+            order: None,
+            history: None,
+        };
         leaving.start(method::SQL_QUERY, &asked);
     }
     std::thread::sleep(Duration::from_millis(100));
@@ -926,7 +948,10 @@ fn writes_through_a_query_in_flight_hold_no_thread_of_the_session() {
             .map(|n| {
                 let text = "insert into notes (id, title) values (?, 'b') returning id".to_owned();
                 let values = vec![Cell::Str(format!("n{n}"))];
-                client.start(method::SQL_QUERY, &SqlQuery { handle, text, values, want: "one".to_owned(), order: None })
+                client.start(
+                    method::SQL_QUERY,
+                    &SqlQuery { handle, text, values, want: "one".to_owned(), order: None, history: None },
+                )
             })
             .collect();
         // more writes wait than the session has threads, and a read is still answered
@@ -978,7 +1003,8 @@ fn describe_names_a_statements_columns_without_its_rows_and_a_read_connection_as
         name: name.to_owned(),
         declared: declared.map(str::to_owned),
     };
-    let asked = |text: &str| SqlStatement { handle: read, text: text.to_owned(), values: Vec::new(), now: None };
+    let asked =
+        |text: &str| SqlStatement { handle: read, text: text.to_owned(), values: Vec::new(), now: None, history: None };
     let described: SqlDescribed = reader
         .call(method::SQL_DESCRIBE, &asked("select done, upper(title) as shout, id from notes where id = ?"))
         .unwrap();
@@ -1014,7 +1040,13 @@ fn a_reader_of_several_databases_answers_a_read_connections_queries_and_takes_no
         let databases = vec![opened("lms"), opened("university")];
         let reader = client.call::<Handle>(method::SQL_READER, &SqlReader { databases }).unwrap().handle;
         let text = "select title from lms.enrolments join university.courses on id = course_id where user_id = ?";
-        let asked = SqlStatement { handle: reader, text: text.to_owned(), values: vec![Cell::Int(7)], now: None };
+        let asked = SqlStatement {
+            handle: reader,
+            text: text.to_owned(),
+            values: vec![Cell::Int(7)],
+            now: None,
+            history: None,
+        };
         let described: SqlDescribed = client.call(method::SQL_DESCRIBE, &asked).unwrap();
         assert_eq!(described.columns[0].name, "title");
         let columns: SqlColumns = client.call(method::SQL_COLUMNS, &asked).unwrap();
@@ -1103,6 +1135,7 @@ fn a_statement_and_a_mirror_mark_with_the_stores_clock_in_the_unit_they_name() {
         text: "update marks set at = ? where id = ?".to_owned(),
         values: vec![Cell::Int(id)],
         now: Some(now.to_owned()),
+        history: None,
     };
     client.call::<SqlDone>(method::SQL_EXEC, &marked("s", 1)).unwrap();
     let stream = begin(&mut client, handle);
@@ -1219,8 +1252,13 @@ fn a_read_connection_queries_on_a_reader_and_changes_nothing() {
     let read = open(&mut reader);
     let rows = query(&mut reader, read, "select title from notes", "all");
     assert_eq!(rows.rows.len(), 1);
-    let by_columns =
-        SqlStatement { handle: read, text: "select title from notes".to_owned(), values: Vec::new(), now: None };
+    let by_columns = SqlStatement {
+        handle: read,
+        text: "select title from notes".to_owned(),
+        values: Vec::new(),
+        now: None,
+        history: None,
+    };
     assert_eq!(reader.call::<SqlColumns>(method::SQL_COLUMNS, &by_columns).unwrap().total, 1);
     let copy = dir.path().join("copy.db");
     let other = dir.path().join("other.db");
@@ -1231,15 +1269,28 @@ fn a_read_connection_queries_on_a_reader_and_changes_nothing() {
         "pragma query_only = 0".to_owned(),
     ];
     for text in writes {
-        let asked =
-            SqlQuery { handle: read, text: text.clone(), values: Vec::new(), want: "all".to_owned(), order: None };
+        let asked = SqlQuery {
+            handle: read,
+            text: text.clone(),
+            values: Vec::new(),
+            want: "all".to_owned(),
+            order: None,
+            history: None,
+        };
         let refused = reader.call::<SqlRows>(method::SQL_QUERY, &asked).unwrap_err();
         assert_eq!(refused.code, "permission", "{text}: {}", refused.message);
-        let by_columns = SqlStatement { handle: read, text: text.clone(), values: Vec::new(), now: None };
+        let by_columns =
+            SqlStatement { handle: read, text: text.clone(), values: Vec::new(), now: None, history: None };
         let refused = reader.call::<SqlColumns>(method::SQL_COLUMNS, &by_columns).unwrap_err();
         assert_eq!(refused.code, "permission", "by columns, {text}: {}", refused.message);
     }
-    let statement = SqlStatement { handle: read, text: "delete from notes".to_owned(), values: Vec::new(), now: None };
+    let statement = SqlStatement {
+        handle: read,
+        text: "delete from notes".to_owned(),
+        values: Vec::new(),
+        now: None,
+        history: None,
+    };
     assert_eq!(reader.call::<SqlDone>(method::SQL_EXEC, &statement).unwrap_err().code, "permission");
     assert_eq!(query(&mut owner, handle, "select title from notes", "all").rows.len(), 1);
     assert!(!copy.exists() && !other.exists(), "no file was made");
@@ -1261,10 +1312,17 @@ fn a_connection_that_writes_attaches_no_file_and_ends_no_transaction() {
     insert(&mut client, handle, "n1", "kept");
     let kv = dir.path().join("kv.db").display().to_string().replace(char::from(b'\\'), "/");
     for text in [format!("attach database '{kv}' as kv"), "pragma query_only = off".to_owned(), "commit".to_owned()] {
-        let asked = SqlQuery { handle, text: text.clone(), values: Vec::new(), want: "all".to_owned(), order: None };
+        let asked = SqlQuery {
+            handle,
+            text: text.clone(),
+            values: Vec::new(),
+            want: "all".to_owned(),
+            order: None,
+            history: None,
+        };
         let refused = client.call::<SqlRows>(method::SQL_QUERY, &asked).unwrap_err();
         assert_eq!(refused.code, "invalid", "a query of {text}: {}", refused.message);
-        let statement = SqlStatement { handle, text: text.clone(), values: Vec::new(), now: None };
+        let statement = SqlStatement { handle, text: text.clone(), values: Vec::new(), now: None, history: None };
         let refused = client.call::<SqlDone>(method::SQL_EXEC, &statement).unwrap_err();
         assert_eq!(refused.code, "invalid", "a write of {text}: {}", refused.message);
     }
@@ -1285,7 +1343,7 @@ fn a_statements_columns_hold_what_its_rows_hold() {
     let read = "select id, done, done * 1.5 as load, nullif(done, 0) as only_done, nullif(done * 1.5, 0) as only_load, \
                 iif(done, 1, 0.5) as either, null as empty, rowid * 9007199254740993 as past_a_float \
                 from notes order by id";
-    let asked = SqlStatement { handle, text: read.to_owned(), values: Vec::new(), now: None };
+    let asked = SqlStatement { handle, text: read.to_owned(), values: Vec::new(), now: None, history: None };
     let columns: SqlColumns = client.call(method::SQL_COLUMNS, &asked).unwrap();
     assert_eq!((columns.rows, columns.total), (3, 3));
     let packed: Vec<(&str, &str)> = columns
@@ -1332,7 +1390,7 @@ fn columns_past_one_message_come_in_parts_of_the_same_rows_within_the_clients_cr
     }
 
     let read = "select id, title, nullif(rowid % 3, 0) as third, rowid / 4.0 as quarter from notes order by id";
-    let asked = SqlStatement { handle, text: read.to_owned(), values: Vec::new(), now: None };
+    let asked = SqlStatement { handle, text: read.to_owned(), values: Vec::new(), now: None, history: None };
     let stream = client.start(method::SQL_COLUMNS, &asked);
     let head = client.next_on(stream);
     assert_eq!((head.kind, head.flags), (Kind::Response, 0), "the columns do not fit one message");
@@ -1357,7 +1415,14 @@ fn columns_past_one_message_come_in_parts_of_the_same_rows_within_the_clients_cr
         }
     }
     assert!(parts > 3, "{parts} parts");
-    let asked = SqlQuery { handle, text: read.to_owned(), values: Vec::new(), want: "all".to_owned(), order: None };
+    let asked = SqlQuery {
+        handle,
+        text: read.to_owned(),
+        values: Vec::new(),
+        want: "all".to_owned(),
+        order: None,
+        history: None,
+    };
     let stream = client.start(method::SQL_QUERY, &asked);
     client.next_on(stream);
     let mut whole = Vec::new();
@@ -1382,11 +1447,18 @@ fn a_row_larger_than_a_message_is_limit_by_columns_as_by_rows() {
     let handle = open(&mut client);
     exec(&mut client, handle, "insert into notes (id, title) values ('n1', printf('%.*c', 100000, 'x'))", Vec::new());
 
-    let asked = SqlStatement { handle, text: "select id, title from notes".to_owned(), values: Vec::new(), now: None };
+    let asked = SqlStatement {
+        handle,
+        text: "select id, title from notes".to_owned(),
+        values: Vec::new(),
+        now: None,
+        history: None,
+    };
     let refused = client.call::<SqlColumns>(method::SQL_COLUMNS, &asked).unwrap_err();
     assert_eq!(refused.code, "limit", "{}", refused.message);
     assert!(refused.message.contains("past the 32768 one message of this connection carries"), "{}", refused.message);
-    let asked = SqlQuery { handle, text: asked.text, values: Vec::new(), want: "all".to_owned(), order: None };
+    let asked =
+        SqlQuery { handle, text: asked.text, values: Vec::new(), want: "all".to_owned(), order: None, history: None };
     assert_eq!(client.call::<SqlRows>(method::SQL_QUERY, &asked).unwrap_err().code, "limit");
 }
 

@@ -9,8 +9,10 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use super::history::Keeping;
+use super::mark::Unit;
 use super::values::Value;
-use super::{Direction, Sql, Table, Upsert};
+use super::{Direction, History, Mark, Sql, Table, Upsert};
 use crate::{ErrorKind, Options, Store, TestClock, sql};
 
 /// A row as the vectors give one: its columns in their order.
@@ -194,11 +196,17 @@ fn every_query_of_the_vectors_is_the_statement_every_sdk_writes() {
         let name = vector["name"].as_str().unwrap();
         let last = Arc::new(Mutex::new(None));
         let mut table = Table::<Ordered>::recorded(vector["table"].as_str().unwrap(), Arc::clone(&last));
-        if let Some(column) = vector.pointer("/options/deleted").and_then(Json::as_str) {
-            table = table.deleted(column);
+        if let Some(deleted) = vector.pointer("/options/deleted") {
+            table = match deleted.as_str() {
+                Some(column) => table.deleted(column),
+                None => table.deleted(Mark::seconds(deleted["column"].as_str().unwrap())),
+            };
         }
         if let Some(column) = vector.pointer("/options/version").and_then(Json::as_str) {
             table = table.version(column);
+        }
+        if let Some(history) = vector.pointer("/options/history") {
+            table = table.keep_history(history_of(history));
         }
         let steps = vector.get("steps").and_then(Json::as_array).cloned().unwrap_or_default();
         let query = steps.iter().fold((*table).clone(), apply);
@@ -213,7 +221,43 @@ fn every_query_of_the_vectors_is_the_statement_every_sdk_writes() {
         assert_eq!(statement.text(), vector["text"].as_str().unwrap(), "{name}");
         let values: Vec<Json> = statement.values().iter().map(kept).collect();
         assert_eq!(Json::from(values), vector["values"], "{name}");
+        assert_eq!(statement.keeping().map(kept_by).as_ref(), vector.get("history"), "{name}");
     }
+}
+
+/// A history as a vector's options give it; ten minutes is the one merge.
+fn history_of(options: &Json) -> History {
+    let mut history = History::table(options["table"].as_str().unwrap());
+    if let Some(keep) = options.get("keep").and_then(Json::as_u64) {
+        history = history.keep(keep);
+    }
+    if options.get("merge").is_some() {
+        assert_eq!(options["merge"], "10m");
+        history = history.merge(Duration::from_secs(600));
+    }
+    match options.get("by").and_then(Json::as_str) {
+        Some(by) => history.by(by),
+        None => history,
+    }
+}
+
+/// What a statement keeps, as a vector says it: as it goes over the wire.
+fn kept_by(keeping: &Keeping) -> Json {
+    let unit = if keeping.unit == Unit::Seconds { "s" } else { "ms" };
+    let mut said = serde_json::json!({
+        "table": keeping.table, "history": keeping.history, "version": keeping.version, "unit": unit,
+    });
+    let given = [
+        ("keep", keeping.keep.map(Json::from)),
+        ("merge", keeping.merge.map(Json::from)),
+        ("by", keeping.by.clone().map(Json::from)),
+    ];
+    for (name, value) in given {
+        if let Some(value) = value {
+            said[name] = value;
+        }
+    }
+    said
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -880,71 +924,4 @@ fn a_plain_handle_writes_the_statements_it_wrote_before_tables_kept_columns() {
     assert!(upsert.unwrap().is_none());
     let text = last.lock().unwrap().take().unwrap().text().to_owned();
     assert!(text.ends_with("on conflict (\"id\") do update set \"title\" = excluded.\"title\" returning *"), "{text}");
-}
-
-/// The migrations docs/guides/sql/deleted-and-versions.md shows, by the name
-/// each block's first line gives it, so that the guide's recipe is the one
-/// tested here.
-fn guide_migrations() -> Vec<(String, String)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guides/sql/deleted-and-versions.md");
-    let page = std::fs::read_to_string(path).unwrap();
-    let blocks = page.split("```sql\n").skip(1).map(|rest| rest.split("```").next().unwrap());
-    let named = blocks.filter_map(|block| {
-        let name = block.lines().next()?.strip_prefix("-- ")?;
-        name.ends_with(".sql").then(|| (name.to_owned(), block.to_owned()))
-    });
-    named.collect()
-}
-
-#[derive(Debug, Deserialize)]
-struct Past {
-    version: i64,
-    title: String,
-}
-
-#[test]
-fn the_guides_history_keeps_each_old_version_and_its_last_fifty() {
-    let f = fixture();
-    let migrations = guide_migrations();
-    let names: Vec<&str> = migrations.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["0001_tasks.sql", "0002_tasks_history.sql", "0003_tasks_history_merge.sql"]);
-    let db = f.store.database("history").migrations(migrations[..2].to_vec()).open().unwrap();
-    let tasks = db.table::<Task>("tasks").deleted("deleted_at").version("version");
-    tasks.insert(&task(1, "v0")).unwrap();
-    let one = tasks.filter(sql::eq("id", &1));
-    for edit in 1..=3 {
-        one.update([("title", sql::value(&format!("v{edit}")))]).unwrap();
-    }
-    let read = "select version, title from tasks_history where id = 1 order by version";
-    let past: Vec<Past> = db.all(read).unwrap();
-    let kept: Vec<(i64, &str)> = past.iter().map(|each| (each.version, each.title.as_str())).collect();
-    assert_eq!(kept, [(0, "v0"), (1, "v1"), (2, "v2")], "each old row with its version");
-    one.delete().unwrap();
-    assert_eq!(db.all::<Past>(read).unwrap().len(), 4, "a delete is an edit, and leaves its entry");
-
-    for edit in 0..60 {
-        tasks.with_deleted().filter(sql::eq("id", &1)).update([("title", sql::value(&format!("w{edit}")))]).unwrap();
-    }
-    let past: Vec<Past> = db.all(read).unwrap();
-    assert_eq!((past.len(), past[0].version), (49, 15), "the last 50 versions, the row's own among them");
-}
-
-#[test]
-fn the_guides_history_merges_one_persons_edits_within_ten_minutes() {
-    let f = fixture();
-    let db = f.store.database("history").migrations(guide_migrations()).open().unwrap();
-    db.exec("insert into tasks (id, title) values (1, 'v0')").unwrap();
-    let tasks = db.table::<Task>("tasks").version("version");
-    let edit = |title: &str, by: &str, at: i64| {
-        let sets = [("title", sql::value(title)), ("edited_by", sql::value(by)), ("edited_at", sql::value(&at))];
-        tasks.filter(sql::eq("id", &1)).update(sets).unwrap();
-    };
-    edit("ann 1", "ann", 0);
-    edit("ann 2", "ann", 60_000);
-    edit("ann 3", "ann", 120_000);
-    edit("ben 1", "ben", 180_000);
-    edit("ben 2", "ben", 180_000 + 600_000);
-    let past: Vec<Past> = db.all("select version, title from tasks_history where id = 1 order by version").unwrap();
-    let titles: Vec<&str> = past.iter().map(|each| each.title.as_str()).collect();
-    assert_eq!(titles, ["v0", "ann 3", "ben 1"], "ann's burst is one entry; ben's edits ten minutes apart are two");
 }

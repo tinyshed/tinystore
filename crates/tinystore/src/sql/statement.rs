@@ -1,7 +1,10 @@
 //! A statement: its text, and the values its placeholders take.
 
+use std::sync::Arc;
+
 use serde::Serialize;
 
+use super::history::Keeping;
 use super::values::{Value, to_value};
 use crate::{Error, Result};
 
@@ -27,21 +30,23 @@ pub struct Sql {
     /// Whether it stands beside others in an and or an or without
     /// parentheses: one column's comparison.
     bare: bool,
+    /// What the write keeps of the rows it changes, on a handle with a history.
+    keeping: Option<Arc<Keeping>>,
 }
 
 impl Sql {
     pub fn new(text: impl Into<String>) -> Sql {
-        Sql { text: text.into(), values: Vec::new(), refused: None, bare: false }
+        Sql { text: text.into(), values: Vec::new(), refused: None, bare: false, keeping: None }
     }
 
     /// A piece the builder made, its values made already.
     pub(crate) fn piece(text: String, values: Vec<Value>, bare: bool) -> Sql {
-        Sql { text, values, refused: None, bare }
+        Sql { text, values, refused: None, bare, keeping: None }
     }
 
     /// A piece that could not be one, told when its statement runs.
     pub(crate) fn refused(why: String) -> Sql {
-        Sql { text: String::new(), values: Vec::new(), refused: Some(why), bare: true }
+        Sql { text: String::new(), values: Vec::new(), refused: Some(why), bare: true, keeping: None }
     }
 
     /// The value of the next `?`. A value SQLite would change, a NaN or an
@@ -62,7 +67,16 @@ impl Sql {
     /// or from a node that passed it on.
     #[cfg(any(feature = "wire", feature = "replication"))]
     pub(crate) fn with_values(text: String, values: Vec<Value>) -> Sql {
-        Sql { text, values, refused: None, bare: false }
+        Sql { text, values, refused: None, bare: false, keeping: None }
+    }
+
+    /// The write, which keeps the rows it changes as they were.
+    pub(crate) fn keep(self, keeping: Option<Keeping>) -> Sql {
+        Sql { keeping: keeping.map(Arc::new), ..self }
+    }
+
+    pub(crate) fn keeping(&self) -> Option<&Keeping> {
+        self.keeping.as_deref()
     }
 
     pub(crate) fn is_bare(&self) -> bool {

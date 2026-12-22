@@ -435,6 +435,7 @@ fn a_condition_keeps_to_the_values_a_statement_of_a_database_of_this_connection_
         text: "insert into teachers values (2)".to_owned(),
         values: vec![],
         now: None,
+        history: None,
     };
     client.call::<SqlDone>(method::SQL_EXEC, &insert).unwrap();
     let activity = open(&mut client, "activity");

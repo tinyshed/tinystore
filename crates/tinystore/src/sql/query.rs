@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 
 use super::database::{Database, Done};
 use super::each::Each;
+use super::history::{self, History, Keeper, Past};
 use super::included::{literal_of, names_of};
 use super::mark::{Mark, Unit};
 use super::pieces::{checked, joined_with, quote, quote_all, quote_one};
@@ -26,7 +27,7 @@ use super::statement::Sql;
 use super::tx::Tx;
 use super::values::{Value, row_of};
 use super::walk::Key;
-use crate::{Error, ErrorKind, Result};
+use crate::{Clock, Error, ErrorKind, Result};
 
 /// What runs a table's statements: the database, or a transaction of it.
 #[derive(Clone, Debug)]
@@ -81,6 +82,16 @@ impl Runner<'_> {
         }
     }
 
+    /// The store's clock itself, for a handle whose edits read it.
+    fn clock(&self) -> Arc<dyn Clock> {
+        match self {
+            Runner::Database(database) => database.clock(),
+            Runner::Tx(tx) => tx.clock(),
+            #[cfg(test)]
+            Runner::Recorder(_) => Arc::new(crate::TestClock::new(std::time::UNIX_EPOCH)),
+        }
+    }
+
     /// The database as an error names it: `sql app`.
     fn shown(&self) -> String {
         match self {
@@ -113,7 +124,8 @@ pub(crate) enum Sees {
 }
 
 /// The columns a table's handle keeps for its rows, from [`Table::deleted`]
-/// and [`Table::version`], and which rows it shows. A handle with neither
+/// and [`Table::version`], where it keeps their past versions, from
+/// [`Table::keep_history`], and which rows it shows. A handle with none
 /// writes the statements a plain one does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tracked {
@@ -121,6 +133,7 @@ pub(crate) struct Tracked {
     unit: Unit,
     version: Option<String>,
     sees: Sees,
+    history: Option<Keeper>,
 }
 
 /// A write of a table's rows: its statement, and, with `if_version`, what
@@ -408,6 +421,40 @@ impl<'r, T> Table<'r, T> {
         self
     }
 
+    /// Keeps each row of a versioned table as it was before an edit of the
+    /// handle changed it, in a table of the program's own:
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use tinystore::sql::{self, History};
+    /// # #[derive(serde::Serialize, serde::Deserialize)] struct Task { id: i64, title: String }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let db = tinystore::Store::open("data", Default::default())?.database("app").open()?;
+    /// let history = History::table("tasks_history").keep(50).merge(Duration::from_secs(600)).by("updated_by");
+    /// let tasks = db.table::<Task>("tasks").version("version").keep_history(history);
+    /// for past in tasks.history(&1)? {
+    ///     println!("{:?}: {}", past.at, past.row.title); // the newest first
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An update, a delete that marks, a restore and an upsert's update each
+    /// keep the rows they change, in the same write: both or neither. A row
+    /// deleted for good takes its history with it. A statement written by
+    /// hand, a batch and a mirror keep nothing.
+    ///
+    /// The history's table has every column of the table, `changed_at`, an
+    /// integer in the unit the deleted column marks in, milliseconds without
+    /// one, and the primary key of the table with the version column last;
+    /// an edit is `Invalid`, naming what lacks, until it has.
+    #[must_use]
+    pub fn keep_history(mut self, history: History) -> Self {
+        let clock = self.query.runner.clock();
+        self.query.parts.track_history(Keeper { history, clock });
+        self
+    }
+
     /// A table whose statements a test reads rather than runs.
     #[cfg(test)]
     pub(crate) fn recorded(name: &str, last: std::sync::Arc<std::sync::Mutex<Option<Sql>>>) -> Self {
@@ -455,6 +502,20 @@ impl<T: Serialize + DeserializeOwned> Table<'_, T> {
         }
         let statement = self.query.built(upsert_sql(&self.query.parts, rows, upsert))?;
         self.query.runner.rows_of(&statement, Wanted::All)?.decode()
+    }
+}
+
+impl<T: DeserializeOwned> Table<'_, T> {
+    /// The past versions of the row under `key`, the newest first, from the
+    /// table [`Table::keep_history`] names: each the row as it was and when an
+    /// edit replaced it. The key is the primary key's value, `&1`, or a tuple
+    /// in its order, `&(7, "a")`. The row as it is now is not among them, nor
+    /// need it be there: a marked row's history reads on.
+    pub fn history<K: Serialize + ?Sized>(&self, key: &K) -> Result<Vec<Past<T>>> {
+        let (runner, parts) = (&self.query.runner, &self.query.parts);
+        let columns = runner.rows_of(&self.query.built(parts.key_sql())?, Wanted::All)?.decode()?;
+        let past = self.query.built(history::key_of(key).and_then(|key| parts.past_sql(&columns, key)))?;
+        parts.past(runner.rows_of(&past, Wanted::All)?)
     }
 }
 
@@ -755,6 +816,74 @@ impl Parts {
         }
     }
 
+    pub(crate) fn track_history(&mut self, keeper: Keeper) {
+        if keeper.keeps_none() {
+            let why = format!("table {}: a history keeps 1 version at least", self.table);
+            return refuse(self, why);
+        }
+        self.tracked.history = Some(keeper);
+    }
+
+    /// The handle's history, and the version column its table counts by.
+    fn kept_history(&self) -> Result<(&Keeper, &str)> {
+        let Some(keeper) = &self.tracked.history else {
+            return Err(self.refusal("a history is a handle's that keeps one: open the table with keep_history"));
+        };
+        Ok((keeper, self.history_version()?))
+    }
+
+    fn history_version(&self) -> Result<&str> {
+        self.tracked
+            .version
+            .as_deref()
+            .ok_or_else(|| self.refusal("a history keeps a row's versions: open the table with a version column"))
+    }
+
+    /// `statement`, a write of the handle's, keeping the rows it changes when
+    /// the handle has a history; `merges` is whether it may add no version
+    /// beside a recent one.
+    fn keeping(&self, statement: Sql, merges: bool) -> Result<Sql> {
+        if let Some(why) = &self.refused {
+            return Err(Error::invalid(why.clone()));
+        }
+        let Some(keeper) = &self.tracked.history else { return Ok(statement) };
+        let table = (self.table.as_str(), self.history_version()?);
+        Ok(statement.keep(Some(keeper.keeping(table, self.tracked.unit, merges))))
+    }
+
+    /// Refuses an update that leaves unsaid who makes it, on a handle whose
+    /// history says who made each version.
+    fn names_its_author(&self, what: &str, sets: impl Fn(&str) -> bool) -> Result<()> {
+        match self.tracked.history.as_ref().and_then(Keeper::by) {
+            Some(by) if !sets(by) => {
+                Err(self.refusal(&format!("{what} sets {by}, who makes it: the history tells versions by it")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The columns of the table's key, which a read of its history starts from.
+    pub(crate) fn key_sql(&self) -> Result<Sql> {
+        self.kept_history().map(|_| history::key_sql(&self.table))
+    }
+
+    /// The past versions of the row whose key, `columns`, holds `values`.
+    pub(crate) fn past_sql(&self, columns: &[String], values: Vec<Value>) -> Result<Sql> {
+        let (keeper, version) = self.kept_history()?;
+        history::past_sql((&self.table, keeper, version), columns, values)
+    }
+
+    /// The past versions `rows` hold, each with when it was replaced.
+    pub(crate) fn past<T: DeserializeOwned>(&self, rows: Rows) -> Result<Vec<Past<T>>> {
+        if rows.len() == 0 {
+            return Ok(Vec::new());
+        }
+        let lacks = || self.refusal(&format!("its history has no column {}", history::CHANGED_AT));
+        let (rows, times) = rows.without(history::CHANGED_AT).ok_or_else(lacks)?;
+        let past = |(row, at): (T, Value)| Ok(Past { row, at: history::changed_at(&at, self.tracked.unit)? });
+        rows.decode()?.into_iter().zip(times).map(past).collect()
+    }
+
     pub(crate) fn sees(&mut self, sees: Sees) {
         if self.tracked.deleted.is_none() {
             let why = format!("table {}: only a table with a deleted column has marked rows to show", self.table);
@@ -765,7 +894,7 @@ impl Parts {
 
     /// Whether the handle keeps a deleted or a version column.
     pub(crate) fn tracks(&self) -> bool {
-        self.tracked.deleted.is_some() || self.tracked.version.is_some()
+        self.tracked.deleted.is_some() || self.tracked.version.is_some() || self.tracked.history.is_some()
     }
 
     fn refusal(&self, why: &str) -> Error {
@@ -926,6 +1055,7 @@ impl Parts {
         self.refuse_every_row("an update")?;
         let mut texts = Vec::new();
         let mut values = Vec::new();
+        let mut named = Vec::new();
         for (column, value) in sets {
             if self.tracked.version.as_deref() == Some(column.as_ref()) {
                 return Err(self.refusal("the version column is the handle's to raise: set the others"));
@@ -937,11 +1067,13 @@ impl Parts {
             }
             texts.push(format!("{column} = {text}"));
             values.extend(value_values);
+            named.push(column);
         }
         if texts.is_empty() {
             return Err(Error::invalid("an update sets at least one column"));
         }
-        self.edit(texts, values, self.tracked.sees, if_version)
+        self.names_its_author("an update", |by| named.contains(&crate::sqlite::quote_ident(by)))?;
+        self.edit((texts, values), self.tracked.sees, if_version, true)
     }
 
     /// What `delete` runs: a delete of the rows the conditions match, or,
@@ -955,10 +1087,11 @@ impl Parts {
             }
             let (table, condition, values) = self.target(None)?;
             let statement = Sql::piece(format!("delete from {table} where {condition}"), values, false);
-            return Ok(Edit { statement, check: None });
+            return Ok(Edit { statement: self.keeping(statement, false)?, check: None });
         };
         let mark = format!("{} = ?", quote_one(deleted).map_err(Error::invalid)?);
-        self.edit(vec![mark], vec![Value::Integer(self.tracked.unit.of(now()))], Sees::Live, if_version)
+        let at = vec![Value::Integer(self.tracked.unit.of(now()))];
+        self.edit((vec![mark], at), Sees::Live, if_version, false)
     }
 
     /// What `restore` runs: the mark cleared of the marked rows the
@@ -969,7 +1102,7 @@ impl Parts {
             return Err(self.refusal("a restore clears a mark: open the table with a deleted column"));
         };
         let cleared = format!("{} = null", quote_one(deleted).map_err(Error::invalid)?);
-        self.edit(vec![cleared], Vec::new(), Sees::Deleted, None)
+        self.edit((vec![cleared], Vec::new()), Sees::Deleted, None, false)
     }
 
     /// What `purge` runs: a delete for good of the rows the conditions match
@@ -982,7 +1115,7 @@ impl Parts {
             ));
         }
         let (table, condition, values) = self.target(self.mark(self.tracked.sees, None))?;
-        Ok(Sql::piece(format!("delete from {table} where {condition}"), values, false))
+        self.keeping(Sql::piece(format!("delete from {table} where {condition}"), values, false), false)
     }
 
     /// An update of the rows `sees` shows of those the conditions match,
@@ -996,7 +1129,15 @@ impl Parts {
     ///   where "id" = ? and "deleted_at" is null and "version" = ?
     ///   and not exists (select 1 from "tasks" where "id" = ? and "deleted_at" is null and "version" is not ?)
     /// ```
-    fn edit(&self, mut sets: Vec<String>, mut values: Vec<Value>, sees: Sees, if_version: Option<i64>) -> Result<Edit> {
+    ///
+    /// `merges` is whether a history may take the edit into the one before it.
+    fn edit(
+        &self,
+        (mut sets, mut values): (Vec<String>, Vec<Value>),
+        sees: Sees,
+        if_version: Option<i64>,
+        merges: bool,
+    ) -> Result<Edit> {
         let version = self.tracked.version.as_deref().map(quote_one).transpose().map_err(Error::invalid)?;
         if let Some(version) = &version {
             sets.push(format!("{version} = {version} + 1"));
@@ -1007,7 +1148,7 @@ impl Parts {
             values.extend(condition_values);
             let statement =
                 Sql::piece(format!("update {table} set {} where {condition}", sets.join(", ")), values, false);
-            return Ok(Edit { statement, check: None });
+            return Ok(Edit { statement: self.keeping(statement, merges)?, check: None });
         };
         let Some(version) = version else {
             return Err(self.refusal("if_version is a versioned table's: open the table with a version column"));
@@ -1021,6 +1162,7 @@ impl Parts {
         let (condition, condition_values) = conditions_text(&guarded)?;
         values.extend(condition_values);
         let statement = Sql::piece(format!("update {table} set {} where {condition}", sets.join(", ")), values, false);
+        let statement = self.keeping(statement, merges)?;
         let other = Sql::piece(format!("select {version} from {table} where {other} limit 1"), other_values, false);
         Ok(Edit { statement, check: Some(VersionCheck { table: self.table.clone(), version: if_version, other }) })
     }
@@ -1243,6 +1385,7 @@ pub(crate) fn upsert_sql<T: Serialize>(parts: &Parts, rows: &[T], upsert: Upsert
     {
         return Err(parts.refusal("the version column is the handle's to raise: update the others"));
     }
+    parts.names_its_author("an upsert", |by| upsert.update.iter().any(|column| column == by))?;
     let insert = insert_of(parts, rows)?;
     let (insert_text, mut values, _) = insert.into_parts();
     let conflict = quote_all(&upsert.conflict)?;
@@ -1269,7 +1412,7 @@ pub(crate) fn upsert_sql<T: Serialize>(parts: &Parts, rows: &[T], upsert: Upsert
         text.push_str(&format!(" where {condition}"));
         values.extend(condition_values);
     }
-    Ok(Sql::piece(format!("{text} returning *"), values, false))
+    parts.keeping(Sql::piece(format!("{text} returning *"), values, false), true)
 }
 
 /// SQLite's plan as `explain query plan` gives it: a line a step.

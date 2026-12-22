@@ -14,16 +14,16 @@ use std::time::{Duration, Instant, SystemTime};
 use super::codec::{Cell, Map, Message};
 use super::protocol::{
     Empty, Failure, Handle, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed, SqlDescribedColumn,
-    SqlDiff, SqlDone, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows, SqlRun, SqlStatement, SqlText,
-    SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
+    SqlDiff, SqlDone, SqlHistory, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows, SqlRun, SqlStatement,
+    SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
 };
 use super::{Route, codec, msgpack};
 use crate::engine::SharedFile;
 use crate::limits::{ANSWER_BYTES, ROW_BYTES};
 use crate::sql::{
-    Answer, Columns, Database, Direction, Done, End, First, Found, Given, Held, Keep, Kept, Key, Listed, Migrations,
-    Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write, Writes,
-    is_query,
+    Answer, Columns, Database, Direction, Done, End, First, Found, Given, Held, Keep, Keeping, Kept, Key, Listed,
+    Migrations, Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write,
+    Writes, is_query,
 };
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Store, Transaction};
@@ -205,7 +205,9 @@ pub(crate) fn submit(
             let prepared = SqlStatement::decode(body).and_then(|asked| {
                 let database = handles.database(asked.handle)?;
                 let values = stamped(asked.values, asked.now.as_deref(), || database.now())?;
-                Ok((database, statement(asked.text, values)?))
+                let keeping = keeping_of(asked.history, || database.now())?;
+                let statement = statement(asked.text, values)?.keep(keeping);
+                Ok((database, statement))
             });
             match prepared {
                 Ok((database, statement)) => database.exec_then(statement, move |written| {
@@ -333,7 +335,10 @@ pub(crate) fn query(
         let wanted = Wanted::named(&asked.want).ok_or_else(|| {
             Failure::invalid(format!("want {:?}: a query wants all, one, scalar or each", asked.want))
         })?;
-        Ok((handles.read(asked.handle)?, statement(asked.text, asked.values)?, wanted))
+        let database = handles.read(asked.handle)?;
+        let keeping = keeping_of(asked.history, || database.now())?;
+        let statement = statement(asked.text, asked.values)?.keep(keeping);
+        Ok((database, statement, wanted))
     });
     read_into::<Kept<RowBytes>>(asked, link, read_only, done);
 }
@@ -938,7 +943,7 @@ impl From<Error> for Ended {
 /// of its DATA, or END, which commits or rolls back; each, instead, may be
 /// why its DATA is not a call.
 pub(crate) enum TxItem {
-    Call(Result<SqlTxCall, Failure>, usize),
+    Call(Box<Result<SqlTxCall, Failure>>, usize),
     End(Result<bool, Failure>),
 }
 
@@ -953,7 +958,8 @@ impl Txing {
     pub(crate) fn item(&self, body: &[u8], ended: bool) {
         let call = SqlTxCall::decode(body);
         // Only END ends the transaction, whatever a call's `want` holds.
-        let item = if ended { TxItem::End(call.map(|call| call.commit)) } else { TxItem::Call(call, body.len()) };
+        let item =
+            if ended { TxItem::End(call.map(|call| call.commit)) } else { TxItem::Call(Box::new(call), body.len()) };
         let calls = lock(&self.calls);
         if let Some(calls) = calls.as_ref() {
             let _ = calls.send(item);
@@ -1006,7 +1012,7 @@ impl Txing {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let (call, read) = match received.recv_timeout(left) {
-                Ok(TxItem::Call(call, read)) => (call, read),
+                Ok(TxItem::Call(call, read)) => (*call, read),
                 Ok(TxItem::End(Ok(commit))) => return if commit { Ok(()) } else { Err(Ended::RolledBack) },
                 Ok(TxItem::End(Err(failure))) => return Err(Ended::Unread(failure)),
                 Err(RecvTimeoutError::Timeout) => return Err(Ended::Failed(past_bound())),
@@ -1071,7 +1077,8 @@ fn answer(tx: &Tx<'_>, call: Result<SqlTxCall, Failure>, link: &Link, nested: Ne
             let body = nested(tx.transaction(), method, call.body.as_deref().unwrap_or_default(), link.max_body)?;
             return Ok(vec![SqlTxAnswer { body: Some(body), ..SqlTxAnswer::default() }]);
         }
-        let statement = statement(call.text, stamped(call.values, call.now.as_deref(), || tx.now())?)?;
+        let keeping = keeping_of(call.history, || tx.now())?;
+        let statement = statement(call.text, stamped(call.values, call.now.as_deref(), || tx.now())?)?.keep(keeping);
         if call.want == "exec" {
             return Ok(vec![SqlTxAnswer { done: Some(done_of(&tx.exec(statement)?)), ..SqlTxAnswer::default() }]);
         }
@@ -1121,6 +1128,26 @@ fn stamped(values: Vec<Cell>, now: Option<&str>, clock: impl FnOnce() -> SystemT
     let Some(now) = now else { return Ok(values) };
     let unit = unit_named(Some(now))?;
     Ok(std::iter::once(Cell::Int(unit.of(clock()))).chain(values).collect())
+}
+
+/// What a write keeps of the rows it changes, at the store's time now.
+fn keeping_of(history: Option<SqlHistory>, now: impl FnOnce() -> SystemTime) -> Result<Option<Keeping>, Failure> {
+    let Some(history) = history else { return Ok(None) };
+    if history.keep == Some(0) {
+        return Err(Failure::invalid(format!("the history of {}: it keeps 1 version at least", history.table)));
+    }
+    let unit = unit_named(history.unit.as_deref())
+        .map_err(|failure| Failure::invalid(format!("the history of {}: {}", history.table, failure.message)))?;
+    Ok(Some(Keeping {
+        table: history.table,
+        history: history.history,
+        version: history.version,
+        keep: history.keep,
+        merge: history.merge.map(|merge| i64::try_from(merge).unwrap_or(i64::MAX)),
+        by: history.by,
+        now: crate::unix_millis(now()),
+        unit,
+    }))
 }
 
 /// The unit of a mark the wire names, `s` or `ms`; milliseconds when absent.

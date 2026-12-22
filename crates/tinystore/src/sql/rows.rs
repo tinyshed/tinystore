@@ -316,6 +316,21 @@ impl Rows {
         self.columns.len()
     }
 
+    /// The rows without their column `name`, and its value in each; none when
+    /// they have no such column.
+    pub(crate) fn without(mut self, name: &str) -> Option<(Rows, Vec<Value>)> {
+        let (width, at) = (self.width(), self.columns.iter().position(|column| column == name)?);
+        let (taken, values) = std::mem::take(&mut self.values).into_iter().enumerate().fold(
+            (Vec::new(), Vec::new()),
+            |(mut taken, mut values), (place, value)| {
+                if place % width == at { &mut taken } else { &mut values }.push(value);
+                (taken, values)
+            },
+        );
+        let columns = self.columns.iter().enumerate().filter(|(place, _)| *place != at).map(|(_, name)| name.clone());
+        Some((Rows { columns: columns.collect(), values, ..self }, taken))
+    }
+
     /// Keeps its first `rows` rows.
     pub(crate) fn keep(&mut self, rows: usize) {
         self.values.truncate(rows.saturating_mul(self.columns.len()));

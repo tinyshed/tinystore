@@ -72,6 +72,10 @@ impl<'t> Tx<'t> {
         self.base.now()
     }
 
+    pub(crate) fn clock(&self) -> std::sync::Arc<dyn crate::Clock> {
+        self.base.clock()
+    }
+
     fn rows(&self, statement: &Sql, wanted: Wanted) -> Result<Rows> {
         self.transaction.call(|raw| run::write(raw, statement, wanted, Held::of(&self.base.memory)))
     }

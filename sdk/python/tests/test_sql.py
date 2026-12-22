@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import pytest
@@ -1288,3 +1288,244 @@ async def test_a_tables_delete_and_a_mirrors_gone_mark_with_the_stores_clock_in_
             db.table("tasks", deleted=sql.Mark("deleted_at", unit=minutes))
         with pytest.raises(tinystore.InvalidError, match="a mirror's gone option: a unit 'min'"):
             db.mirror("works", key=["id"], gone=sql.Mark("gone_at", unit=minutes))
+
+
+PAST = """create table tasks (
+    id         integer primary key,
+    title      text not null,
+    done       integer not null default 0,
+    updated_by text,
+    deleted_at integer,
+    version    integer not null default 0
+) strict;
+create table tasks_history (
+    id         integer not null,
+    title      text not null,
+    done       integer not null,
+    updated_by text,
+    deleted_at integer,
+    version    integer not null,
+    changed_at integer not null,
+    primary key (id, version)
+) strict;
+create table grades (
+    student text not null,
+    course  integer not null,
+    mark    integer not null,
+    version integer not null default 0,
+    primary key (course, student)
+) strict;
+create table grades_history (
+    student    text not null,
+    course     integer not null,
+    mark       integer not null,
+    version    integer not null,
+    changed_at integer not null,
+    primary key (course, student, version)
+) strict"""
+
+
+@dataclass
+class Versioned:
+    id: int
+    title: str
+    done: bool = False
+    updated_by: str | None = None
+    deleted_at: datetime | None = None
+    version: int = 0
+
+
+async def past_of(store: tinystore.Store) -> tinystore.Database:
+    return await store.database("past", migrations={"0001_past.sql": PAST})
+
+
+def versions(past: list[tinystore.Past[Versioned]]) -> list[tuple[int, str]]:
+    """The versions a history gave, the newest first: each its number and its title."""
+    return [(each.row.version, each.row.title) for each in past]
+
+
+# contract: SQL-29
+async def test_every_edit_of_a_handle_keeps_the_row_as_it_was_as_the_table_reads_one_and_when(
+    store: tinystore.Store,
+) -> None:
+    db = await past_of(store)
+    history = sql.History("tasks_history")
+    tasks = db.table("tasks", Versioned, deleted="deleted_at", version="version", history=history)
+    await tasks.insert(Versioned(1, "v0"))
+    assert await tasks.history(1) == []
+    one = tasks.where(id=1)
+    started = datetime.now(UTC)
+    await one.update(title="v1", done=True)
+    await one.update(title="v2", if_version=1)
+    await one.delete()
+    await one.restore()
+    back = await tasks.upsert({"id": 1, "title": "v5"}, conflict="id", update=["title"])
+    assert back is not None and back.version == 5
+
+    past = await tasks.history(1)
+    assert versions(past) == [(4, "v2"), (3, "v2"), (2, "v2"), (1, "v1"), (0, "v0")]
+    assert past[4].row == Versioned(1, "v0")
+    assert [each.row.done for each in past] == [True, True, True, True, False]
+    assert isinstance(past[1].row.deleted_at, datetime) and past[2].row.deleted_at is None
+    assert all(abs(each.at - started) < timedelta(minutes=1) for each in past)
+    untyped = await db.table("tasks", version="version", history=history).history(1)
+    assert "changed_at" not in untyped[0].row and untyped[0].row["done"] == 1
+
+    await db.exec("update tasks set title = 'by hand' where id = 1")
+    await db.batch([sql("update tasks set title = 'in a batch' where id = 1")])
+    assert len(await tasks.history(1)) == 5
+    await one.update(title="v6")
+    assert versions(await tasks.history(1))[0] == (5, "in a batch")
+
+
+# contract: SQL-29
+async def test_an_edit_that_conflicts_meets_no_row_or_rolls_back_keeps_nothing(store: tinystore.Store) -> None:
+    db = await past_of(store)
+    history = sql.History("tasks_history")
+    tasks = db.table("tasks", Versioned, deleted="deleted_at", version="version", history=history)
+    await tasks.insert(Versioned(1, "v0"))
+    with pytest.raises(tinystore.ConflictError):
+        await tasks.where(id=1).update(title="late", if_version=7)
+    assert (await tasks.where(id=2).update(title="no one")).changes == 0
+
+    async def undone(tx: tinystore.SqlTx) -> None:
+        inside = tx.table("tasks", Versioned, version="version", history=history)
+        await inside.where(id=1).update(title="undone", if_version=0)
+        await inside.upsert({"id": 1, "title": "too"}, conflict="id", update=["title"])
+        assert versions(await inside.history(1)) == [(1, "undone"), (0, "v0")]
+        raise RuntimeError("changed my mind")
+
+    with pytest.raises(RuntimeError, match="changed my mind"):
+        await db.tx(undone)
+    assert await tasks.history(1) == []
+
+    async def marked(tx: tinystore.SqlTx) -> None:
+        inside = tx.table("tasks", Versioned, deleted="deleted_at", version="version", history=history)
+        await inside.where(id=1).delete()
+
+    await db.tx(marked)
+    assert versions(await tasks.history(1)) == [(0, "v0")]
+
+
+# contract: SQL-30
+async def test_a_history_holds_the_newest_versions_of_each_row_and_a_row_deleted_for_good_takes_its_own(
+    store: tinystore.Store,
+) -> None:
+    db = await past_of(store)
+    history = sql.History("tasks_history", keep=3)
+    tasks = db.table("tasks", Versioned, deleted="deleted_at", version="version", history=history)
+    await tasks.insert([Versioned(1, "v0"), Versioned(2, "v0")])
+    for edit in range(1, 6):
+        assert (await tasks.where(id=[1, 2]).update(title=f"v{edit}")).changes == 2
+    newest = [(4, "v4"), (3, "v3"), (2, "v2")]
+    assert versions(await tasks.history(1)) == newest
+    assert versions(await tasks.history(2)) == newest
+
+    await tasks.where(id=1).delete()
+    assert len(await tasks.history(1)) == 3
+    assert (await tasks.deleted_only().where(id=1).purge()).changes == 1
+    assert await tasks.history(1) == []
+    assert len(await tasks.history(2)) == 3
+    unmarked = db.table("tasks", Versioned, version="version", history=history)
+    assert (await unmarked.where(id=2).delete()).changes == 1
+    assert await tasks.history(2) == []
+
+
+async def test_the_history_of_a_key_of_several_columns_takes_their_values_in_its_order(
+    store: tinystore.Store,
+) -> None:
+    db = await past_of(store)
+    grades = db.table("grades", version="version", history=sql.History("grades_history"))
+    await grades.insert({"student": "ada", "course": 7, "mark": 3})
+    await grades.where(student="ada").update(mark=5)
+    assert [each.row["mark"] for each in await grades.history(7, "ada")] == [3]
+    assert await grades.history(8, "ada") == []
+    with pytest.raises(tinystore.InvalidError) as short:
+        await grades.history(7)
+    why = "its key is (course, student), and history was given 1 values"
+    assert str(short.value) == f"sql past: table grades: {why}"
+
+
+# contract: SQL-31
+async def test_a_history_that_cannot_hold_its_table_and_an_edit_whose_author_is_unsaid_are_refused(
+    store: tinystore.Store,
+) -> None:
+    db = await past_of(store)
+    tasks = db.table("tasks", Versioned, version="version", history=sql.History("tasks_history", by="updated_by"))
+    await tasks.insert(Versioned(1, "v0", updated_by="ann"))
+    one = tasks.where(id=1)
+    tells = "sets updated_by, who makes it: the history tells versions by it"
+    with pytest.raises(tinystore.InvalidError) as update:
+        await one.update(title="whose?")
+    assert str(update.value) == f"sql past: table tasks: an update {tells}"
+    with pytest.raises(tinystore.InvalidError) as upsert:
+        await tasks.upsert(Versioned(1, "whose?", updated_by="ben"), conflict="id", update=["title"])
+    assert str(upsert.value) == f"sql past: table tasks: an upsert {tells}"
+
+    await db.exec("alter table tasks add column priority integer")
+    lacks = "table tasks: its history tasks_history has no column priority: add it in a migration"
+    with pytest.raises(tinystore.InvalidError, match=lacks):
+        await one.update(title="v1", updated_by="ben")
+    assert await db.scalar(str, "select title from tasks") == "v0"
+    assert await db.scalar(int, "select count(*) from tasks_history") == 0
+
+    with pytest.raises(tinystore.InvalidError, match="open the table with a version column"):
+        db.table("tasks", history=sql.History("tasks_history"))
+    for keep in (0, -1):
+        with pytest.raises(tinystore.InvalidError, match="a history keeps 1 version at least"):
+            db.table("tasks", version="version", history=sql.History("tasks_history", keep=keep))
+    with pytest.raises(tinystore.InvalidError, match="which names its table"):
+        db.table("tasks", version="version", history=cast("Any", "tasks_history"))
+    with pytest.raises(tinystore.InvalidError, match="open the table with the history option"):
+        await db.table("tasks", version="version").history(1)
+
+
+# contract: SQL-30, SQL-31
+@pytest.mark.parametrize(
+    ("ready", "options"),
+    [(CORE, {"embedded": True}), (SERVED, {"private": True})],
+    ids=["the core in this process", "a private child"],
+)
+async def test_a_history_merges_one_authors_edits_within_its_span_on_the_stores_clock(
+    ready: bool, options: dict[str, Any]
+) -> None:
+    if not ready:
+        pytest.skip("not built here")
+    start = datetime(2026, 12, 1, 9, 0, 0, 750_000, tzinfo=UTC)
+    async with open_temp(**options, clock=start) as store:
+        db = await past_of(store)
+        by_author = sql.History("tasks_history", merge="10m", by="updated_by")
+        tasks = db.table("tasks", Versioned, deleted="deleted_at", version="version", history=by_author)
+        await tasks.insert(Versioned(1, "v0", updated_by="ann"))
+        one = tasks.where(id=1)
+
+        async def edit(by: str, title: str) -> None:
+            await one.update(title=title, updated_by=by)
+            await store.clock.advance("1m")
+
+        async def kept() -> list[tuple[int, str, timedelta]]:
+            return [(each.row.version, each.row.title, each.at - start) for each in await tasks.history(1)]
+
+        def after(minutes: int) -> timedelta:
+            return timedelta(minutes=minutes)
+
+        for title in ("ann 1", "ann 2", "ann 3"):
+            await edit("ann", title)
+        assert await kept() == [(0, "v0", after(0))]
+        await edit("ben", "ben 1")
+        await edit("ben", "ben 2")
+        assert await kept() == [(3, "ann 3", after(3)), (0, "v0", after(0))]
+        await store.clock.advance("10m")
+        await edit("ben", "ben 3")
+        assert (await kept())[0] == (5, "ben 2", after(15))
+        # a delete names no one, and merges with nothing
+        await one.delete()
+        assert (await kept())[0] == (6, "ben 3", after(16))
+
+        mark = sql.Mark("deleted_at", unit="s")
+        in_seconds = db.table("tasks", version="version", deleted=mark, history=sql.History("tasks_history"))
+        await in_seconds.insert({"id": 2, "title": "v0"})
+        await in_seconds.where(id=2).update(title="v1")
+        second = (start + after(16)).replace(microsecond=0)
+        assert await db.scalar(int, "select changed_at from tasks_history where id = 2") == int(second.timestamp())
+        assert (await in_seconds.history(2))[0].at == second
