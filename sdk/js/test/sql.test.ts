@@ -32,6 +32,9 @@ import { Flag, frame, headerSize, Kind, parseHeader } from '../src/wire/frame.ts
 import { Empty, Handle, methods, SqlTxAnswer, SqlTxCall, Welcome } from '../src/wire/protocol.ts'
 import { caught, removed, until, ways } from './ways.ts'
 
+/** A test that writes tens of MiB: a CI runner's disk once held 70 of them past the 5 s a test has. */
+const HEAVY_WRITE = 30_000
+
 const NOTES = `create table notes (
 	id         text primary key,
 	author_id  integer not null,
@@ -276,30 +279,34 @@ for (const way of ways) {
 		})
 
 		// contract: SQL-13
-		test('each reads rows a part at a time, as the server reads them', async () => {
-			await app.exec('create table big (id integer primary key, data blob not null)')
-			await app.exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
+		test(
+			'each reads rows a part at a time, as the server reads them',
+			async () => {
+				await app.exec('create table big (id integer primary key, data blob not null)')
+				await app.exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 280)
 				insert into big (id, data) select i, zeroblob(262144) from n`)
-			// all reads them whole too: the store's memory alone bounds a call's rows
-			expect((await app.all`select id, data from big`).length).toBe(280)
+				// all reads them whole too: the store's memory alone bounds a call's rows
+				expect((await app.all`select id, data from big`).length).toBe(280)
 
-			let [rows, bytes] = [0, 0]
-			for await (const row of app
-				.table<{ id: number; data: Uint8Array }>('big')
-				.orderBy('id')
-				.each()) {
-				rows++
-				expect(row.id).toBe(rows)
-				bytes += row.data.length
-			}
-			expect([rows, bytes]).toEqual([280, 280 * 262144])
-			let raw = 0
-			for await (const row of app.each<{ data: Uint8Array }>`select data from big`) {
-				raw += row.data.length
-			}
-			expect(raw).toBe(280 * 262144)
-			await app.exec('drop table big')
-		})
+				let [rows, bytes] = [0, 0]
+				for await (const row of app
+					.table<{ id: number; data: Uint8Array }>('big')
+					.orderBy('id')
+					.each()) {
+					rows++
+					expect(row.id).toBe(rows)
+					bytes += row.data.length
+				}
+				expect([rows, bytes]).toEqual([280, 280 * 262144])
+				let raw = 0
+				for await (const row of app.each<{ data: Uint8Array }>`select data from big`) {
+					raw += row.data.length
+				}
+				expect(raw).toBe(280 * 262144)
+				await app.exec('drop table big')
+			},
+			HEAVY_WRITE,
+		)
 
 		// contract: WIRE-10
 		test('queries a signal aborts stop on the server, and the next one answers at once', async () => {
@@ -609,42 +616,46 @@ for (const way of ways) {
 		})
 
 		// contract: SQL-26
-		test('a replace past one message goes in parts, and a run writes only at its commit', async () => {
-			await app.exec`create table items (id text primary key, course_id integer not null, name text not null)`
-			interface Item {
-				id: string
-				course_id: number
-				name: string
-			}
-			const items = app.mirror<Item>('items', { key: 'id' })
-			const item = (n: number, name = `Lecture ${n}: ${'x'.repeat(160)}`): Item => ({
-				id: `a:${n}`,
-				course_id: 1,
-				name,
-			})
-			const rows = Array.from({ length: 20_000 }, (_, n) => item(n))
-			const first = await items.replace({ course_id: 1 }, rows) // ~4 MB, past one 2 MiB message
-			expect([first.added.length, first.gone.length]).toEqual([20_000, 0])
-			expect(first.added[19_999]).toEqual(item(19_999))
-			const again = await items.replace({ course_id: 1 }, rows.slice(1))
-			expect([again.same, again.gone]).toEqual([19_999, [item(0)]])
+		test(
+			'a replace past one message goes in parts, and a run writes only at its commit',
+			async () => {
+				await app.exec`create table items (id text primary key, course_id integer not null, name text not null)`
+				interface Item {
+					id: string
+					course_id: number
+					name: string
+				}
+				const items = app.mirror<Item>('items', { key: 'id' })
+				const item = (n: number, name = `Lecture ${n}: ${'x'.repeat(160)}`): Item => ({
+					id: `a:${n}`,
+					course_id: 1,
+					name,
+				})
+				const rows = Array.from({ length: 20_000 }, (_, n) => item(n))
+				const first = await items.replace({ course_id: 1 }, rows) // ~4 MB, past one 2 MiB message
+				expect([first.added.length, first.gone.length]).toEqual([20_000, 0])
+				expect(first.added[19_999]).toEqual(item(19_999))
+				const again = await items.replace({ course_id: 1 }, rows.slice(1))
+				expect([again.same, again.gone]).toEqual([19_999, [item(0)]])
 
-			const run = items.begin({ course_id: 1 })
-			await run.add(rows.slice(0, 2))
-			await run.add([item(2, 'renamed')])
-			expect(await app.scalar<number>`select count(*) from items`).toBe(19_999) // no part writes the table
-			const diff = await run.commit()
-			expect(diff.added).toEqual([item(0)])
-			expect(diff.changed).toEqual([{ before: item(2), after: item(2, 'renamed') }])
-			expect([diff.same, diff.gone.length]).toEqual([1, 19_997])
-			expect(await caught(run.add([item(3)]))).toBeInstanceOf(InvalidError)
+				const run = items.begin({ course_id: 1 })
+				await run.add(rows.slice(0, 2))
+				await run.add([item(2, 'renamed')])
+				expect(await app.scalar<number>`select count(*) from items`).toBe(19_999) // no part writes the table
+				const diff = await run.commit()
+				expect(diff.added).toEqual([item(0)])
+				expect(diff.changed).toEqual([{ before: item(2), after: item(2, 'renamed') }])
+				expect([diff.same, diff.gone.length]).toEqual([1, 19_997])
+				expect(await caught(run.add([item(3)]))).toBeInstanceOf(InvalidError)
 
-			const closed = items.begin({ course_id: 1 })
-			await closed.add([item(9)])
-			await closed.close()
-			expect(await app.scalar<number>`select count(*) from items`).toBe(3) // a run closed wrote nothing
-			await app.exec`drop table items`
-		})
+				const closed = items.begin({ course_id: 1 })
+				await closed.add([item(9)])
+				await closed.close()
+				expect(await app.scalar<number>`select count(*) from items`).toBe(3) // a run closed wrote nothing
+				await app.exec`drop table items`
+			},
+			HEAVY_WRITE,
+		)
 
 		test('an update or a delete changes what its condition says, and refuses every row', async () => {
 			const notes = app.table<Typed>('notes', { types })
