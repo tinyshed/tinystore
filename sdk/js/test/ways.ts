@@ -23,8 +23,12 @@ const library = process.env.TINYSTORE_LIBRARY
 const binary = process.env.TINYSTORE_BIN
 const served = binary !== undefined && binary !== 'unused'
 
-/** A remote server's admin token, in a tokens file of the test's own. */
-const token = '4dGQ6tR2kq0SxVZpLWn8E1yHf7cJmB3aUoN9Tz5Ki0E'
+/** A remote server's tokens, in a tokens file of the test's own, by what each may do. */
+export const tokens = {
+	admin: '4dGQ6tR2kq0SxVZpLWn8E1yHf7cJmB3aUoN9Tz5Ki0E',
+	data: '5dGQ6tR2kq0SxVZpLWn8E1yHf7cJmB3aUoN9Tz5Ki0E',
+	read: '6dGQ6tR2kq0SxVZpLWn8E1yHf7cJmB3aUoN9Tz5Ki0E',
+} as const
 
 /** Each way a store is reached: how a test opens one in a directory, and lets go of it after. */
 export interface Way {
@@ -68,7 +72,8 @@ export const ways: Way[] = [
 		name: 'a remote server over TCP',
 		ready: served,
 		open: async dir => {
-			writeFileSync(join(dir, 'tokens'), `admin ${token}\n`)
+			const lines = Object.entries(tokens).map(([capability, token]) => `${capability} ${token}\n`)
+			writeFileSync(join(dir, 'tokens'), lines.join(''))
 			// a token names no path: the server is given the folder a directory's tests use
 			mkdirSync(join(dir, 'movies'), { recursive: true })
 			const args = [
@@ -102,7 +107,7 @@ export const ways: Way[] = [
 				return endpoints.length >= 2
 			})
 			// a store the suite never had is a server no leave stops
-			return connect(endpoints[1]!, { token }).catch(async (err: unknown) => {
+			return connect(endpoints[1]!, { token: tokens.admin }).catch(async (err: unknown) => {
 				await stopRemote(dir, true)
 				throw err
 			})

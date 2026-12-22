@@ -24,7 +24,7 @@ import {
 	withSignal,
 } from '../src/index.ts'
 import { protocol } from '../src/session.ts'
-import { caught, removed, until, ways } from './ways.ts'
+import { caught, removed, tokens, until, ways } from './ways.ts'
 
 const binary = process.env.TINYSTORE_BIN
 const served = binary !== undefined && binary !== 'unused'
@@ -211,6 +211,30 @@ test.skipIf(!served)(
 		expect(readFileSync(serve, 'utf8')).toBe(published)
 		silent.close()
 		await removed(dir)
+	},
+	30_000,
+)
+
+test.skipIf(!served)(
+	'a store says what its token may do: admin, data or read',
+	async () => {
+		const remote = ways.find(way => way.token === true)!
+		const dir = scratch('capability')
+		const store = await remote.open(dir)
+		try {
+			expect((await store.status()).capability).toBe('admin')
+			const serve = readFileSync(join(remote.home(dir), 'server', 'SERVE'), 'utf8')
+			const endpoint: string = JSON.parse(serve).endpoints[1]
+			for (const capability of ['data', 'read'] as const) {
+				const connected = await connect(endpoint, { token: tokens[capability] })
+				expect((await connected.status()).capability).toBe(capability)
+				await connected.close()
+			}
+		} finally {
+			await store.close()
+			await remote.leave(dir)
+			await removed(dir)
+		}
 	},
 	30_000,
 )

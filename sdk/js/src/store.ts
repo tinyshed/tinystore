@@ -232,12 +232,12 @@ export interface Status {
 	protocol: number
 	/** the engines it serves */
 	engines: string[]
-	/** admin may change a schema and drop records; data reads and writes */
-	capability: 'admin' | 'data'
+	/** admin may change a schema and drop records; data reads and writes; read only reads */
+	capability: 'admin' | 'data' | 'read'
 }
 
 export interface ConnectOptions {
-	/** a line of the server's tokens file, admin or data */
+	/** the token of a line of the server's tokens file, admin, data or read */
 	token: string
 	tls?: TlsOptions
 }
@@ -547,7 +547,7 @@ export class Store implements AsyncDisposable {
 			server: agreed.server,
 			protocol: Number(agreed.protocol),
 			engines: [...agreed.engines],
-			capability: agreed.capability === 'admin' ? 'admin' : 'data',
+			capability: agreed.capability as Status['capability'],
 		}
 	}
 
