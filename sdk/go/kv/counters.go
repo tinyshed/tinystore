@@ -23,15 +23,15 @@ func OpenCounters(home tinystore.Home, name string, opts ...CountersOption) (*Co
 	if err := core.CheckName(name, "counters"); err != nil {
 		return nil, err
 	}
-	ttl, err := millis(o.ttl, "kv counters "+name+": ttl")
+	ttl, err := core.MillisOf(o.ttl, "kv counters "+name+": ttl")
 	if err != nil {
 		return nil, err
 	}
-	flush, err := millis(o.flushEvery, "kv counters "+name+": flush every")
+	flush, err := core.MillisOf(o.flushEvery, "kv counters "+name+": flush every")
 	if err != nil {
 		return nil, err
 	}
-	of := homeOf(home)
+	of := home.CoreHome()
 	open := &core.Opener{Method: wire.MethodKvCountersOpen, Body: wire.Encode(&wire.KvCountersOpen{Name: name, Ttl: ttl, FlushEvery: flush})}
 	return &Counters{parts{store: of.Store, name: name, opener: open, via: core.ViaLink{Link: of.Store.Link}}}, nil
 }
@@ -83,7 +83,7 @@ func (c *Counters) count(ctx context.Context, method uint16, call wire.KvCall, i
 		return 0, err
 	}
 	var count wire.KvCount
-	err = decode(answer, &count)
+	err = core.Decode(answer, &count)
 	return count.Value, err
 }
 
@@ -122,7 +122,7 @@ func allowanceOf(answer []byte, err error) (Allowance, error) {
 		return Allowance{}, err
 	}
 	var a wire.KvAllowance
-	if err := decode(answer, &a); err != nil {
+	if err := core.Decode(answer, &a); err != nil {
 		return Allowance{}, err
 	}
 	out := Allowance{OK: a.Ok, Left: a.Left, RetryAt: core.MomentOf(a.RetryAt)}
@@ -158,7 +158,7 @@ func OpenRateLimit(home tinystore.Home, name string, opts ...RateLimitOption) (*
 	if o.burst != nil && *o.burst < 1 {
 		return nil, core.Errorf(core.Invalid, "kv rate limit %s: a burst of %d", name, *o.burst)
 	}
-	of := homeOf(home)
+	of := home.CoreHome()
 	open := &core.Opener{Method: wire.MethodKvRateLimitOpen, Body: wire.Encode(&wire.KvRateLimitOpen{Name: name, Rate: o.rate, Per: per, Burst: o.burst})}
 	return &RateLimit{parts{store: of.Store, name: name, opener: open, via: core.ViaLink{Link: of.Store.Link}}}, nil
 }
@@ -213,7 +213,7 @@ func OpenQuota(home tinystore.Home, name string, opts ...QuotaOption) (*Quota, e
 		}
 		message.Windows = append(message.Windows, wire.KvWindow{Name: w.name, Limit: w.limit, Per: per})
 	}
-	of := homeOf(home)
+	of := home.CoreHome()
 	open := &core.Opener{Method: wire.MethodKvQuotaOpen, Body: wire.Encode(&message)}
 	return &Quota{parts{store: of.Store, name: name, opener: open, via: core.ViaLink{Link: of.Store.Link}}}, nil
 }

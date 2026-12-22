@@ -464,7 +464,7 @@ func (e *Events) appendWire(ctx context.Context, message wire.RecordsAppend) (in
 		return 0, err
 	}
 	var appended wire.RecordsAppended
-	if err := decode(answer, &appended); err != nil {
+	if err := core.Decode(answer, &appended); err != nil {
 		return 0, err
 	}
 	return int(appended.Held), nil
@@ -623,11 +623,4 @@ func opened(ctx context.Context, c *core.Connection, method uint16, body []byte,
 		return nil, err
 	}
 	return stream, nil
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

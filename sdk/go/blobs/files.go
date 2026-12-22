@@ -291,24 +291,15 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		message.S3 = bucket
 	}
 	of := home.CoreHome()
-	files := &Files{
-		store: of.Store, name: name,
-		opener: &core.Opener{Method: wire.MethodBlobsOpen, Body: wire.Encode(&message)},
-		via:    core.ViaLink{Link: of.Store.Link},
-	}
-	if db := of.Database; db != nil {
-		files.home, files.via = db, db.Via("files "+name)
-		files.opener = db.Keep(wire.MethodBlobsOpen, keptBy(message), func(ctx context.Context, c *core.Connection) ([]byte, error) {
-			handle, err := db.Handle(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			kept := message
-			kept.Database = &handle
-			return wire.Encode(&kept), nil
-		})
-	}
-	return files, nil
+	opener := of.Opener(wire.MethodBlobsOpen, func(database *uint64) []byte {
+		if of.Database != nil && database == nil {
+			return keptBy(message)
+		}
+		kept := message
+		kept.Database = database
+		return wire.Encode(&kept)
+	})
+	return &Files{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via("files " + name)}, nil
 }
 
 // In is the files inside a database's transaction: their writes, Put,
@@ -405,7 +396,7 @@ func (f *Files) Get(ctx context.Context, path string) (*StoredFile, bool, error)
 		return nil, false, err
 	}
 	var got wire.BlobsGot
-	if err := decode(answer, &got); err != nil || got.Info == nil {
+	if err := core.Decode(answer, &got); err != nil || got.Info == nil {
 		return nil, false, err
 	}
 	stored := &StoredFile{FileInfo: infoOf(*got.Info), ctx: context.WithoutCancel(ctx)}
@@ -428,7 +419,7 @@ func (f *Files) Head(ctx context.Context, path string) (FileInfo, bool, error) {
 		return FileInfo{}, false, err
 	}
 	var head wire.BlobsHead
-	if err := decode(answer, &head); err != nil || head.Info == nil {
+	if err := core.Decode(answer, &head); err != nil || head.Info == nil {
 		return FileInfo{}, false, err
 	}
 	return infoOf(*head.Info), true, nil
@@ -473,7 +464,7 @@ func (f *Files) move(ctx context.Context, method uint16, from, to string, opts [
 		return FileInfo{}, err
 	}
 	var info wire.BlobsInfo
-	err = decode(answer, &info)
+	err = core.Decode(answer, &info)
 	return infoOf(info), err
 }
 
@@ -499,7 +490,7 @@ func (f *Files) expire(ctx context.Context, path string, after uint64) error {
 		return err
 	}
 	var found wire.BlobsFound
-	if err := decode(answer, &found); err != nil {
+	if err := core.Decode(answer, &found); err != nil {
 		return err
 	}
 	if !found.Found {
@@ -523,7 +514,7 @@ func (f *Files) List(ctx context.Context, opts ...ListOption) (Page, error) {
 		return Page{}, err
 	}
 	var page wire.BlobsPage
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return Page{}, err
 	}
 	out := Page{}
@@ -568,7 +559,7 @@ func (f *Files) Usage(ctx context.Context) (Usage, error) {
 		return Usage{}, err
 	}
 	var usage wire.BlobsUsage
-	err = decode(answer, &usage)
+	err = core.Decode(answer, &usage)
 	out := Usage{Count: int64(usage.Count), Size: int64(usage.Size), Evictions: int64(usage.Evictions), Reserved: int64(usage.Reserved)}
 	if usage.MaxSize != nil {
 		out.MaxSize = int64(*usage.MaxSize)
@@ -608,7 +599,7 @@ func (f *Files) Trim(ctx context.Context, to int64) (Trim, error) {
 		return Trim{}, err
 	}
 	var trimmed wire.BlobsTrimmed
-	err = decode(answer, &trimmed)
+	err = core.Decode(answer, &trimmed)
 	return Trim{Evictions: int64(trimmed.Evictions), Freed: int64(trimmed.Freed)}, err
 }
 
@@ -618,11 +609,4 @@ func (f *Files) Clear(ctx context.Context) error {
 		return wire.Encode(&wire.BlobsFolder{Handle: handle, Folder: f.folder})
 	}, core.Writing)
 	return err
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

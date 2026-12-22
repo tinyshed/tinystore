@@ -90,8 +90,8 @@ func backupTo(ctx context.Context, c *core.Connection, path string, asked wire.B
 			return written, err
 		}
 		if event.End {
-			if err := wire.Decode(event.Body, &written); err != nil {
-				return written, core.Wrap(core.Protocol, err, "an answer that does not read")
+			if err := core.Decode(event.Body, &written); err != nil {
+				return written, err
 			}
 			return written, file.Sync()
 		}

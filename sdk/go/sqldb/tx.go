@@ -203,7 +203,7 @@ func (tx *Tx) answer(ctx context.Context) (wire.SqlTxAnswer, error) {
 	}
 	tx.stream.Consumed(len(event.Body))
 	var answer wire.SqlTxAnswer
-	if err := decode(event.Body, &answer); err != nil {
+	if err := core.Decode(event.Body, &answer); err != nil {
 		return answer, err
 	}
 	if answer.Failure != nil {

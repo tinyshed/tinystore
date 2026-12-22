@@ -46,15 +46,15 @@ func OpenOnce[T any](home tinystore.Home, name string, opts ...OnceOption) (*Onc
 	if err := core.CheckName(name, "once"); err != nil {
 		return nil, err
 	}
-	keepMs, err := millis(o.keep, "kv once "+name+": keep")
+	keepMs, err := core.MillisOf(o.keep, "kv once "+name+": keep")
 	if err != nil {
 		return nil, err
 	}
-	freshMs, err := millis(o.fresh, "kv once "+name+": fresh")
+	freshMs, err := core.MillisOf(o.fresh, "kv once "+name+": fresh")
 	if err != nil {
 		return nil, err
 	}
-	of := homeOf(home)
+	of := home.CoreHome()
 	// Only this client, which reads Refresh, sends Fresh: the core hands a
 	// build in the background only to a handle opened with it, so an older
 	// client never reads one as a run of its own.
@@ -159,7 +159,7 @@ func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string) (*
 			return err
 		}
 		var offered wire.KvAnswer
-		if err := decode(first.Body, &offered); err != nil {
+		if err := core.Decode(first.Body, &offered); err != nil {
 			st.Cancel()
 			return err
 		}
@@ -220,7 +220,7 @@ func (o *Once[T]) Get(ctx context.Context, key string) (T, bool, error) {
 		return zero, false, err
 	}
 	var kept wire.KvAnswer
-	if err := decode(answer, &kept); err != nil || !kept.Found {
+	if err := core.Decode(answer, &kept); err != nil || !kept.Found {
 		return zero, false, err
 	}
 	var raw wire.Raw
@@ -257,7 +257,7 @@ func (o *Once[T]) Reseal(ctx context.Context) (uint64, error) {
 		return 0, err
 	}
 	var resealed wire.KvResealed
-	if err := decode(answer, &resealed); err != nil {
+	if err := core.Decode(answer, &resealed); err != nil {
 		return 0, err
 	}
 	return resealed.Count, nil

@@ -474,7 +474,7 @@ func Read(ctx context.Context, store *tinystore.Store, q Query) (SeriesPage, err
 	more := false
 	for _, part := range parts {
 		var read wire.MetricsRead
-		if err := decode(part, &read); err != nil {
+		if err := core.Decode(part, &read); err != nil {
 			return SeriesPage{}, err
 		}
 		for _, piece := range read.Series {
@@ -545,7 +545,7 @@ func Latest(ctx context.Context, store *tinystore.Store, q Query) ([]Point, erro
 	var points []Point
 	for _, part := range parts {
 		var latest wire.MetricsLatest
-		if err := decode(part, &latest); err != nil {
+		if err := core.Decode(part, &latest); err != nil {
 			return nil, err
 		}
 		for _, each := range latest.Series {
@@ -692,7 +692,7 @@ func Aggregate(ctx context.Context, store *tinystore.Store, q Query) (AggregateP
 	more := false
 	for _, part := range parts {
 		var read wire.MetricsAggregates
-		if err := decode(part, &read); err != nil {
+		if err := core.Decode(part, &read); err != nil {
 			return AggregatePage{}, err
 		}
 		for _, piece := range read.Groups {
@@ -760,7 +760,7 @@ func Explain(ctx context.Context, store *tinystore.Store, q Query) (Plan, error)
 		return Plan{}, err
 	}
 	var plan wire.MetricsPlan
-	if err := decode(answer, &plan); err != nil {
+	if err := core.Decode(answer, &plan); err != nil {
 		return Plan{}, err
 	}
 	out := Plan{Series: int64(plan.Series), Bytes: int64(plan.Bytes), Decoded: int64(plan.Decoded)}
@@ -886,7 +886,7 @@ func CompareGroups(ctx context.Context, store *tinystore.Store, c Comparison) (C
 	page := ComparePage{store: store, comparison: c}
 	for _, part := range parts {
 		var groups wire.MetricsComparedGroups
-		if err := decode(part, &groups); err != nil {
+		if err := core.Decode(part, &groups); err != nil {
 			return ComparePage{}, err
 		}
 		for _, each := range groups.Groups {
@@ -912,15 +912,8 @@ func Compare(ctx context.Context, store *tinystore.Store, c Comparison) (Compare
 		return Compared{}, err
 	}
 	var got wire.MetricsCompared
-	if err := decode(answer, &got); err != nil {
+	if err := core.Decode(answer, &got); err != nil {
 		return Compared{}, err
 	}
 	return Compared{Value: got.Value, Usual: got.Usual, Ratio: got.Ratio, Samples: int(got.Samples), Windows: int(got.Windows)}, nil
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

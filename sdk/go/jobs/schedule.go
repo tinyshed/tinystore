@@ -50,10 +50,10 @@ func openRepeat(home tinystore.Home, kind, name string, o queueOptions) (Schedul
 		return refused(core.Errorf(core.Invalid, "%s: it runs every span or by a cron, one of them", describe))
 	}
 	var err error
-	if message.Every, err = millis(o.every, describe+": every"); err != nil {
+	if message.Every, err = core.MillisOf(o.every, describe+": every"); err != nil {
 		return refused(err)
 	}
-	if message.Timeout, err = millis(o.timeout, describe+": timeout"); err != nil {
+	if message.Timeout, err = core.MillisOf(o.timeout, describe+": timeout"); err != nil {
 		return refused(err)
 	}
 	if o.cron != nil {

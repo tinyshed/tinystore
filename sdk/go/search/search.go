@@ -189,29 +189,18 @@ func OpenIndex[T any](home tinystore.Home, name string, opts ...Option) (*Index[
 		return nil, err
 	}
 	of := home.CoreHome()
-	index := &Index[T]{name: name, store: of.Store}
 	switch {
 	case of.Database == nil && message.Table != nil:
 		return nil, core.Errorf(core.Invalid, "index %s: a table's index opens from its database", name)
-	case of.Database == nil:
-		index.opener = &core.Opener{Method: wire.MethodSearchOpen, Body: wire.Encode(&message)}
-		index.via = core.ViaLink{Link: of.Store.Link}
-	case message.Table == nil:
+	case of.Database != nil && message.Table == nil:
 		return nil, core.Errorf(core.Invalid, "index %s: an index opened from a database follows a table: give it Table", name)
-	default:
-		db := of.Database
-		index.opener = db.Keep(wire.MethodSearchOpen, wire.Encode(&message), func(ctx context.Context, c *core.Connection) ([]byte, error) {
-			handle, err := db.Handle(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			kept := message
-			kept.Database = &handle
-			return wire.Encode(&kept), nil
-		})
-		index.via = db.Via("index " + name)
 	}
-	return index, nil
+	opener := of.Opener(wire.MethodSearchOpen, func(database *uint64) []byte {
+		kept := message
+		kept.Database = database
+		return wire.Encode(&kept)
+	})
+	return &Index[T]{name: name, store: of.Store, opener: opener, via: of.Via("index " + name)}, nil
 }
 
 func openMessage(name string, opts []Option) (wire.SearchOpen, error) {
@@ -359,7 +348,7 @@ func (x *Index[T]) Delete(ctx context.Context, id any) (bool, error) {
 		return false, err
 	}
 	var deleted wire.SearchDeleted
-	err = decode(answer, &deleted)
+	err = core.Decode(answer, &deleted)
 	return deleted.Deleted, err
 }
 
@@ -377,7 +366,7 @@ func (x *Index[T]) Get(ctx context.Context, id any) (T, bool, error) {
 		return out, false, err
 	}
 	var got wire.SearchGot
-	if err := decode(answer, &got); err != nil || !got.Found || got.Value == nil {
+	if err := core.Decode(answer, &got); err != nil || !got.Found || got.Value == nil {
 		return out, false, err
 	}
 	if err := json.Unmarshal([]byte(*got.Value), &out); err != nil {
@@ -558,7 +547,7 @@ func (x *Index[T]) Search(ctx context.Context, text string, opts ...QueryOption)
 		return Result[T]{}, err
 	}
 	var found wire.SearchFound
-	if err := decode(answer, &found); err != nil {
+	if err := core.Decode(answer, &found); err != nil {
 		return Result[T]{}, err
 	}
 	return x.result(found)
@@ -670,7 +659,7 @@ func (x *Index[T]) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	var status wire.SearchStatus
-	err = decode(answer, &status)
+	err = core.Decode(answer, &status)
 	return statusOf(status.State, status.Done, status.Error), err
 }
 
@@ -741,7 +730,7 @@ func Drop(ctx context.Context, home tinystore.Home, name string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		return decode(answer, &dropped)
+		return core.Decode(answer, &dropped)
 	})
 	return dropped.Dropped, err
 }
@@ -762,7 +751,7 @@ func List(ctx context.Context, store *tinystore.Store) ([]Listed, error) {
 		return nil, err
 	}
 	var listed wire.SearchListed
-	if err := decode(answer, &listed); err != nil {
+	if err := core.Decode(answer, &listed); err != nil {
 		return nil, err
 	}
 	out := make([]Listed, len(listed.Indexes))
@@ -773,11 +762,4 @@ func List(ctx context.Context, store *tinystore.Store) ([]Listed, error) {
 		}
 	}
 	return out, nil
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

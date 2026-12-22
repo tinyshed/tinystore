@@ -258,7 +258,7 @@ func (r *Run[T]) started(ctx context.Context) error {
 		return err
 	}
 	var begun wire.Handle
-	if err := decode(answer, &begun); err != nil {
+	if err := core.Decode(answer, &begun); err != nil {
 		return err
 	}
 	r.conn, r.handle = c, begun.Handle
@@ -288,7 +288,7 @@ func joinedDiff(parts [][]byte) (wire.SqlDiff, error) {
 	var out wire.SqlDiff
 	for _, body := range parts {
 		var part wire.SqlDiff
-		if err := decode(body, &part); err != nil {
+		if err := core.Decode(body, &part); err != nil {
 			return out, err
 		}
 		if len(out.Columns) == 0 {
@@ -332,7 +332,7 @@ func (m *Mirror[T]) run(ctx context.Context, asked wire.SqlMirror, rows []T) (Di
 		if err != nil {
 			return err
 		}
-		return decode(answer, &diff)
+		return core.Decode(answer, &diff)
 	})
 	if err != nil {
 		return Diff[T]{}, err

@@ -108,7 +108,7 @@ func (f *Files) getOrCreateOnce(ctx context.Context, claim wire.BlobsClaim, fn f
 	}
 	if first.End {
 		var filled wire.BlobsFilled
-		if err := decode(first.Body, &filled); err != nil || filled.Info == nil {
+		if err := core.Decode(first.Body, &filled); err != nil || filled.Info == nil {
 			if err == nil {
 				err = core.Errorf(core.Protocol, "files %s: a getOrCreate ended without its file", f.name)
 			}

@@ -161,7 +161,7 @@ func (a *AllEvents) Streams(ctx context.Context) ([]Stream, error) {
 		return nil, err
 	}
 	var streams wire.RecordsStreams
-	if err := decode(answer, &streams); err != nil {
+	if err := core.Decode(answer, &streams); err != nil {
 		return nil, err
 	}
 	out := make([]Stream, len(streams.Streams))
@@ -185,7 +185,7 @@ func (a *AllEvents) Fields(ctx context.Context, stream string) (StreamFields, er
 		return StreamFields{}, err
 	}
 	var carried wire.RecordsStreamFields
-	if err := decode(answer, &carried); err != nil {
+	if err := core.Decode(answer, &carried); err != nil {
 		return StreamFields{}, err
 	}
 	out := StreamFields{
@@ -222,7 +222,7 @@ func (a *AllEvents) Poll(ctx context.Context, cursor string) (Batch, error) {
 		return Batch{}, err
 	}
 	var batch wire.RecordsBatch
-	if err := decode(answer, &batch); err != nil {
+	if err := core.Decode(answer, &batch); err != nil {
 		return Batch{}, err
 	}
 	return Batch{Events: eventsOf(batch.Events), Cursor: batch.Cursor, Expired: int(batch.Expired)}, nil
@@ -236,7 +236,7 @@ func (a *AllEvents) Damaged(ctx context.Context) ([]Damage, error) {
 		return nil, err
 	}
 	var damages wire.RecordsDamages
-	if err := decode(answer, &damages); err != nil {
+	if err := core.Decode(answer, &damages); err != nil {
 		return nil, err
 	}
 	out := make([]Damage, len(damages.Damages))

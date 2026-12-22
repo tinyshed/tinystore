@@ -107,9 +107,6 @@ func ValuesOf[T any]() Values[T] {
 // JSONValues keeps every value as JSON, whatever its type: a job's value, a kept answer.
 func JSONValues[T any]() Values[T] { return Values[T]{asJSON} }
 
-// IsSet says whether the handle keeps keys alone, a value of struct{}.
-func (v Values[T]) IsSet() bool { return v.kind == asNothing }
-
 // Encode is a value as a row keeps it.
 func (v Values[T]) Encode(value T) (wire.Raw, error) {
 	r := reflect.ValueOf(&value).Elem()
@@ -318,27 +315,6 @@ func described(raw wire.Raw) string {
 		return strconv.Itoa(len(r)) + " bytes"
 	}
 	return "a value"
-}
-
-// ToJSON is a value's JSON text.
-func ToJSON(value any) (string, error) {
-	text, err := json.Marshal(value)
-	if err != nil {
-		return "", Wrap(Invalid, err, "a value JSON cannot write")
-	}
-	return string(text), nil
-}
-
-// FromJSON reads a value of type T from JSON text; one that no longer reads is corrupt.
-func FromJSON[T any](text string) (T, error) {
-	var value T
-	if text == "" {
-		return value, nil
-	}
-	if err := json.Unmarshal([]byte(text), &value); err != nil {
-		return value, Wrap(Corrupt, err, "a stored value does not read as %s", reflect.TypeFor[T]())
-	}
-	return value, nil
 }
 
 // CalendarOf is an aggregate's calendar and its time zone as the wire

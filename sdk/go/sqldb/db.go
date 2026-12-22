@@ -253,7 +253,7 @@ func joined(parts [][]byte) (answered, error) {
 	var out answered
 	for _, body := range parts {
 		var part wire.SqlRows
-		if err := decode(body, &part); err != nil {
+		if err := core.Decode(body, &part); err != nil {
 			return out, err
 		}
 		if out.columns == nil {
@@ -298,7 +298,7 @@ func (db *DB) exec(ctx context.Context, statement Piece) (Result, error) {
 		if err != nil {
 			return err
 		}
-		return decode(answer, &done)
+		return core.Decode(answer, &done)
 	})
 	return resultOf(done), err
 }
@@ -382,7 +382,7 @@ func yieldingParts(yield func([]any, error) bool) func(body []byte) bool {
 	var columns []string
 	return func(body []byte) bool {
 		var part wire.SqlRows
-		if err := decode(body, &part); err != nil {
+		if err := core.Decode(body, &part); err != nil {
 			yield(nil, err)
 			return false
 		}
@@ -587,7 +587,7 @@ func Describe(ctx context.Context, from Source, text string, args ...any) ([]Col
 		if err != nil {
 			return err
 		}
-		return decode(answer, &described)
+		return core.Decode(answer, &described)
 	})
 	if err != nil {
 		return nil, err
@@ -608,7 +608,7 @@ func columnsOf(parts [][]byte) ([]string, [][]any, error) {
 	var columns [][]any
 	for _, body := range parts {
 		var part wire.SqlColumns
-		if err := decode(body, &part); err != nil {
+		if err := core.Decode(body, &part); err != nil {
 			return nil, nil, err
 		}
 		for index, held := range part.Columns {
@@ -738,11 +738,4 @@ func textOf(ctx context.Context, c *core.Connection, write Statement) (wire.SqlT
 	}
 	method, body := uint64(write.lent.Method), write.lent.Body(handle)
 	return wire.SqlText{Method: &method, Body: &body}, nil
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

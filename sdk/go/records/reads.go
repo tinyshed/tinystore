@@ -346,7 +346,7 @@ func (r reads) query(ctx context.Context, method uint16, q Query, m wire.Message
 	if err != nil {
 		return err
 	}
-	return decode(answer, m)
+	return core.Decode(answer, m)
 }
 
 func (r reads) all(ctx context.Context, q Query) iter.Seq2[Event, error] {
@@ -391,7 +391,7 @@ func (r reads) top(ctx context.Context, key string, q Query) ([]Top, error) {
 		return nil, err
 	}
 	var tops wire.RecordsTops
-	if err := decode(answer, &tops); err != nil {
+	if err := core.Decode(answer, &tops); err != nil {
 		return nil, err
 	}
 	out := make([]Top, len(tops.Values))
@@ -412,7 +412,7 @@ func (r reads) largest(ctx context.Context, key string, q Query) ([]Event, error
 		return nil, err
 	}
 	var events wire.RecordsEvents
-	if err := decode(answer, &events); err != nil {
+	if err := core.Decode(answer, &events); err != nil {
 		return nil, err
 	}
 	return eventsOf(events.Events), nil
@@ -438,7 +438,7 @@ func (r reads) aggregate(ctx context.Context, q Query) ([]Row, error) {
 		return nil, err
 	}
 	var rows wire.RecordsRows
-	if err := decode(answer, &rows); err != nil {
+	if err := core.Decode(answer, &rows); err != nil {
 		return nil, err
 	}
 	out := make([]Row, len(rows.Rows))
@@ -479,7 +479,7 @@ func (r reads) sessions(ctx context.Context, q Query) ([]Session, error) {
 		return nil, err
 	}
 	var sessions wire.RecordsSessions
-	if err := decode(answer, &sessions); err != nil {
+	if err := core.Decode(answer, &sessions); err != nil {
 		return nil, err
 	}
 	out := make([]Session, len(sessions.Sessions))
@@ -560,7 +560,7 @@ func (r reads) fieldNames(ctx context.Context, q Query) ([]string, error) {
 		return nil, err
 	}
 	var names wire.RecordsNames
-	err = decode(answer, &names)
+	err = core.Decode(answer, &names)
 	return names.Names, err
 }
 
@@ -616,7 +616,7 @@ func (r reads) tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
 				return
 			}
 			var batch wire.RecordsTailBatch
-			if err := decode(event.Body, &batch); err != nil {
+			if err := core.Decode(event.Body, &batch); err != nil {
 				yield(TailBatch{}, err)
 				return
 			}

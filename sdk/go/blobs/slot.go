@@ -75,7 +75,7 @@ func (f *Files) Reserve(ctx context.Context, path string, size int64, hold time.
 		return nil, err
 	}
 	var slot wire.BlobsSlot
-	if err := decode(answer, &slot); err != nil {
+	if err := core.Decode(answer, &slot); err != nil {
 		return nil, err
 	}
 	return f.slotOf(slot), nil
@@ -91,7 +91,7 @@ func (f *Files) Slot(ctx context.Context, path string) (*Slot, bool, error) {
 		return nil, false, err
 	}
 	var found wire.BlobsSlotFound
-	if err := decode(answer, &found); err != nil || found.Slot == nil {
+	if err := core.Decode(answer, &found); err != nil || found.Slot == nil {
 		return nil, false, err
 	}
 	return f.slotOf(*found.Slot), true, nil
@@ -175,7 +175,7 @@ func (f *Files) commitSlot(ctx context.Context, held landing) (FileInfo, error) 
 		return FileInfo{}, err
 	}
 	var info wire.BlobsInfo
-	err = decode(answer, &info)
+	err = core.Decode(answer, &info)
 	return infoOf(info), err
 }
 

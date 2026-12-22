@@ -106,7 +106,7 @@ func put(ctx context.Context, c *core.Connection, m wire.BlobsWrite, whole []byt
 		return nil, err
 	}
 	var w wire.BlobsWritten
-	if err := decode(answer, &w); err != nil {
+	if err := core.Decode(answer, &w); err != nil {
 		return nil, err
 	}
 	return w.Info, nil
@@ -167,7 +167,7 @@ func committed(ctx context.Context, stream *core.Stream, fail func(error) (*wire
 		return fail(err)
 	}
 	var w wire.BlobsWritten
-	if err := decode(event.Body, &w); err != nil {
+	if err := core.Decode(event.Body, &w); err != nil {
 		return nil, err
 	}
 	return w.Info, nil
@@ -209,7 +209,7 @@ func (f *Files) writeInside(ctx context.Context, path string, body io.Reader, me
 		return FileInfo{}, false, err
 	}
 	var written wire.BlobsWritten
-	if err := decode(answer, &written); err != nil || written.Info == nil {
+	if err := core.Decode(answer, &written); err != nil || written.Info == nil {
 		return FileInfo{}, false, err
 	}
 	return infoOf(*written.Info), true, nil
@@ -493,7 +493,7 @@ func readOn(ctx context.Context, store *core.Store, opener *core.Opener, message
 		}
 		// the RESPONSE's piece is no DATA, so it takes none of the credit
 		var piece wire.BlobsPiece
-		if err := decode(first.Body, &piece); err != nil {
+		if err := core.Decode(first.Body, &piece); err != nil {
 			return err
 		}
 		r = &reading{stream: stream, held: piece.Bytes, ended: first.End, size: piece.Size, lastModified: piece.LastModified}
@@ -517,7 +517,7 @@ func (r *reading) read(ctx context.Context, p []byte) (int, error) {
 		}
 		r.stream.Consumed(len(event.Body))
 		var piece wire.BlobsPiece
-		if err := decode(event.Body, &piece); err != nil {
+		if err := core.Decode(event.Body, &piece); err != nil {
 			return 0, err
 		}
 		r.held = piece.Bytes

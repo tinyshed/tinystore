@@ -113,7 +113,7 @@ func Step[R any](ctx context.Context, run *Run, name string, fn func(ctx context
 		return zero, err
 	}
 	var kept wire.JobsKept
-	if err := decode(answer, &kept); err != nil {
+	if err := core.Decode(answer, &kept); err != nil {
 		return zero, err
 	}
 	if kept.Found {
@@ -401,7 +401,7 @@ func (w *workStream) serve(ctx context.Context) (int, error) {
 			break
 		}
 		var held wire.JobsHeld
-		if err := decode(event.Body, &held); err != nil {
+		if err := core.Decode(event.Body, &held); err != nil {
 			w.cancelAll()
 			return w.count(), err
 		}

@@ -88,7 +88,7 @@ func OpenAlert(home tinystore.Home, name string, opts ...AlertOption) (*Alert, e
 	}
 	message := wire.JobsAlertOpen{Name: name, Every: repeat.Every, Cron: repeat.Cron, TimeZone: repeat.TimeZone,
 		Attempts: repeat.Attempts, Backoff: repeat.Backoff, Timeout: repeat.Timeout}
-	if message.For, err = millis(o.lasting, describe+": for"); err != nil {
+	if message.For, err = core.MillisOf(o.lasting, describe+": for"); err != nil {
 		return nil, err
 	}
 	told := o.notify.opener
@@ -138,7 +138,7 @@ func (a *Alert) Get(ctx context.Context) (AlertStatus, error) {
 		return AlertStatus{}, err
 	}
 	var found wire.JobsAlert
-	if err := decode(answer, &found); err != nil {
+	if err := core.Decode(answer, &found); err != nil {
 		return AlertStatus{}, err
 	}
 	if !found.Found {

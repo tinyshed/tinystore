@@ -133,6 +133,31 @@ type HomeOf struct {
 	Database Database
 }
 
+// Opener is the opener of a handle kept in one of the store's own files, or
+// in the database's: body is the open's bytes, given the database's handle,
+// nil for the store's own.
+func (of HomeOf) Opener(method uint16, body func(database *uint64) []byte) *Opener {
+	if of.Database == nil {
+		return &Opener{Method: method, Body: body(nil)}
+	}
+	db := of.Database
+	return db.Keep(method, body(nil), func(ctx context.Context, c *Connection) ([]byte, error) {
+		handle, err := db.Handle(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		return body(&handle), nil
+	})
+}
+
+// Via is how the calls of a handle kept there reach the store, what its name in an error.
+func (of HomeOf) Via(what string) Via {
+	if of.Database == nil {
+		return ViaLink{Link: of.Store.Link}
+	}
+	return of.Database.Via(what)
+}
+
 // Database is a database a handle is kept in: its handle on a connection, its
 // name as errors say it, and how its handles reach the store.
 type Database interface {
@@ -219,8 +244,14 @@ func Millis(d time.Duration, of string) (uint64, error) {
 	return uint64(d / time.Millisecond), nil
 }
 
-// UnixMs is a time's unix milliseconds.
-func UnixMs(t time.Time) int64 { return t.UnixMilli() }
+// MillisOf is a span's milliseconds, none for none; a negative one is refused.
+func MillisOf(d *time.Duration, of string) (*uint64, error) {
+	if d == nil {
+		return nil, nil
+	}
+	ms, err := Millis(*d, of)
+	return &ms, err
+}
 
 // Moment is a time the server named in unix milliseconds.
 func Moment(ms int64) time.Time { return time.UnixMilli(ms).UTC() }

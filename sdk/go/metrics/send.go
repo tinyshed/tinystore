@@ -533,7 +533,7 @@ func (in *instruments) stream(ctx context.Context) (*opened, error) {
 		return nil, err
 	}
 	var ack wire.MetricsAck
-	if err := decode(head.Body, &ack); err != nil {
+	if err := core.Decode(head.Body, &ack); err != nil {
 		st.Cancel()
 		return nil, err
 	}
@@ -620,7 +620,7 @@ func (in *instruments) listen(o *opened) {
 		}
 		o.stream.Consumed(len(event.Body))
 		var ack wire.MetricsAck
-		if err := decode(event.Body, &ack); err == nil {
+		if err := core.Decode(event.Body, &ack); err == nil {
 			in.mu.Lock()
 			in.answer(ack)
 			in.mu.Unlock()

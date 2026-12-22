@@ -353,6 +353,14 @@ func (c *Connection) open(ctx context.Context, opener *Opener) (uint64, error) {
 	return handle.Handle, nil
 }
 
+// Decode reads an answer into its message.
+func Decode(answer []byte, m wire.Message) error {
+	if err := wire.Decode(answer, m); err != nil {
+		return Wrap(Protocol, err, "an answer that does not read")
+	}
+	return nil
+}
+
 // Via is how a handle's calls reach the store: on whichever connection the
 // link has, or inside a database's transaction, on its stream.
 type Via interface {

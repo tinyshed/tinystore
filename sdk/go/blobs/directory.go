@@ -162,7 +162,7 @@ func (d *Directory) Scan(ctx context.Context) (Scan, error) {
 		return Scan{}, err
 	}
 	var scan wire.BlobsScanned
-	if err := decode(answer, &scan); err != nil {
+	if err := core.Decode(answer, &scan); err != nil {
 		return Scan{}, err
 	}
 	return Scan{
@@ -186,7 +186,7 @@ func (d *Directory) Changes(ctx context.Context, opts ...ChangesOption) (Changes
 		return Changes{}, err
 	}
 	var page wire.BlobsChanges
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return Changes{}, err
 	}
 	changes := Changes{Items: make([]FileChange, 0, len(page.Items)), Next: page.Next}
@@ -213,7 +213,7 @@ func (d *Directory) Get(ctx context.Context, path string) (*StoredFile, bool, er
 		return nil, false, err
 	}
 	var got wire.BlobsGot
-	if err := decode(answer, &got); err != nil || got.Info == nil {
+	if err := core.Decode(answer, &got); err != nil || got.Info == nil {
 		return nil, false, err
 	}
 	stored := &StoredFile{FileInfo: infoOf(*got.Info), ctx: context.WithoutCancel(ctx), growing: d.growing}
@@ -241,7 +241,7 @@ func (d *Directory) Head(ctx context.Context, path string) (FileInfo, bool, erro
 		return FileInfo{}, false, err
 	}
 	var head wire.BlobsHead
-	if err := decode(answer, &head); err != nil || head.Info == nil {
+	if err := core.Decode(answer, &head); err != nil || head.Info == nil {
 		return FileInfo{}, false, err
 	}
 	return infoOf(*head.Info), true, nil
@@ -262,7 +262,7 @@ func (d *Directory) List(ctx context.Context, opts ...ListOption) (Page, error) 
 		return Page{}, err
 	}
 	var page wire.BlobsPage
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return Page{}, err
 	}
 	files := make([]FileInfo, 0, len(page.Files))
@@ -285,7 +285,7 @@ func (d *Directory) Usage(ctx context.Context) (Usage, error) {
 		return Usage{}, err
 	}
 	var usage wire.BlobsUsage
-	if err := decode(answer, &usage); err != nil {
+	if err := core.Decode(answer, &usage); err != nil {
 		return Usage{}, err
 	}
 	return Usage{Count: int64(usage.Count), Size: int64(usage.Size)}, nil

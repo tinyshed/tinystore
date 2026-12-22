@@ -75,7 +75,7 @@ func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (Nam
 		return NamePage{}, err
 	}
 	var page wire.MetricsNamePage
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return NamePage{}, err
 	}
 	out := NamePage{Names: make([]Name, len(page.Names))}
@@ -112,7 +112,7 @@ func textPage(ctx context.Context, store *tinystore.Store, method uint16, asked 
 		return TextPage{}, err
 	}
 	var page wire.MetricsTextPage
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return TextPage{}, err
 	}
 	out := TextPage{Texts: page.Texts}
@@ -142,7 +142,7 @@ func DescriptionOf(ctx context.Context, store *tinystore.Store, name string) (De
 		return Description{}, err
 	}
 	var described wire.MetricsDescription
-	err = decode(answer, &described)
+	err = core.Decode(answer, &described)
 	return Description{Unit: described.Unit, Help: described.Help}, err
 }
 
@@ -156,7 +156,7 @@ func Delete(ctx context.Context, store *tinystore.Store, name string, labels Lab
 		return false, err
 	}
 	var deleted wire.MetricsDeleted
-	err = decode(answer, &deleted)
+	err = core.Decode(answer, &deleted)
 	return deleted.Found, err
 }
 
@@ -175,7 +175,7 @@ func Damaged(ctx context.Context, store *tinystore.Store) ([]Damage, error) {
 		return nil, err
 	}
 	var damages wire.MetricsDamages
-	if err := decode(answer, &damages); err != nil {
+	if err := core.Decode(answer, &damages); err != nil {
 		return nil, err
 	}
 	out := make([]Damage, len(damages.Damages))

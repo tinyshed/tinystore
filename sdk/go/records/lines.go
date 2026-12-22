@@ -163,7 +163,7 @@ func (l *Lines) send() {
 		}
 		if event.End {
 			var dropped wire.RecordsDropped
-			if err := decode(event.Body, &dropped); err != nil {
+			if err := core.Decode(event.Body, &dropped); err != nil {
 				l.fail(err)
 				return
 			}

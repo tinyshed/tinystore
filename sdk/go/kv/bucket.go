@@ -94,38 +94,6 @@ func (p parts) in(tx tinystore.InTx, what string) parts {
 	return p
 }
 
-func homeOf(home tinystore.Home) core.HomeOf { return home.CoreHome() }
-
-// opener is the opener of a handle kept in the store's kv.db, or in a database's file.
-func opener(of core.HomeOf, method uint16, body func(database *uint64) []byte) *core.Opener {
-	if of.Database == nil {
-		return &core.Opener{Method: method, Body: body(nil)}
-	}
-	db := of.Database
-	return db.Keep(method, body(nil), func(ctx context.Context, c *core.Connection) ([]byte, error) {
-		handle, err := db.Handle(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		return body(&handle), nil
-	})
-}
-
-func viaOf(of core.HomeOf, what string) core.Via {
-	if of.Database == nil {
-		return core.ViaLink{Link: of.Store.Link}
-	}
-	return of.Database.Via(what)
-}
-
-func millis(d *time.Duration, of string) (*uint64, error) {
-	if d == nil {
-		return nil, nil
-	}
-	ms, err := core.Millis(*d, of)
-	return &ms, err
-}
-
 // Bucket is a bucket's values under one branch of owners, the bucket's own
 // when there are none. Inside a transaction, from In, its calls go through it.
 type Bucket[T any] struct {
@@ -154,20 +122,20 @@ func OpenBucket[T any](home tinystore.Home, name string, opts ...BucketOption) (
 	if o.ttl != nil && o.idle != nil {
 		return nil, core.Errorf(core.Invalid, "kv bucket %s: ttl and idle are one or the other", name)
 	}
-	ttl, err := millis(o.ttl, "kv bucket "+name+": ttl")
+	ttl, err := core.MillisOf(o.ttl, "kv bucket "+name+": ttl")
 	if err != nil {
 		return nil, err
 	}
-	idleMs, err := millis(o.idle, "kv bucket "+name+": idle")
+	idleMs, err := core.MillisOf(o.idle, "kv bucket "+name+": idle")
 	if err != nil {
 		return nil, err
 	}
-	of := homeOf(home)
-	open := opener(of, wire.MethodKvBucketOpen, func(database *uint64) []byte {
+	of := home.CoreHome()
+	opener := of.Opener(wire.MethodKvBucketOpen, func(database *uint64) []byte {
 		return wire.Encode(&wire.KvBucketOpen{Name: name, Ttl: ttl, Idle: idleMs, Database: database, Encrypted: o.encrypted})
 	})
 	return &Bucket[T]{
-		parts:  parts{store: of.Store, name: name, opener: open, home: of.Database, via: viaOf(of, "kv bucket "+name)},
+		parts:  parts{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via("kv bucket " + name)},
 		values: core.ValuesOf[T](),
 	}, nil
 }
@@ -238,7 +206,7 @@ func (b *Bucket[T]) read(ctx context.Context, key string) (wire.KvEntry, error) 
 	answer, err := b.call(ctx, wire.MethodKvGet, wire.KvCall{Key: key}, core.Reading)
 	var found wire.KvEntry
 	if err == nil {
-		err = decode(answer, &found)
+		err = core.Decode(answer, &found)
 	}
 	return found, err
 }
@@ -375,7 +343,7 @@ func (b *Bucket[T]) create(ctx context.Context, key string, value *wire.Raw, opt
 		return false, err
 	}
 	var written wire.KvWritten
-	err = decode(answer, &written)
+	err = core.Decode(answer, &written)
 	return written.Written, err
 }
 
@@ -419,10 +387,10 @@ func (b *Bucket[T]) remove(ctx context.Context, method uint16, key string, opts 
 	var found wire.KvEntry
 	if err == nil {
 		if method == wire.MethodKvTake {
-			err = decode(answer, &found)
+			err = core.Decode(answer, &found)
 		} else {
 			var had wire.KvFound
-			err = decode(answer, &had)
+			err = core.Decode(answer, &had)
 			found.Found = had.Found
 		}
 	}
@@ -504,7 +472,7 @@ func (b *Bucket[T]) Reseal(ctx context.Context) (uint64, error) {
 		return 0, err
 	}
 	var resealed wire.KvResealed
-	if err := decode(answer, &resealed); err != nil {
+	if err := core.Decode(answer, &resealed); err != nil {
 		return 0, err
 	}
 	return resealed.Count, nil
@@ -529,7 +497,7 @@ func (b *Bucket[T]) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	var count wire.KvCount
-	if err := decode(answer, &count); err != nil {
+	if err := core.Decode(answer, &count); err != nil {
 		return 0, err
 	}
 	return count.Value, nil
@@ -552,7 +520,7 @@ func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (Page[T], erro
 		return Page[T]{}, err
 	}
 	var page wire.KvPage
-	if err := decode(answer, &page); err != nil {
+	if err := core.Decode(answer, &page); err != nil {
 		return Page[T]{}, err
 	}
 	out := Page[T]{}
@@ -649,18 +617,11 @@ func rawOf(raw wire.Raw) *wire.Raw {
 	return &raw
 }
 
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
-}
-
 func foundOf(answer []byte, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
 	var found wire.KvFound
-	err = decode(answer, &found)
+	err = core.Decode(answer, &found)
 	return found.Found, err
 }

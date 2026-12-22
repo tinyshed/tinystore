@@ -388,8 +388,8 @@ func (s *Semaphore) State(ctx context.Context, key any) (KeyState, error) {
 		return KeyState{}, core.Wrap(core.KindOf(err), err, "%s", s.keys.place(text))
 	}
 	var state wire.LocksState
-	if err := wire.Decode(answer, &state); err != nil {
-		return KeyState{}, core.Wrap(core.Protocol, err, "an answer that does not read")
+	if err := core.Decode(answer, &state); err != nil {
+		return KeyState{}, err
 	}
 	at := func(ms *int64) time.Time {
 		if ms == nil {
@@ -434,10 +434,8 @@ func (k *keys) ask(ctx context.Context, key string, a asked) (wire.LocksHeld, er
 	if err != nil {
 		return held, err
 	}
-	if err := wire.Decode(answer, &held); err != nil {
-		return held, core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return held, nil
+	err = core.Decode(answer, &held)
+	return held, err
 }
 
 // release lets the key go, saying whether the hold failed, which the key's

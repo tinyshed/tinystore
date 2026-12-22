@@ -143,45 +143,28 @@ func OpenQueue[T any](home tinystore.Home, name string, opts ...QueueOption) (*Q
 	}
 	message := wire.JobsQueueOpen{Name: name, Attempts: o.attempts, Backoff: o.backoff, Concurrency: o.concurrency, Rate: o.rate, GroupRate: o.groupRate, MaxWaiting: o.maxWaiting, DedupeCalendar: o.calendar, Quiet: o.quiet}
 	var err error
-	if message.Timeout, err = millis(o.timeout, describe+": timeout"); err != nil {
+	if message.Timeout, err = core.MillisOf(o.timeout, describe+": timeout"); err != nil {
 		return nil, err
 	}
-	if message.Dedupe, err = millis(o.dedupe, describe+": dedupe"); err != nil {
+	if message.Dedupe, err = core.MillisOf(o.dedupe, describe+": dedupe"); err != nil {
 		return nil, err
 	}
-	if message.Keep, err = millis(o.keep, describe+": keep"); err != nil {
+	if message.Keep, err = core.MillisOf(o.keep, describe+": keep"); err != nil {
 		return nil, err
 	}
-	q := &Queue[T]{name: name, source: source{store: of.Store, describe: describe, timeout: time.Minute, home: of.Database}}
+	opener := of.Opener(wire.MethodJobsQueueOpen, func(database *uint64) []byte {
+		kept := message
+		kept.Database = database
+		return wire.Encode(&kept)
+	})
+	q := &Queue[T]{name: name, source: source{
+		store: of.Store, describe: describe, timeout: time.Minute,
+		opener: opener, home: of.Database, via: of.Via("jobs queue " + name),
+	}}
 	if o.timeout != nil {
 		q.timeout = *o.timeout
 	}
-	body := wire.Encode(&message)
-	if of.Database == nil {
-		q.opener = &core.Opener{Method: wire.MethodJobsQueueOpen, Body: body}
-		q.via = core.ViaLink{Link: of.Store.Link}
-	} else {
-		db := of.Database
-		q.opener = db.Keep(wire.MethodJobsQueueOpen, body, func(ctx context.Context, c *core.Connection) ([]byte, error) {
-			handle, err := db.Handle(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			inDB := message
-			inDB.Database = &handle
-			return wire.Encode(&inDB), nil
-		})
-		q.via = db.Via("jobs queue " + name)
-	}
 	return q, nil
-}
-
-func millis(d *time.Duration, of string) (*uint64, error) {
-	if d == nil {
-		return nil, nil
-	}
-	ms, err := core.Millis(*d, of)
-	return &ms, err
 }
 
 // Name is the queue's name.
@@ -344,7 +327,7 @@ func (q *Queue[T]) Gather(ctx context.Context, id string, items T, settling Sett
 	if asked.Settle, err = core.Millis(settling.settle, "a gather's settle"); err != nil {
 		return Gathered{}, err
 	}
-	if asked.Max, err = millis(settling.max, "a gather's max"); err != nil {
+	if asked.Max, err = core.MillisOf(settling.max, "a gather's max"); err != nil {
 		return Gathered{}, err
 	}
 	answer, err := q.call(ctx, wire.MethodJobsGather, func(handle uint64) []byte {
@@ -357,7 +340,7 @@ func (q *Queue[T]) Gather(ctx context.Context, id string, items T, settling Sett
 		return Gathered{}, err
 	}
 	var gathered wire.JobsGathered
-	if err := decode(answer, &gathered); err != nil {
+	if err := core.Decode(answer, &gathered); err != nil {
 		return Gathered{}, err
 	}
 	return Gathered{Added: gathered.Added, Count: int(gathered.Count), At: core.Moment(gathered.At)}, nil
@@ -387,7 +370,7 @@ func changedOf(answer []byte, err error) (bool, error) {
 		return false, err
 	}
 	var changed wire.JobsChanged
-	if err := decode(answer, &changed); err != nil {
+	if err := core.Decode(answer, &changed); err != nil {
 		return false, err
 	}
 	return changed.Changed, nil
@@ -403,22 +386,22 @@ func (q *Queue[T]) callOf(value T, o jobOptions) (wire.JobsCall, error) {
 		at := o.at.UnixMilli()
 		call.At = &at
 	}
-	if call.Delay, err = millis(o.delay, "a job's delay"); err != nil {
+	if call.Delay, err = core.MillisOf(o.delay, "a job's delay"); err != nil {
 		return call, err
 	}
-	if call.Every, err = millis(o.every, "a job's repeat"); err != nil {
+	if call.Every, err = core.MillisOf(o.every, "a job's repeat"); err != nil {
 		return call, err
 	}
 	if o.cron != nil {
 		call.Cron, call.TimeZone = &o.cron.expr, &o.cron.timeZone
 	}
-	if call.Dedupe, err = millis(o.dedupe, "a job's dedupe"); err != nil {
+	if call.Dedupe, err = core.MillisOf(o.dedupe, "a job's dedupe"); err != nil {
 		return call, err
 	}
-	if call.Keep, err = millis(o.keep, "a job's keep"); err != nil {
+	if call.Keep, err = core.MillisOf(o.keep, "a job's keep"); err != nil {
 		return call, err
 	}
-	if call.Ttl, err = millis(o.ttl, "a job's ttl"); err != nil {
+	if call.Ttl, err = core.MillisOf(o.ttl, "a job's ttl"); err != nil {
 		return call, err
 	}
 	if o.expires != nil {
@@ -482,7 +465,7 @@ func (q *Queue[T]) Counts(ctx context.Context) (Counts, error) {
 		return Counts{}, err
 	}
 	var counts wire.JobsCounts
-	if err := decode(answer, &counts); err != nil {
+	if err := core.Decode(answer, &counts); err != nil {
 		return Counts{}, err
 	}
 	return Counts{int(counts.Scheduled), int(counts.Waiting), int(counts.Running), int(counts.Failed)}, nil
@@ -507,7 +490,7 @@ func get[T any](ctx context.Context, s *source, id string) (Job[T], bool, error)
 		return Job[T]{}, false, err
 	}
 	var found wire.JobsJob
-	if err := decode(answer, &found); err != nil || !found.Found {
+	if err := core.Decode(answer, &found); err != nil || !found.Found {
 		return Job[T]{}, false, err
 	}
 	job, err := jobOf[T](s, found)
@@ -587,7 +570,7 @@ func (q *Queue[T]) page(ctx context.Context, opts []ListOption, walk bool) (wire
 		return wire.JobsPage{}, err
 	}
 	var page wire.JobsPage
-	return page, decode(answer, &page)
+	return page, core.Decode(answer, &page)
 }
 
 // All is every job the options name, a page at a time, holding nothing
@@ -685,7 +668,7 @@ func (q *Queue[T]) watching(ctx context.Context, stream *core.Stream, last **wir
 			return false, false
 		}
 		var found wire.JobsJob
-		if err := decode(event.Body, &found); err != nil {
+		if err := core.Decode(event.Body, &found); err != nil {
 			yield(Job[T]{}, err)
 			return false, true
 		}
@@ -709,11 +692,4 @@ func showsTheSame(a, b wire.JobsJob) bool {
 
 func same(a, b *int64) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
-}
-
-func decode(answer []byte, m wire.Message) error {
-	if err := wire.Decode(answer, m); err != nil {
-		return core.Wrap(core.Protocol, err, "an answer that does not read")
-	}
-	return nil
 }

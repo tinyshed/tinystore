@@ -125,7 +125,7 @@ func (f *Files) Link(ctx context.Context, path string, ttl time.Duration, opts .
 
 func linked(answer []byte) (string, bool, error) {
 	var link wire.BlobsLinked
-	if err := decode(answer, &link); err != nil || link.Url == nil {
+	if err := core.Decode(answer, &link); err != nil || link.Url == nil {
 		return "", false, err
 	}
 	return *link.Url, true, nil
@@ -155,6 +155,6 @@ func (s *Slot) Check(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	var there wire.BlobsFound
-	err = decode(answer, &there)
+	err = core.Decode(answer, &there)
 	return there.Found, err
 }

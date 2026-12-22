@@ -138,7 +138,7 @@ func Many(ctx context.Context, home tinystore.Home, text string, among ...Asked)
 		return ManyResult{}, err
 	}
 	var found wire.SearchManyFound
-	if err := decode(answer, &found); err != nil {
+	if err := core.Decode(answer, &found); err != nil {
 		return ManyResult{}, err
 	}
 	return manyResult(found, among)
