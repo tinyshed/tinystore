@@ -129,8 +129,8 @@ func (tx *Tx) rows(ctx context.Context, statement Piece, want string) (answered,
 	if statement.err != nil {
 		return answered{}, statement.err
 	}
-	// rows past one answer come in several, from a server that knows parts: 0.11 or later
-	parts := want == "all" && tx.conn.OfThisRelease()
+	// rows past one answer come in several, from a server that knows parts
+	parts := want == "all" && tx.conn.Knows(core.Parts)
 	answer, err := tx.send(ctx, wire.SqlTxCall{Text: statement.text, Values: statement.values, Want: want, Parts: parts, History: statement.history})
 	if err != nil || answer.Rows == nil {
 		return answered{}, err

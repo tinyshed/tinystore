@@ -422,7 +422,9 @@ class Semaphore:
         ):
             raise InvalidError(f"semaphore {name}: a background of {background!r}, not 1 to its limit {limit}")
         breaking = _breaking(name, breaker)
-        _keep_shape(link, name, (limit, background, breaking))
+        # a background of the limit is every place, as none is
+        shaped = None if background == limit else background
+        _keep_shape(link, name, (limit, shaped, breaking))
         self.name = name
         self.limit = limit
         self._keys = _Keys(link, "semaphore", name, limit, ttl, max_hold, background, breaking)

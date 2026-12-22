@@ -258,8 +258,8 @@ for (const way of ways) {
 			)
 			expect(() => store.semaphore('wide', { limit: 2, background: 3 })).toThrow(InvalidError)
 			// a background of the limit is every place, as none is
-			store.semaphore('full', { limit: 2, background: 2 })
-			store.semaphore('full', { limit: 2 })
+			store.semaphore('full', { limit: 3, background: 3 })
+			store.semaphore('full', { limit: 3 })
 			const lock = store.lock('one')
 			const untyped = { priority: 'background', timeout: '1s' } as never
 			expect(await caught(lock.hold('k', () => 'held', untyped))).toBeInstanceOf(InvalidError)

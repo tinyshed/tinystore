@@ -358,6 +358,9 @@ func TestBackgroundHoldsTakeNoMoreThanTheirPlacesAndAnUrgentHoldFindsTheRestAtOn
 		}
 		_, err = locks.OpenSemaphore(store, "wide", locks.Limit(2), locks.Background(3))
 		is(t, err, tinystore.ErrInvalid)
+		// a background of the limit is every place, as none is
+		ways.Must(locks.OpenSemaphore(store, "full", locks.Limit(3), locks.Background(3)))
+		ways.Must(locks.OpenSemaphore(store, "full", locks.Limit(3)))
 	})
 }
 

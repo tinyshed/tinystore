@@ -275,6 +275,9 @@ async def test_background_holds_take_no_more_than_their_places_and_an_urgent_hol
         store.semaphore("lane", limit=2)
     with pytest.raises(tinystore.InvalidError):
         store.semaphore("wide", limit=2, background=3)
+    # a background of the limit is every place, as none is
+    store.semaphore("full", limit=3, background=3)
+    store.semaphore("full", limit=3)
 
 
 # contract: LOCK-11

@@ -305,13 +305,13 @@ func (db *DB) exec(ctx context.Context, statement Piece) (Result, error) {
 
 // stamped is a statement's values and its now as they leave on a
 // connection: the server reads the store's time for the first ? from its
-// clock, a test's clock among them; a server older than this SDK, which
+// clock, a test's clock among them; a server older than 0.13.1, which
 // reads no now, takes this process's time first among the values.
 func stamped(c *core.Connection, statement Piece) ([]wire.Cell, *string) {
 	switch {
 	case statement.now == "":
 		return statement.values, nil
-	case c.OfThisRelease():
+	case c.Knows(core.Now):
 		unit := string(statement.now)
 		return statement.values, &unit
 	case statement.now == Seconds:

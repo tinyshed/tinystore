@@ -49,6 +49,28 @@ func standingIn(t *testing.T, as string) func(context.Context) (string, error) {
 	return func(context.Context) (string, error) { return stand, nil }
 }
 
+func TestAServerKnowsAFieldFromTheReleaseThatAddedItOnWhateverTheReleaseOfThisSDK(t *testing.T) {
+	for _, c := range []struct {
+		server string
+		field  Field
+		known  bool
+	}{
+		{"v0.10.0", Parts, false},
+		{"v0.11.0-rc.1", Parts, false},
+		{"v0.11.0", Parts, true},
+		{"v0.13.0", Parts, true},
+		{"v0.13.0", Now, false},
+		{"v0.13.1-rc.1", Now, false},
+		{"v0.13.1", Now, true},
+		{"v0.14.0", Now, true},
+		{"(devel)", Now, true},
+	} {
+		if got := knows(c.server, c.field); got != c.known {
+			t.Errorf("%s knows a field added in %s: %v, want %v", c.server, addedIn[c.field], got, c.known)
+		}
+	}
+}
+
 // contract: WIRE-11
 func TestASidecarWhoseReleaseWasFetchedSaysItStartsOnceItDoes(t *testing.T) {
 	stand := standingIn(t, "waits")

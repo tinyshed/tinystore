@@ -343,12 +343,28 @@ func OlderRelease(server, own string) bool {
 	return theirs != nil && ours != nil && compareReleases(theirs, ours) < 0
 }
 
-// OfThisRelease says whether the connection's server is of the SDK's release
-// or newer, and so knows what this release added to a message: an older one
-// refuses a field it does not know as unimplemented.
-func (c *Connection) OfThisRelease() bool {
+// Field is a field a server may be too old for.
+type Field int
+
+const (
+	// Parts is rows past one answer of a transaction's read, in several.
+	Parts Field = iota
+	// Now is the store's time as a statement's first ?.
+	Now
+)
+
+// addedIn is the release that added each field: a server before it refuses
+// the field as unimplemented.
+var addedIn = map[Field]string{Parts: "0.11.0", Now: "0.13.1"}
+
+// knows says whether a server of this release knows a field; one that is no
+// release, a development copy's, does.
+func knows(server string, field Field) bool { return !OlderRelease(server, addedIn[field]) }
+
+// Knows says whether the connection's server knows a field.
+func (c *Connection) Knows(field Field) bool {
 	agreed := c.Session.Agreed()
-	return agreed == nil || !OlderRelease(agreed.Server, Version)
+	return agreed == nil || knows(agreed.Server, field)
 }
 
 type version struct {

@@ -25,7 +25,7 @@ from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast, overload
 
-from ._connection import Durability, check_durability, check_name, download, of_this_release
+from ._connection import Durability, check_durability, check_name, download, server_knows
 from ._handles import BoundStatement, Opener, Via, handle_on, via_link
 from ._rows import SqlArg, SqlValue, cell_of, check_columns, named_values, reader, row_of, value_reader
 from ._session import ConnectionLostError
@@ -149,15 +149,15 @@ def mark_of(given: str | Mark | None, what: str) -> Mark | None:
     return mark
 
 
-def _stamped(piece: Sql, of_this_release: bool) -> dict[str, Any]:
+def _stamped(piece: Sql, knows_now: bool) -> dict[str, Any]:
     """A statement's text and values as they leave, and the store's time for its first ?.
 
     The server reads that time from its clock, a test's clock among them; a
-    server older than this SDK reads no ``now``, so it gets this process's. A
+    server older than 0.13.1 reads no ``now``, so it gets this process's. A
     history leaves whatever the server's release: an older one refuses the
     write, where one sent without it would lose the old rows unsaid.
     """
-    if piece.now is None or of_this_release:
+    if piece.now is None or knows_now:
         return {"text": piece.text, "values": list(piece.values), "now": piece.now, "history": piece.history}
     now = time.time_ns() // (1_000_000_000 if piece.now == "s" else 1_000_000)
     return {"text": piece.text, "values": [now, *piece.values], "history": piece.history}
@@ -1360,7 +1360,7 @@ class Database:
 
         async def attempt(connection: Connection) -> bytes:
             handle = await self.handle(connection)
-            body = SqlStatement.encode(handle=handle, **_stamped(statement, of_this_release(connection)))
+            body = SqlStatement.encode(handle=handle, **_stamped(statement, server_knows(connection, "now")))
             return await connection.session.call(methods["sql.exec"], body)
 
         return _done_of(SqlDone.decode(await self._link.run("write", attempt)))
@@ -1504,9 +1504,8 @@ class SqlTx:
         self._guests = guests
         self._via = _TxVia(self, connection)
         self._turn = asyncio.Lock()
-        # a server of this release sends rows past one answer in several, 0.11 or later,
-        # and reads a statement's now
-        self._of_this_release = of_this_release(connection)
+        self._knows_parts = server_knows(connection, "parts")
+        self._knows_now = server_knows(connection, "now")
 
     @property
     def label(self) -> str:
@@ -1677,8 +1676,9 @@ class SqlTx:
         return answer.get("body", b"")
 
     async def _call(self, statement: Sql, want: str) -> dict[str, Any]:
-        parts = want == "all" and self._of_this_release
-        stamped = _stamped(statement, self._of_this_release)
+        # rows past one answer come in several, from a server that knows parts
+        parts = want == "all" and self._knows_parts
+        stamped = _stamped(statement, self._knows_now)
         return await self._send(SqlTxCall.encode(**stamped, want=want, parts=parts))
 
     async def _send(self, body: bytes) -> dict[str, Any]:

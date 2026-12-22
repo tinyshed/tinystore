@@ -7,7 +7,7 @@ import { createServer } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { Channel } from '../src/channels.ts'
-import { Connection, Link } from '../src/connection.ts'
+import { Connection, knows, Link } from '../src/connection.ts'
 import {
 	CancelledError,
 	ClosedError,
@@ -107,6 +107,23 @@ class Peer {
 }
 
 const entry = (found: boolean) => KvEntry.encode({ found })
+
+test('a server knows a field from the release that added it on, whatever the release of this SDK', () => {
+	const cases: [server: string, field: 'parts' | 'now', known: boolean][] = [
+		['v0.10.0', 'parts', false],
+		['v0.11.0-rc.1', 'parts', false],
+		['v0.11.0', 'parts', true],
+		['v0.13.0', 'parts', true],
+		['v0.13.0', 'now', false],
+		['v0.13.1-rc.1', 'now', false],
+		['v0.13.1', 'now', true],
+		['v0.14.0', 'now', true],
+		['(devel)', 'now', true],
+	]
+	for (const [server, field, known] of cases) {
+		expect(knows(server, field), `${field} by ${server}`).toBe(known)
+	}
+})
 
 describe('the handshake', () => {
 	test('a HELLO leaves first, stating the download window', async () => {

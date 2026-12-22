@@ -623,13 +623,22 @@ export function olderRelease(server: string, own: string): boolean {
 	return theirs !== undefined && ours !== undefined && compareReleases(theirs, ours) < 0
 }
 
-/**
- * Whether the connection's server is of this SDK's release or newer, and so
- * knows what this release added to a message: an older one refuses a field
- * it does not know as unimplemented.
- */
-export function ofThisRelease(connection: Connection): boolean {
-	return !olderRelease(connection.session.agreed?.server ?? '', manifest.version)
+/** The release that added each field a server may be too old for: one before it refuses the field as unimplemented. */
+const addedIn = {
+	/** rows past one answer of a transaction's read, in several */
+	parts: '0.11.0',
+	/** the store's time as a statement's first ? */
+	now: '0.13.1',
+} as const
+
+/** Whether a server of this release knows a field; one that is no release, a development copy's, does. */
+export function knows(server: string, field: keyof typeof addedIn): boolean {
+	return !olderRelease(server, addedIn[field])
+}
+
+/** Whether the connection's server knows a field. */
+export function serverKnows(connection: Connection, field: keyof typeof addedIn): boolean {
+	return knows(connection.session.agreed?.server ?? '', field)
 }
 
 /** What a program whose SDK replaced a sidecar of an older release is told. */

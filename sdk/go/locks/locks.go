@@ -194,6 +194,10 @@ func open(store *tinystore.Store, kind, name string, opts []Option) (*keys, erro
 	}
 	if kind == "semaphore" {
 		given := shape{limit: k.limit, background: k.backgroundOrZero()}
+		if given.background == k.limit {
+			// a background of the limit is every place, as none is
+			given.background = 0
+		}
 		if k.breaker != nil {
 			given.breaker = *k.breaker
 		}

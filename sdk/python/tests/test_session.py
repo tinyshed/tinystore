@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tinystore._connection import Connection, Link
+from tinystore._connection import Connection, Field, Link, knows
 from tinystore._runtime import Transport
 from tinystore._session import Session
 from tinystore._values import values_of
@@ -34,6 +34,26 @@ from tinystore.sql import open_database
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+
+@pytest.mark.parametrize(
+    ("server", "field", "known"),
+    [
+        ("v0.10.0", "parts", False),
+        ("v0.11.0-rc.1", "parts", False),
+        ("v0.11.0", "parts", True),
+        ("v0.13.0", "parts", True),
+        ("v0.13.0", "now", False),
+        ("v0.13.1-rc.1", "now", False),
+        ("v0.13.1", "now", True),
+        ("v0.14.0", "now", True),
+        ("(devel)", "now", True),
+    ],
+)
+def test_a_server_knows_a_field_from_the_release_that_added_it_on_whatever_the_release_of_this_sdk(
+    server: str, field: Field, known: bool
+) -> None:
+    assert knows(server, field) is known
 
 
 class Peer:

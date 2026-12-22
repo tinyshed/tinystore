@@ -387,14 +387,23 @@ def older_release(server: str, own: str) -> bool:
     return theirs is not None and ours is not None and _compare_releases(theirs, ours) < 0
 
 
-def of_this_release(connection: Connection) -> bool:
-    """Whether the connection's server is of this SDK's release or newer.
+type Field = Literal["parts", "now"]
+"""A field a server may be too old for: rows past one answer of a transaction's
+read in several, and the store's time as a statement's first ?."""
 
-    Such a server knows what this release added to a message: an older one
-    refuses a field it does not know as unimplemented.
-    """
+_ADDED_IN: dict[Field, str] = {"parts": "0.11.0", "now": "0.13.1"}
+"""The release that added each field: a server before it refuses the field as unimplemented."""
+
+
+def knows(server: str, field: Field) -> bool:
+    """Whether a server of this release knows a field; one that is no release, a development copy's, does."""
+    return not older_release(server, _ADDED_IN[field])
+
+
+def server_knows(connection: Connection, field: Field) -> bool:
+    """Whether the connection's server knows a field."""
     agreed = connection.session.agreed
-    return not older_release(agreed.server if agreed is not None else "", _runtime.VERSION)
+    return knows(agreed.server if agreed is not None else "", field)
 
 
 def replaced_sidecar(server: str, own: str, directory: str | os.PathLike[str]) -> str:

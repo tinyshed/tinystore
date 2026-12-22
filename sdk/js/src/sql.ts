@@ -19,7 +19,7 @@ import {
 } from './blobs.ts'
 import { type Channel, channelParts, type TxChannel, txChannel } from './channels.ts'
 import type { Connection, Durability, Idempotence, Link } from './connection.ts'
-import { checkDurability, download, ofThisRelease } from './connection.ts'
+import { checkDurability, download, serverKnows } from './connection.ts'
 import { CancelledError, errorOf, InvalidError, OutcomeUnknownError } from './errors.ts'
 import {
 	askByCall,
@@ -199,7 +199,7 @@ export type Unit = 's' | 'ms'
 /**
  * A statement as it leaves on a connection: the store's time for its first
  * ?, which the server reads from its clock, a test's clock among them; a
- * server older than this SDK, which reads no `now`, takes this process's. A
+ * server older than 0.13.1, which reads no `now`, takes this process's. A
  * history leaves whatever the server's release: an older one refuses the
  * write, where one sent without it would lose the old rows unsaid.
  */
@@ -207,7 +207,7 @@ function stampedOn(
 	connection: Connection,
 	{ text, values, now, history }: Sql,
 ): { text: string; values: SqlArg[]; now?: Unit | undefined; history?: Keeping | undefined } {
-	if (now === undefined || ofThisRelease(connection)) {
+	if (now === undefined || serverKnows(connection, 'now')) {
 		return { text, values: [...values], now, history }
 	}
 	const taken = now === 's' ? Math.floor(Date.now() / 1000) : Date.now()
@@ -1608,8 +1608,8 @@ export class SqlTx implements Runner {
 	}
 
 	#call(statement: Sql, want: Want | 'exec') {
-		// rows past one answer come in several, from a server that knows parts: 0.11 or later
-		const parts = want === 'all' && ofThisRelease(this.#connection)
+		// rows past one answer come in several, from a server that knows parts
+		const parts = want === 'all' && serverKnows(this.#connection, 'parts')
 		return this.#send(SqlTxCall.encode({ ...stampedOn(this.#connection, statement), want, parts }))
 	}
 
