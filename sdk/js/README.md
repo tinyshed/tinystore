@@ -1,8 +1,8 @@
 <!--
 This is the page npm shows. The headline, the sample and the engines are the
-landing page's: task readme writes them between the landing: markers from
-web/landing.md. Every link is absolute, because npm cannot follow a relative
-one. Every call, by engine, is in docs/reference/bun.md.
+landing page's: `bun run readme` in web/ writes them between the landing:
+markers from web/landing.md. Every link is absolute, because npm cannot
+follow a relative one. Every call, by engine, is in docs/reference/bun/.
 -->
 
 # TinyStore for Bun and Node

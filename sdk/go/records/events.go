@@ -338,7 +338,7 @@ func OpenEvents(home tinystore.Home, stream string, opts ...Option) (*Events, er
 		inDB.Database = &handle
 		return wire.Encode(&inDB), nil
 	})
-	return &Events{store: of.Store, name: stream, opener: opener, via: db.Via("events " + stream), home: db}, nil
+	return &Events{store: of.Store, name: stream, opener: opener, via: db.Via(), home: db}, nil
 }
 
 func openEvents(store *core.Store, stream string, kept *time.Duration) (*Events, error) {

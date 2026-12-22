@@ -28,7 +28,9 @@ type Tx struct {
 // Tx runs fn in a transaction that holds the writer, for writes that depend
 // on what its reads found: an error fn returns rolls it back, and is Tx's. It
 // runs once, five seconds at most, past which the store rolls it back;
-// inside it, call nothing that waits on the world.
+// inside it, call nothing that waits on the world, and call tx rather than
+// db: fn takes no ctx that would say a call is inside it, so a write on db
+// there is not refused, and waits for the writer the transaction holds.
 func (db *DB) Tx(ctx context.Context, fn func(tx *Tx) error) error {
 	c, err := db.store.Link.Connection(ctx)
 	if err != nil {

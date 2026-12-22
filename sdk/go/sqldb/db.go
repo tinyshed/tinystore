@@ -195,7 +195,7 @@ func (db *DB) Keep(method uint16, body []byte, make func(ctx context.Context, c 
 }
 
 // Via is how a handle kept in the database's file reaches the store outside a transaction.
-func (db *DB) Via(string) core.Via { return core.ViaLink{Link: db.store.Link} }
+func (db *DB) Via() core.Via { return core.ViaLink{Link: db.store.Link} }
 
 // Result is what a write changed: the rows, and SQLite's rowid of the row it
 // inserted, 0 when none.

@@ -11,8 +11,9 @@ Windows, each linting the code its platform compiles and the library with
 each feature set alone, then builds the core and `tinystore` and runs Bun's
 suites, Go's, Python's and Bun's again under Node over them. Its `quality`
 job checks formatting, that every codec and vector is what `protocol/*.wire`
-writes, each SDK's lint and types, and the workflows. Say in your report
-which checks ran, where, and which could not.
+writes, that a test names every contract, each SDK's lint and types, and the
+workflows. The Site workflow checks and tests `web/` on `main`, as `just web`
+does here. Say in your report which checks ran, where, and which could not.
 
 ## Before every commit
 

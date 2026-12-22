@@ -1,7 +1,7 @@
 <!--
 The headline, the pitch, the sample and the engines are the landing page's:
-task readme writes them between the landing: markers from web/landing.md, and
-the site's tests fail when the two differ. Change them there.
+`bun run readme` in web/ writes them between the landing: markers from
+web/landing.md, and the site's tests fail when the two differ. Change them there.
 -->
 
 <p align="center">

@@ -386,6 +386,25 @@ pub fn if_match(self, etag: impl Into<String>) -> Self
 Writes only over the file with this ETag: one that changed, expired or
 went since is a conflict, and nothing is written.
 
+### FileCall.download
+
+```rust
+pub fn download(self, name: impl Into<String>) -> Self
+```
+
+The name a browser saves the file under when it follows the call's
+`link`, rather than show it.
+
+### FileCall.link
+
+```rust
+pub fn link(self, lasts: Duration) -> Result<Option<String>>
+```
+
+An address that reads the file from its bucket for `lasts`, 7 days at
+most, whoever has it, under its own type; none when no file is there.
+It counts as a use of the file. A set on this disk is `invalid`.
+
 ### FileCall.size
 
 ```rust
@@ -608,6 +627,15 @@ pub fn head(&self, path: &str) -> Result<Option<FileInfo>>
 What the file at the path carries, none of its bytes. A use, as a
 `get` is: a conditional request answered `304` used the file.
 
+### Files.link
+
+```rust
+pub fn link(&self, path: &str, lasts: Duration) -> Result<Option<String>>
+```
+
+An address that reads the file from its bucket, as `FileCall::link`
+makes one.
+
 ### Files.delete
 
 ```rust
@@ -761,6 +789,18 @@ pub fn when_full(self, when_full: WhenFull) -> Self
 What a write past `max_size` does: evicts, or with
 `WhenFull::Refuse` fails `limit` and removes nothing. Kept with the
 ceiling.
+
+### FilesBuilder.s3
+
+```rust
+pub fn s3(self, bucket: S3) -> Self
+```
+
+Keeps the files' bytes in a bucket of S3, their rows here as ever: a
+list, a ceiling, a copy and a transaction ask the bucket nothing. The
+set keeps which bucket, never its keys, which each process that reads
+or writes the bytes gives at an open. A set that holds files on this
+disk takes no bucket, and one of another bucket is a `conflict`.
 
 ### FilesBuilder.open
 
@@ -933,6 +973,7 @@ pub struct Maintenance {
     pub cleared: usize,
     pub evicted: usize,
     pub removed: usize,
+    pub left: usize,
     pub scrubbed: u64,
     pub damaged: usize,
 }
@@ -990,6 +1031,79 @@ pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Result<usize>
 
 Reads at `offset` without moving where the next read begins, from
 several threads at once; like any range it is not checked.
+
+## S3
+
+```rust
+pub struct S3 { /* private fields */ }
+```
+
+The bucket a set of files keeps its bytes in, as
+`FilesBuilder::s3` takes it: AWS's, or one of a
+service that speaks S3, such as R2, Yandex Object Storage or MinIO.
+
+```rust
+use tinystore::blobs::S3;
+
+let bucket = S3::new("https://storage.yandexcloud.net", "app").region("ru-central1").prefix("prod/");
+let files = store.files("spaces").s3(bucket.keys(access, secret)).open()?;
+files.put("42/report.pdf", b"...")?; // in the bucket, its row in blobs.db
+```
+
+### S3.new
+
+```rust
+pub fn new(endpoint: impl Into<String>, bucket: impl Into<String>) -> S3
+```
+
+A bucket by the service's address and its name:
+`S3::new("https://s3.eu-west-1.amazonaws.com", "app")`.
+
+### S3.region
+
+```rust
+pub fn region(self, region: impl Into<String>) -> Self
+```
+
+The region requests are signed for, `us-east-1` unless said.
+
+### S3.keys
+
+```rust
+pub fn keys(self, access: impl Into<String>, secret: impl Into<String>) -> Self
+```
+
+The access key and its secret. The store holds them in memory alone:
+no file, log or error has them.
+
+### S3.prefix
+
+```rust
+pub fn prefix(self, prefix: impl Into<String>) -> Self
+```
+
+What every object's key starts with, `prod/`, so that several stores
+share a bucket, each under a prefix of its own.
+
+### S3.keep
+
+```rust
+pub fn keep(self, keep: Duration) -> Self
+```
+
+How long an object stays once no file names it, 7 days unless said: a
+backup restored within it finds every object its rows name.
+
+### S3.adopt
+
+```rust
+pub fn adopt(self) -> Self
+```
+
+Takes the prefix over from the store that wrote it first. A store
+deletes objects only under a prefix it owns, so that a copy of it, a
+backup opened beside the running one, deletes none of its files; one
+restored in its place says this once.
 
 ## Slot
 
@@ -1056,6 +1170,28 @@ pub fn upload(&self) -> Result<Upload>
 
 The file's bytes a piece at a time: they land in the place held at the
 upload's `commit`, and the slot's own `commit` publishes them.
+
+### Slot.link
+
+```rust
+pub fn link(&self) -> Result<String>
+```
+
+An address a browser puts the file's bytes to, straight into the
+set's bucket, until the hold ends: `fetch(link, { method: 'PUT', body })`
+with a body of the slot's size. The slot's `check` lands
+them. What the link writes after that changes nothing.
+
+### Slot.check
+
+```rust
+pub fn check(&self) -> Result<bool>
+```
+
+Whether the slot's bytes are there: those sent to its
+`link` land in it here, a copy the link reaches no more.
+A `commit` outside a transaction does it itself; one inside needs it
+before, since no transaction waits for a bucket.
 
 ### Slot.commit
 
@@ -1419,6 +1555,24 @@ pub fn upload(&self) -> impl Future<Output = Result<Upload>> + Send + 'static
 The file's bytes a piece at a time: they land in the place held at the
 upload's `commit`, and the slot's own `commit` publishes them.
 
+### aio::blobs::Slot.link
+
+```rust
+pub fn link(&self) -> impl Future<Output = Result<String>> + Send + 'static
+```
+
+An address a browser puts the file's bytes to, straight into the
+set's bucket, as `crate::blobs::Slot::link` makes one.
+
+### aio::blobs::Slot.check
+
+```rust
+pub fn check(&self) -> impl Future<Output = Result<bool>> + Send + 'static
+```
+
+Whether the slot's bytes are there, landing those a browser sent to
+its link, as `crate::blobs::Slot::check` does.
+
 ### aio::blobs::Slot.commit
 
 ```rust
@@ -1542,6 +1696,15 @@ pub fn when_full(self, when_full: WhenFull) -> Self
 ```
 
 What a write past `max_size` does, kept with the ceiling.
+
+### aio::blobs::FilesBuilder.s3
+
+```rust
+pub fn s3(self, bucket: S3) -> Self
+```
+
+Keeps the files' bytes in a bucket of S3, as
+`crate::blobs::FilesBuilder::s3` does.
 
 ### aio::blobs::FilesBuilder.open
 
@@ -1706,6 +1869,19 @@ pub fn head(&self, path: &str) -> impl Future<Output = Result<Option<FileInfo>>>
 
 What the file at the path carries, none of its bytes.
 
+### aio::blobs::Files.link
+
+```rust
+pub fn link(
+    &self,
+    path: &str,
+    lasts: Duration,
+) -> impl Future<Output = Result<Option<String>>> + Send + 'static
+```
+
+An address that reads the file from its bucket for `lasts`, as
+`crate::blobs::Files::link` makes one.
+
 ### aio::blobs::Files.slot
 
 ```rust
@@ -1797,6 +1973,24 @@ pub fn if_match(self, etag: impl Into<String>) -> Self
 
 Writes only over the file with this ETag: one that changed, expired or
 went since is a conflict, and nothing is written.
+
+### aio::blobs::FileCall.download
+
+```rust
+pub fn download(self, name: impl Into<String>) -> Self
+```
+
+The name a browser saves the file under when it follows the call's
+`link`.
+
+### aio::blobs::FileCall.link
+
+```rust
+pub fn link(self, lasts: Duration) -> impl Future<Output = Result<Option<String>>> + Send + 'static
+```
+
+An address that reads the file from its bucket for `lasts`, as
+`crate::blobs::FileCall::link` makes one.
 
 ### aio::blobs::FileCall.size
 
@@ -1916,4 +2110,4 @@ pub fn rename_from(self, from: &str) -> impl Future<Output = Result<FileInfo>> +
 
 Moves the file at `from` here in one write.
 
-<!-- Generated by task reference from crates/tinystore through rustdoc. Edit the doc comments there, not this file. -->
+<!-- Generated by `bun run reference` in web/ from crates/tinystore through rustdoc. Edit the doc comments there, not this file. -->

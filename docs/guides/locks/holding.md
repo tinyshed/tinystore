@@ -131,7 +131,9 @@ lock invoices: key "9": held past the hold's wait: in use
 | a hold of the same key               | the inner call would wait for the outer, which never lets go                                        |
 
 Both fail at once, naming the lock and the key, rather than waiting until
-`wait` (contract LOCK-04).
+`wait` (contract LOCK-04). Go is the exception for a transaction: its function
+takes no `ctx`, so the SDK cannot see the hold is inside one, and it waits for
+the key while the transaction keeps its writer.
 
 A program that holds two keys at once names them in one order: a transfer
 holding `a` then `b`, and another holding `b` then `a`, wait for each other

@@ -63,8 +63,9 @@ guide shows it in all four.
 4. What a program reads: the engine's guide in `docs/guides/<engine>/` and
    any handbook page that shows the call, in all four languages; the
    reference, written again from the doc comments with `cd web && bun run
-   reference`; `web/landing.md`'s sample, then `task readme`; the SDKs' and
-   the crates' READMEs; AGENTS.md's Status row when what is built changed.
+   reference`; `web/landing.md`'s sample, then `bun run readme` there too;
+   the SDKs' and the crates' READMEs; AGENTS.md's Status row when what is
+   built changed.
 
 Then look for the old spelling everywhere, documents first, since no
 compiler reads them:

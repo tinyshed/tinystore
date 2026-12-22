@@ -270,6 +270,11 @@ let booked = db.tx(|tx| -> tinystore::Result<bool> {
   transaction is `invalid`: it would wait for the writer the transaction
   holds. In Rust, so is `store.close()`. Close the store after the
   transaction.
+- Go is the exception (contract DUR-07). The function of `db.Tx` takes no
+  `ctx`, so the SDK cannot see that a call on `db` was made inside it. A write
+  on `db` there waits for the writer until the transaction passes its five
+  seconds and is rolled back, and a read on `db` misses what the transaction
+  wrote. Inside the function, call `tx`, and `.In(tx)` for a bucket or a queue.
 - In Rust, a write to another file from inside the function, such as a
   bucket of the store, waits for that file's writer. If a transaction that
   holds that writer is waiting for this one's, the write fails `unavailable`

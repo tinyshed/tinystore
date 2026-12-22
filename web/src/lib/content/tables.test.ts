@@ -30,6 +30,6 @@ describe('a table', () => {
 	})
 })
 
-test("every table of the repository's markdown is aligned: task tables aligns them", () => {
+test("every table of the repository's markdown is aligned: just tables aligns them", () => {
 	expect(unalignedFiles()).toEqual([])
 })

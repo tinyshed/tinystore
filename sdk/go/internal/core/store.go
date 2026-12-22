@@ -150,12 +150,12 @@ func (of HomeOf) Opener(method uint16, body func(database *uint64) []byte) *Open
 	})
 }
 
-// Via is how the calls of a handle kept there reach the store, what its name in an error.
-func (of HomeOf) Via(what string) Via {
+// Via is how the calls of a handle kept there reach the store.
+func (of HomeOf) Via() Via {
 	if of.Database == nil {
 		return ViaLink{Link: of.Store.Link}
 	}
-	return of.Database.Via(what)
+	return of.Database.Via()
 }
 
 // Database is a database a handle is kept in: its handle on a connection, its
@@ -168,9 +168,10 @@ type Database interface {
 	// once, before it holds the writer.
 	Keep(method uint16, body []byte, make func(ctx context.Context, c *Connection) ([]byte, error)) *Opener
 	// Via is how a handle kept in the database's file reaches the store
-	// outside a transaction; inside the database's own it is refused, since it
-	// would wait for the writer the transaction holds.
-	Via(what string) Via
+	// outside a transaction. A call made with it inside the database's own is
+	// not refused, since fn of Tx takes no ctx that would tell: it waits for
+	// the writer the transaction holds.
+	Via() Via
 }
 
 // InTx is a transaction a handle is taken into: the store's or a database's.

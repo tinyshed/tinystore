@@ -46,7 +46,7 @@ export function unalignedFiles(root = checkout()): string[] {
 	})
 }
 
-/** Aligns the tables of every tracked markdown file, as `task tables` does, and names those it changed. */
+/** Aligns the tables of every tracked markdown file, as `just tables` does, and names those it changed. */
 export function alignFiles(root = checkout()): string[] {
 	return markdownFiles(root).filter(file => {
 		const path = join(root, file)

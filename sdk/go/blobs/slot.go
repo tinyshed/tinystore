@@ -115,7 +115,7 @@ func (f *Files) around() *Files {
 		return f
 	}
 	out := *f
-	out.via, out.inside = f.home.Via("files "+f.name), false
+	out.via, out.inside = f.home.Via(), false
 	return &out
 }
 

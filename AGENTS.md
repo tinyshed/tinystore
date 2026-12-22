@@ -84,9 +84,10 @@ What has cost time before, so that it does not again:
   and `docs/wire.md`'s tables of methods from `protocol/*.wire` (`just
   protocol`), the API pages in `docs/reference/` from the doc comments (`cd
   web && bun run reference`), the README's headline, sample and engines from
-  `web/landing.md` (`task readme`), the site's copy of the command line's
-  help and what its examples print (`just cli-json`). Each has a check that
-  fails when they differ, except the printed examples, which hold a run's times.
+  `web/landing.md` (`bun run readme` there too), the site's copy of the
+  command line's help and what its examples print (`just cli-json`). Each has
+  a check that fails when they differ, except the printed examples, which hold
+  a run's times.
 - **Windows is the slowest platform and the strictest**: files held open,
   paths, pipes, processes and their exit. Read the `platform-traps` skill
   before touching files, processes, stdio or sockets.
@@ -662,6 +663,7 @@ just sdk         # the Bun SDK's kv over the core in process, a private child an
 just sdk-check   # the Bun SDK's lint and types
 just protocol    # every codec and vector written again from protocol/*.wire
 just test-linux  # clippy and the tests in a Linux container, for a host that is not Linux
+just web         # the docs site's lint, types, tests and build
 just tables      # every markdown table aligned
 just contracts   # every MUST of CONTRACTS.md named by a test
 just fuzz        # a fuzz target of fuzz/ for a minute, by hand, in a Linux container

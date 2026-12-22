@@ -73,7 +73,7 @@ export function readmeFromLanding(
 	)
 }
 
-/** Writes every README's parts from web/landing.md, as `task readme` does, and names those that changed. */
+/** Writes every README's parts from web/landing.md, as `bun run readme` does, and names those that changed. */
 export function writeReadmes(root = checkout()): string[] {
 	const landing = readFileSync(join(root, landingFile), 'utf8')
 	return readmes.flatMap(shape => {

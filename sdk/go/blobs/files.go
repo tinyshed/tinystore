@@ -299,7 +299,7 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		kept.Database = database
 		return wire.Encode(&kept)
 	})
-	return &Files{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via("files " + name)}, nil
+	return &Files{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via()}, nil
 }
 
 // In is the files inside a database's transaction: their writes, Put,

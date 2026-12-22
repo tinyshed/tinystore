@@ -1,6 +1,7 @@
 // What the SDK needs of the runtime it runs in: a byte stream to a server, a
 // child process, a file, a random byte. Everything else is plain TypeScript
-// over Uint8Array, so a runtime other than Bun is one file implementing this.
+// over Uint8Array, so a runtime is one file implementing this, runtime/bun.ts or
+// runtime/node.ts, over what both take from runtime/shared.ts.
 
 /** What a transport tells the session reading it. */
 export interface TransportEvents {

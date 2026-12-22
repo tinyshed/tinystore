@@ -88,7 +88,7 @@ class LimitError(TinystoreError):
     """A bound: memory, size or count. Later, or smaller, it may go through.
 
     A limit the store names says which, what the call would have taken of it,
-    and the bound: ``decoded samples``, 120000, 100000.
+    and the bound: ``set_many documents``, 1001, 1000.
     """
 
     code = "limit"

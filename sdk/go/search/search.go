@@ -200,7 +200,7 @@ func OpenIndex[T any](home tinystore.Home, name string, opts ...Option) (*Index[
 		kept.Database = database
 		return wire.Encode(&kept)
 	})
-	return &Index[T]{name: name, store: of.Store, opener: opener, via: of.Via("index " + name)}, nil
+	return &Index[T]{name: name, store: of.Store, opener: opener, via: of.Via()}, nil
 }
 
 func openMessage(name string, opts []Option) (wire.SearchOpen, error) {

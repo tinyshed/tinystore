@@ -33,7 +33,7 @@ const landing = [
 ].join('\n')
 
 describe('the README', () => {
-	test.each(readmes)('$file is what task readme writes into it from web/landing.md', shape => {
+	test.each(readmes)('$file is what bun run readme writes into it from web/landing.md', shape => {
 		const root = checkout()
 		const readme = readFileSync(join(root, shape.file), 'utf8')
 

@@ -51,7 +51,7 @@ point in 1970 or 2090 that no chart will ever show.
 | `outcome unknown`    | a commit failed after the write ran: it may or may not be saved | read what you wrote before you write again   |
 | `committed locally`  | a synchronous home kept the write, and no copy held it in time  | nothing: it stands, unless that disk is lost |
 | `lost`               | a lease ran out while its holder worked                         | assume another holder ran beside it          |
-| `suspended`          | a damaged part is set aside until repaired                      | see the store's damaged list                 |
+| `suspended`          | a damaged metrics series is set aside until it is deleted       | see the store's damaged list                 |
 | `io`                 | the system failed a call: a file, the disk, a thread            | read the cause it carries                    |
 | `internal`           | a fault of TinyStore's own; an `io` over the wire is one too    | report it                                    |
 

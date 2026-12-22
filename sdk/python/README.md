@@ -1,8 +1,8 @@
 <!--
 This is the page PyPI shows. The headline, the sample and the engines are the
-landing page's: task readme writes them between the landing: markers from
-web/landing.md. Every link is absolute, because PyPI cannot follow a relative
-one. Every call, by engine, is in docs/reference/python/.
+landing page's: `bun run readme` in web/ writes them between the landing:
+markers from web/landing.md. Every link is absolute, because PyPI cannot
+follow a relative one. Every call, by engine, is in docs/reference/python/.
 -->
 
 # TinyStore for Python

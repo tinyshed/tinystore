@@ -135,7 +135,7 @@ func OpenBucket[T any](home tinystore.Home, name string, opts ...BucketOption) (
 		return wire.Encode(&wire.KvBucketOpen{Name: name, Ttl: ttl, Idle: idleMs, Database: database, Encrypted: o.encrypted})
 	})
 	return &Bucket[T]{
-		parts:  parts{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via("kv bucket " + name)},
+		parts:  parts{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via()},
 		values: core.ValuesOf[T](),
 	}, nil
 }

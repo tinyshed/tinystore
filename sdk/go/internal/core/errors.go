@@ -57,7 +57,7 @@ type Error struct {
 	// Constraint is the constraint a database's write broke; nil for any other failure.
 	Constraint *Constraint
 	// Limit, Wanted and Bound say which bound a limit error met, what the call
-	// would have taken of it, and the bound: "decoded samples", 120000, 100000.
+	// would have taken of it, and the bound: "set_many documents", 1001, 1000.
 	Limit  string
 	Wanted int64
 	Bound  int64

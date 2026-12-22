@@ -109,7 +109,7 @@ reader's language before the first paint and the stylesheet shows it.
 ## The API pages are the source's
 
 `docs/reference/<language>/<engine>.md` and their index `docs/reference/api.md`
-are generated: `task reference` writes them, and `bun test` fails when one is
+are generated: `bun run reference` writes them, and `bun test` fails when one is
 not what the source says. Edit the doc comments, never the pages.
 
 | Language | Read by                                             | Public is                                                                    |
@@ -181,7 +181,7 @@ private child.
   rest, which no card draws, is a table in `landing.md` copied from the
   round's summary.
 - The README's headline, pitch, sample and engines are the landing page's:
-  `task readme` writes them from `web/landing.md` between `<!-- landing:… -->`
+  `bun run readme` writes them from `web/landing.md` between `<!-- landing:… -->`
   markers, into the SDK packages' READMEs too in their own language, and the
   tests fail when they differ or when a link in one leads nowhere. A
   package's links go to GitHub, since npm and PyPI follow no relative link.
@@ -191,15 +191,21 @@ private child.
 
 ## Commands
 
-From the repository's top, each a task:
+From the repository's top:
 
 ```sh
-task web          # check, test and build, as CI's web job does
-task web:dev      # the site on :5173, reloading as docs/ changes
-task web:serve    # the last build as production serves it, into web/data
-task web:image    # the image: tinystore, the server and the build
-task readme       # the landing page's words, written into the README
-task reference    # the API pages, written from the Go, Bun and Python source
+just web            # check, test and build, as the Site workflow does
+just web-dev        # the site on :5173, reloading as docs/ changes
+just tables         # every markdown table of the repository aligned
+docker build -f web/Dockerfile -t tinystore-site .    # the image, once the site is built
+```
+
+In `web/`:
+
+```sh
+bun run serve       # the last build as production serves it, into web/data; TINYSTORE_BIN names its tinystore
+bun run readme      # the landing page's words, written into the README and the SDKs'
+bun run reference   # the API pages, written from the Go, Bun, Python and Rust source
 ```
 
 `SITE_ORIGIN` is the address the canonical links, the sitemap and llms.txt

@@ -7,12 +7,12 @@ import { checkout } from './repo'
 
 describe('the API pages', () => {
 	// go run and the TypeScript compiler take seconds, not the default five
-	test('are what task reference writes from the source', () => {
+	test('are what bun run reference writes from the source', () => {
 		const root = checkout()
 		for (const page of apiPages(root)) {
 			const written = readFileSync(join(root, page.file), 'utf8')
 			if (written !== page.markdown) {
-				throw new Error(`${page.file} is not what the source says: run task reference`)
+				throw new Error(`${page.file} is not what the source says: run bun run reference in web/`)
 			}
 		}
 	}, 60_000)

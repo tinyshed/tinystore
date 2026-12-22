@@ -8,8 +8,8 @@ read from the README's SVGs. Every call in the sample is the SDK's own: check
 it against docs/reference/ before changing it. An engine links its overview
 page once one is written, and its package README until then. The README shows
 the headline, the pitch, the sample and the engines too, and so do the SDK
-packages' READMEs in their own language: task readme writes them there from
-this file.
+packages' READMEs in their own language: `bun run readme` in web/ writes them
+there from this file.
 -->
 
 # A small storage runtime for applications.

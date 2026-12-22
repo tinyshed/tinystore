@@ -159,7 +159,7 @@ func OpenQueue[T any](home tinystore.Home, name string, opts ...QueueOption) (*Q
 	})
 	q := &Queue[T]{name: name, source: source{
 		store: of.Store, describe: describe, timeout: time.Minute,
-		opener: opener, home: of.Database, via: of.Via("jobs queue " + name),
+		opener: opener, home: of.Database, via: of.Via(),
 	}}
 	if o.timeout != nil {
 		q.timeout = *o.timeout

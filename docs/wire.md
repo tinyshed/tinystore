@@ -470,7 +470,7 @@ An error is the final frame of its stream, with ERROR set:
 | `conflict`           | a condition or a version no longer holds                                                                                                 | after reading again         |
 | `corrupt`            | stored bytes no longer read                                                                                                              | no                          |
 | `too_old`, `too_new` | a time outside its engine's window; a metrics sample behind what its series has packed names its `at` and the time it is `packed` before | no                          |
-| `suspended`          | a series in quarantine                                                                                                                   | after its repair            |
+| `suspended`          | a metrics series whose bytes no longer read, set aside until it is deleted                                                               | after its deletion          |
 | `outcome_unknown`    | a commit whose result is unknown, or a write that ran and whose answer, as the values a take removed, is past the agreed body            | after reading what it wrote |
 | `committed_locally`  | a synchronous commit its home made and no copy it waits for held in time: it stands, and losing that home's disk would lose it           | no                          |
 | `lost`               | a lease ran out or was revoked at its maxHold: another holder may have run beside it                                                     | no                          |

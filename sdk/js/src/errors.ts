@@ -251,7 +251,7 @@ export class TooNewError extends TinystoreError {
 	}
 }
 
-/** A metrics series in quarantine until its repair. */
+/** A metrics series whose bytes no longer read, set aside until it is deleted. */
 export class SuspendedError extends TinystoreError {
 	constructor(message: string, what?: What) {
 		super('suspended', message, what)
