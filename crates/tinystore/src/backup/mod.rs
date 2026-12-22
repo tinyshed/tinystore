@@ -288,10 +288,11 @@ fn check_file(name: &str) -> Result<()> {
 }
 
 /// The names of the store's directory a program's file is none of, beside
-/// the engines' files: `LOCK`, a restore's marker, the manifest's, the
+/// the engines' files: `LOCK` and its holder's pid, a restore's marker, the manifest's, the
 /// databases', those no backup takes, blobs' and the server's; each with its
 /// journals after a `-`.
-const OWN: [&str; 7] = ["LOCK", crate::store::RESTORING, MANIFEST, "sql", crate::engine::LOCAL, "blobs", "server"];
+const OWN: [&str; 8] =
+    ["LOCK", crate::store::HOLDER, crate::store::RESTORING, MANIFEST, "sql", crate::engine::LOCAL, "blobs", "server"];
 
 /// Whether `name` is a relative path whose parts are each a name: no `..`,
 /// no root, no drive, no `\`.

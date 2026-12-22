@@ -523,6 +523,7 @@ gives for them all and a database may say for itself.
 ```rust
 pub struct Options {
     pub memory: Option<u64>,
+    pub wait: Option<Duration>,
     pub clock: Option<Arc<dyn Clock>>,
     pub background: bool,
     pub durability: Option<Durability>,
@@ -556,7 +557,7 @@ pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Store>
 
 Opens the store in `dir`, creating the directory when it is missing.
 Another store holding the directory, in this process or another, makes
-it an `InUse` error.
+it an `InUse` error, once `Options::wait` passed when it is given.
 
 ### Store.open_beside
 

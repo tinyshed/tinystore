@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(feature = "kv")]
 use crate::encryption::{self, EncryptionKey, Keyring, SealedIn};
@@ -33,6 +33,10 @@ pub struct Options {
     /// that alone wants more is a `limit` error naming `store memory`: a
     /// program that reads or answers more at once gives its store more.
     pub memory: Option<u64>,
+    /// How long an open waits for another process to let go of the directory:
+    /// a program that starts its successor and winds down holds it a moment
+    /// longer. `None` waits for nothing; past the wait the open is `InUse`.
+    pub wait: Option<Duration>,
     /// Where the store and every engine read the time; the system's clock when
     /// `None`.
     pub clock: Option<Arc<dyn Clock>>,
@@ -93,6 +97,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             memory: None,
+            wait: None,
             clock: None,
             background: true,
             durability: None,
@@ -116,6 +121,7 @@ impl fmt::Debug for Options {
         let f = &mut f.debug_struct("Options");
         let f = f
             .field("memory", &self.memory)
+            .field("wait", &self.wait)
             .field("clock", &self.clock.as_ref().map(|_| "custom"))
             .field("background", &self.background)
             .field("durability", &self.durability)
@@ -239,11 +245,12 @@ struct Inner {
 impl Store {
     /// Opens the store in `dir`, creating the directory when it is missing.
     /// Another store holding the directory, in this process or another, makes
-    /// it an `InUse` error.
+    /// it an `InUse` error, once [`Options::wait`] passed when it is given.
     pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Store> {
         let dir = absolute(dir.as_ref())?;
-        let lock = take_lock(&dir)?;
+        let lock = take_lock_within(&dir, options.wait.unwrap_or_default())?;
         refuse_half_restored(&dir)?;
+        leave_pid(&dir);
         remove_left_snapshots(&dir);
         #[cfg(feature = "local")]
         let cli = options.cli;
@@ -881,7 +888,11 @@ impl Inner {
         // a reservation still waiting for memory is answered closed
         #[cfg(feature = "async")]
         self.timer.stop();
-        drop(lock(&self.lock).take());
+        if let Some(held) = lock(&self.lock).take() {
+            // while it is still held, so that no later holder's is removed
+            let _ = fs::remove_file(self.dir.join(HOLDER));
+            drop(held);
+        }
         first_failure.map_or(Ok(()), |error| Err(error.within(self.describe())))
     }
 
@@ -955,6 +966,36 @@ pub(crate) fn take_lock(dir: &Path) -> Result<File> {
     }
 }
 
+/// How often an open that waits looks whether the directory was let go.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// The directory's `LOCK`, once whoever holds it lets it go within `wait`.
+fn take_lock_within(dir: &Path, wait: Duration) -> Result<File> {
+    let started = Instant::now();
+    loop {
+        match take_lock(dir) {
+            Err(error) if error.kind() == ErrorKind::InUse && started.elapsed() < wait => {
+                std::thread::sleep(LOOK_AGAIN.min(wait.saturating_sub(started.elapsed())));
+            }
+            taken => return taken,
+        }
+    }
+}
+
+/// The file beside `LOCK` that holds its holder's pid, for whoever is refused
+/// the directory: Windows lets no other process read a locked file.
+pub(crate) const HOLDER: &str = "LOCK.pid";
+
+/// Leaves this process's pid beside the `LOCK` it holds. It only words an
+/// error, so a disk too full to take it opens the store as before, without
+/// the pid a dead holder left.
+fn leave_pid(dir: &Path) {
+    let file = dir.join(HOLDER);
+    if fs::write(&file, std::process::id().to_string()).is_err() {
+        let _ = fs::remove_file(&file);
+    }
+}
+
 /// What a restore puts in the directory before any file of the backup's,
 /// and removes once every one is synced: a directory that holds it is part
 /// of a backup, its restore's process gone, and no store opens it.
@@ -1005,10 +1046,16 @@ fn remove_left_snapshots(dir: &Path) {
 /// `server/SERVE` while it serves, and a sidecar serves on after its last
 /// client closed, so a program that opens the directory embedded next is
 /// told how to let it go; a program that opened it with `cli` publishes one
-/// too, `"embedded"`, and is named by its pid.
+/// too, `"embedded"`, and is named by its pid. Without one the pid is the
+/// [`HOLDER`] file's: a program's own, or a server's not serving yet.
 fn held_by(dir: &Path, what: String) -> String {
     let Ok(serve) = fs::read_to_string(dir.join("server").join("SERVE")) else {
-        return format!("{what}: another store holds it");
+        let pid = fs::read_to_string(dir.join(HOLDER)).ok().and_then(|pid| pid.trim().parse::<u32>().ok());
+        let pid = pid.map_or_else(String::new, |pid| format!(", pid {pid}"));
+        return format!(
+            "{what}: another store holds it{pid}; processes that share a directory reach it through one server, \
+             `tinystore serve`"
+        );
     };
     let published: serde_json::Value = serde_json::from_str(&serve).unwrap_or_default();
     if published["embedded"] == true {
@@ -1072,6 +1119,36 @@ mod tests {
         first.close().unwrap();
         let second = Store::open(dir.path(), Options::default()).unwrap();
         second.close().unwrap();
+    }
+
+    #[test]
+    fn a_directory_held_names_its_holders_pid_which_goes_with_its_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::open(dir.path(), Options::default()).unwrap();
+        let error = Store::open(dir.path(), Options::default()).unwrap_err().to_string();
+        assert!(error.contains(&format!("another store holds it, pid {};", std::process::id())), "{error}");
+        first.close().unwrap();
+        assert!(!dir.path().join(HOLDER).exists());
+    }
+
+    // contract: STORE-15
+    #[test]
+    fn an_open_that_waits_takes_the_directory_once_it_is_let_go_and_is_in_use_past_its_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::open(dir.path(), Options::default()).unwrap();
+        let waiting = |wait: Duration| Options { wait: Some(wait), ..Options::default() };
+        let started = Instant::now();
+        let error = Store::open(dir.path(), waiting(Duration::from_millis(100))).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InUse, "{error}");
+        assert!(started.elapsed() >= Duration::from_millis(100));
+
+        let next = std::thread::scope(|scope| {
+            let next = scope.spawn(|| Store::open(dir.path(), waiting(Duration::from_secs(60))));
+            std::thread::sleep(Duration::from_millis(50));
+            first.close().unwrap();
+            next.join().unwrap()
+        });
+        next.unwrap().close().unwrap();
     }
 
     #[test]
