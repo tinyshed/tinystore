@@ -172,3 +172,37 @@ fn a_read_connection_opens_and_follows_a_config_and_changes_none() {
     let reset = ConfigReset { handle: opened.handle, path: String::new() };
     assert_eq!(client.call::<ConfigValue>(method::CONFIG_RESET, &reset).unwrap_err().code, "permission");
 }
+
+// contract: CFG-10
+#[test]
+fn a_pipe_to_no_directory_loads_a_config_and_refuses_every_other_call() {
+    let mut client = Client::open(std::path::Path::new(""));
+    let load = |declaration: &str| ConfigOpen {
+        name: "worker".to_owned(),
+        declaration: declaration.to_owned(),
+        layers: json!([{ "env": { "prefix": "", "variables": { "PORT": "9000", "PROT": "1" } } }]).to_string(),
+        strict: false,
+        kept: false,
+    };
+    let port = r#"{ "port": { "kind": "integer", "default": 8080 }, "part": { "kind": "integer", "default": 1 } }"#;
+    let loaded: ConfigValue = client.call(method::CONFIG_LOAD, &load(port)).unwrap();
+    assert_eq!((value(&loaded)["port"].clone(), loaded.handle, loaded.version), (json!(9000), 0, 0));
+    assert!(loaded.unknown.is_empty(), "PORT is given: {:?}", loaded.unknown);
+    let live = client.call::<ConfigValue>(method::CONFIG_LOAD, &load(&declaration())).unwrap_err();
+    assert!(live.message.contains("limits.rps is live"), "{}", live.message);
+    let refused = client.call::<ConfigValue>(method::CONFIG_OPEN, &load(port)).unwrap_err();
+    assert!(refused.code == "invalid" && refused.message.contains("a connection to no store"), "{}", refused.message);
+}
+
+#[test]
+fn a_variable_that_names_no_setting_is_told_apart_from_the_other_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path());
+    let layers = json!([
+        { "file": { "name": "app.yaml", "optional": true } },
+        { "env": { "prefix": "APP", "variables": { "APP_PROT": "9000" } } }
+    ]);
+    let opened = open(&mut client, &layers);
+    assert_eq!(opened.notes.len(), 2, "{:?}", opened.notes);
+    assert_eq!(opened.unknown, [opened.notes[1].clone()]);
+}

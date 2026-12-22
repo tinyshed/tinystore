@@ -32,13 +32,10 @@ func loadLibrary(path string) (coreLibrary, error) {
 func (l *dllLibrary) open(dir, options []byte) (uintptr, error) {
 	var conn uintptr
 	failure := make([]byte, 4096)
-	var optionsAt uintptr
-	if len(options) > 0 {
-		optionsAt = uintptr(unsafe.Pointer(&options[0]))
-	}
+	// unsafe.SliceData, since either may be empty and have no first byte
 	written, _, _ := l.openProc.Call(
-		uintptr(unsafe.Pointer(&dir[0])), uintptr(len(dir)),
-		optionsAt, uintptr(len(options)),
+		uintptr(unsafe.Pointer(unsafe.SliceData(dir))), uintptr(len(dir)),
+		uintptr(unsafe.Pointer(unsafe.SliceData(options))), uintptr(len(options)),
 		0, 0,
 		uintptr(unsafe.Pointer(&conn)),
 		uintptr(unsafe.Pointer(&failure[0])), uintptr(len(failure)))

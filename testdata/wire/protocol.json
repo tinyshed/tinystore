@@ -1236,6 +1236,13 @@
             }
           ]
         },
+        "unknown": {
+          "list": [
+            {
+              "str": "unknown"
+            }
+          ]
+        },
         "value": {
           "str": "{\"a\":1}"
         },
@@ -1243,7 +1250,7 @@
           "int": "-7"
         }
       },
-      "hex": "85016b02f903a77b2261223a317d04918501a47061746802a576616c756503a466726f6d0491a46f76657205918201a576616c7565028801a46b696e6402cccf03a47061746804a87661726961626c6505a6646f74656e7606a466696c6507f908cf000001a0c4506c000591a56e6f746573",
+      "hex": "86016b02f903a77b2261223a317d04918501a47061746802a576616c756503a466726f6d0491a46f76657205918201a576616c7565028801a46b696e6402cccf03a47061746804a87661726961626c6505a6646f74656e7606a466696c6507f908cf000001a0c4506c000591a56e6f7465730691a7756e6b6e6f776e",
       "message": "config.Value",
       "name": "config.Value with every field"
     },
@@ -9326,6 +9333,7 @@
     "channels.subscribe": 2562,
     "channels.subscribers": 2563,
     "config.follow": 1794,
+    "config.load": 1797,
     "config.open": 1793,
     "config.reset": 1796,
     "config.update": 1795,

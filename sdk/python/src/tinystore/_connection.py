@@ -222,7 +222,8 @@ def in_process(
     directory: str | os.PathLike[str], library: str | None, started: Started, clock: datetime | None = None
 ) -> Callable[[], Awaitable[Connection]]:
     """The core in this process, through its pipe: no server and no socket; on a test's clock when given."""
-    absolute = str(Path(directory).resolve())
+    # no directory is no store: a connection that loads a config and nothing else
+    absolute = "" if str(directory) == "" else str(Path(directory).resolve())
     key = started.encryption_key_file
     options = StoreOptions.encode(
         durability=started.durability,
@@ -310,13 +311,15 @@ async def _start_sidecar(serve: Path, log: Path, command: list[str], stopped_ins
 
     One that exits with 3 found the directory held, by a winner about to
     publish or by a sidecar still letting go, and is started again after a
-    pause; any other exit is an error. A sidecar told to stop answers for a
-    moment after it agreed, until SERVE goes, so the one of the instance
-    stopped is passed over.
+    pause; still held at the end of the wait, the directory is in use. Any
+    other exit is an error. A sidecar told to stop answers for a moment after
+    it agreed, until SERVE goes, so the one of the instance stopped is passed
+    over.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + START_TIME
-    held = False
+    # what the last start that found the directory held said, which names the holder's pid
+    held: str | None = None
     pause = HELD_PAUSE
     while True:
         # serve.log keeps every run's lines, so this start's begin at its size now
@@ -336,18 +339,29 @@ async def _start_sidecar(serve: Path, log: Path, command: list[str], stopped_ins
                 why = start_failure(log, logged, await child.ended())
                 raise ClosedError(f"the sidecar exited with {code}: {why}")
             if code == 3:
-                held = True
                 if again is None:
                     waiting("another process holds the directory and no sidecar answers")
+                    held = start_failure(log, logged, await child.ended())
                     again = loop.time() + pause
                 if loop.time() >= again:
                     break
             await asyncio.sleep(wait)
             wait = min(wait * 2, 0.1)
         if loop.time() >= deadline:
-            why = "another process holds the directory but no sidecar answers" if held else "no sidecar answered"
-            raise ClosedError(f"{why} in {START_TIME:.0f} s: {start_failure(log, logged, child.stderr())}")
+            if held is not None:
+                raise _held_elsewhere(serve.parent.parent, held)
+            raise ClosedError(
+                f"no sidecar answered in {START_TIME:.0f} s: {start_failure(log, logged, child.stderr())}"
+            )
         pause = min(pause * 2, 1.0)
+
+
+def _held_elsewhere(directory: Path, said: str) -> InUseError:
+    """Why a directory another process kept through the whole wait does not open, and the way to share it."""
+    return InUseError(
+        f"another process holds {directory}, and no sidecar answered in {START_TIME:.0f} s: "
+        f"to share a directory between processes, open it without `embedded` in each: {said}"
+    )
 
 
 async def _stopped(connection: Connection) -> bool:

@@ -2,8 +2,10 @@ package tinystore
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"tinyshed.org/tinystore/internal/core"
@@ -53,5 +55,42 @@ func TestASpanReadsAndSpellsBackAsTheCoreReadsOne(t *testing.T) {
 		if again, err := core.ParseSpan(core.Spelled(want), "a span"); err != nil || again != want {
 			t.Errorf("%q spelled %q reads %d %v", text, core.Spelled(want), again, err)
 		}
+	}
+}
+
+func TestAMisspeltNameIsOneEditFromASettings(t *testing.T) {
+	for name, want := range map[string]bool{
+		"PORTS": true, "PRT": true, "PORK": true, "PROT": true, "OPRT": true, "PORTT": true, "XPORT": true, "POR": true,
+		"PORT": false, "PATH": false, "PO": false, "PORTAL": false, "TROP": false, "": false,
+	} {
+		if got := isMisspelt(name, "PORT"); got != want {
+			t.Errorf("%q beside PORT is misspelt: %v, want %v", name, got, want)
+		}
+	}
+}
+
+// contract: CFG-10
+func TestWithNoPrefixOnlyTheSettingsVariablesAndNamesALetterFromTheirsAreSent(t *testing.T) {
+	from := map[string]string{"PORT": "1", "PROT": "2", "PORT_FILE": "", "PATH": "/bin", "HOME": "/root", "AWS_SECRET_ACCESS_KEY": "k"}
+	sent := func(opts ...EnvOption) map[string]any {
+		data, err := Env("", append(opts, EnvFrom(from))...).(envLayer).data([]string{"port"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data["env"].(map[string]any)
+	}
+	plain := sent()
+	names := slices.Sorted(maps.Keys(plain["variables"].(map[string]string)))
+	if want := []string{"PORT", "PORT_FILE", "PROT"}; !slices.Equal(names, want) {
+		t.Fatalf("sent %q, want %q", names, want)
+	}
+	if _, said := plain["empty"]; said {
+		t.Fatal("empty sent unasked")
+	}
+	if _, said := plain["unknown"]; said {
+		t.Fatal("unknown sent unasked")
+	}
+	if told := sent(EmptyUnset(), RefuseUnknown()); told["empty"] != "unset" || told["unknown"] != "refuse" {
+		t.Fatalf("told %v", told)
 	}
 }

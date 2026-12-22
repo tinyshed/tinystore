@@ -363,6 +363,27 @@ fn chosen_json(chosen: &Chosen) -> Value {
     json!({ "kind": "object", "default": {}, "chosenBy": chosen.by, "groups": groups })
 }
 
+impl Entries {
+    /// The path of every field an entry may have, those of each group a
+    /// chooser may pick among them.
+    pub(crate) fn fields(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        fields_in(&self.item, "", &mut found);
+        found
+    }
+}
+
+fn fields_in(group: &Group, path: &str, found: &mut Vec<String>) {
+    for (key, node) in group {
+        let at = joined(path, key);
+        match node {
+            Node::Group(inner) => fields_in(inner, &at, found),
+            Node::Chosen(chosen) => chosen.groups.values().for_each(|inner| fields_in(inner, &at, found)),
+            Node::Setting(_) | Node::Entries(_) => found.push(at),
+        }
+    }
+}
+
 /// A map of entries as a map given whole, for an older release, which
 /// leaves out what it does not know: its entries' group, and the entries the
 /// declaration gives, without their secrets, which the store never keeps.

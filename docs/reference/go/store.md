@@ -309,7 +309,7 @@ Connect connects to a remote server with a token. tls:// checks the server's cer
 func Open(ctx context.Context, directory string, opts ...Option) (*Store, error)
 ```
 
-Open opens the store in a directory, and returns once it answers: through the directory's sidecar, found through its SERVE file or started, unless Private or Embedded says otherwise. A directory that cannot be served fails here. Open returns at ctx's end, its error wrapping ctx.Err() and saying what it waited for, and what it started for the store is let go.
+Open opens the store in a directory, and returns once it answers: through the directory's sidecar, found through its SERVE file or started, unless Private or Embedded says otherwise. A directory that cannot be served fails here, and one another process keeps to itself, embedded or private, is ErrInUse once no sidecar has answered for 15 s: to share a directory between processes, open it without Embedded in each. Open returns at ctx's end, its error wrapping ctx.Err() and saying what it waited for, and what it started for the store is let go.
 
 ### Store.Clock
 

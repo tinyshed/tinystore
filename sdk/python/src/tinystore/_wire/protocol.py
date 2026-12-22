@@ -53,6 +53,10 @@ methods: dict[str, int] = {
     "config.follow": 0x0702,
     "config.update": 0x0703,
     "config.reset": 0x0704,
+    # A config read once from its layers and kept nowhere: its handle is 0 and its
+    # version 0, and a live setting is refused. The one call of a connection to no
+    # store, which a pipe opened on no directory is.
+    "config.load": 0x0705,
     "jobs.queue.open": 0x0201,
     "jobs.schedule.open": 0x0202,
     "jobs.add": 0x0203,
@@ -14038,6 +14042,12 @@ def _write_config_value(w: Writer, v: Mapping[str, Any]) -> None:
         for item0 in x:
             w.str(item0)
         n += 1
+    if (x := v.get("unknown")) is not None:
+        w.uint(6)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
     w.close_map(head, n)
 
 
@@ -14060,6 +14070,10 @@ def _read_config_value(r: Reader) -> dict[str, Any]:
                 items0 = [r.str() for _ in range(r.array())]
                 r.leave()
                 read["notes"] = items0
+            case 6:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["unknown"] = items0
             case _:
                 r.skip()
     r.leave()
@@ -14078,6 +14092,8 @@ ConfigValue = Message(
         "lines": (4, list_(ConfigLine)),
         # what was read and not used, each with why
         "notes": (5, list_(str_)),
+        # the notes among them of variables that name no setting, which the SDK that
+        "unknown": (6, list_(str_)),
     },
     _write_config_value,
     _read_config_value,

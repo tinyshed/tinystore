@@ -21,6 +21,7 @@ from .config import (
     Given,
     Items,
     Line,
+    LoadedConfig,
     Origin,
     Range,
     Secret,
@@ -140,7 +141,7 @@ from .search import (
     Vectors,
 )
 from .sql import Column, Database, Done, Sql, SqlTx, TxQueue, sql
-from .store import SelfMetrics, Status, Store, connect, open
+from .store import SelfMetrics, Status, Store, connect, load_config, open
 from .trace import trace
 from .tx import Tx, TxBucket, TxCounters
 
@@ -217,6 +218,7 @@ __all__ = [
     "LimitError",
     "Line",
     "Lines",
+    "LoadedConfig",
     "Lock",
     "Logger",
     "LostError",
@@ -313,6 +315,7 @@ __all__ = [
     "exponential_buckets",
     "file",
     "live",
+    "load_config",
     "logger",
     "open",
     "secret",

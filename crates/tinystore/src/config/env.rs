@@ -3,16 +3,18 @@
 //! program gives it, such as the `PORT` platforms set. `NAME_FILE` gives a
 //! setting its file's text, as Docker and Kubernetes pass secrets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::declaration::{Choices, ChosenAt, Declaration, Keys, Kind, Node, Rules, Setting, Shape, did_you_mean};
+use super::declaration::{
+    Choices, ChosenAt, Declaration, Entries, Keys, Kind, Node, Rules, Setting, Shape, did_you_mean,
+};
 use super::explain::Origin;
 use super::files::{Picked, Walked, walk_entries};
 use super::rules;
-use crate::typos::meant;
+use crate::typos::{Dictionary, meant};
 
 /// The longest text a config takes from a variable.
 const MOST_BYTES: usize = 16 << 10;
@@ -27,9 +29,33 @@ pub struct Env {
     names: Vec<(String, String)>,
     files: Vec<Dotenv>,
     from: Option<Vec<(String, String)>>,
+    empty: Empty,
+    unknown: Unknown,
     /// The texts of the files `NAME_FILE` variables name, as a program's SDK
     /// read them; none when the core reads them itself.
     sent: Option<Texts>,
+}
+
+/// What a variable set to nothing is, `PORT=`, as docker compose passes one
+/// nobody set: `${PORT:-}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Empty {
+    /// The setting's text, `""`, which a number and a flag refuse.
+    #[default]
+    Given,
+    /// As if the variable were not there: a `.env` file's or the default
+    /// stands, and `explain` notes it.
+    Unset,
+}
+
+/// What a variable that names no setting and was meant to does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unknown {
+    /// It is said, once in the log and in `explain`'s notes.
+    #[default]
+    Note,
+    /// It keeps the config from opening, as a file's unknown key does.
+    Refuse,
 }
 
 /// A `.env` file: one the core reads, or one a program's SDK read and sent.
@@ -55,6 +81,8 @@ impl std::fmt::Debug for Env {
             .field("names", &self.names)
             .field("files", &self.files)
             .field("from", &from)
+            .field("empty", &self.empty)
+            .field("unknown", &self.unknown)
             .finish_non_exhaustive()
     }
 }
@@ -87,10 +115,24 @@ impl Env {
         self
     }
 
-    /// These variables in place of the process's: the only environment the
-    /// config reads.
+    /// These variables in place of the process's, as a test gives them; the
+    /// `.env` files are still read.
     pub fn from<K: Into<String>, V: Into<String>>(mut self, variables: impl IntoIterator<Item = (K, V)>) -> Env {
         self.from = Some(variables.into_iter().map(|(name, value)| (name.into(), value.into())).collect());
+        self
+    }
+
+    /// What a variable set to nothing is: its setting's text, unless
+    /// [`Empty::Unset`] reads it as absent.
+    pub fn empty(mut self, empty: Empty) -> Self {
+        self.empty = empty;
+        self
+    }
+
+    /// What a misspelt variable, or one of an entry no layer made, does: it
+    /// is noted, unless [`Unknown::Refuse`] keeps the config from opening.
+    pub fn unknown(mut self, unknown: Unknown) -> Self {
+        self.unknown = unknown;
         self
     }
 }
@@ -125,27 +167,45 @@ impl From<&str> for Env {
 /// What the environment gave: each setting's value by its path, with the
 /// variable and where its text came from, each value of a chosen group's
 /// setting the same way, the entries a map's variable made, and the
-/// variables with the prefix that name no setting.
+/// variables that name no setting and were meant to.
 #[derive(Debug, Default)]
 pub(super) struct Read {
     pub(super) given: Vec<(String, Value, Origin)>,
     pub(super) picked: Vec<(Picked, Origin)>,
     pub(super) entries: Vec<(String, String)>,
     pub(super) unused: Vec<Unused>,
+    /// The settings' variables set to nothing and read as absent.
+    pub(super) emptied: Vec<String>,
 }
 
-/// A variable with the prefix that names no setting, and the variable of a
-/// setting it may have meant.
+/// A variable that names no setting, and why it is said.
 #[derive(Clone, Debug)]
 pub(super) struct Unused {
     pub(super) name: String,
-    meant: Option<String>,
+    /// Whether the environment has a prefix, which the variable bears.
+    prefixed: bool,
+    why: Unmatched,
+}
+
+#[derive(Clone, Debug)]
+enum Unmatched {
+    /// The variable of a setting it may have meant.
+    Misspelt(Option<String>),
+    /// A field of an entry that no layer made, `entry` as the variable of
+    /// its map, `map`, spells the key.
+    Unmade { entry: String, map: String },
 }
 
 impl std::fmt::Display for Unused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let near = did_you_mean(self.meant.clone());
-        write!(f, "{}: a variable with the prefix that names no setting{near}", self.name)
+        let with = if self.prefixed { " with the prefix" } else { "" };
+        write!(f, "{}: a variable{with} that names no setting", self.name)?;
+        match &self.why {
+            Unmatched::Misspelt(meant) => f.write_str(&did_you_mean(meant.clone())),
+            Unmatched::Unmade { entry, map } => {
+                write!(f, ": no layer made the entry {entry}; give it in a file, or in {map} as JSON")
+            }
+        }
     }
 }
 
@@ -163,7 +223,7 @@ type Variables = HashMap<String, (String, Option<String>)>;
 /// entry it made. A chosen group's settings are read as the group its
 /// chooser's variable picks, else as `before` says the layers before did.
 pub(super) fn read(env: &Env, declaration: &Declaration, keys: &Keys, before: &Choices) -> Result<Read, Vec<String>> {
-    let variables = variables(env)?;
+    let Held { variables, emptied } = variables(env)?;
     let mut read = Read::default();
     let mut problems = Vec::new();
     let mut keys = keys.clone();
@@ -186,7 +246,7 @@ pub(super) fn read(env: &Env, declaration: &Declaration, keys: &Keys, before: &C
             Ok(Some(_)) => problems.push(format!("{name}: a map of entries is given as JSON")),
             Err(problem) => problems.push(problem),
         }
-        maps.push(name);
+        maps.push(EntryMap::of(name, entries, keys.get(&path)));
     }
     let here = Here { env, variables: &variables, given: &read.given };
     let chosen = chosen_here(declaration, &keys, before, &here);
@@ -200,6 +260,11 @@ pub(super) fn read(env: &Env, declaration: &Declaration, keys: &Keys, before: &C
         }
     }
     read.unused = unused(env, &variables, &names, &maps);
+    if env.unknown == Unknown::Refuse {
+        problems.extend(read.unused.iter().map(ToString::to_string));
+    }
+    let of_a_setting = |name: &String| names.values().any(|(setting, _)| both(setting).contains(name));
+    read.emptied = emptied.into_iter().filter(of_a_setting).collect();
     if problems.is_empty() { Ok(read) } else { Err(problems) }
 }
 
@@ -349,10 +414,25 @@ fn key(name: &str) -> String {
     if cfg!(windows) { name.to_uppercase() } else { name.to_owned() }
 }
 
+/// The environment's variables, and the names of those set to nothing that
+/// were read as absent.
+struct Held {
+    variables: Variables,
+    emptied: BTreeSet<String>,
+}
+
 /// The variables of the process, or those `from` gives, over the `.env`
 /// files' own.
-fn variables(env: &Env) -> Result<Variables, Vec<String>> {
+fn variables(env: &Env) -> Result<Held, Vec<String>> {
     let mut variables = Variables::new();
+    let mut emptied = BTreeSet::new();
+    let mut present = |name: &str, value: &str| {
+        let present = env.empty == Empty::Given || !value.is_empty();
+        if !present {
+            emptied.insert(key(name));
+        }
+        present
+    };
     for file in &env.files {
         let (shown, text) = match file {
             Dotenv::Sent { name, text } => (name.clone(), text.clone()),
@@ -363,7 +443,8 @@ fn variables(env: &Env) -> Result<Variables, Vec<String>> {
             },
         };
         let read = dotenv(&text).map_err(|why| vec![format!("{shown}: {why}")])?;
-        variables.extend(read.into_iter().map(|(name, value)| (key(&name), (value, Some(shown.clone())))));
+        let read = read.into_iter().filter(|(name, value)| present(name, value));
+        variables.extend(read.map(|(name, value)| (key(&name), (value, Some(shown.clone())))));
     }
     let process: Vec<(String, String)> = match &env.from {
         Some(given) => given.clone(),
@@ -371,8 +452,9 @@ fn variables(env: &Env) -> Result<Variables, Vec<String>> {
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .collect(),
     };
-    variables.extend(process.into_iter().map(|(name, value)| (key(&name), (value, None))));
-    Ok(variables)
+    let process = process.into_iter().filter(|(name, value)| present(name, value));
+    variables.extend(process.map(|(name, value)| (key(&name), (value, None))));
+    Ok(Held { variables, emptied })
 }
 
 /// A variable's value as its setting keeps it, and where its text came from;
@@ -422,30 +504,81 @@ fn without_newline(mut text: String) -> String {
     text
 }
 
-/// The variables with the prefix that name no setting: a misspelt name is
-/// said, not ignored, and so is a field of an entry no layer before made.
+/// The names that give a setting its value: its variable's, and that of the
+/// file its text is read from.
+fn both(name: &str) -> [String; 2] {
+    [key(name), key(&format!("{name}_FILE"))]
+}
+
+/// A map of entries as its variables are spelled.
+struct EntryMap {
+    /// The variable that gives the map as JSON, which every field's begins with.
+    name: String,
+    /// The fields an entry may have, `SETTINGS_PASSWORD`, the longest first,
+    /// so that `ACCESS_TOKEN` is not read as the `TOKEN` of an entry `ACCESS`.
+    fields: Vec<String>,
+    /// The keys of the entries the layers made.
+    made: Vec<String>,
+}
+
+impl EntryMap {
+    fn of(name: String, entries: &Entries, made: Option<&BTreeSet<String>>) -> EntryMap {
+        let mut fields: Vec<String> = entries.fields().iter().map(|field| upper_snake(field)).collect();
+        fields.sort_by_key(|field| std::cmp::Reverse(field.len()));
+        let made = made.into_iter().flatten().map(|entry| upper_snake(entry)).collect();
+        EntryMap { name, fields, made }
+    }
+
+    /// The entry a variable gives a field of, `SHOP` for
+    /// `CLIENTS_SHOP_TOKEN`, when no layer made it.
+    fn unmade(&self, variable: &str) -> Option<String> {
+        let rest = variable.strip_prefix(&key(&self.name))?.strip_prefix('_')?;
+        let of = |text| self.fields.iter().find_map(|field| str::strip_suffix(text, &key(field))?.strip_suffix('_'));
+        let entry = of(rest).or_else(|| of(rest.strip_suffix("_FILE")?))?;
+        let made = self.made.iter().any(|made| key(made) == entry);
+        (!entry.is_empty() && !made).then(|| entry.to_owned())
+    }
+}
+
+/// The variables that name no setting and were meant to: a misspelt name is
+/// said, not ignored, and so is a field of an entry no layer made.
+///
+/// With a prefix every variable that bears it was. With none the
+/// environment is mostly other programs' variables, so only a field of an
+/// entry, which its map's own name begins, and a name one letter from a
+/// setting's that nothing gives are said: `PROT` beside an unset `PORT`, and
+/// not `PATH`.
 fn unused(
     env: &Env,
     variables: &Variables,
     names: &BTreeMap<String, (String, &Setting)>,
-    maps: &[String],
+    maps: &[EntryMap],
 ) -> Vec<Unused> {
-    if env.prefix.is_empty() {
-        return Vec::new();
-    }
+    let prefixed = !env.prefix.is_empty();
     let start = key(&format!("{}_", env.prefix));
-    let named = names.values().map(|(name, _)| name).chain(maps);
-    let read: Vec<String> = named.flat_map(|name| [key(name), key(&format!("{name}_FILE"))]).collect();
-    let mut unused: Vec<String> = variables
-        .iter()
-        .filter(|(name, _)| name.starts_with(&start) && !read.contains(name))
-        .map(|(name, _)| name.clone())
+    let settings: Vec<&str> = names.values().map(|(name, _)| name.as_str()).collect();
+    let read: HashSet<String> =
+        settings.iter().copied().chain(maps.iter().map(|map| map.name.as_str())).flat_map(both).collect();
+    let ungiven = settings.iter().filter(|name| !both(name).iter().any(|name| variables.contains_key(name)));
+    let ungiven = Dictionary::new(ungiven);
+    let why = |name: &str| {
+        let unmade = maps.iter().find_map(|map| Some((map.unmade(name)?, map.name.clone())));
+        if let Some((entry, map)) = unmade {
+            return Some(Unmatched::Unmade { entry, map });
+        }
+        if prefixed {
+            return name.starts_with(&start).then(|| Unmatched::Misspelt(meant(name, &settings)));
+        }
+        let near = (name.chars().count() > 3).then(|| ungiven.nearest(name, 1)).flatten()?;
+        Some(Unmatched::Misspelt(Some(near.word)))
+    };
+    let mut unused: Vec<Unused> = variables
+        .keys()
+        .filter(|name| !read.contains(*name))
+        .filter_map(|name| Some(Unused { name: name.clone(), prefixed, why: why(name)? }))
         .collect();
-    unused.sort();
+    unused.sort_by(|a, b| a.name.cmp(&b.name));
     unused
-        .into_iter()
-        .map(|name| Unused { meant: meant(&name, names.values().map(|(name, _)| name.as_str())), name })
-        .collect()
 }
 
 /// The variables a `.env` file sets, a later name over an earlier:

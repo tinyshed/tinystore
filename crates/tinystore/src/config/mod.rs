@@ -69,7 +69,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use declaration::Declaration;
-pub use env::Env;
+pub use env::{Empty, Env, Unknown};
 pub use explain::{Explained, Given, Line, Origin};
 pub use files::File;
 pub use handle::{Config, IfVersion, Snapshot, Watching};
@@ -87,6 +87,8 @@ use {crate::Store, store::Keeper};
 pub(crate) use hub::Hub;
 #[cfg(all(feature = "config", any(test, feature = "wire", feature = "records")))]
 pub(crate) use store::Sent;
+#[cfg(feature = "wire")]
+pub(crate) use store::load_sent;
 #[cfg(all(feature = "config", feature = "client"))]
 pub(crate) use store::names;
 

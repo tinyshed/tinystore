@@ -895,6 +895,7 @@ or none.
 | `0x0702` | config.follow | read  | `Handle`        | download `config.Value` until `Empty` |
 | `0x0703` | config.update | write | `config.Update` | `config.Value`                        |
 | `0x0704` | config.reset  | write | `config.Reset`  | `config.Value`                        |
+| `0x0705` | config.load   | read  | `config.Open`   | `config.Value`                        |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/config.wire`. `config.follow` sends the

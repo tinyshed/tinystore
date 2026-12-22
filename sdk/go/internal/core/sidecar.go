@@ -18,14 +18,13 @@ import (
 	"tinyshed.org/tinystore/internal/wire"
 )
 
-const (
-	// StartTime is how long a client waits for a sidecar to answer, its own
-	// or another's, before it gives up.
-	StartTime = 15 * time.Second
-	// heldPause is the pause before a start that found the directory held
-	// starts again, doubling up to a second.
-	heldPause = 100 * time.Millisecond
-)
+// startTime is how long a client waits for a sidecar to answer, its own or
+// another's, before it gives up; a variable so that a test waits less.
+var startTime = 15 * time.Second
+
+// heldPause is the pause before a start that found the directory held starts
+// again, doubling up to a second.
+const heldPause = 100 * time.Millisecond
 
 // Sidecar finds the directory's sidecar through SERVE or starts one, as
 // docs/wire.md says. A sidecar found proves itself before the first call; one
@@ -79,13 +78,15 @@ func Sidecar(directory string, binary func(context.Context) (string, error), sta
 // startSidecar starts a sidecar and waits for SERVE to name one that answers,
 // its own or another client's that won the start. One that exits with 3
 // found the directory held, by a winner about to publish or by a sidecar
-// still letting go, and is started again after a pause; any other exit is an
-// error. A sidecar told to stop answers for a moment after it agreed, until
-// SERVE goes, so the one of the instance stopped is passed over. The dial's
-// cancel stops it at its next turn, before it starts another.
+// still letting go, and is started again after a pause; still held at the end
+// of the wait, the directory is InUse. Any other exit is an error. A sidecar
+// told to stop answers for a moment after it agreed, until SERVE goes, so the
+// one of the instance stopped is passed over. The dial's cancel stops it at
+// its next turn, before it starts another.
 func startSidecar(ctx context.Context, serve, log, path string, args []string, stopped string) (*Connection, error) {
-	deadline := time.Now().Add(StartTime)
-	held := false
+	deadline := time.Now().Add(startTime)
+	// what the last start that found the directory held said, which names the holder's pid
+	held := ""
 	pause := heldPause
 	for {
 		// a probe of SERVE that the cancel cut short finds nothing, and says
@@ -98,20 +99,29 @@ func startSidecar(ctx context.Context, serve, log, path string, args []string, s
 			return nil, err
 		}
 		c, code, err := child.awaitServe(ctx, serve, stopped, deadline, pause)
+		if c == nil && err == nil && code == 3 {
+			held = child.failure(true)
+		}
 		child.release()
 		if c != nil || err != nil {
 			return c, err
 		}
-		held = held || code == 3
 		if !time.Now().Before(deadline) {
-			why := "no sidecar answered"
-			if held {
-				why = "another process holds the directory but no sidecar answers"
+			if held != "" {
+				return nil, heldElsewhere(serve, held)
 			}
-			return nil, Errorf(Closed, "%s in %s: %s", why, StartTime, child.failure(false))
+			return nil, Errorf(Closed, "no sidecar answered in %s: %s", startTime, child.failure(false))
 		}
 		pause = min(pause*2, time.Second)
 	}
+}
+
+// heldElsewhere is why a directory another process kept through the whole
+// wait does not open, and the way to share it.
+func heldElsewhere(serve, said string) error {
+	return Errorf(InUse, "another process holds %s, and no sidecar answered in %s: "+
+		"to share a directory between processes, open it without Embedded in each: %s",
+		filepath.Dir(filepath.Dir(serve)), startTime, said)
 }
 
 // spawned is a sidecar this process started, its stderr read while it

@@ -41,9 +41,13 @@ const (
 	// The config's value now, then each time it changes, until the client
 	// cancels: one stream a config a process, whose value every handle and
 	// watcher of it there takes.
-	MethodConfigFollow     = 0x0702
-	MethodConfigUpdate     = 0x0703
-	MethodConfigReset      = 0x0704
+	MethodConfigFollow = 0x0702
+	MethodConfigUpdate = 0x0703
+	MethodConfigReset  = 0x0704
+	// A config read once from its layers and kept nowhere: its handle is 0 and its
+	// version 0, and a live setting is refused. The one call of a connection to no
+	// store, which a pipe opened on no directory is.
+	MethodConfigLoad       = 0x0705
 	MethodJobsQueueOpen    = 0x0201
 	MethodJobsScheduleOpen = 0x0202
 	MethodJobsAdd          = 0x0203
@@ -211,6 +215,7 @@ var methodNames = []struct {
 	{"config.follow", MethodConfigFollow},
 	{"config.update", MethodConfigUpdate},
 	{"config.reset", MethodConfigReset},
+	{"config.load", MethodConfigLoad},
 	{"jobs.queue.open", MethodJobsQueueOpen},
 	{"jobs.schedule.open", MethodJobsScheduleOpen},
 	{"jobs.add", MethodJobsAdd},
@@ -3290,6 +3295,8 @@ type ConfigValue struct {
 	Lines []ConfigLine `wire:"4,lines"`
 	// what was read and not used, each with why
 	Notes []string `wire:"5,notes"`
+	// the notes among them of variables that name no setting, which the SDK that
+	Unknown []string `wire:"6,unknown"`
 }
 
 func (m ConfigValue) Write(w *Writer) {
@@ -3326,6 +3333,14 @@ func (m ConfigValue) Write(w *Writer) {
 		}
 		n++
 	}
+	if len(m.Unknown) > 0 {
+		w.Uint(6)
+		w.Array(len(m.Unknown))
+		for _, item0 := range m.Unknown {
+			w.Str(item0)
+		}
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -3357,6 +3372,14 @@ func (m *ConfigValue) Read(r *Reader) {
 			}
 			r.Leave()
 			m.Notes = v
+		case 6:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Unknown = v
 		default:
 			r.Skip()
 		}
@@ -3370,7 +3393,8 @@ func (m ConfigValue) IsZero() bool {
 		m.Version == 0 &&
 		m.Value == "" &&
 		len(m.Lines) == 0 &&
-		len(m.Notes) == 0
+		len(m.Notes) == 0 &&
+		len(m.Unknown) == 0
 }
 
 // ConfigLine is the schema's config.Line.

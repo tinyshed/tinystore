@@ -55,6 +55,7 @@ type configOptions struct {
 	layers   []layer
 	strict   bool
 	validate any
+	library  string
 }
 
 // layer is a file or the environment, read when the config opens.
@@ -99,6 +100,8 @@ type envLayer struct {
 	vars   map[string]string
 	files  []string
 	from   map[string]string
+
+	emptyUnset, refuseUnknown bool
 }
 
 func (e envLayer) config(o *configOptions) { o.layers = append(o.layers, e) }
@@ -118,15 +121,29 @@ func DotEnv(files ...string) EnvOption {
 	return func(e *envLayer) { e.files = append(e.files, files...) }
 }
 
-// EnvFrom reads these variables in place of the process's, as a test gives them.
+// EnvFrom reads these variables in place of the process's, as a test gives
+// them; the DotEnv files are still read.
 func EnvFrom(variables map[string]string) EnvOption {
 	return func(e *envLayer) { e.from = variables }
 }
 
+// EmptyUnset reads a variable set to nothing, PORT=, as if it were not there,
+// so that a .env file's value or the default stands: docker compose passes
+// one nobody set that way, as ${PORT:-}. Without it, it is the setting's text,
+// "", which a number and a boolean refuse. Notes names each one read so.
+func EmptyUnset() EnvOption { return func(e *envLayer) { e.emptyUnset = true } }
+
+// RefuseUnknown keeps the config from opening for a variable that names no
+// setting and was meant to, such as APP_PROT beside APP_PORT. Without it,
+// each is said once on stderr, and in Notes.
+func RefuseUnknown() EnvOption { return func(e *envLayer) { e.refuseUnknown = true } }
+
 // Env reads the environment: prefix_ and each setting's path in upper snake
 // case, APP_LIMITS_RPS for limits.rps, a list as a,b,c or JSON and a map as
-// JSON. NAME_FILE reads the setting from that file, as Docker and Kubernetes
-// pass secrets; a variable with the prefix that names no setting is said.
+// JSON. An empty prefix reads the plain names, LIMITS_RPS. NAME_FILE reads the
+// setting from that file, as Docker and Kubernetes pass secrets. A variable
+// with the prefix that names no setting is said once on stderr, and so is one
+// a letter from an unset setting's when there is no prefix: PROT beside PORT.
 func Env(prefix string, opts ...EnvOption) ConfigOption {
 	e := envLayer{prefix: prefix, vars: map[string]string{}}
 	for _, opt := range opts {
@@ -151,6 +168,15 @@ func (v validate) config(o *configOptions) { o.validate = v.check }
 // change it refuses keeps nothing. What relates two settings, a format or a
 // pattern, is its; T is the config's.
 func Validate[T any](check func(T) error) ConfigOption { return validate{check} }
+
+type configLibrary string
+
+func (l configLibrary) config(o *configOptions) { o.library = string(l) }
+
+// ConfigLibrary is the core's library LoadConfig loads, as Library is
+// Open's: TINYSTORE_LIBRARY's or the release's own unless given. OpenConfig
+// refuses it, since its store is open already.
+func ConfigLibrary(path string) ConfigOption { return configLibrary(path) }
 
 // UpdateOption is what an update needs of the config.
 type UpdateOption func(*int64)
@@ -265,31 +291,55 @@ func OpenConfig[T any](ctx context.Context, store *Store, name string, defaults 
 func openConfig[T any](
 	ctx context.Context, store *Store, name string, declared func() (*declared, error), opts []ConfigOption,
 ) (*Config[T], error) {
+	o := configOptionsOf(opts)
+	if o.library != "" {
+		return nil, core.Errorf(core.Invalid, "config %s: ConfigLibrary is LoadConfig's: a store that is open has loaded its core", name)
+	}
+	opening, err := readOpening[T](name, declared, o)
+	if err != nil {
+		return nil, err
+	}
+	hub, err := sharedConfig(ctx, store.core, opening.message, opening.check)
+	if err != nil {
+		return nil, err
+	}
+	return &Config[T]{hub: hub, declared: opening.declared, at: -1}, nil
+}
+
+func configOptionsOf(opts []ConfigOption) configOptions {
 	var o configOptions
 	for _, opt := range opts {
 		opt.config(&o)
 	}
+	return o
+}
+
+// configOpening is a config read as far as the program reads it: its
+// declaration, its validate, and the message that sends it with its layers.
+type configOpening struct {
+	declared *declared
+	check    func(json.RawMessage) error
+	message  wire.ConfigOpen
+}
+
+func readOpening[T any](name string, declared func() (*declared, error), o configOptions) (configOpening, error) {
 	if err := core.CheckName(name, "config"); err != nil {
-		return nil, err
+		return configOpening{}, err
 	}
 	d, err := declared()
 	if err != nil {
-		return nil, core.Wrap(core.Invalid, err, "config %s", name)
+		return configOpening{}, core.Wrap(core.Invalid, err, "config %s", name)
 	}
 	check, err := checkOf[T](name, d, o.validate)
 	if err != nil {
-		return nil, err
+		return configOpening{}, err
 	}
 	layers, err := layersData(d, o.layers)
 	if err != nil {
-		return nil, core.Wrap(core.Invalid, err, "config %s", name)
+		return configOpening{}, core.Wrap(core.Invalid, err, "config %s", name)
 	}
 	message := wire.ConfigOpen{Name: name, Declaration: string(mustJSON(d.data)), Layers: string(mustJSON(layers)), Strict: o.strict}
-	hub, err := sharedConfig(ctx, store.core, message, check)
-	if err != nil {
-		return nil, err
-	}
-	return &Config[T]{hub: hub, declared: d, at: -1}, nil
+	return configOpening{declared: d, check: check, message: message}, nil
 }
 
 // sharedConfig is the config of this open, opened once a process for the
@@ -426,6 +476,11 @@ func (c *Config[T]) Watch(ctx context.Context) iter.Seq[T] {
 // read and not used.
 func (c *Config[T]) Explain() []Line {
 	lines, _ := c.hub.Explained()
+	return linesOf(lines)
+}
+
+// linesOf is explain's lines as the store sent them.
+func linesOf(lines []wire.ConfigLine) []Line {
 	out := make([]Line, len(lines))
 	for i, line := range lines {
 		given := make([]Given, len(line.Given))
@@ -462,8 +517,9 @@ func deref(text *string) string {
 }
 
 // Notes is what the config read and did not use, each with why: an optional
-// file that was absent, a variable with the prefix that names no setting, a
-// kept change left out, a value validate refused.
+// file that was absent, a variable that names no setting, one set to nothing
+// that EmptyUnset read as absent, a kept change left out, a value validate
+// refused.
 func (c *Config[T]) Notes() []string {
 	_, notes := c.hub.Explained()
 	return notes

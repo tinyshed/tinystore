@@ -35,6 +35,14 @@ func OpenConfigJSON(
 	return openConfig[map[string]any](ctx, store, name, func() (*declared, error) { return declareJSON(declaration) }, opts)
 }
 
+// LoadConfigJSON loads a config declared as data with no store: its
+// declaration is OpenConfigJSON's, and the rest LoadConfig's.
+func LoadConfigJSON(
+	ctx context.Context, name string, declaration json.RawMessage, opts ...ConfigOption,
+) (*LoadedConfig[map[string]any], error) {
+	return loadConfig[map[string]any](ctx, name, func() (*declared, error) { return declareJSON(declaration) }, opts)
+}
+
 // declareJSON reads a declaration as data, which the core checks when the
 // config opens.
 func declareJSON(declaration json.RawMessage) (*declared, error) {

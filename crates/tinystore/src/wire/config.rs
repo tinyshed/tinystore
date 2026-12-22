@@ -39,6 +39,7 @@ pub(crate) fn route(called: u16) -> Route {
 pub(crate) fn call(store: &Store, configs: &Configs, called: u16, body: &[u8], read_only: bool) -> Answered {
     match called {
         method::CONFIG_OPEN => open(store, configs, &ConfigOpen::decode(body)?, read_only),
+        method::CONFIG_LOAD => load(&ConfigOpen::decode(body)?),
         method::CONFIG_UPDATE => {
             let update = ConfigUpdate::decode(body)?;
             let config = configs.config(update.handle)?;
@@ -86,6 +87,13 @@ fn open(store: &Store, configs: &Configs, open: &ConfigOpen, read_only: bool) ->
     Ok(value(handle, &config))
 }
 
+/// Reads a config from its layers alone, with no store: it is answered whole
+/// and nothing of it is kept, not even for the connection.
+fn load(open: &ConfigOpen) -> Answered {
+    let (declaration, layers) = (json(&open.declaration, "declaration")?, json(&open.layers, "layers")?);
+    Ok(value(0, &crate::config::load_sent(&open.name, &declaration, &layers)?))
+}
+
 fn json(text: &str, what: &str) -> Result<Value, Failure> {
     serde_json::from_str(text).map_err(|error| Failure::invalid(format!("a config's {what}: {error}")))
 }
@@ -115,6 +123,7 @@ fn message(handle: u64, snapshot: &Snapshot<Value>, config: &Config<Value>) -> C
         value: snapshot.to_string(),
         lines: lines.collect(),
         notes: explained.notes,
+        unknown: config.unknown(),
     }
 }
 

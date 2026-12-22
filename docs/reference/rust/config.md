@@ -86,6 +86,18 @@ nothing is refused here, naming where.
 pub fn from_json(declaration: Value) -> Result<Declaration>
 ```
 
+## Empty
+
+```rust
+pub enum Empty {
+    Given,
+    Unset,
+}
+```
+
+What a variable set to nothing is, `PORT=`, as docker compose passes one
+nobody set: `${PORT:-}`.
+
 ## Env
 
 ```rust
@@ -129,8 +141,37 @@ pub fn from<K: Into<String>, V: Into<String>>(
 ) -> Env
 ```
 
-These variables in place of the process's: the only environment the
-config reads.
+These variables in place of the process's, as a test gives them; the
+`.env` files are still read.
+
+### Env.empty
+
+```rust
+pub fn empty(self, empty: Empty) -> Self
+```
+
+What a variable set to nothing is: its setting's text, unless
+`Empty::Unset` reads it as absent.
+
+### Env.unknown
+
+```rust
+pub fn unknown(self, unknown: Unknown) -> Self
+```
+
+What a misspelt variable, or one of an entry no layer made, does: it
+is noted, unless `Unknown::Refuse` keeps the config from opening.
+
+## Unknown
+
+```rust
+pub enum Unknown {
+    Note,
+    Refuse,
+}
+```
+
+What a variable that names no setting and was meant to does.
 
 ## Explained
 
@@ -356,7 +397,8 @@ The version of the changes it holds, which `if_version` takes.
 pub struct Watching { /* private fields */ }
 ```
 
-A watch of a config, which stops when it is dropped.
+A watch of a config, which stops when it is dropped. It is `Send` and
+`Sync`, so that what a program shares between threads may keep it.
 
 ## Entries
 

@@ -1037,7 +1037,9 @@ pub fn layer(self) -> Result<Layer>
 ```
 
 The layer that prints each line `tracing` hands it and keeps it in
-the stream within a second.
+the stream within a second. A program or framework that already prints
+`tracing` to the console, as bevy does, turns this one off with
+`.console(Format::Off)`: the store keeps every line.
 
 ## Maintenance
 

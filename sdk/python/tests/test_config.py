@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import pickle
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,8 +23,8 @@ import pytest
 import tinystore
 from tinystore import Entries, Given, Items, Origin, Range, Secret, chosen_by, entries, env, file, live, secret
 from tinystore._time import ms, spelled
-from tinystore.config import env_name
-from ways import until
+from tinystore.config import ConfigOpen, env_name, is_misspelt
+from ways import CORE, until
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +47,13 @@ def test_a_span_reads_and_spells_back_as_the_core_reads_one() -> None:
         else:
             assert ms(text) == want, text
             assert ms(spelled(want)) == want, text
+
+
+def test_a_name_is_misspelt_when_it_is_one_edit_from_a_settings() -> None:
+    for name in ("PORTS", "APORT", "POR", "ORT", "PART", "PROT", "PORX", "OPRT"):
+        assert is_misspelt(name, "PORT"), name
+    for name in ("PORT", "PATH", "PO", "PORTAL", "TROP", "RPOT", ""):
+        assert not is_misspelt(name, "PORT"), name
 
 
 def test_a_secret_prints_as_stars_wherever_it_goes_and_reveal_gives_it() -> None:
@@ -674,3 +682,147 @@ async def test_a_store_closed_as_its_config_begins_to_follow_lets_go_of_what_ser
     await closing.close()
     await way.leave(own)
     assert time.monotonic() - started < 3
+
+
+# contract: CFG-08
+async def test_a_variable_that_names_no_setting_is_said_once_on_stderr_as_the_config_opens(
+    store: tinystore.Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = await store.config("said", [Limits, env("APP", from_={"APP_BRUST": "1"})])
+    note = "APP_BRUST: a variable with the prefix that names no setting; did you mean APP_BURST?"
+    assert config.explain().notes == [note]
+    await config.update({"burst": 20})
+    said = [line for line in capsys.readouterr().err.splitlines() if "APP_BRUST" in line]
+    assert len(said) == 1 and f"config said: {note}" in said[0], said
+
+
+# contract: CFG-17
+async def test_a_stores_config_reads_an_empty_variable_as_absent_and_refuses_an_unknown_one_when_told(
+    store: tinystore.Store,
+) -> None:
+    config = await store.config("emptied", [Port, env("", from_={"PORT": ""}, empty="unset")])
+    assert config.value.port == 8080
+    assert config.explain().notes == ["PORT: set to nothing, read as absent"]
+    with pytest.raises(tinystore.InvalidError, match="PORT"):
+        await store.config("given", [Port, env("", from_={"PORT": ""})])
+    # an empty path names no file, never the working directory
+    with pytest.raises(tinystore.InvalidError, match="PORT_FILE"):
+        await store.config("no-file", [Port, env("", from_={"PORT_FILE": ""})])
+    with pytest.raises(tinystore.InvalidError, match="APP_PROT: a variable with the prefix that names no setting"):
+        await store.config("unknown", [Port, env("APP", from_={"APP_PROT": "1"}, unknown="refuse")])
+
+
+@dataclass
+class Redis:
+    url: Secret = secret("")  # noqa: RUF009
+
+
+@dataclass
+class Work:
+    redis: Redis = field(default_factory=Redis)
+    concurrency: int = 4
+    host: str = "localhost"
+
+
+@dataclass
+class Client:
+    token: Secret = secret()  # noqa: RUF009
+
+
+@dataclass
+class Clients:
+    port: int = 8080
+    clients: Entries[Client] = entries()  # noqa: RUF009
+
+
+loaded = pytest.mark.skipif(not CORE, reason="the core in this process is not built")
+
+
+# contract: CFG-10
+@loaded
+async def test_settings_load_with_no_store_from_the_same_layers_and_rules_and_write_nothing(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(directory)
+    from_ = {"WORKER_CONCURRENCY": "8", "WORKER_REDIS_URL": "redis://a:b@c"}
+    config = await tinystore.load_config("worker", [Work, {"host": "a"}, env("WORKER", from_=from_)])
+    assert (config.name, config.value.concurrency, config.value.host) == ("worker", 8, "a")
+    assert config.value.redis.url.reveal() == "redis://a:b@c"
+    assert {line.path: line.from_ for line in config.explain()}["concurrency"] == "WORKER_CONCURRENCY"
+    assert "redis://" not in repr(config) + repr(config.explain())
+    assert list(directory.iterdir()) == []
+
+
+# contract: CFG-10
+@loaded
+async def test_a_load_refuses_a_live_setting_a_value_that_does_not_read_and_what_validate_refuses() -> None:
+    with pytest.raises(tinystore.InvalidError, match="burst is live"):
+        await tinystore.load_config("worker", [Limits])
+    with pytest.raises(tinystore.InvalidError, match='CONCURRENCY: "eighty"'):
+        await tinystore.load_config("worker", [Work, env("", from_={"CONCURRENCY": "eighty"})])
+    with pytest.raises(tinystore.InvalidError, match="its declaration, a dataclass"):
+        await tinystore.load_config("worker", [{"port": 1}])
+
+    def refuse(_: Work) -> None:
+        raise ValueError("no redis")
+
+    with pytest.raises(tinystore.InvalidError, match="config worker: no redis"):
+        await tinystore.load_config("worker", [Work], validate=refuse)
+
+
+# contract: CFG-17
+@loaded
+async def test_a_load_reads_an_empty_variable_as_absent_and_refuses_an_unknown_one_when_told() -> None:
+    @dataclass
+    class App:
+        port: int = 8080
+        host: str = "localhost"
+        token: Secret = secret("")  # noqa: RUF009
+
+    from_ = {"PORT": "", "HOST": "", "TOKEN_FILE": ""}
+    config = await tinystore.load_config("app", [App, env("", from_=from_, empty="unset")])
+    assert (config.value.port, config.value.host) == (8080, "localhost")
+    assert "PORT: set to nothing, read as absent" in config.explain().notes
+    with pytest.raises(tinystore.InvalidError, match="APP_PROT: a variable with the prefix that names no setting"):
+        await tinystore.load_config("app", [App, env("APP", from_={"APP_PROT": "1"}, unknown="refuse")])
+
+
+# contract: CFG-08, CFG-06
+@loaded
+async def test_an_empty_prefix_sends_and_notes_a_name_a_letter_from_a_settings_and_an_entry_no_layer_made(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent: list[dict[str, Any]] = []
+    encode = ConfigOpen.encode
+
+    def encoded(**fields: Any) -> bytes:
+        sent.extend(json.loads(fields["layers"]))
+        return encode(**fields)
+
+    monkeypatch.setattr("tinystore.config.ConfigOpen.encode", encoded)
+    from_ = {"PROT": "9000", "PATH": "/bin", "AWS_SECRET": "x", "CLIENTS_SHOP_TOKEN": "s3cret"}
+    config = await tinystore.load_config("app", [Clients, env("", from_=from_)])
+    assert sent[0]["env"]["variables"] == {"PROT": "9000", "CLIENTS_SHOP_TOKEN": "s3cret"}
+    assert not {"empty", "unknown"} & sent[0]["env"].keys()
+    notes = [
+        "CLIENTS_SHOP_TOKEN: a variable that names no setting: no layer made the entry SHOP; "
+        "give it in a file, or in CLIENTS as JSON",
+        "PROT: a variable that names no setting; did you mean PORT?",
+    ]
+    assert config.explain().notes == notes
+    said = capsys.readouterr().err
+    assert [said.count(f"config app: {note}") for note in notes] == [1, 1], said
+    assert "s3cret" not in said
+
+
+# contract: ERR-02
+async def test_a_load_with_no_core_in_the_install_says_what_an_embedded_open_says(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "tinystore._core", None)
+    with pytest.raises(tinystore.ClosedError) as opened:
+        await tinystore.open(directory, embedded=True)
+    with pytest.raises(tinystore.ClosedError) as load:
+        await tinystore.load_config("app", [Port])
+    assert str(load.value) == str(opened.value)
+    assert "no core in this install of tinystore" in str(load.value)

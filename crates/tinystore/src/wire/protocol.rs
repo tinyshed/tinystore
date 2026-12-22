@@ -2361,6 +2361,8 @@ pub(crate) struct ConfigValue {
     pub(crate) lines: Vec<ConfigLine>,
     /// What was read and not used, each with why.
     pub(crate) notes: Vec<String>,
+    /// The notes among them of variables that name no setting, which the SDK that.
+    pub(crate) unknown: Vec<String>,
 }
 
 #[cfg(feature = "config")]
@@ -2377,6 +2379,7 @@ impl Message for ConfigValue {
                 3 => message.value = codec::str(r, "value")?,
                 4 => message.lines = codec::list(r, "lines", codec::message::<ConfigLine>)?,
                 5 => message.notes = codec::list(r, "notes", codec::str)?,
+                6 => message.unknown = codec::list(r, "unknown", codec::str)?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -2405,6 +2408,10 @@ impl Message for ConfigValue {
             map.field(out, 5);
             codec::write_list(out, &self.notes, codec::write_str);
         }
+        if !self.unknown.is_empty() {
+            map.field(out, 6);
+            codec::write_list(out, &self.unknown, codec::write_str);
+        }
         map.close(out);
     }
 
@@ -2415,6 +2422,7 @@ impl Message for ConfigValue {
             + 1 + 5 + self.value.len()
             + 1 + codec::list_size(&self.lines, codec::message_size)
             + 1 + codec::list_size(&self.notes, |item| 5 + item.len())
+            + 1 + codec::list_size(&self.unknown, |item| 5 + item.len())
     }
 
     fn is_zero(&self) -> bool {
@@ -2423,6 +2431,7 @@ impl Message for ConfigValue {
             && self.value.is_empty()
             && self.lines.is_empty()
             && self.notes.is_empty()
+            && self.unknown.is_empty()
     }
 }
 
@@ -15779,6 +15788,11 @@ pub(crate) mod method {
     pub(crate) const CONFIG_UPDATE: u16 = 0x0703;
     #[cfg(feature = "config")]
     pub(crate) const CONFIG_RESET: u16 = 0x0704;
+    /// A config read once from its layers and kept nowhere: its handle is 0 and its
+    /// version 0, and a live setting is refused. The one call of a connection to no
+    /// store, which a pipe opened on no directory is.
+    #[cfg(feature = "config")]
+    pub(crate) const CONFIG_LOAD: u16 = 0x0705;
     #[cfg(feature = "jobs")]
     pub(crate) const JOBS_QUEUE_OPEN: u16 = 0x0201;
     #[cfg(feature = "jobs")]
@@ -16087,6 +16101,8 @@ pub(crate) mod method {
             CONFIG_UPDATE => Some(Access::Write),
             #[cfg(feature = "config")]
             CONFIG_RESET => Some(Access::Write),
+            #[cfg(feature = "config")]
+            CONFIG_LOAD => Some(Access::Read),
             #[cfg(feature = "jobs")]
             JOBS_QUEUE_OPEN => Some(Access::Read),
             #[cfg(feature = "jobs")]
@@ -16370,6 +16386,8 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("config.update", 0x0703, "call"),
     #[cfg(feature = "config")]
     ("config.reset", 0x0704, "call"),
+    #[cfg(feature = "config")]
+    ("config.load", 0x0705, "call"),
     #[cfg(feature = "jobs")]
     ("jobs.queue.open", 0x0201, "call"),
     #[cfg(feature = "jobs")]

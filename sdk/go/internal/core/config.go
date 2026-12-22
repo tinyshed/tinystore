@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -46,6 +47,7 @@ type Config struct {
 	version  int64
 	lines    []wire.ConfigLine
 	notes    []string
+	unknown  []string // the notes of variables that name no setting
 	refused  error
 	taken    int
 	changed  chan struct{}
@@ -72,14 +74,62 @@ func OpenConfig(ctx context.Context, store *Store, message wire.ConfigOpen, chec
 		return nil, err
 	}
 	c.mu.Lock()
-	refused := c.refused
+	refused, unknown := c.refused, c.unknown
 	c.mu.Unlock()
 	if refused != nil {
 		return nil, refused
 	}
+	sayUnknown(c.Name, unknown)
 	store.OnClose(StopFollowers, c.stop)
 	go c.follow()
 	return c, nil
+}
+
+// sayUnknown says each variable that names no setting where this SDK's own
+// warnings go, as its config opens.
+func sayUnknown(name string, unknown []string) {
+	for _, note := range unknown {
+		fmt.Fprintf(os.Stderr, "config %s: %s\n", name, note)
+	}
+}
+
+// LoadConfig reads a config once from the message that would open it, on a
+// connection of its own to no store; its error is the core's, or what check
+// refused of its value.
+func LoadConfig(ctx context.Context, library string, message wire.ConfigOpen, check func(json.RawMessage) error) (wire.ConfigValue, error) {
+	var loaded wire.ConfigValue
+	link := NewLink(NoStore(library))
+	defer link.Close()
+	conn, err := link.Connection(ctx)
+	if given := ctx.Err(); given != nil && errors.Is(err, given) {
+		return loaded, Wrap(Cancelled, err, "config %s: cancelled while %s", message.Name, link.Waiting())
+	}
+	if err != nil {
+		return loaded, err
+	}
+	answer, err := conn.Session.Call(ctx, wire.MethodConfigLoad, wire.Encode(&message))
+	if err != nil {
+		return loaded, err
+	}
+	if err := wire.Decode(answer, &loaded); err != nil {
+		return loaded, Wrap(Protocol, err, "a config's value that does not read")
+	}
+	loaded.Value = string(valueSent(loaded))
+	if check != nil {
+		if err := check(json.RawMessage(loaded.Value)); err != nil {
+			return loaded, err
+		}
+	}
+	sayUnknown(message.Name, loaded.Unknown)
+	return loaded, nil
+}
+
+// valueSent is an answer's value as JSON, left out of the message when empty.
+func valueSent(answer wire.ConfigValue) json.RawMessage {
+	if answer.Value == "" {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(answer.Value)
 }
 
 // Value is the config's value now, its version and how many values it took.
@@ -224,10 +274,7 @@ func (c *Config) take(answer wire.ConfigValue) {
 	if stale {
 		return
 	}
-	value := json.RawMessage(answer.Value)
-	if len(value) == 0 {
-		value = json.RawMessage("{}")
-	}
+	value := valueSent(answer)
 	if c.check != nil {
 		if err := c.check(value); err != nil {
 			c.mu.Lock()
@@ -241,7 +288,7 @@ func (c *Config) take(answer wire.ConfigValue) {
 	}
 	c.mu.Lock()
 	c.refused = nil
-	c.value, c.version, c.lines, c.notes = value, answer.Version, answer.Lines, answer.Notes
+	c.value, c.version, c.lines, c.notes, c.unknown = value, answer.Version, answer.Lines, answer.Notes, answer.Unknown
 	if c.lines == nil {
 		c.lines = []wire.ConfigLine{}
 	}

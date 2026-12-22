@@ -292,6 +292,27 @@ impl Store {
     }
 }
 
+/// Reads the config an SDK sent from its layers alone, as [`load`](super::load)
+/// does: no store, nothing written, and a live setting refused.
+#[cfg(feature = "wire")]
+pub(crate) fn load_sent(name: &str, declaration: &Value, layers: &Value) -> Result<Config<Value>> {
+    let within = |why: String| Error::invalid(why).within(format!("config {name}"));
+    let declaration = data::declaration(declaration).map_err(within)?;
+    handle::refuse_live(&declaration).map_err(|error| error.within(format!("config {name}")))?;
+    let layers = data::layers(layers).map_err(within)?;
+    handle::open_with(handle::Opening {
+        store: None,
+        name: name.to_owned(),
+        declaration,
+        layers,
+        validate: None,
+        strict: false,
+        view: resolve::View::Data,
+        remember: false,
+        kept: false,
+    })
+}
+
 /// What is told when the store closes: an awaited watch, which then ends.
 #[cfg(feature = "async")]
 pub(crate) type Hook = Weak<dyn Fn() + Send + Sync>;

@@ -682,7 +682,9 @@ unless asked otherwise: ``private=True`` starts a server of this process's
 own, a child that lives and dies with it, for tests and scripts;
 ``embedded=True`` runs the core inside this process, through the module
 this platform's wheel carries or the ``library`` given. A directory that
-cannot be served fails here. A cancel or a timeout around it, such as
+cannot be served fails here: one that another process holds, embedded or
+through a private server, for the 15 s a sidecar is waited for is
+InUseError, naming that process. A cancel or a timeout around it, such as
 ``asyncio.timeout``, stops it at once and keeps no connection; the
 ``CancelledError`` carries a note of what it waited for.
 
@@ -722,6 +724,56 @@ cannot be served fails here. A cancel or a timeout around it, such as
   ``"1GiB"``: a call that alone wants more is a LimitError naming
   ``store memory``. 256 MiB unless given; a sidecar found running keeps
   its own.
+
+## load_config
+
+```python
+@overload
+async def load_config[T](
+    name: str,
+    layers: Sequence[type[T] | Layer],
+    *,
+    validate: Callable[[T], object] | type | None = None,
+    library: str | None = None,
+) -> LoadedConfig[T]: ...
+```
+
+## load_config
+
+```python
+@overload
+async def load_config(
+    name: str,
+    layers: Sequence[Any],
+    *,
+    validate: Callable[[Any], object] | type | None = None,
+    library: str | None = None,
+) -> LoadedConfig[Any]: ...
+```
+
+## load_config
+
+```python
+async def load_config(
+    name: str,
+    layers: Sequence[Any],
+    *,
+    validate: Callable[[Any], object] | type | None = None,
+    library: str | None = None,
+) -> LoadedConfig[Any]: ...
+```
+
+Reads a program's settings as ``store.config`` does, with no store.
+
+It needs no directory, writes nothing, and leaves nothing to close:
+
+    config = await tinystore.load_config("worker", [Settings, env("WORKER")])
+    config.value.concurrency
+
+It reads its layers once, so a ``live`` setting is refused. ``validate``
+checks the whole value, as ``store.config``'s does. The core runs inside
+this process, as an ``embedded`` store's: from this platform's wheel, or
+the ``library`` given.
 
 ## connect
 

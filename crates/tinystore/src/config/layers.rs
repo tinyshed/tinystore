@@ -47,8 +47,10 @@ pub(super) struct Base {
     pub(super) shape: Shape,
     /// The optional files that were absent.
     pub(super) absent: Vec<String>,
-    /// The variables with the prefix that name no setting.
+    /// The variables that name no setting and were meant to.
     pub(super) unused: Vec<env::Unused>,
+    /// The settings' variables set to nothing and read as absent.
+    pub(super) emptied: Vec<String>,
     /// The required settings no layer gave, of a config opened as the store
     /// keeps it, whose program gives them from its own files or environment.
     pub(super) left_out: Vec<String>,
@@ -184,6 +186,7 @@ impl Base {
             Layer::Env(env) => {
                 let read = env::read(env, declaration, &self.shape.entries, before)?;
                 self.unused.extend(read.unused);
+                self.emptied.extend(read.emptied);
                 self.made(read.entries);
                 for (path, value, from) in read.given {
                     self.push(path, Stacked { value, from });

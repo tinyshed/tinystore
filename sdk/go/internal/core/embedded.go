@@ -43,7 +43,7 @@ func FindLibrary(ctx context.Context, given string) (string, error) {
 	}
 	found, err := fetchedLibrary(ctx)
 	if err != nil {
-		return "", Wrap(Closed, err, "no core library for the store in this process: pass tinystore.Library, or set TINYSTORE_LIBRARY")
+		return "", Wrap(Closed, err, "no core library to load in this process: pass Open tinystore.Library or LoadConfig tinystore.ConfigLibrary, or set TINYSTORE_LIBRARY")
 	}
 	return found, nil
 }
@@ -87,7 +87,19 @@ func InProcess(directory, library string, started Started) func(context.Context)
 		at := started.Clock.UnixMilli()
 		options.Clock = &at
 	}
-	encoded := wire.Encode(&options)
+	return pipeTo(absolute, library, wire.Encode(&options), "the store opens")
+}
+
+// NoStore dials the core in this process with no store behind it, which an
+// empty directory says: nothing is opened or written, and the one call the
+// connection answers is config.load.
+func NoStore(library string) func(context.Context) (*Connection, error) {
+	return pipeTo("", library, nil, "the core loads")
+}
+
+// pipeTo dials the core in this process as its pipe opens: a directory's
+// absolute path or none, and the store's options as the wire has them.
+func pipeTo(absolute, library string, options []byte, waiting string) func(context.Context) (*Connection, error) {
 	return func(ctx context.Context) (*Connection, error) {
 		path, err := FindLibrary(ctx, library)
 		if err != nil {
@@ -97,8 +109,8 @@ func InProcess(directory, library string, started Started) func(context.Context)
 		if err != nil {
 			return nil, err
 		}
-		Waiting(ctx, "the store opens")
-		conn, err := lib.open([]byte(absolute), encoded)
+		Waiting(ctx, waiting)
+		conn, err := lib.open([]byte(absolute), options)
 		if err != nil {
 			return nil, err
 		}

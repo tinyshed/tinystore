@@ -164,13 +164,26 @@ config dashbin: dashbin.toml: db.password: a secret is not read from dashbin.tom
 | `limits.rps` | `APP_LIMITS_RPS`  |
 | `db.maxIdle` | `APP_DB_MAX_IDLE` |
 
-- A variable is read as its setting's type: a number in decimal, `true` or
-  `false`, a list as `a,b,c` or JSON, a map as JSON, text as it is.
+A variable is text, and the config reads it as its setting's type:
+
+| Type     | Texts it reads                                                                      |
+|----------|-------------------------------------------------------------------------------------|
+| text     | any text, as it is                                                                  |
+| number   | a decimal, such as `8080` or `0.5`                                                  |
+| boolean  | `true`, `TRUE`, `True`, `t`, `T`, `1`, and `false`, `FALSE`, `False`, `f`, `F`, `0` |
+| duration | `30s` or `1h30m`                                                                    |
+| list     | `a,b,c`, or JSON                                                                    |
+| map      | JSON                                                                                |
+
+A text that its type can't read keeps the config from opening. For example,
+`yes` and `on` are not booleans: `APP_DEBUG: "yes" is not true or false`.
+
 - `vars` gives a setting a variable of its own in place of the prefixed one,
   such as the `PORT` and `DATABASE_URL` platforms set.
 - A variable with the prefix that names no setting is said once at open, with
   the nearest name, and [`explain`](explain.md#what-was-read-and-not-used)
-  lists it.
+  lists it. Bun, Node, Python and Go print it on stderr, and Rust logs a
+  warning through `tracing`.
 - `files: ['.env']` reads `.env` files for the variables the process lacks;
   one that does not exist is skipped.
 - `from: { APP_PORT: '9000' }` reads these variables in place of the
@@ -192,6 +205,103 @@ config, err := tinystore.OpenConfig(ctx, store, "app", defaults,
 ```rust
 let config = store.config("app", Settings::default()).env(Env::prefix("APP").from([("APP_REGION", "eu")])).open()?;
 ```
+
+### An empty prefix
+
+If your variables already have names without a prefix, such as `PORT` and
+`AUTH_COOKIE_NAME`, give an empty prefix. Each setting's variable is then its
+path alone:
+
+```ts
+const config = await store.config('api', [{ port: 8080, auth: { cookieName: 'session' } }, env('')]) // PORT, AUTH_COOKIE_NAME
+```
+
+```python
+config = await store.config("api", [Settings, env("")])  # port is PORT, auth.cookie_name is AUTH_COOKIE_NAME
+```
+
+```go
+config, err := tinystore.OpenConfig(ctx, store, "api", defaults, tinystore.Env("")) // port is PORT, auth.cookieName is AUTH_COOKIE_NAME
+```
+
+```rust
+let config = store.config("api", Settings::default()).env(Env::prefix("")).open()?; // auth.cookie_name is AUTH_COOKIE_NAME
+```
+
+- Most variables of the process belong to other programs, so a config with an
+  empty prefix doesn't report every variable that names no setting. It reports
+  two kinds, at open and in `explain`. One is a name that differs by one
+  letter, or by two swapped letters, from the variable of a setting that
+  nothing gives. The other is a variable for a field of an [entry](#entries)
+  that no layer made:
+
+  ```text
+  PROT: a variable that names no setting; did you mean PORT?
+  CLIENTS_SHOP_TOKEN: a variable that names no setting: no layer made the entry SHOP; give it in a file, or in CLIENTS as JSON
+  ```
+
+- A setting named `path`, `home` or `user` reads `PATH`, `HOME` or `USER`,
+  which the system sets. Give such a setting another variable with `vars`.
+
+[From process.env and dotenv](from-process-env.md) moves a whole program this
+way.
+
+### Variables set to nothing
+
+Docker Compose passes a variable that nobody set as an empty text:
+`PORT: ${PORT:-}` gives the container `PORT=`. A number or a boolean can't
+read it, so the config doesn't open, and a text setting becomes `""`. Read
+such a variable as if it weren't there:
+
+```ts
+const config = await store.config('api', [decl, env('', { empty: 'unset' })]) // PORT= leaves port at 8080
+```
+
+```python
+config = await store.config("api", [Settings, env("", empty="unset")])  # PORT= leaves port at 8080
+```
+
+```go
+config, err := tinystore.OpenConfig(ctx, store, "api", defaults,
+	tinystore.Env("", tinystore.EmptyUnset())) // PORT= leaves port at 8080
+```
+
+```rust
+let config = store.config("api", defaults).env(Env::prefix("").empty(Empty::Unset)).open()?; // PORT= leaves port at 8080
+```
+
+- It holds for `NAME_FILE` variables and for `.env` files too. An empty
+  variable of the process doesn't hide the same name in a `.env` file.
+- [`explain`](explain.md#what-was-read-and-not-used) notes each setting it
+  skipped: `PORT: set to nothing, read as absent`.
+
+### Refuse a misspelt variable
+
+A variable that names no setting is reported, and the program starts on the
+default. To keep the program from starting instead, refuse it:
+
+```ts
+const config = await store.config('app', [decl, env('APP', { unknown: 'refuse' })])
+```
+
+```python
+config = await store.config("app", [Settings, env("APP", unknown="refuse")])
+```
+
+```go
+config, err := tinystore.OpenConfig(ctx, store, "app", defaults, tinystore.Env("APP", tinystore.RefuseUnknown()))
+```
+
+```rust
+let config = store.config("app", defaults).env(Env::prefix("APP").unknown(Unknown::Refuse)).open()?;
+```
+
+```text
+config app: APP_PROT: a variable with the prefix that names no setting; did you mean APP_PORT?: invalid
+```
+
+It refuses what would be reported otherwise. With an empty prefix, those are
+[only some](#an-empty-prefix) of the misspelt names.
 
 ## Rules
 
@@ -360,10 +470,28 @@ the plugin it uses, see
 
 ## Without a store
 
-A Rust program that only reads its settings at start, such as an agent that
-runs beside someone else's database, can load them without opening a store.
-`config::load` reads the same layers with the same rules, secrets and
-errors, and writes nothing to disk: no directory, no `kv.db`.
+A program that only reads its settings at start, such as a worker or an agent
+that runs beside someone else's database, can load them without opening a
+store. It reads the same layers with the same rules, secrets and errors, and
+writes nothing to disk: no directory, no `kv.db`. A full disk or a volume with
+the wrong owner can't keep it from starting.
+
+```ts
+import { env, int, loadConfig, secret } from '@tinyshed/tinystore'
+
+const { value } = await loadConfig('worker', [{ redis: { url: secret(String) }, concurrency: int(4) }, env('WORKER')])
+value.concurrency // 4, or WORKER_CONCURRENCY
+```
+
+```python
+config = await tinystore.load_config("worker", [Settings, env("WORKER")])
+config.value.concurrency  # 4, or WORKER_CONCURRENCY
+```
+
+```go
+config, err := tinystore.LoadConfig(ctx, "worker", Settings{Concurrency: 4}, tinystore.Env("WORKER"))
+config.Get().Concurrency // 4, or WORKER_CONCURRENCY
+```
 
 ```rust
 let agent = tinystore::config::load("agent", Agent::default())
@@ -373,7 +501,14 @@ let agent = tinystore::config::load("agent", Agent::default())
 let hub = agent.get().hub.clone();
 ```
 
-If your program only loads its settings, turn off the default features and
+- A loaded config has no live settings, because only a store keeps a change.
+  A `live` setting is refused when it loads, and the error names it.
+- `explain` says where each value came from, as it does for a config opened
+  from a store.
+- In Bun, Node, Python and Go the core reads the layers inside your process,
+  as it does for an `embedded` store, so the same library must be installed.
+
+If your Rust program only loads its settings, turn off the default features and
 ask for `config-load` alone. The program then links no store and no SQLite,
 and it builds without a C compiler, so a static Linux binary needs no
 `musl-gcc`:
@@ -388,14 +523,6 @@ tinystore = { version = "0.14", default-features = false, features = ["config-lo
 The `config` feature, which is on by default, adds `store.config` and live
 settings to it.
 
-- A loaded config has no live settings, because only a store keeps a change.
-  A `Live` field is refused when it opens, and the error names the field.
-- `update` fails with an invalid error, since no setting is live, and
-  `explain` says where each value came from, as it does for a config opened
-  from a store.
-- Only Rust has it so far. Bun, Node, Python and Go reach the config engine
-  through a store, so they open one to read their settings.
-
 ## Limits and defaults
 
 | What              | Limit                      |
@@ -408,6 +535,8 @@ settings to it.
 ## See also
 
 - [Config](README.md): the engine's overview.
+- [From process.env and dotenv](from-process-env.md): moving a program that
+  reads its variables itself.
 - [Settings whose shape is known at run time](runtime.md): a group a setting
   chooses, and declarations as data.
 - [Secrets and required settings](secrets.md).

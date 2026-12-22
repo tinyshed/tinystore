@@ -59,6 +59,10 @@ impl Shared {
             let closing = Failure::unavailable("the server is closing; ask another connection");
             return self.answer(frame.stream, Err(closing));
         }
+        if self.connect.loads_alone && !loads_a_config(frame.method) {
+            let refused = "a connection to no store loads a config and nothing else: open a store's directory";
+            return self.answer(frame.stream, Err(Failure::invalid(refused)));
+        }
         if let Some(refused) = refused_to(input.capability, frame.method) {
             return self.answer(frame.stream, Err(Failure::permission(refused)));
         }
@@ -376,6 +380,17 @@ impl Shared {
 /// Whether the run asked as `asked` is still the one on its stream.
 fn still_asking(runs: &HashMap<u32, ClientRun>, stream: u32, asked: u64) -> bool {
     matches!(runs.get(&stream), Some(ClientRun::Asking(asking)) if *asking == asked)
+}
+
+/// Whether `method` is the one call a connection to no store answers.
+#[cfg(feature = "config")]
+fn loads_a_config(method: u16) -> bool {
+    method == method::CONFIG_LOAD
+}
+
+#[cfg(not(feature = "config"))]
+fn loads_a_config(_method: u16) -> bool {
+    false
 }
 
 /// Why a connection admitted as `capability` may not call `method`, if it may not.

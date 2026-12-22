@@ -18,6 +18,8 @@ message config.Value {
   3 value: json            # the settings, each span its milliseconds, each secret its text
   4 lines: [config.Line]
   5 notes: [str]           # what was read and not used, each with why
+  6 unknown: [str]         # the notes among them of variables that name no setting, which the SDK that
+  # opened the config says where its program's warnings go
 }
 
 # A setting's line of explain.
@@ -67,3 +69,7 @@ read  0x0701 config.open(config.Open)     -> config.Value
 read  0x0702 config.follow(Handle)        -> download config.Value until Empty
 write 0x0703 config.update(config.Update) -> config.Value
 write 0x0704 config.reset(config.Reset)   -> config.Value
+# A config read once from its layers and kept nowhere: its handle is 0 and its
+# version 0, and a live setting is refused. The one call of a connection to no
+# store, which a pipe opened on no directory is.
+read  0x0705 config.load(config.Open)     -> config.Value

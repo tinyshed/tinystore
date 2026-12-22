@@ -97,8 +97,9 @@ func readText(path string) (string, bool, error) {
 }
 
 // data is what the environment gives, read here: the variables of every
-// setting and those with the prefix, never the rest of the process's, the
-// files their NAME_FILE names, and the .env files' text.
+// setting, those with the prefix and, with none, those a letter from a
+// setting's, never the rest of the process's, the files their NAME_FILE
+// names, and the .env files' text.
 func (e envLayer) data(paths, maps []string) (map[string]any, error) {
 	key := func(name string) string {
 		if runtime.GOOS == "windows" {
@@ -107,12 +108,14 @@ func (e envLayer) data(paths, maps []string) (map[string]any, error) {
 		return name
 	}
 	wanted := map[string]bool{}
+	var named []string
 	for _, path := range paths {
 		name := e.vars[path]
 		if name == "" {
 			name = envName(e.prefix, path)
 		}
 		wanted[key(name)], wanted[key(name+"_FILE")] = true, true
+		named = append(named, key(name))
 	}
 	// an entry's field is named by its key, so its map's variable is what it begins with
 	var starts []string
@@ -122,10 +125,14 @@ func (e envLayer) data(paths, maps []string) (map[string]any, error) {
 	if e.prefix != "" {
 		starts = append(starts, key(e.prefix+"_"))
 	}
+	read := func(name string) bool {
+		return wanted[name] ||
+			slices.ContainsFunc(starts, func(start string) bool { return strings.HasPrefix(name, start) }) ||
+			e.prefix == "" && slices.ContainsFunc(named, func(setting string) bool { return isMisspelt(name, setting) })
+	}
 	variables := map[string]string{}
 	for name, value := range e.environment() {
-		k := key(name)
-		if wanted[k] || slices.ContainsFunc(starts, func(start string) bool { return strings.HasPrefix(k, start) }) {
+		if k := key(name); read(k) {
 			variables[k] = value
 		}
 	}
@@ -143,9 +150,39 @@ func (e envLayer) data(paths, maps []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"env": map[string]any{
+	env := map[string]any{
 		"prefix": e.prefix, "vars": e.vars, "variables": variables, "files": files, "dotenv": dotenv,
-	}}, nil
+	}
+	if e.emptyUnset {
+		env["empty"] = "unset"
+	}
+	if e.refuseUnknown {
+		env["unknown"] = "refuse"
+	}
+	return map[string]any{"env": env}, nil
+}
+
+// isMisspelt says whether a name is one edit from a setting's: a letter
+// added, dropped or changed, or two neighbours swapped. The core says which
+// it may have meant; this picks what it is sent.
+func isMisspelt(name, setting string) bool {
+	long, short := []rune(name), []rune(setting)
+	if len(long) < len(short) {
+		long, short = short, long
+	}
+	same := 0
+	for same < len(short) && long[same] == short[same] {
+		same++
+	}
+	rest, other := long[same:], short[same:]
+	if len(rest) == 0 {
+		return false
+	}
+	if len(rest) > len(other) {
+		return slices.Equal(rest[1:], other)
+	}
+	swapped := len(rest) > 1 && rest[0] == other[1] && rest[1] == other[0] && slices.Equal(rest[2:], other[2:])
+	return swapped || slices.Equal(rest[1:], other[1:])
 }
 
 // environment is the variables the layer reads: its own, or the process's.

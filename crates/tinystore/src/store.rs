@@ -298,6 +298,13 @@ impl Store {
         Self::open_with(dir, Options { background: false, ..Options::default() }, None)
     }
 
+    /// A store in no directory, for a connection that only loads a config: it
+    /// opens nothing, and its connection refuses every call that would.
+    #[cfg(feature = "wire")]
+    pub(crate) fn nowhere() -> Result<Store> {
+        Self::open_with(PathBuf::new(), Options { background: false, ..Options::default() }, None)
+    }
+
     fn open_with(dir: PathBuf, options: Options, lock: Option<File>) -> Result<Store> {
         if options.memory == Some(0) {
             return Err(Error::invalid(format!("store {}: a memory of 0 bytes, which holds no work", dir.display())));

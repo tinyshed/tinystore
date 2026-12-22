@@ -38,6 +38,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, overload
 
+from ._background import say_own
 from ._handles import open_call
 from ._session import ConnectionLostError
 from ._time import moment, ms
@@ -202,6 +203,8 @@ class EnvLayer:
     """a setting's own variable, by its path"""
     files: tuple[str, ...]
     from_: Mapping[str, str] | None
+    empty: Literal["unset"] | None = None
+    unknown: Literal["refuse"] | None = None
 
 
 Layer = type | Mapping[str, Any] | FileLayer | EnvLayer | Literal[False] | None
@@ -225,15 +228,30 @@ def env(
     vars: Mapping[str, str | Mapping[str, Any]] | None = None,
     files: Sequence[str | os.PathLike[str]] = (),
     from_: Mapping[str, str] | None = None,
+    empty: Literal["unset"] | None = None,
+    unknown: Literal["refuse"] | None = None,
 ) -> EnvLayer:
-    """The environment a config reads: ``env("APP")`` reads APP_ and each setting's path in upper snake case.
+    """Reads settings from environment variables: ``env("APP")`` reads ``APP_LIMITS_RPS`` for ``limits.rps``.
 
-    - ``vars``: a setting's variable of its own by its path, in place of its
-      prefixed one: ``{"port": "PORT", "db.url": "DATABASE_URL"}``.
-    - ``files``: .env files, whose variables count where the process has none.
-    - ``from_``: these variables in place of the process's, as a test gives them.
+    An empty prefix reads the plain names: ``env("")`` reads ``LIMITS_RPS``::
+
+        env("APP", vars={"port": "PORT"}, files=[".env"], empty="unset")
+
+    - ``vars``: the variable a setting reads instead of its prefixed one, by
+      the setting's path: ``{"port": "PORT", "db.url": "DATABASE_URL"}``.
+    - ``files``: ``.env`` files to read; a variable of the process wins over
+      theirs.
+    - ``from_``: variables to read instead of ``os.environ``, for tests;
+      ``files`` are still read.
+    - ``empty``: what ``PORT=`` is, as docker compose's ``${PORT:-}`` passes a
+      variable nobody set. ``"unset"`` reads it as if it were not there.
+      Unless given, it is the setting's text, ``""``, which a number and a
+      boolean refuse.
+    - ``unknown``: what a misspelt variable does. ``"refuse"`` keeps the
+      config from opening. Unless given, it is said once on stderr, and in
+      the notes of ``explain``.
     """
-    return EnvLayer(prefix, _flattened(vars or {}, ""), tuple(str(each) for each in files), from_)
+    return EnvLayer(prefix, _flattened(vars or {}, ""), tuple(str(each) for each in files), from_, empty, unknown)
 
 
 def _flattened(given: Mapping[str, str | Mapping[str, Any]], path: str) -> dict[str, str]:
@@ -690,8 +708,9 @@ def _layer_data(layer: Any, place: int, declared: Mapping[str, Any]) -> dict[str
 def _env_data(layer: EnvLayer, declared: Mapping[str, Any]) -> dict[str, Any]:
     """What the environment gives, read here.
 
-    The variables of every setting and those with the prefix, never the rest
-    of the process's, the files their NAME_FILE names, and the .env files' text.
+    The variables of every setting, those with the prefix and, with none,
+    those a letter from a setting's, never the rest of the process's, the
+    files their NAME_FILE names, and the .env files' text.
     """
     windows = sys.platform == "win32"
 
@@ -704,17 +723,46 @@ def _env_data(layer: EnvLayer, declared: Mapping[str, Any]) -> dict[str, Any]:
     starts = [key(f"{env_name(layer.prefix, path)}_") for path in _entry_maps(declared, "")]
     if layer.prefix != "":
         starts.append(key(f"{layer.prefix}_"))
+
+    def is_read(name: str) -> bool:
+        if name in wanted or any(name.startswith(start) for start in starts):
+            return True
+        return layer.prefix == "" and any(is_misspelt(name, key(setting)) for setting in named)
+
     variables: dict[str, str] = {}
     for name, value in (os.environ if layer.from_ is None else layer.from_).items():
         k = key(name)
-        if value is not None and (k in wanted or any(k.startswith(start) for start in starts)):  # pyright: ignore[reportUnnecessaryComparison]
+        if value is not None and is_read(k):  # pyright: ignore[reportUnnecessaryComparison]
             variables[k] = value
     dotenv = [{"name": name, "text": text} for name in layer.files if (text := _read_text(name)) is not None]
     files: dict[str, str] = {}
     for name, path in [*variables.items(), *(found for each in dotenv for found in _file_variables(each["text"]))]:
-        if name.endswith("_FILE") and (text := _read_text(path)) is not None:
+        # an empty path is no file, where Path("") is the working directory
+        if name.endswith("_FILE") and path != "" and (text := _read_text(path)) is not None:
             files[path] = text
-    return {"prefix": layer.prefix, "vars": dict(layer.vars), "variables": variables, "files": files, "dotenv": dotenv}
+    said = {"empty": layer.empty, "unknown": layer.unknown}
+    return {
+        "prefix": layer.prefix,
+        "vars": dict(layer.vars),
+        "variables": variables,
+        "files": files,
+        "dotenv": dotenv,
+        **{name: value for name, value in said.items() if value is not None},
+    }
+
+
+def is_misspelt(name: str, setting: str) -> bool:
+    """Whether a name is one edit from a setting's: a letter added, dropped or changed, or two neighbours swapped.
+
+    The core says which setting it may have meant; this picks what it is sent.
+    """
+    long, short = (setting, name) if len(name) < len(setting) else (name, setting)
+    same = next((at for at, letter in enumerate(short) if letter != long[at]), len(short))
+    rest, other = long[same:], short[same:]
+    if len(long) > len(short):
+        return rest[1:] == other
+    swapped = rest[:2] == other[1::-1] and rest[2:] == other[2:]
+    return name != setting and (rest[1:] == other[1:] or swapped)
 
 
 _FILE_LINE = re.compile(r"^\s*(?:export\s+)?([^\W\d]\w*_FILE)\s*=\s*(.*?)\s*$")
@@ -775,6 +823,8 @@ class Config[T]:
         """how many values it took, which a watch follows"""
         self._lines: list[Line] = []
         self._notes: list[str] = []
+        self._unknown: list[str] = []
+        """the notes of variables that name no setting, which open says once"""
         self._refused: InvalidError | None = None
         """why validate refused the newest value the store sent, a change another program made"""
         self._taking = asyncio.Lock()
@@ -794,20 +844,12 @@ class Config[T]:
         strict: bool,
     ) -> Config[T]:
         """Opens a config from its list: the declaration first, then its layers in order."""
-        if not layers or not isinstance(layers[0], type):
-            raise InvalidError(f"config {name}: the list's first entry is its declaration, a dataclass")
-        declared = _declared(layers[0])
-        read = [_layer_data(layer, at + 2, declared.group) for at, layer in enumerate(layers[1:])]
-        opener = ConfigOpen.encode(
-            name=name,
-            declaration=json.dumps(declared.group),
-            layers=json.dumps([layer for layer in read if layer is not None]),
-            strict=strict,
-        )
+        declared, opener = _opening(name, layers, strict)
         config = cls(link, name, declared, opener, _checker_of(name, validate))
         await link.run("read", config._handle_on)
         if config._refused is not None:
             raise config._refused
+        _say_unknown(name, config._unknown)
         config._following = asyncio.ensure_future(config._follow())
         return config
 
@@ -929,6 +971,7 @@ class Config[T]:
             self._raw, self._value, self._version = raw, following, version
             self._lines = [_line(each) for each in answer.get("lines", [])]
             self._notes = list(answer.get("notes", []))
+            self._unknown = list(answer.get("unknown", []))
             self._taken += 1
             self._wake()
             for watcher in list(self._watchers):
@@ -991,6 +1034,55 @@ class Config[T]:
 
     async def __aexit__(self, *_: object) -> None:
         await self.stop()
+
+
+def _opening(name: str, layers: Sequence[Any], strict: bool) -> tuple[_Declared, bytes]:
+    """A config's declaration read from its list, and the open that sends it with its layers."""
+    if not layers or not isinstance(layers[0], type):
+        raise InvalidError(f"config {name}: the list's first entry is its declaration, a dataclass")
+    declared = _declared(layers[0])
+    read = [_layer_data(layer, at + 2, declared.group) for at, layer in enumerate(layers[1:])]
+    opener = ConfigOpen.encode(
+        name=name,
+        declaration=json.dumps(declared.group),
+        layers=json.dumps([layer for layer in read if layer is not None]),
+        strict=strict,
+    )
+    return declared, opener
+
+
+def _say_unknown(name: str, notes: Sequence[str]) -> None:
+    """Says each variable that names no setting, in the words the core logs it with in a Rust program."""
+    for note in notes:
+        say_own("warn", f"config {name}: {note}", {})
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LoadedConfig[T]:
+    """A program's settings read once, as ``load_config`` gives them: nothing changes them while it runs."""
+
+    name: str
+    value: T
+    _explained: Explained = dataclasses.field(repr=False)
+
+    def explain(self) -> Explained:
+        """Every setting with its value, the layer that gave it and what it went over; notes, what was not used."""
+        return Explained(list(self._explained), list(self._explained.notes))
+
+
+async def loaded_on(
+    connection: Connection, name: str, layers: Sequence[Any], validate: Callable[[Any], object] | type | None
+) -> LoadedConfig[Any]:
+    """Reads a config from its list on a connection to no store."""
+    declared, opener = _opening(name, layers, strict=False)
+    answer = ConfigValue.decode(await connection.session.call(methods["config.load"], opener))
+    value = declared.read(json.loads(answer.get("value") or "{}"))
+    check = _checker_of(name, validate)
+    if check is not None:
+        await check(value)
+    _say_unknown(name, answer.get("unknown", []))
+    lines = [_line(each) for each in answer.get("lines", [])]
+    return LoadedConfig(name, value, Explained(lines, list(answer.get("notes", []))))
 
 
 def _checker_of(name: str, validate: Callable[[Any], object] | type | None) -> Callable[[Any], Awaitable[None]] | None:

@@ -238,6 +238,33 @@ async def test_an_open_cancelled_while_another_holds_the_directory_stops_at_once
     assert not (directory / "server" / "SERVE").exists()
 
 
+# contract: STORE-01, ERR-02
+@pytest.mark.skipif(not (CORE and SERVED), reason="the core or tinystore is not built here")
+async def test_a_directory_another_process_kept_through_the_whole_wait_is_in_use_and_says_how_to_share_it(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tinystore._connection.START_TIME", 2.0)
+    holder = await tinystore.open(directory, embedded=True)
+    with pytest.raises(tinystore.InUseError) as held:
+        await tinystore.open(directory)
+    await holder.close()
+    message = str(held.value)
+    assert message.startswith(f"another process holds {directory.resolve()}, and no sidecar answered in 2 s: "), message
+    assert "to share a directory between processes, open it without `embedded` in each: " in message
+    # what the server said names who holds it: this process
+    assert str(os.getpid()) in message
+
+
+@pytest.mark.skipif(not CORE, reason="the core is not built here")
+async def test_an_empty_path_opens_the_working_directory_embedded_too(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(directory)
+    async with await tinystore.open("", embedded=True) as store:
+        await store.bucket("notes", str).set("a", "kept")
+    assert (directory / "kv.db").exists()
+
+
 async def _silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """A server that takes a connection and never answers it."""
     await reader.read()

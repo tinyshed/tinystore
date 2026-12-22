@@ -90,6 +90,8 @@ pub struct Connect {
     /// HELLO, once read and its token admitted, is answered `GOAWAY` `limit`
     /// with these words where the WELCOME belongs.
     pub turned_away: Option<String>,
+    /// A connection to no store, whose one call is `config.load`.
+    pub loads_alone: bool,
     /// The folders a server was given, by the name of their directory: what
     /// a connection that names no path opens, and the only folders one that
     /// came with a token reaches (BLOB-15).
@@ -106,6 +108,7 @@ impl fmt::Debug for Connect {
             .field("admit", &self.admit.is_some())
             .field("greeted", &self.greeted.is_some())
             .field("turned_away", &self.turned_away)
+            .field("loads_alone", &self.loads_alone)
             .field("directories", &self.directories)
             .finish()
     }
@@ -128,7 +131,15 @@ impl Pipe {
     /// clock, which `server.clock` moves over every pipe of the store. `wake` is called when frames become ready
     /// after the last were taken; a host that reads with a blocking
     /// [`Pipe::recv`] passes none.
+    ///
+    /// An empty `dir` is no store: nothing is opened or written, and the one
+    /// call the connection answers is `config.load`, for a program that reads
+    /// its settings and keeps nothing.
     pub fn open(dir: impl AsRef<Path>, options: &[u8], wake: Option<Wake>) -> Result<Pipe> {
+        if dir.as_ref().as_os_str().is_empty() {
+            let connect = Connect { wake, loads_alone: true, ..Connect::default() };
+            return Ok(Pipe { session: Session::new(Store::nowhere()?, connect)?, dir: None });
+        }
         let dir = std::path::absolute(dir.as_ref()).map_err(|error| crate::Error::io("pipe: its directory", error))?;
         let (store, clock) = join(&dir, asked(options)?)?;
         match Session::new(store, Connect { wake, clock, ..Connect::default() }) {

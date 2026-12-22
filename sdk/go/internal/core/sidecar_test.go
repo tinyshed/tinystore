@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +22,10 @@ func TestMain(m *testing.M) {
 	case "waits":
 		// a sidecar slow to start, which leaves soon after the test that started it
 		time.Sleep(1500 * time.Millisecond)
+	case "held":
+		// one that finds the directory held, as the server says it
+		_, _ = os.Stderr.WriteString("tinystore serve: in use by pid 4242\n")
+		os.Exit(3)
 	case "logs":
 		// one that fails once its log is open: it says why there alone
 		if at := slices.Index(os.Args, "--log-file"); at >= 0 && at+1 < len(os.Args) {
@@ -85,5 +90,52 @@ func TestASidecarThatWroteNothingToStderrIsToldByTheLinesItsLogGainedOrByNone(t 
 				t.Fatalf("got %v, want a closed error %q", err, want)
 			}
 		})
+	}
+}
+
+func waitsForASidecar(t *testing.T, wait time.Duration) {
+	t.Helper()
+	before := startTime
+	startTime = wait
+	t.Cleanup(func() { startTime = before })
+}
+
+// contract: ERR-02
+func TestADirectoryHeldThroughTheWholeWaitIsInUseSayingWhoHoldsItAndHowToShareIt(t *testing.T) {
+	waitsForASidecar(t, 500*time.Millisecond)
+	dir := t.TempDir()
+	link := NewLink(Sidecar(dir, standingIn(t, "held"), Started{}))
+	defer link.Close()
+	_, err := link.Connection(context.Background())
+	want := "another process holds " + dir + ", and no sidecar answered in 500ms: " +
+		"to share a directory between processes, open it without Embedded in each: tinystore serve: in use by pid 4242"
+	if KindOf(err) != InUse || err.Error() != want {
+		t.Fatalf("got %v, want an in-use error %q", err, want)
+	}
+}
+
+// contract: ERR-02
+func TestADirectoryAPrivateChildHoldsIsInUseNamingTheChild(t *testing.T) {
+	binary := os.Getenv("TINYSTORE_BIN")
+	if binary == "" {
+		t.Skip("tinystore is not built here")
+	}
+	found := func(context.Context) (string, error) { return binary, nil }
+	dir := t.TempDir()
+	holding := NewLink(PrivateChild(dir, found, "", Started{}))
+	defer holding.Close()
+	if _, err := holding.Connection(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitsForASidecar(t, 2*time.Second)
+	link := NewLink(Sidecar(dir, found, Started{}))
+	defer link.Close()
+	_, err := link.Connection(context.Background())
+	pid, unread := os.ReadFile(filepath.Join(dir, "LOCK.pid"))
+	if unread != nil {
+		t.Fatal(unread)
+	}
+	if holder := "pid " + strings.TrimSpace(string(pid)); KindOf(err) != InUse || !strings.Contains(err.Error(), holder) {
+		t.Fatalf("got %v, want an in-use error naming %s", err, holder)
 	}
 }

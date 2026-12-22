@@ -154,6 +154,76 @@ fn a_dotenv_files_variables_count_where_the_process_has_none() {
     assert_eq!(unused, ["APP_PROT: a variable with the prefix that names no setting; did you mean APP_PORT?"]);
 }
 
+fn unused_of(env: &Env, declared: &Declaration) -> Vec<String> {
+    read(env, declared, &Keys::new(), &Choices::new()).unwrap().unused.iter().map(ToString::to_string).collect()
+}
+
+// contract: CFG-11
+#[test]
+fn a_variable_of_an_entry_no_layer_made_is_said_with_a_prefix_and_with_none() {
+    let clients = json!({ "kind": "object", "entries": {
+        "token": { "kind": "text", "default": null, "secret": true },
+        "accessToken": { "kind": "text", "default": null, "secret": true },
+        "rps": { "kind": "integer", "default": 5 },
+    } });
+    let declared = crate::config::data::declaration(&json!({ "clients": clients })).unwrap();
+    let said = |name: &str, with: &str, map: &str| {
+        format!(
+            "{name}: a variable{with} that names no setting: no layer made the entry SHOP; give it in a file, or in \
+             {map} as JSON"
+        )
+    };
+    let bare = Env::prefix("").from([
+        ("CLIENTS_SHOP_ACCESS_TOKEN", "s3cret"),
+        ("CLIENTS_SHOP_TOKEN_FILE", "token.txt"),
+        ("CLIENTS_VERSION", "2"),
+        ("PATH", "/bin"),
+    ]);
+    let names = ["CLIENTS_SHOP_ACCESS_TOKEN", "CLIENTS_SHOP_TOKEN_FILE"];
+    assert_eq!(unused_of(&bare, &declared), names.map(|name| said(name, "", "CLIENTS")), "and no other program's");
+    let prefixed = Env::prefix("APP").from([("APP_CLIENTS_SHOP_TOKEN", "s3cret")]);
+    let expected = said("APP_CLIENTS_SHOP_TOKEN", " with the prefix", "APP_CLIENTS");
+    assert_eq!(unused_of(&prefixed, &declared), [expected]);
+    let made = Env::prefix("").from([("CLIENTS", r#"{"shop":{}}"#), ("CLIENTS_SHOP_TOKEN", "s3cret")]);
+    assert!(unused_of(&made, &declared).is_empty());
+}
+
+// contract: CFG-03
+#[test]
+fn with_no_prefix_a_name_one_letter_from_a_setting_nothing_gives_is_said_and_no_other() {
+    let declared = declaration(json!({ "port": 8080, "host": "localhost", "db": "" }));
+    let env = Env::prefix("").from([("PROT", "9000"), ("PATH", "/bin"), ("HOME", "/root"), ("DBS", "x")]);
+    assert_eq!(unused_of(&env, &declared), ["PROT: a variable that names no setting; did you mean PORT?"]);
+    let given = Env::prefix("").from([("PROT", "9000"), ("PORT", "9001")]);
+    assert!(unused_of(&given, &declared).is_empty(), "PORT is given: PROT is another program's");
+}
+
+// contract: CFG-17
+#[test]
+fn a_variable_set_to_nothing_is_absent_when_the_environment_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".env");
+    std::fs::write(&file, "PORT=9000\nDEBUG=\n").unwrap();
+    let declared = declaration(json!({ "port": 8080, "debug": false, "host": "localhost", "token": "" }));
+    let nothing = [("PORT", ""), ("HOST", ""), ("TOKEN_FILE", ""), ("OTHER", "")];
+    let env = Env::prefix("").files([file]).from(nothing);
+    let refused = read_refused(&env, &declared);
+    assert!(refused.contains(&r#"PORT: "" is not a number"#.to_owned()), "a setting's text otherwise: {refused:?}");
+    let read = read(&env.empty(Empty::Unset), &declared, &Keys::new(), &Choices::new()).unwrap();
+    let given: Vec<(&str, &Value)> = read.given.iter().map(|(path, value, _)| (path.as_str(), value)).collect();
+    assert_eq!(given, [("port", &json!(9000))], "the .env file's stands where the process's is nothing");
+    assert_eq!(read.emptied, ["DEBUG", "HOST", "PORT", "TOKEN_FILE"], "and no other program's is noted");
+}
+
+// contract: CFG-03
+#[test]
+fn an_unknown_variable_is_refused_when_the_environment_says_so() {
+    let declared = declaration(json!({ "port": 8080 }));
+    let env = Env::prefix("APP").from([("APP_PROT", "9000")]).unknown(Unknown::Refuse);
+    let said = "APP_PROT: a variable with the prefix that names no setting; did you mean APP_PORT?";
+    assert_eq!(read_refused(&env, &declared), [said]);
+}
+
 #[test]
 fn a_settings_name_file_variable_that_another_setting_reads_is_refused() {
     let declared = declaration(json!({ "db": "", "dbFile": "" }));

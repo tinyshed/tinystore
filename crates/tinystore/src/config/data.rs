@@ -16,7 +16,8 @@
 //! layers       [ { "object": { "port": 80 }, "place": 2 },
 //!                { "file": { "name": "app.yaml", "text": "port: 9000\n", "optional": false, "secrets": false } },
 //!                { "env": { "prefix": "APP", "vars": { "port": "PORT" }, "variables": { "PORT": "3000" },
-//!                           "files": { "/run/secrets/db": "postgres://…" }, "dotenv": [] } } ]
+//!                           "files": { "/run/secrets/db": "postgres://…" }, "dotenv": [],
+//!                           "empty": "unset", "unknown": "refuse" } } ]
 //! ```
 
 use std::collections::BTreeMap;
@@ -30,7 +31,11 @@ use super::declaration::{
 use super::files::{Walked, walk_entries};
 use super::rules;
 #[cfg(all(feature = "config", any(test, feature = "wire", feature = "records")))]
-use super::{env::Env, files::File, layers::Layer};
+use super::{
+    env::{Empty, Env, Unknown},
+    files::File,
+    layers::Layer,
+};
 use crate::typos::meant;
 
 /// The declaration an SDK sent, its defaults checked against their own
@@ -280,6 +285,16 @@ fn env_layer(env: &Map<String, Value>) -> Result<Env, String> {
             })
             .collect::<Result<Vec<_>, String>>()?,
         Some(other) => return Err(format!("dotenv {} is no list", shown(other))),
+    };
+    let sent = match env.get("empty").and_then(Value::as_str) {
+        None => sent,
+        Some("unset") => sent.empty(Empty::Unset),
+        Some(other) => return Err(format!("empty {other:?}: \"unset\", or left out")),
+    };
+    let sent = match env.get("unknown").and_then(Value::as_str) {
+        None => sent,
+        Some("refuse") => sent.unknown(Unknown::Refuse),
+        Some(other) => return Err(format!("unknown {other:?}: \"refuse\", or left out")),
     };
     Ok(sent.sent(texts(env, "variables")?, texts(env, "files")?.into_iter().collect(), dotenv))
 }

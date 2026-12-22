@@ -45,6 +45,14 @@ func (c *Config[T]) Explain() []Line
 
 Explain is every setting with its value, the layer that gave it and what it went over, newest first, as text and in Given as data; Notes is what was read and not used.
 
+### Config.Format
+
+```go
+func (c *Config[T]) Format(f fmt.State, _ rune)
+```
+
+Format prints the config's name alone: fmt would print a secret among its settings as it is, since it asks nothing of a field that is not exported.
+
 ### Config.Get
 
 ```go
@@ -59,7 +67,7 @@ Get is the settings as they are now, a copy: read it where it is used.
 func (c *Config[T]) Notes() []string
 ```
 
-Notes is what the config read and did not use, each with why: an optional file that was absent, a variable with the prefix that names no setting, a kept change left out, a value validate refused.
+Notes is what the config read and did not use, each with why: an optional file that was absent, a variable that names no setting, one set to nothing that EmptyUnset read as absent, a kept change left out, a value validate refused.
 
 ### Config.Reset
 
@@ -117,13 +125,21 @@ type ConfigOption interface {
 
 ConfigOption is a layer of a config after its declaration, or how it opens.
 
+### ConfigLibrary
+
+```go
+func ConfigLibrary(path string) ConfigOption
+```
+
+ConfigLibrary is the core's library LoadConfig loads, as Library is Open's: TINYSTORE\_LIBRARY's or the release's own unless given. OpenConfig refuses it, since its store is open already.
+
 ### Env
 
 ```go
 func Env(prefix string, opts ...EnvOption) ConfigOption
 ```
 
-Env reads the environment: prefix\_ and each setting's path in upper snake case, APP\_LIMITS\_RPS for limits.rps, a list as a,b,c or JSON and a map as JSON. NAME\_FILE reads the setting from that file, as Docker and Kubernetes pass secrets; a variable with the prefix that names no setting is said.
+Env reads the environment: prefix\_ and each setting's path in upper snake case, APP\_LIMITS\_RPS for limits.rps, a list as a,b,c or JSON and a map as JSON. An empty prefix reads the plain names, LIMITS\_RPS. NAME\_FILE reads the setting from that file, as Docker and Kubernetes pass secrets. A variable with the prefix that names no setting is said once on stderr, and so is one a letter from an unset setting's when there is no prefix: PROT beside PORT.
 
 ### File
 
@@ -173,13 +189,29 @@ func DotEnv(files ...string) EnvOption
 
 DotEnv reads these .env files for the variables the process lacks; one that does not exist is skipped.
 
+### EmptyUnset
+
+```go
+func EmptyUnset() EnvOption
+```
+
+EmptyUnset reads a variable set to nothing, PORT=, as if it were not there, so that a .env file's value or the default stands: docker compose passes one nobody set that way, as ${PORT:-}. Without it, it is the setting's text, "", which a number and a boolean refuse. Notes names each one read so.
+
 ### EnvFrom
 
 ```go
 func EnvFrom(variables map[string]string) EnvOption
 ```
 
-EnvFrom reads these variables in place of the process's, as a test gives them.
+EnvFrom reads these variables in place of the process's, as a test gives them; the DotEnv files are still read.
+
+### RefuseUnknown
+
+```go
+func RefuseUnknown() EnvOption
+```
+
+RefuseUnknown keeps the config from opening for a variable that names no setting and was meant to, such as APP\_PROT beside APP\_PORT. Without it, each is said once on stderr, and in Notes.
 
 ### Var
 

@@ -85,10 +85,11 @@ pub struct IfVersion<'a, T> {
     version: i64,
 }
 
-/// A watch of a config, which stops when it is dropped.
+/// A watch of a config, which stops when it is dropped. It is `Send` and
+/// `Sync`, so that what a program shares between threads may keep it.
 #[must_use = "a watch stops when its guard is dropped"]
 pub struct Watching {
-    stop: Option<Box<dyn FnOnce() + Send>>,
+    stop: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 type WatchFn<T> = dyn Fn(&Snapshot<T>, Option<&Snapshot<T>>) + Send + Sync;
@@ -159,7 +160,7 @@ where
 
 /// Refuses a declaration with a live setting, for a config loaded without
 /// a store, before anything is read: only a store keeps a change.
-fn refuse_live(declaration: &Declaration) -> Result<()> {
+pub(super) fn refuse_live(declaration: &Declaration) -> Result<()> {
     match declaration.settings().into_iter().find(|(_, setting)| setting.live) {
         Some((path, _)) => Err(Error::invalid(format!(
             "{path} is live, and a config loaded without a store keeps no change: open it with store.config"
@@ -310,6 +311,13 @@ where
     /// went over, then what was read and not used.
     pub fn explain(&self) -> Explained {
         self.inner.explain()
+    }
+
+    /// The notes of `explain` that say a variable names no setting, for an
+    /// SDK to say where its program's warnings go.
+    #[cfg(feature = "wire")]
+    pub(crate) fn unknown(&self) -> Vec<String> {
+        self.inner.unknown().collect()
     }
 
     pub fn name(&self) -> &str {
@@ -586,6 +594,11 @@ where
         Ok(())
     }
 
+    /// What is said of each variable that names no setting and was meant to.
+    fn unknown(&self) -> impl Iterator<Item = String> {
+        self.base.unused.iter().map(ToString::to_string)
+    }
+
     fn explain(&self) -> Explained {
         let current = lock(&self.current);
         let resolved = &current.resolved;
@@ -603,7 +616,8 @@ where
         }
         let mut notes: Vec<String> = self.base.absent.iter().map(|file| format!("{file}: absent")).collect();
         notes.extend(self.base.left_out.iter().map(|path| format!("{path}: required, given by the program alone")));
-        notes.extend(self.base.unused.iter().map(ToString::to_string));
+        notes.extend(self.unknown());
+        notes.extend(self.base.emptied.iter().map(|name| format!("{name}: set to nothing, read as absent")));
         notes.extend(self.base.dropped.iter().cloned());
         notes.extend(resolved.ignored.iter().map(|(path, change, why)| ignored(path, change, why)));
         notes.extend(
