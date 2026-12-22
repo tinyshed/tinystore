@@ -338,6 +338,10 @@ func (c *Config[T]) Get() T {
 	return copied(c.declared, c.value)
 }
 
+// Format prints the config's name alone: fmt would print a secret among its
+// settings as it is, since it asks nothing of a field that is not exported.
+func (c *Config[T]) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "config %s", c.hub.Name) }
+
 // Version is the version of the changes the value holds, which IfVersion takes.
 func (c *Config[T]) Version() int64 {
 	_, version, _ := c.hub.Value()

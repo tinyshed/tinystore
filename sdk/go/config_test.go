@@ -332,6 +332,10 @@ func TestAFileThatRefusesSecretsNamesTheVariableThatGivesOneAndNeverTheSecret(t 
 		if value := config.Get(); value.DB.Host != "db" || value.DB.Password.Reveal() != "s3cret" {
 			t.Fatalf("value %+v", value)
 		}
+		// contract: CFG-06
+		if shown := fmt.Sprintf("%v %+v %#v", config, config, config); strings.Contains(shown, "s3cret") {
+			t.Fatalf("a config printed its secret: %s", shown)
+		}
 	})
 }
 
