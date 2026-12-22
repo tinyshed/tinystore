@@ -189,6 +189,8 @@ pub(crate) struct BlobsOpen {
     pub(crate) when_full: Option<String>,
     /// The most a write through this handle may grow a folder directly in the set to, its files and its reservations together.
     pub(crate) max_folder_size: Option<u64>,
+    /// Keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set.
+    pub(crate) s3: Option<BlobsS3>,
 }
 
 #[cfg(feature = "blobs")]
@@ -208,6 +210,7 @@ impl Message for BlobsOpen {
                 6 => message.max_size = Some(codec::uint(r, "maxSize")?),
                 7 => message.when_full = Some(codec::str(r, "whenFull")?),
                 8 => message.max_folder_size = Some(codec::uint(r, "maxFolderSize")?),
+                9 => message.s3 = Some(BlobsS3::read(r)?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -248,6 +251,10 @@ impl Message for BlobsOpen {
             map.field(out, 8);
             codec::write_uint(out, max_folder_size);
         }
+        if let Some(s3) = &self.s3 {
+            map.field(out, 9);
+            codec::write_message(out, s3);
+        }
         map.close(out);
     }
 
@@ -261,6 +268,7 @@ impl Message for BlobsOpen {
             + self.max_size.map_or(0, |_| 10)
             + self.when_full.as_ref().map_or(0, |when_full| 1 + 5 + when_full.len())
             + self.max_folder_size.map_or(0, |_| 10)
+            + self.s3.as_ref().map_or(0, |s3| 1 + s3.size())
     }
 
     fn is_zero(&self) -> bool {
@@ -272,6 +280,111 @@ impl Message for BlobsOpen {
             && self.max_size.is_none()
             && self.when_full.is_none()
             && self.max_folder_size.is_none()
+            && self.s3.is_none()
+    }
+}
+
+/// A bucket of S3, or of a service that speaks as it does. The set keeps the
+/// endpoint, the bucket and the prefix; its keys stay in the server's memory.
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsS3 {
+    /// Https:// and a host.
+    pub(crate) endpoint: String,
+    pub(crate) bucket: String,
+    /// Us-east-1 when empty.
+    pub(crate) region: String,
+    /// What every object's key starts with.
+    pub(crate) prefix: String,
+    pub(crate) access_key: String,
+    pub(crate) secret_key: String,
+    /// How long an object stays once no file names it; 7 days when absent. Milliseconds.
+    pub(crate) keep: Option<u64>,
+    /// Takes the prefix over from the store that wrote it first.
+    pub(crate) adopt: bool,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsS3 {
+    const NAME: &'static str = "blobs.S3";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.endpoint = codec::str(r, "endpoint")?,
+                2 => message.bucket = codec::str(r, "bucket")?,
+                3 => message.region = codec::str(r, "region")?,
+                4 => message.prefix = codec::str(r, "prefix")?,
+                5 => message.access_key = codec::str(r, "accessKey")?,
+                6 => message.secret_key = codec::str(r, "secretKey")?,
+                7 => message.keep = Some(codec::uint(r, "keep")?),
+                8 => message.adopt = codec::bool(r, "adopt")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.endpoint.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.endpoint);
+        }
+        if !self.bucket.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.bucket);
+        }
+        if !self.region.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.region);
+        }
+        if !self.prefix.is_empty() {
+            map.field(out, 4);
+            codec::write_str(out, &self.prefix);
+        }
+        if !self.access_key.is_empty() {
+            map.field(out, 5);
+            codec::write_str(out, &self.access_key);
+        }
+        if !self.secret_key.is_empty() {
+            map.field(out, 6);
+            codec::write_str(out, &self.secret_key);
+        }
+        if let Some(keep) = &self.keep {
+            map.field(out, 7);
+            codec::write_uint(out, keep);
+        }
+        if self.adopt {
+            map.field(out, 8);
+            codec::write_bool(out, &self.adopt);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.endpoint.len()
+            + 1 + 5 + self.bucket.len()
+            + 1 + 5 + self.region.len()
+            + 1 + 5 + self.prefix.len()
+            + 1 + 5 + self.access_key.len()
+            + 1 + 5 + self.secret_key.len()
+            + self.keep.map_or(0, |_| 10)
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        self.endpoint.is_empty()
+            && self.bucket.is_empty()
+            && self.region.is_empty()
+            && self.prefix.is_empty()
+            && self.access_key.is_empty()
+            && self.secret_key.is_empty()
+            && self.keep.is_none()
+            && !self.adopt
     }
 }
 
@@ -1639,6 +1752,124 @@ impl Message for BlobsSlotAt {
             && self.folder.is_empty()
             && self.path.is_empty()
             && self.id == 0
+    }
+}
+
+/// An address that reads a file from its set's bucket, whoever has it.
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsLink {
+    pub(crate) handle: u64,
+    pub(crate) folder: Vec<String>,
+    pub(crate) path: String,
+    /// 7 days at most. Milliseconds.
+    pub(crate) ttl: u64,
+    /// What a browser saves the file as, rather than show it.
+    pub(crate) download: Option<String>,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsLink {
+    const NAME: &'static str = "blobs.Link";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.folder = codec::list(r, "folder", codec::str)?,
+                3 => message.path = codec::str(r, "path")?,
+                4 => message.ttl = codec::uint(r, "ttl")?,
+                5 => message.download = Some(codec::str(r, "download")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.folder.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.folder, codec::write_str);
+        }
+        if !self.path.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.path);
+        }
+        if self.ttl != 0 {
+            map.field(out, 4);
+            codec::write_uint(out, &self.ttl);
+        }
+        if let Some(download) = &self.download {
+            map.field(out, 5);
+            codec::write_str(out, download);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.folder, |item| 5 + item.len())
+            + 1 + 5 + self.path.len()
+            + 10
+            + self.download.as_ref().map_or(0, |download| 1 + 5 + download.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.folder.is_empty()
+            && self.path.is_empty()
+            && self.ttl == 0
+            && self.download.is_none()
+    }
+}
+
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsLinked {
+    /// None when no file is there; a slot's always is.
+    pub(crate) url: Option<String>,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsLinked {
+    const NAME: &'static str = "blobs.Linked";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.url = Some(codec::str(r, "url")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if let Some(url) = &self.url {
+            map.field(out, 1);
+            codec::write_str(out, url);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + self.url.as_ref().map_or(0, |url| 1 + 5 + url.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.url.is_none()
     }
 }
 
@@ -16481,6 +16712,13 @@ pub(crate) mod method {
     pub(crate) const BLOBS_COMMIT: u16 = 0x0417;
     #[cfg(feature = "blobs")]
     pub(crate) const BLOBS_CANCEL: u16 = 0x0418;
+    /// of a set in a bucket: a file's address; one a browser puts a slot's bytes to; whether they are there, landing them
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_LINK: u16 = 0x0419;
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_SLOT_LINK: u16 = 0x041a;
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_CHECK: u16 = 0x041b;
     /// Answers once the store has the message, not once anyone handled it; in a
     /// database's transaction, it is handed over once the transaction commits.
     #[cfg(feature = "channels")]
@@ -16819,6 +17057,12 @@ pub(crate) mod method {
             BLOBS_COMMIT => Some(Access::Write),
             #[cfg(feature = "blobs")]
             BLOBS_CANCEL => Some(Access::Write),
+            #[cfg(feature = "blobs")]
+            BLOBS_LINK => Some(Access::Read),
+            #[cfg(feature = "blobs")]
+            BLOBS_SLOT_LINK => Some(Access::Write),
+            #[cfg(feature = "blobs")]
+            BLOBS_CHECK => Some(Access::Write),
             #[cfg(feature = "channels")]
             CHANNELS_PUBLISH => Some(Access::Write),
             #[cfg(feature = "channels")]
@@ -17118,6 +17362,12 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("blobs.commit", 0x0417, "call"),
     #[cfg(feature = "blobs")]
     ("blobs.cancel", 0x0418, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.link", 0x0419, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.slotLink", 0x041a, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.check", 0x041b, "call"),
     #[cfg(feature = "channels")]
     ("channels.publish", 0x0a01, "call"),
     #[cfg(feature = "channels")]
@@ -17375,6 +17625,8 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         #[cfg(feature = "blobs")]
         "blobs.Open" => BlobsOpen::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
+        "blobs.S3" => BlobsS3::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
         "blobs.At" => BlobsAt::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.Info" => BlobsInfo::decode(body).map(|message| (message.encode(), message.size())),
@@ -17414,6 +17666,10 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "blobs.SlotFound" => BlobsSlotFound::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.SlotAt" => BlobsSlotAt::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.Link" => BlobsLink::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.Linked" => BlobsLinked::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.SetMaxSize" => BlobsSetMaxSize::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]

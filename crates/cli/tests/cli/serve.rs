@@ -302,7 +302,9 @@ fn a_tls_server_answers_over_its_certificate() {
 
     let mut roots = RootCertStore::empty();
     roots.add(certified.cert.der().clone()).unwrap();
-    let config = ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+    #[expect(deprecated, reason = "the server's own, as its remote.rs says")]
+    let ring = crypto::ring::default_provider();
+    let config = ClientConfig::builder_with_provider(Arc::new(ring))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)

@@ -21,8 +21,9 @@ path = "src/main.rs"
 # mcp: the server `tinystore mcp` runs, and the reads its tools share with the
 # commands; local: SERVE, the socket's path and the pipe's, which an embedded
 # store opened with cli publishes too; replication-tls: a node's links through
-# TLS, the rustls its remote clients are answered with already
-tinystore = { workspace = true, features = ["client", "mcp", "local", "replication-tls"] }
+# TLS, the rustls its remote clients are answered with already; s3: a set of
+# files keeps its bytes in a bucket
+tinystore = { workspace = true, features = ["client", "mcp", "local", "replication-tls", "s3"] }
 # the server's sockets and pipes, a private child's stdin, and the blocking pool
 # its stdout is written on; the library itself runs no async runtime
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "io-std", "macros", "signal", "sync", "time"] }

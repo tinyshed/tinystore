@@ -317,7 +317,7 @@ fn server_config(cert: &std::path::Path, key: &std::path::Path) -> Result<rustls
     }
     let key =
         PrivateKeyDer::from_pem_file(key).map_err(|error| Error::invalid(format!("{}: {error}", key.display())))?;
-    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ServerConfig::builder_with_provider(crate::tls::provider())
         .with_safe_default_protocol_versions()
         .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
         .map_err(tls_error)
@@ -337,7 +337,7 @@ pub(super) fn client_config(roots: &std::path::Path) -> Result<rustls::ClientCon
     if store.is_empty() {
         return Err(Error::invalid(format!("{}: no certificate to trust", roots.display())));
     }
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    Ok(rustls::ClientConfig::builder_with_provider(crate::tls::provider())
         .with_safe_default_protocol_versions()
         .map_err(tls_error)?
         .with_root_certificates(store)

@@ -8,6 +8,8 @@ use std::time::SystemTime;
 
 use super::{Owned, Upload, write};
 use crate::Result;
+#[cfg(feature = "s3")]
+use crate::aio::run;
 use crate::blobs::FileInfo;
 use crate::pool::Pool;
 
@@ -75,11 +77,36 @@ impl Slot {
         self.owned().upload()
     }
 
+    /// An address a browser puts the file's bytes to, straight into the
+    /// set's bucket, as [`crate::blobs::Slot::link`] makes one.
+    #[cfg(feature = "s3")]
+    pub fn link(&self) -> impl Future<Output = Result<String>> + Send + 'static {
+        let at = self.blocking.at().clone();
+        run::blocking(&self.pool, None, self.owned().what("a slot's link"), move || at.link())
+    }
+
+    /// Whether the slot's bytes are there, landing those a browser sent to
+    /// its link, as [`crate::blobs::Slot::check`] does.
+    #[cfg(feature = "s3")]
+    pub fn check(&self) -> impl Future<Output = Result<bool>> + Send + 'static {
+        let at = self.blocking.at().clone();
+        run::blocking(&self.pool, None, self.owned().what("a slot's check"), move || at.check())
+    }
+
     /// Makes the bytes put the file, replacing what the path holds, as
     /// [`crate::blobs::Slot::commit`] does.
     pub fn commit(&self) -> impl Future<Output = Result<FileInfo>> + Send + 'static {
         let (at, here) = (self.blocking.at().clone(), self.blocking.at().clone());
-        write(self.owned(), "a slot's commit", move |_, done| at.commit_then(done), move |_| here.commit())
+        let owned = self.owned();
+        async move {
+            // what a browser sent to the slot's link lands first, which asks the bucket
+            #[cfg(feature = "s3")]
+            if at.files.is_in_a_bucket() {
+                let (pool, what) = (Arc::clone(&owned.pool), owned.what("a slot's commit"));
+                return run::blocking(&pool, None, what, move || here.commit()).await;
+            }
+            write(owned, "a slot's commit", move |_, done| at.commit_then(done), move |_| here.commit()).await
+        }
     }
 
     /// Gives the place back and lets the bytes put go; a hold that ended

@@ -143,6 +143,14 @@ impl<'s> FilesBuilder<'s> {
         self
     }
 
+    /// Keeps the files' bytes in a bucket of S3, as
+    /// [`crate::blobs::FilesBuilder::s3`] does.
+    #[cfg(feature = "s3")]
+    pub fn s3(mut self, bucket: crate::blobs::S3) -> Self {
+        self.builder = self.builder.s3(bucket);
+        self
+    }
+
     /// Opens the set, a plain call made once at start: a first open may
     /// migrate blobs.db.
     pub fn open(self) -> Result<Files> {
@@ -234,6 +242,13 @@ impl Files {
         run::point(&self.pool, describe(&files, &path, "a head"), move || files.head(&path))
     }
 
+    /// An address that reads the file from its bucket for `lasts`, as
+    /// [`crate::blobs::Files::link`] makes one.
+    #[cfg(feature = "s3")]
+    pub fn link(&self, path: &str, lasts: Duration) -> impl Future<Output = Result<Option<String>>> + Send + 'static {
+        self.key(path).link(lasts)
+    }
+
     /// The place held at `path`, as [`crate::blobs::Files::slot`] finds it
     /// again after a restart; none when none is held or its hold ran out.
     pub fn slot(&self, path: &str) -> impl Future<Output = Result<Option<Slot>>> + Send + 'static {
@@ -314,6 +329,23 @@ impl FileCall<'_> {
     pub fn if_match(mut self, etag: impl Into<String>) -> Self {
         self.call = self.call.if_match(etag);
         self
+    }
+
+    /// The name a browser saves the file under when it follows the call's
+    /// [`link`](Self::link).
+    #[cfg(feature = "s3")]
+    pub fn download(mut self, name: impl Into<String>) -> Self {
+        self.call = self.call.download(name);
+        self
+    }
+
+    /// An address that reads the file from its bucket for `lasts`, as
+    /// [`crate::blobs::FileCall::link`] makes one.
+    #[cfg(feature = "s3")]
+    pub fn link(self, lasts: Duration) -> impl Future<Output = Result<Option<String>>> + Send + 'static {
+        let owned = self.owned();
+        let (pool, what) = (Arc::clone(&owned.pool), owned.what("a link"));
+        run::point(&pool, what, move || owned.call().link(lasts))
     }
 
     /// How long the body is; one longer or shorter is refused and leaves

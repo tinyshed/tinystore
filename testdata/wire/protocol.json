@@ -89,6 +89,34 @@
         "name": {
           "str": "name"
         },
+        "s3": {
+          "fields": {
+            "accessKey": {
+              "str": "accessKey"
+            },
+            "adopt": {
+              "bool": true
+            },
+            "bucket": {
+              "str": "bucket"
+            },
+            "endpoint": {
+              "str": "endpoint"
+            },
+            "keep": {
+              "uint": "1500"
+            },
+            "prefix": {
+              "str": "prefix"
+            },
+            "region": {
+              "str": "region"
+            },
+            "secretKey": {
+              "str": "secretKey"
+            }
+          }
+        },
         "ttl": {
           "uint": "1500"
         },
@@ -96,7 +124,7 @@
           "str": "whenFull"
         }
       },
-      "hex": "8801a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c08cd0327",
+      "hex": "8901a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c08cd0327098801a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c3",
       "message": "blobs.Open",
       "name": "blobs.Open with every field"
     },
@@ -105,6 +133,43 @@
       "hex": "80",
       "message": "blobs.Open",
       "name": "blobs.Open with no field"
+    },
+    {
+      "fields": {
+        "accessKey": {
+          "str": "accessKey"
+        },
+        "adopt": {
+          "bool": true
+        },
+        "bucket": {
+          "str": "bucket"
+        },
+        "endpoint": {
+          "str": "endpoint"
+        },
+        "keep": {
+          "uint": "1500"
+        },
+        "prefix": {
+          "str": "prefix"
+        },
+        "region": {
+          "str": "region"
+        },
+        "secretKey": {
+          "str": "secretKey"
+        }
+      },
+      "hex": "8801a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c3",
+      "message": "blobs.S3",
+      "name": "blobs.S3 with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.S3",
+      "name": "blobs.S3 with no field"
     },
     {
       "fields": {
@@ -798,6 +863,54 @@
       "hex": "80",
       "message": "blobs.SlotAt",
       "name": "blobs.SlotAt with no field"
+    },
+    {
+      "fields": {
+        "download": {
+          "str": "download"
+        },
+        "folder": {
+          "list": [
+            {
+              "str": "folder"
+            }
+          ]
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "path": {
+          "str": "path"
+        },
+        "ttl": {
+          "uint": "1500"
+        }
+      },
+      "hex": "85016b0291a6666f6c64657203a47061746804cd05dc05a8646f776e6c6f6164",
+      "message": "blobs.Link",
+      "name": "blobs.Link with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.Link",
+      "name": "blobs.Link with no field"
+    },
+    {
+      "fields": {
+        "url": {
+          "str": "url"
+        }
+      },
+      "hex": "8101a375726c",
+      "message": "blobs.Linked",
+      "name": "blobs.Linked with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.Linked",
+      "name": "blobs.Linked with no field"
     },
     {
       "fields": {
@@ -9678,6 +9791,7 @@
     "backup.write": 2049,
     "blobs.cancel": 1048,
     "blobs.changes": 1040,
+    "blobs.check": 1051,
     "blobs.clear": 1036,
     "blobs.commit": 1047,
     "blobs.copy": 1031,
@@ -9688,6 +9802,7 @@
     "blobs.get": 1028,
     "blobs.getOrCreate": 1042,
     "blobs.head": 1029,
+    "blobs.link": 1049,
     "blobs.list": 1034,
     "blobs.open": 1025,
     "blobs.put": 1026,
@@ -9697,6 +9812,7 @@
     "blobs.scan": 1039,
     "blobs.setMaxSize": 1043,
     "blobs.slot": 1046,
+    "blobs.slotLink": 1050,
     "blobs.trim": 1044,
     "blobs.upload": 1027,
     "blobs.usage": 1035,

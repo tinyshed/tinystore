@@ -1,7 +1,7 @@
 {
   "status": {
     "example": "tinystore status ./data",
-    "prints": "● ./data  served by tinystore 0.0.0 · pid 15324 · up 0s · durability not set: full, os for records and metrics\n\n  kv        80 KiB\n  jobs     141 KiB\n  blobs    237 KiB\n  sql/app   16 KiB\n  records   56 KiB\n  metrics  173 KiB\n  ────────────────\n  total    704 KiB"
+    "prints": "● ./data  served by tinystore 0.0.0 · pid 17996 · up 0s · durability not set: full, os for records and metrics\n\n  kv        80 KiB\n  jobs     141 KiB\n  blobs    277 KiB\n  sql/app   16 KiB\n  records   56 KiB\n  metrics  173 KiB\n  ────────────────\n  total    744 KiB"
   },
   "logs": {
     "example": "tinystore logs ./data -f",
@@ -25,7 +25,7 @@
   },
   "jobs list": {
     "example": "tinystore jobs ./data list emails welcome-",
-    "prints": "welcome-40  scheduled  23 Dec 01:58:06.353  attempt 0\nwelcome-41  scheduled  23 Dec 02:58:06.368  attempt 0"
+    "prints": "welcome-40  scheduled  23 Dec 02:46:02.150  attempt 0\nwelcome-41  scheduled  23 Dec 03:46:02.168  attempt 0"
   },
   "jobs counts": {
     "example": "tinystore jobs ./data counts emails",
@@ -33,7 +33,7 @@
   },
   "files list": {
     "example": "tinystore files ./data list avatars",
-    "prints": "users/42/avatar.png        8 B  23 Dec 00:58:06.420  image/png\nusers/43/avatar.png        8 B  23 Dec 00:58:06.437  image/png"
+    "prints": "users/42/avatar.png        8 B  23 Dec 01:46:02.234  image/png\nusers/43/avatar.png        8 B  23 Dec 01:46:02.253  image/png"
   },
   "files get": {
     "example": "tinystore files ./data get avatars users/42/avatar.png ./avatar.png",
@@ -57,27 +57,27 @@
   },
   "metrics read": {
     "example": "tinystore metrics ./data read ping_rtt_ms --where target=poland --since 1h",
-    "prints": "ping_rtt_ms{target=\"poland\"}   22 Dec 23:58 – 23 Dec 00:58 Europe/Moscow · 60 samples\n  22 Dec 23:59:06.541   24.6\n  23 Dec 00:00:06.541   23.8\n  23 Dec 00:01:06.541   23\n  23 Dec 00:02:06.541   24.2\n  23 Dec 00:03:06.541   23.4\n  23 Dec 00:04:06.541   24.6\n  23 Dec 00:05:06.541   23.8\n  23 Dec 00:06:06.541   23\n  23 Dec 00:07:06.541   24.2\n  23 Dec 00:08:06.541   23.4\n  23 Dec 00:09:06.541   24.6\n…"
+    "prints": "ping_rtt_ms{target=\"poland\"}   23 Dec 00:46–01:46 Europe/Moscow · 60 samples\n  00:47:02.380   24.6\n  00:48:02.380   23.8\n  00:49:02.380   23\n  00:50:02.380   24.2\n  00:51:02.380   23.4\n  00:52:02.380   24.6\n  00:53:02.380   23.8\n  00:54:02.380   23\n  00:55:02.380   24.2\n  00:56:02.380   23.4\n  00:57:02.380   24.6\n…"
   },
   "metrics aggregate": {
     "example": "tinystore metrics ./data aggregate ping_rtt_ms --since 1h --every 10m --op max --by target",
-    "prints": "ping_rtt_ms max every 10m   22 Dec 23:58 – 23 Dec 00:58 Europe/Moscow\n                    finland   poland   sweden\n  22 Dec 23:50:00        31     24.6     41.6\n  23 Dec 00:00:00      32.6     24.6     41.6\n  23 Dec 00:10:00      32.6     24.6     41.6\n  23 Dec 00:20:00      32.6     24.6     41.6\n  23 Dec 00:30:00      32.6     24.6     41.6\n  23 Dec 00:40:00      32.6     24.6     41.6\n  23 Dec 00:50:00      32.6     24.6     41.6"
+    "prints": "ping_rtt_ms max every 10m   23 Dec 00:46–01:46 Europe/Moscow\n             finland   poland   sweden\n  00:40:00      32.2     24.6     41.6\n  00:50:00      32.6     24.6     41.6\n  01:00:00      32.6     24.6     41.6\n  01:10:00      32.6     24.6     41.6\n  01:20:00      32.6     24.6     41.6\n  01:30:00      32.6     24.6     41.6\n  01:40:00      32.6     24.6     41.6"
   },
   "metrics export": {
     "example": "tinystore metrics ./data export",
-    "prints": "# TYPE http_requests_total counter\nhttp_requests_total{route=\"/api/chat\"} 3383 1797976686541\n# TYPE ping_rtt_ms gauge\nping_rtt_ms{target=\"finland\"} 31.8 1797976686541\nping_rtt_ms{target=\"sweden\"} 40.4 1797976686541\nping_rtt_ms{target=\"poland\"} 23.4 1797976686541"
+    "prints": "# TYPE http_requests_total counter\nhttp_requests_total{route=\"/api/chat\"} 3383 1797979562380\n# TYPE ping_rtt_ms gauge\nping_rtt_ms{target=\"finland\"} 31.8 1797979562380\nping_rtt_ms{target=\"sweden\"} 40.4 1797979562380\nping_rtt_ms{target=\"poland\"} 23.4 1797979562380"
   },
   "metrics scrape": {
     "example": "tinystore metrics ./data scrape --listen 127.0.0.1:9464",
-    "prints": "tinystore metrics scrape: --listen 127.0.0.1:9464: Обычно разрешается только одно использование адреса сокета (протокол/сетевой адрес/порт). (os error 10048)"
+    "prints": "tinystore metrics scrape: answering Prometheus on http://127.0.0.1:9464/metrics · Ctrl+C stops"
   },
   "events list": {
     "example": "tinystore events ./data list audit --since 1h",
-    "prints": "00:58:06.505 EVENT audit  role.changed  role=admin user=42\n00:58:06.519 EVENT audit  login  user=43"
+    "prints": "01:46:02.334 EVENT audit  role.changed  role=admin user=42\n01:46:02.350 EVENT audit  login  user=43"
   },
   "events export": {
     "example": "tinystore events ./data export audit > audit.jsonl",
-    "prints": "{\"time\":\"2026-12-22T21:58:06.505Z\",\"stream\":\"audit\",\"event\":\"role.changed\",\"role\":\"admin\",\"user\":42}\n{\"time\":\"2026-12-22T21:58:06.519Z\",\"stream\":\"audit\",\"event\":\"login\",\"user\":43}"
+    "prints": "{\"time\":\"2026-12-22T22:46:02.334Z\",\"stream\":\"audit\",\"event\":\"role.changed\",\"role\":\"admin\",\"user\":42}\n{\"time\":\"2026-12-22T22:46:02.350Z\",\"stream\":\"audit\",\"event\":\"login\",\"user\":43}"
   },
   "events count": {
     "example": "tinystore events ./data count activity --by event --since 7d",
@@ -157,19 +157,19 @@
   },
   "stop": {
     "example": "tinystore stop ./data",
-    "prints": "● ./data  stopped in 0.1s · pid 32628"
+    "prints": "● ./data  stopped in 0.1s · pid 22552"
   },
   "backup": {
     "example": "tinystore backup ./data backup.zip",
-    "prints": "● ./data  backed up to backup.zip · 6 files, 408 KiB"
+    "prints": "● ./data  backed up to backup.zip · 6 files, 448 KiB"
   },
   "restore": {
     "example": "tinystore restore backup.zip ./data2",
-    "prints": "● ./data2  restored from backup.zip · 6 files, 408 KiB"
+    "prints": "● ./data2  restored from backup.zip · 6 files, 448 KiB"
   },
   "verify": {
     "example": "tinystore verify backup.zip",
-    "prints": "● backup.zip  ok · 6 files · 408 KiB · checked in 0.1s\n  a restore of it writes 417792 bytes"
+    "prints": "● backup.zip  ok · 6 files · 448 KiB · checked in 0.1s\n  a restore of it writes 458752 bytes"
   },
   "mcp": {
     "example": "claude mcp add tinystore -- tinystore mcp ./data",
@@ -177,7 +177,7 @@
   },
   "token": {
     "example": "tinystore token new admin >> tokens.txt",
-    "prints": "admin nbA6CbXYKWkc64AD42YWXL_otL3lagveDIeuYcR4C2M"
+    "prints": "admin dOFCPP4eRZ1Jns6BEl8mNXG8l9iqItdCQdluVwnSGNQ"
   },
   "lock hold": {
     "example": "tinystore lock ./data hold cron nightly-backup -- ./backup.sh",

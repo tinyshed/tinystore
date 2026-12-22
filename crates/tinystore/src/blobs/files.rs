@@ -39,6 +39,8 @@ pub struct FilesBuilder<'s> {
     max_file_size: Option<u64>,
     max_folder_size: Option<u64>,
     ceiling: Asked,
+    #[cfg(feature = "s3")]
+    s3: Option<super::S3>,
     /// Its reads record no use and its open writes no ceiling: a connection
     /// that only reads, and the command line's look from outside.
     observing: bool,
@@ -73,6 +75,8 @@ impl<'s> FilesBuilder<'s> {
             max_file_size: None,
             max_folder_size: None,
             ceiling: Asked::default(),
+            #[cfg(feature = "s3")]
+            s3: None,
             observing: false,
         }
     }
@@ -128,6 +132,17 @@ impl<'s> FilesBuilder<'s> {
         self
     }
 
+    /// Keeps the files' bytes in a bucket of S3, their rows here as ever: a
+    /// list, a ceiling, a copy and a transaction ask the bucket nothing. The
+    /// set keeps which bucket, never its keys, which each process that reads
+    /// or writes the bytes gives at an open. A set that holds files on this
+    /// disk takes no bucket, and one of another bucket is a `conflict`.
+    #[cfg(feature = "s3")]
+    pub fn s3(mut self, bucket: super::S3) -> Self {
+        self.s3 = Some(bucket);
+        self
+    }
+
     /// Opens the set for a look from outside: its reads record no use, and
     /// its open writes no ceiling.
     #[cfg(any(feature = "wire", feature = "client"))]
@@ -149,7 +164,9 @@ impl<'s> FilesBuilder<'s> {
         };
         let set = blobs.set_id(&self.name)?;
         let observing = self.observing || beside;
-        let files = Files {
+        let far = blobs.is_far(set)?;
+        #[cfg_attr(not(feature = "s3"), expect(unused_mut, reason = "an open with a bucket alone moves its bytes"))]
+        let mut files = Files {
             blobs,
             name: Arc::from(self.name),
             set,
@@ -159,8 +176,16 @@ impl<'s> FilesBuilder<'s> {
             max_file_size: self.max_file_size,
             max_folder_size: self.max_folder_size,
             policy: Arc::new(Policy { idle: self.idle, observing }),
+            far,
         };
         self.ceiling.settle(&files, !observing).map_err(|error| error.within(files.describe()))?;
+        #[cfg(feature = "s3")]
+        if let Some(bucket) = self.s3 {
+            #[cfg(feature = "replication")]
+            let observing = observing || files.is_copy();
+            files.settle_bucket(bucket, !observing).map_err(|error| error.within(files.describe()))?;
+            files.far = true;
+        }
         Ok(files)
     }
 }
@@ -180,6 +205,8 @@ pub struct Files {
     pub(crate) max_file_size: Option<u64>,
     pub(super) max_folder_size: Option<u64>,
     policy: Arc<Policy>,
+    /// Whether its bytes lie in a bucket, as its row said when it opened.
+    pub(super) far: bool,
 }
 
 /// What the uses a set's reads record follow, shared by every folder of one
@@ -269,6 +296,13 @@ impl Files {
         found.map_err(|error| self.fail(&whole, error))
     }
 
+    /// An address that reads the file from its bucket, as [`FileCall::link`]
+    /// makes one.
+    #[cfg(feature = "s3")]
+    pub fn link(&self, path: &str, lasts: Duration) -> Result<Option<String>> {
+        self.key(path).link(lasts)
+    }
+
     /// Removes the file at the path; nothing to remove is not an error.
     pub fn delete(&self, path: &str) -> Result<()> {
         self.key(path).delete()
@@ -299,6 +333,12 @@ impl Files {
     #[cfg(any(feature = "replication", feature = "async"))]
     pub(crate) fn call(&self, path: &str, options: Options) -> FileCall<'_> {
         FileCall::new(self, path, options)
+    }
+
+    /// Whether the set's bytes lie in a bucket.
+    #[cfg(all(feature = "s3", feature = "async"))]
+    pub(crate) fn is_in_a_bucket(&self) -> bool {
+        self.far
     }
 
     /// Whether the set's file is a copy, whose home takes its writes.
@@ -451,7 +491,7 @@ impl Files {
     ) -> (usize, Writing<Option<FileInfo>>) {
         let bytes = match &content.place {
             Place::Inline(body) => body.len(),
-            Place::File | Place::Shared | Place::Held => 0,
+            _ => 0,
         };
         if let Some(slot) = options.slot {
             return (bytes, self.landing(whole, slot, content));
@@ -631,6 +671,9 @@ pub(crate) struct Options {
     pub(crate) timeout: Option<Duration>,
     /// The run of a getOrCreate a write lands, by its owner.
     pub(crate) fill: Option<i64>,
+    /// What a browser saves a link's file as.
+    #[cfg(feature = "s3")]
+    pub(crate) download: Option<String>,
     /// The hold a write's bytes land in, by its id, rather than the path.
     pub(crate) slot: Option<i64>,
 }
@@ -709,6 +752,24 @@ impl<'f> FileCall<'f> {
     pub fn if_match(mut self, etag: impl Into<String>) -> Self {
         self.options.if_match = Some(etag.into());
         self
+    }
+
+    /// The name a browser saves the file under when it follows the call's
+    /// [`link`](Self::link), rather than show it.
+    #[cfg(feature = "s3")]
+    pub fn download(mut self, name: impl Into<String>) -> Self {
+        self.options.download = Some(name.into());
+        self
+    }
+
+    /// An address that reads the file from its bucket for `lasts`, 7 days at
+    /// most, whoever has it, under its own type; none when no file is there.
+    /// It counts as a use of the file. A set on this disk is `invalid`.
+    #[cfg(feature = "s3")]
+    pub fn link(self, lasts: Duration) -> Result<Option<String>> {
+        let whole = self.files.whole(&self.path)?;
+        let link = self.files.read_link(&whole, lasts, self.options.download.as_deref());
+        link.map_err(|error| self.files.fail(&whole, error))
     }
 
     /// How long the body is; one longer or shorter is refused and leaves

@@ -22,8 +22,9 @@ python = ["dep:pyo3"]
 node = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
 
 [dependencies]
-# local: a store an SDK opens embedded with cli serves the command line
-tinystore = { workspace = true, features = ["local"] }
+# local: a store an SDK opens embedded with cli serves the command line;
+# s3: a set of files keeps its bytes in a bucket
+tinystore = { workspace = true, features = ["local", "s3"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py312"], optional = true }
 napi = { version = "3.14.2", default-features = false, features = ["napi8"], optional = true }
 napi-derive = { version = "3.6.12", optional = true }

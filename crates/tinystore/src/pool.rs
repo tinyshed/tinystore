@@ -23,6 +23,10 @@ use crate::engine::{Engine, Host};
 /// carry. A job that must run, a commit's lead, finds as many again beside
 /// them when these are all busy (`Pool::run_always`).
 pub(crate) const MOST: usize = 16;
+/// Threads beside those that jobs asking a bucket leave the pool to: past
+/// them such a job holds its place among the pool's most.
+#[cfg(feature = "s3")]
+const AWAY: usize = 64;
 /// How long a thread that found no job looks for the next before it sleeps.
 /// Waking a thread that sleeps costs more than a point read, and under a
 /// hypervisor ten times more: a read through the pool took 52 microseconds
@@ -38,6 +42,12 @@ pub(crate) const THREAD: &str = "tinystore-pool";
 /// thread of the pool is busy or once the pool stopped.
 #[cfg(feature = "async")]
 pub(crate) const ALONE: &str = "tinystore-alone";
+
+#[cfg(feature = "s3")]
+thread_local! {
+    /// The pool this thread is one of.
+    static OF: std::cell::RefCell<std::sync::Weak<Pool>> = const { std::cell::RefCell::new(std::sync::Weak::new()) };
+}
 
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
@@ -82,6 +92,10 @@ struct Queue {
     /// for nothing.
     dense: bool,
     started: usize,
+    /// Threads whose job waits for a bucket far away, which others stand in
+    /// for meanwhile.
+    #[cfg(feature = "s3")]
+    away: usize,
     /// Threads started that have not looked at the queue yet: each takes a
     /// job waiting, so a job they will take starts no thread more.
     coming: usize,
@@ -270,7 +284,7 @@ impl Pool {
         queue.jobs.push_back(job);
         self.waiting.store(queue.jobs.len(), Ordering::Release);
         let taken = queue.lingering && queue.jobs.len() == 1;
-        if !taken && queue.idle == 0 && queue.started < MOST {
+        if !taken && queue.idle == 0 && queue.started < queue.most() {
             queue.started += 1;
             queue.coming += 1;
             drop(queue);
@@ -306,6 +320,8 @@ impl Pool {
     }
 
     fn work(self: &Arc<Self>) {
+        #[cfg(feature = "s3")]
+        OF.set(Arc::downgrade(self));
         let mut queue = self.lock();
         queue.coming -= 1;
         loop {
@@ -373,7 +389,51 @@ impl Pool {
     }
 }
 
+/// Runs `work`, which waits for a machine far away, and has another thread
+/// stand in for this one meanwhile when it is a pool's: sixteen reads of a
+/// slow bucket would otherwise hold up every commit of the store.
+#[cfg(feature = "s3")]
+pub(crate) fn away<T>(work: impl FnOnce() -> T) -> T {
+    let pool = OF.with_borrow(std::sync::Weak::upgrade);
+    let _back = pool.map(Pool::leave);
+    work()
+}
+
+/// A thread's leave of its pool, over as this is dropped.
+#[cfg(feature = "s3")]
+struct Leave(Arc<Pool>);
+
+#[cfg(feature = "s3")]
+impl Pool {
+    fn leave(self: Arc<Self>) -> Leave {
+        let mut queue = self.lock();
+        queue.away += 1;
+        // the jobs behind this one have no one else coming for them
+        let starts = queue.starts_one();
+        drop(queue);
+        if starts {
+            self.start();
+        }
+        Leave(self)
+    }
+}
+
+#[cfg(feature = "s3")]
+impl Drop for Leave {
+    fn drop(&mut self) {
+        self.0.lock().away -= 1;
+    }
+}
+
 impl Queue {
+    /// Threads the pool runs at most now.
+    fn most(&self) -> usize {
+        #[cfg(feature = "s3")]
+        return MOST + self.away.min(AWAY);
+        #[cfg(not(feature = "s3"))]
+        MOST
+    }
+
     /// Until when a thread that found no job looks for the next: the linger
     /// after the queue emptied, while the flow is dense and no thread looks
     /// already.
@@ -388,7 +448,7 @@ impl Queue {
     #[cfg(feature = "async")]
     fn busy(&self) -> bool {
         let free = self.idle + self.coming + usize::from(self.lingering);
-        self.started >= MOST && self.jobs.len() >= free
+        self.started >= self.most() && self.jobs.len() >= free
     }
 
     /// Whether to wake a thread: a job waits, a thread sleeps, and no thread
@@ -408,8 +468,11 @@ impl Queue {
     /// woke, and started none. A pool that closes starts none. It counts the
     /// thread as started and coming.
     fn starts_one(&mut self) -> bool {
-        let starts =
-            self.jobs.len() > self.coming && self.idle == 0 && !self.lingering && !self.stopped && self.started < MOST;
+        let starts = self.jobs.len() > self.coming
+            && self.idle == 0
+            && !self.lingering
+            && !self.stopped
+            && self.started < self.most();
         self.started += usize::from(starts);
         self.coming += usize::from(starts);
         starts

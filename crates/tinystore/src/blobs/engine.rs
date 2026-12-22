@@ -36,6 +36,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::of(4, "0004_cache.sql", include_str!("migrations/0004_cache.sql")),
     Migration::of(5, "0005_claims.sql", include_str!("migrations/0005_claims.sql")),
     Migration::of(6, "0006_holds.sql", include_str!("migrations/0006_holds.sql")),
+    Migration::of(7, "0007_buckets.sql", include_str!("migrations/0007_buckets.sql")),
 ];
 /// A database's files, whose tables are made with blobs.db's names of its
 /// step 2: a step after it goes to both histories, the next of each, but for
@@ -46,6 +47,7 @@ const IN_A_DATABASE: &[Migration] = &[
     Migration::of(2, "0002_cache.sql", include_str!("migrations/0002_cache.sql")),
     Migration::of(3, "0003_claims.sql", include_str!("migrations/0003_claims.sql")),
     Migration::of(4, "0004_holds.sql", include_str!("migrations/0004_holds.sql")),
+    Migration::of(5, "0005_buckets.sql", include_str!("migrations/0005_buckets.sql")),
 ];
 /// A content id taken in a database's transaction, which a rollback gives
 /// back with every row the transaction wrote.
@@ -81,9 +83,17 @@ pub(crate) struct Blobs {
     /// The store, for the writes a copy passes to its home.
     #[cfg(feature = "replication")]
     store: crate::store::WeakStore,
+    /// The buckets this process has the keys of, by the set that keeps its
+    /// bytes in each.
+    #[cfg(feature = "s3")]
+    pub(super) buckets: Mutex<HashMap<i64, Arc<super::s3::Bucket>>>,
+    /// Whether a turn of the buckets' worker is under way.
+    #[cfg(feature = "s3")]
+    pub(super) leaving: std::sync::atomic::AtomicBool,
     /// The store's pool, which an awaited call on files made from blocking
-    /// ones runs on: the pool holds no store, so this keeps none open.
-    #[cfg(feature = "async")]
+    /// ones runs on, and the buckets' worker: the pool holds no store, so
+    /// this keeps none open.
+    #[cfg(any(feature = "async", feature = "s3"))]
     pub(crate) pool: Arc<crate::pool::Pool>,
     _claim: Option<Claim>,
 }
@@ -243,7 +253,7 @@ struct Opening<'s> {
     /// file a connection that only reads opened, beside the database's own.
     claim: Option<Claim>,
     migrations: &'static [Migration],
-    #[cfg(feature = "async")]
+    #[cfg(any(feature = "async", feature = "s3"))]
     pool: Arc<crate::pool::Pool>,
 }
 
@@ -280,7 +290,11 @@ impl Opening<'_> {
             fills: super::filling::Fills::default(),
             #[cfg(feature = "replication")]
             store: store.downgrade(),
-            #[cfg(feature = "async")]
+            #[cfg(feature = "s3")]
+            buckets: Mutex::new(HashMap::new()),
+            #[cfg(feature = "s3")]
+            leaving: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(any(feature = "async", feature = "s3"))]
             pool: self.pool,
             _claim: self.claim,
         });
@@ -301,6 +315,8 @@ impl Opening<'_> {
             weak.upgrade().filter(|blobs| !blobs.file.is_copy()).map_or(Ok(()), |blobs| {
                 // a burst of reads otherwise keeps its readers open for good
                 blobs.file.sweep();
+                #[cfg(feature = "s3")]
+                blobs.work_at_buckets();
                 blobs.maintain().map(drop)
             })
         })?;
@@ -315,9 +331,11 @@ impl Opening<'_> {
 /// blobs' directory in the store's, and its file in it.
 const DIR: &str = "blobs";
 const FILE: &str = "blobs.db";
-const SELECT_NAMED: &str = "select id from _tinystore_blobs_contents where inline = 0 and names > 0 order by id";
+const SELECT_NAMED: &str = "select id from _tinystore_blobs_contents where inline = 0 and names > 0 and key is null
+    order by id";
 #[cfg(feature = "replication")]
-const SELECT_AFTER: &str = "select id from _tinystore_blobs_contents where inline = 0 and id > ?1 order by id";
+const SELECT_AFTER: &str = "select id from _tinystore_blobs_contents where inline = 0 and id > ?1 and key is null
+    order by id";
 #[cfg(feature = "replication")]
 const HAS_CONTENTS: &str = "select count(*) from sqlite_schema where name = '_tinystore_blobs_contents'";
 
@@ -333,7 +351,7 @@ impl Blobs {
     /// removed before anything is written.
     pub(crate) fn of(store: &Store) -> Result<Arc<Blobs>> {
         // found first: an engine's open holds the lock a second open waits for
-        #[cfg(feature = "async")]
+        #[cfg(any(feature = "async", feature = "s3"))]
         let pool = crate::pool::Pool::of(store)?;
         store.engine(|store| {
             let claim = store.claim(DIR)?;
@@ -341,9 +359,9 @@ impl Blobs {
             let file = Arc::new(store.open_file(&format!("{DIR}/{FILE}"), config)?);
             let kept = Kept { file: format!("{DIR}/{FILE}"), folder: DIR.to_owned(), lent_by: None };
             let (dir, claim) = (claim.path().to_owned(), Some(claim));
-            #[cfg(feature = "async")]
+            #[cfg(any(feature = "async", feature = "s3"))]
             let opening = Opening { store, file, kept, dir, claim, migrations: MIGRATIONS, pool };
-            #[cfg(not(feature = "async"))]
+            #[cfg(not(any(feature = "async", feature = "s3")))]
             let opening = Opening { store, file, kept, dir, claim, migrations: MIGRATIONS };
             opening.start()
         })
@@ -374,7 +392,7 @@ impl Blobs {
             let dir = store.dir().join(&folder);
             let kept = Kept { file: file_name, folder, lent_by: Some(shared.owner().to_owned()) };
             let file = Arc::clone(shared.file());
-            #[cfg(feature = "async")]
+            #[cfg(any(feature = "async", feature = "s3"))]
             let opening = Opening {
                 store,
                 file,
@@ -384,7 +402,7 @@ impl Blobs {
                 migrations: IN_A_DATABASE,
                 pool: crate::pool::Pool::of(store)?,
             };
-            #[cfg(not(feature = "async"))]
+            #[cfg(not(any(feature = "async", feature = "s3")))]
             let opening = Opening { store, file, kept, dir, claim, migrations: IN_A_DATABASE };
             opening.start()
         })
@@ -574,6 +592,14 @@ impl Blobs {
         Ok(id)
     }
 
+    /// Whether a set's bytes lie in a bucket.
+    pub(super) fn is_far(&self, set: i64) -> Result<bool> {
+        const IS_FAR: &str = "select place is not null from _tinystore_blobs_sets where id = ?1";
+        let far: Vec<bool> =
+            self.file.read(|c| rows_of(c, (IS_FAR, "blobs: a set's bucket"), [set], |row| row.get(0)))?;
+        Ok(far.first().copied().unwrap_or(false))
+    }
+
     /// The store's clock, as the rows keep it: unix milliseconds.
     pub(crate) fn now(&self) -> i64 {
         unix_millis(self.clock.now())
@@ -613,13 +639,18 @@ pub(super) use crate::sqlite::query_cached as rows_of;
 const SELECT_SIZES: &str = "select name, size from _tinystore_blobs_sets order by id";
 
 impl crate::probe::Sample for Blobs {
-    /// What each set holds now: `tinystore_files_bytes`, by set.
+    /// What each set holds now, `tinystore_files_bytes`, and the objects its
+    /// bucket has that no file names, `tinystore_files_leaving`, by set.
     fn sample(&self, probe: &crate::probe::Probe) {
         let sizes: Result<Vec<(String, i64)>> = self.file.read(|connection| {
             rows_of(connection, (SELECT_SIZES, "blobs: its sets' sizes"), [], |row| Ok((row.get(0)?, row.get(1)?)))
         });
         for (set, size) in sizes.unwrap_or_default() {
             probe.set("tinystore_files_bytes", &[("set", &set)], size as f64);
+        }
+        #[cfg(feature = "s3")]
+        for (set, waiting) in self.objects_leaving() {
+            probe.set("tinystore_files_leaving", &[("set", &set)], waiting as f64);
         }
     }
 }

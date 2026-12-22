@@ -115,7 +115,9 @@ pub(crate) fn acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, String> {
         return Err(format!("{}: no certificate", cert.display()));
     }
     let key = PrivateKeyDer::from_pem_file(key).map_err(|error| format!("{}: {error}", key.display()))?;
-    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    #[expect(deprecated, reason = "deprecated for its key exchange, not for a fault: aws-lc costs a build its CMake")]
+    let ring = ring::default_provider();
+    let config = ServerConfig::builder_with_provider(Arc::new(ring))
         .with_safe_default_protocol_versions()
         .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
         .map_err(|error| format!("the certificate and its key: {error}"))?;

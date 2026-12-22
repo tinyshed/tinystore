@@ -799,6 +799,9 @@ carries.
 | `0x0416` | blobs.slot        | read  | `blobs.At`         | `blobs.SlotFound`                          |
 | `0x0417` | blobs.commit      | write | `blobs.SlotAt`     | `blobs.Info`                               |
 | `0x0418` | blobs.cancel      | write | `blobs.SlotAt`     | `Empty`                                    |
+| `0x0419` | blobs.link        | read  | `blobs.Link`       | `blobs.Linked`                             |
+| `0x041a` | blobs.slotLink    | write | `blobs.SlotAt`     | `blobs.Linked`                             |
+| `0x041b` | blobs.check       | write | `blobs.SlotAt`     | `blobs.Found`                              |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/blobs.wire`. `blobs.upload` takes a file's

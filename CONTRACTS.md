@@ -229,6 +229,10 @@ These contracts are what does not.
 - **BLOB-28** A reservation whose hold ran out MUST give its place to the next write that needs it, without waiting for maintenance, and its `put` and `commit` MUST fail `lost`.
 - **BLOB-29** A slot's `commit` MUST publish exactly the bytes put, whole, and MUST NOT fail for room; without bytes it MUST fail `invalid` and keep the hold.
 - **BLOB-30** A `reserve`, a `commit` and a `cancel` inside a database's transaction MUST commit with its rows or not at all; a slot whose bytes landed MUST survive a restart until its hold runs out.
+- **BLOB-31** A set in a bucket MUST keep its rows, ceilings, reservations and transactions as one on the store's disk does, and no call MUST wait for the bucket while it holds a file's writer.
+- **BLOB-32** A file MUST NOT name an object that was not whole in the bucket at its commit; an object no file names MUST be deleted once its `keep` is over, through a crash and a bucket that does not answer.
+- **BLOB-33** What a slot's link writes once its bytes landed MUST NOT change the file.
+- **BLOB-34** A store that does not own a bucket's prefix, another having written there first, MUST delete no object under it until an open adopts it.
 
 ### Records
 
@@ -396,6 +400,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **SEC-06** On Linux, macOS and Windows alike, a local user other than the one a local server runs as, short of root or an administrator, MUST NOT read its `SERVE` nor connect to its socket or named pipe, whatever the store's directory lets other users do.
 - **SEC-07** On Linux, macOS and Windows alike, a store opened with `cli` MUST admit no local user other than the one its program runs as, short of root or an administrator, to its `SERVE` or its endpoint, as SEC-06 asks of a server.
 - **SEC-08** `console` MUST refuse an address other machines reach without `--tokens`; with them every route MUST refuse a request without one of them; without them a request whose `Host` does not name this machine to itself MUST be refused; a page of another site MUST read nothing.
+- **SEC-09** The keys of a bucket MUST NOT be in a file of the store, a log, an error or a debug print, nor an address signed with them in a log or an error; a connection that came with a token MUST NOT name a bucket.
 
 ## 8. Backup and recovery
 

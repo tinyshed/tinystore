@@ -31,6 +31,8 @@ mod list;
 mod maintain;
 mod paths;
 mod read;
+#[cfg(feature = "s3")]
+pub(crate) mod s3;
 mod scrub;
 mod slot;
 #[cfg(feature = "sql")]
@@ -69,6 +71,8 @@ pub use maintain::{Maintenance, maintain};
 pub use read::StoredFile;
 #[cfg(feature = "async")]
 pub(crate) use read::{PIECE, position_after};
+#[cfg(feature = "s3")]
+pub use s3::S3;
 #[cfg(feature = "wire")]
 pub(crate) use slot::HoldAt;
 pub use slot::Slot;

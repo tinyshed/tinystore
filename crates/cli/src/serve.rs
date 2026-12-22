@@ -3,10 +3,11 @@
 //! every client `GOAWAY`, lets the streams running finish, removes `SERVE`,
 //! and only then lets go of the directory.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -105,11 +106,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let private = matches!(serve.transport, Transport::Stdio);
     // every connection is given them; one that came with a token reaches no other folder
     let directories = (!serve.directories.is_empty()).then(|| Arc::new(serve.directories.clone()));
+    let buckets = (!serve.buckets.is_empty()).then(|| Arc::new(serve.buckets.clone()));
+    let given = Given { directories, buckets };
     let served = on_a_runtime(private, async {
         match serve.transport {
-            Transport::Stdio => stdio(&store, clock, directories).await,
+            Transport::Stdio => stdio(&store, clock, given).await,
             Transport::Local { sidecar } => {
-                let listening = Listening { sidecar, idle: serve.idle, console, started, shown, directories };
+                let listening = Listening { sidecar, idle: serve.idle, console, started, shown, given };
                 listen(&store, listening, remote).await
             }
         }
@@ -183,9 +186,9 @@ fn open(dir: &Path, options: Options) -> Result<Store, (ExitCode, String)> {
 
 /// A private child: one client, the parent, on stdin and stdout. The end of
 /// stdin asks the server to leave, once what was asked of it is answered.
-async fn stdio(store: &Store, clock: Option<Arc<TestClock>>, directories: Option<Directories>) -> io::Result<()> {
+async fn stdio(store: &Store, clock: Option<Arc<TestClock>>, given: Given) -> io::Result<()> {
     let (closing, closed) = watch::channel(false);
-    let connect = Connect { stop: Some(stop_by(closing)), clock, directories, ..Connect::default() };
+    let connect = Connect { stop: Some(stop_by(closing)), clock, ..given.connect() };
     connection::serve(tokio::io::stdin(), frames_out()?, store, connect, closed).await;
     Ok(())
 }
@@ -216,17 +219,28 @@ struct Listening {
     idle: Option<Duration>,
     console: Console,
     started: Instant,
-    directories: Option<Directories>,
+    given: Given,
 }
 
-/// The folders `--directory` gave the server, by their directory's name.
-type Directories = Arc<std::collections::BTreeMap<String, std::path::PathBuf>>;
+/// What every connection of the server is given: the folders of
+/// `--directory` and the buckets of `--s3`, by name.
+#[derive(Clone)]
+struct Given {
+    directories: Option<Arc<BTreeMap<String, PathBuf>>>,
+    buckets: Option<Arc<BTreeMap<String, tinystore::blobs::S3>>>,
+}
+
+impl Given {
+    fn connect(&self) -> Connect {
+        Connect { directories: self.directories.clone(), buckets: self.buckets.clone(), ..Connect::default() }
+    }
+}
 
 /// A server for as many clients as come, until it is stopped, idles out or
 /// hears Ctrl+C: on a socket or a named pipe that `SERVE` names, and on TCP
 /// when `--listen` says.
 async fn listen(store: &Store, listening: Listening, remote: Option<remote::Ready>) -> io::Result<()> {
-    let Listening { shown, sidecar, idle, console, started, directories } = listening;
+    let Listening { shown, sidecar, idle, console, started, given } = listening;
     let server = local::server_dir(store.dir())?;
     local::unpublish(&server)?;
     let (listener, endpoint) = Listener::bind(store.dir(), &server)?;
@@ -242,12 +256,7 @@ async fn listen(store: &Store, listening: Listening, remote: Option<remote::Read
     let serve = local::Serve::new(endpoints, if sidecar { Holder::Sidecar } else { Holder::Server })?;
     let (closing, closed) = watch::channel(false);
     let stop = stop_by(closing.clone());
-    let connect = Connect {
-        prove: Some(serve.prove()),
-        stop: Some(Arc::clone(&stop)),
-        directories: directories.clone(),
-        ..Connect::default()
-    };
+    let connect = Connect { prove: Some(serve.prove()), stop: Some(Arc::clone(&stop)), ..given.connect() };
     local::publish(&server, &serve)?;
     console.serving(&shown, store.dir(), &serve.endpoints, sidecar, started.elapsed());
     let (clients, counted) = watch::channel(0usize);
@@ -257,7 +266,7 @@ async fn listen(store: &Store, listening: Listening, remote: Option<remote::Read
         let Some((tcp, ready)) = remote else {
             return std::future::pending::<io::Result<()>>().await;
         };
-        let connect = Connect { stop: Some(stop), admit: Some(ready.admit), directories, ..Connect::default() };
+        let connect = Connect { stop: Some(stop), admit: Some(ready.admit), ..given.connect() };
         let door = Door { tls: ready.tls, most: ready.max_connections, held: Arc::default() };
         accept_remote(tcp, door, store, &connect, &closed, &clients).await
     };

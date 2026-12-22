@@ -1,6 +1,7 @@
 //! The scrub: every stored byte read again over thirty days, a slice a minute,
 //! so that bytes the disk changed are found before a read needs them. A slice
-//! reads a 43,200th of the bytes files name and at least 1 MiB.
+//! reads a 43,200th of the bytes files name and at least 1 MiB. A bucket's
+//! bytes are the bucket's to keep, and a whole read checks them as it does any.
 
 use std::io;
 
@@ -21,9 +22,10 @@ const BUFFER: usize = 1 << 20;
 
 const SELECT_PLACE: &str = "select content, pace from _tinystore_blobs_scrub";
 const UPDATE_PLACE: &str = "update _tinystore_blobs_scrub set content = ?1, pace = ?2";
-const NAMED_BYTES: &str = "select coalesce(sum(size), 0) from _tinystore_blobs_contents where names > 0";
+const NAMED_BYTES: &str = "select coalesce(sum(size), 0) from _tinystore_blobs_contents
+    where names > 0 and key is null";
 const NEXT: &str = "select id, size, sha256, inline from _tinystore_blobs_contents
-    where id >= ?1 and names > 0 and damaged = 0 order by id limit 1";
+    where id >= ?1 and names > 0 and damaged = 0 and key is null order by id limit 1";
 const BODY_OF: &str = "select bytes from _tinystore_blobs_bodies where id = ?1";
 const MARK_DAMAGED: &str = "update _tinystore_blobs_contents set damaged = 1 where id = ?1 and names > 0";
 const PATHS_OF: &str =

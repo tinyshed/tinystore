@@ -96,6 +96,11 @@ pub struct Connect {
     /// a connection that names no path opens, and the only folders one that
     /// came with a token reaches (BLOB-15).
     pub directories: Option<Arc<std::collections::BTreeMap<String, std::path::PathBuf>>>,
+    /// The buckets a server was given, by the name of the set of files each
+    /// keeps: what a connection that names none opens the set with, and the
+    /// only ones one that came with a token reaches (SEC-09).
+    #[cfg(feature = "s3")]
+    pub buckets: Option<Arc<std::collections::BTreeMap<String, crate::blobs::S3>>>,
 }
 
 impl fmt::Debug for Connect {

@@ -34,6 +34,7 @@ mod args;
 mod asked;
 mod backup;
 mod banner;
+mod bucket;
 mod channels;
 mod client;
 mod complete;

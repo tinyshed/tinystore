@@ -59,6 +59,12 @@ pub struct Upload {
     /// `written` when the disk was last asked for room.
     roomed: u64,
     ended: bool,
+    /// The bucket the bytes go to, when they stay on no disk here.
+    #[cfg(feature = "s3")]
+    bucket: Option<std::sync::Arc<super::s3::Bucket>>,
+    /// The object sent there, until the commit names it.
+    #[cfg(feature = "s3")]
+    coming: Option<super::s3::Coming>,
     #[cfg_attr(
         not(feature = "replication"),
         expect(dead_code, reason = "held until the upload is dropped; a copy alone grows it")
@@ -93,6 +99,17 @@ impl Upload {
 
     /// An upload that holds `reserved`, the memory it takes as it starts.
     pub(crate) fn reserved(files: Files, path: String, options: Options, reserved: Reservation) -> Result<Upload> {
+        // a copy's bytes go to its home, which has the keys or refuses them
+        #[cfg(all(feature = "s3", feature = "replication"))]
+        let bucket = if files.is_copy() { Ok(None) } else { files.bucket() };
+        #[cfg(all(feature = "s3", not(feature = "replication")))]
+        let bucket = files.bucket();
+        #[cfg(feature = "s3")]
+        let bucket = bucket.map_err(|error| files.fail(&path, error))?;
+        #[cfg(not(feature = "s3"))]
+        if files.far {
+            return Err(files.fail(&path, super::read::built_without_s3()));
+        }
         let upload = Upload {
             files,
             path,
@@ -108,6 +125,10 @@ impl Upload {
             on_disk: 0,
             roomed: 0,
             ended: false,
+            #[cfg(feature = "s3")]
+            bucket,
+            #[cfg(feature = "s3")]
+            coming: None,
             reserved,
         };
         if let (Some(declared), Some(most)) = (upload.options.size, upload.files.max_file_size)
@@ -179,7 +200,7 @@ impl Upload {
         if self.files.is_copy() {
             return None;
         }
-        if self.ended || self.spilled {
+        if self.ended || self.spilled || self.goes_far() {
             return None;
         }
         let id = self.files.blobs.ids.try_take()?;
@@ -256,7 +277,14 @@ impl Upload {
             .and_then(|content| self.files.publish(&self.path, &self.options, content, condition));
         self.ended = true;
         let blobs = std::sync::Arc::clone(&self.files.blobs);
+        #[cfg(feature = "s3")]
+        if let (Ok(Some(_)), Some(coming)) = (&finished, self.coming.take()) {
+            // the commit took its row out; one that did not has it leave the bucket
+            coming.stays();
+        }
         match (&finished, self.id) {
+            // what is in the bucket is on this disk no more
+            (_, Some(_)) if self.goes_far() => self.remove_bytes(),
             (Ok(Some(_)), Some(id)) => blobs.ids.let_go(id),
             (Err(error), Some(id)) if error.kind() == ErrorKind::OutcomeUnknown && self.placed => blobs.resolve(id),
             (_, Some(_)) => self.remove_bytes(),
@@ -270,6 +298,10 @@ impl Upload {
     /// whose name is durable.
     fn content(&mut self) -> Result<Content> {
         let (sha256, size) = self.checksum()?;
+        #[cfg(feature = "s3")]
+        if let Some(bucket) = self.bucket.clone() {
+            return self.send(&bucket, sha256, size);
+        }
         let Some(file) = self.file.take() else {
             let id = self.files.blobs.take_id()?;
             self.id = Some(id);
@@ -286,6 +318,34 @@ impl Upload {
         self.placed = true;
         self.files.blobs.disk.sync_placed(id)?;
         Ok(Content { id, size, sha256, place: Place::File })
+    }
+
+    /// Whether the bytes go to a bucket.
+    fn goes_far(&self) -> bool {
+        #[cfg(feature = "s3")]
+        return self.bucket.is_some();
+        #[cfg(not(feature = "s3"))]
+        false
+    }
+
+    /// Sends the bytes to the bucket as an object of their own, from memory
+    /// or from their file of `uploads/`, for the commit to name.
+    #[cfg(feature = "s3")]
+    fn send(&mut self, bucket: &super::s3::Bucket, sha256: Vec<u8>, size: i64) -> Result<Content> {
+        use super::s3::Body;
+        let blobs = std::sync::Arc::clone(&self.files.blobs);
+        let id = match self.id {
+            Some(id) => id,
+            None => blobs.take_id()?,
+        };
+        self.id = Some(id);
+        // its writes are done, and Windows may refuse a second open of a file held for writing
+        let path = self.file.take().map(|_| blobs.disk.upload_path(id));
+        let body = path.as_deref().map_or(Body::Bytes(&self.buffer), Body::File);
+        let coming = blobs.send(bucket, (body, size.unsigned_abs(), &sha256))?;
+        let place = Place::Remote { set: self.files.set, key: coming.key.clone(), hashed: true };
+        self.coming = Some(coming);
+        Ok(Content { id, size, sha256, place })
     }
 
     /// The SHA-256 of the bytes taken, and how many they are.

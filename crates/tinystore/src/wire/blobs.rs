@@ -28,9 +28,9 @@ use std::time::Duration;
 use super::codec::{self, Map, Message};
 use super::protocol::{
     BlobsAt, BlobsChange, BlobsChanges, BlobsClaim, BlobsDelete, BlobsDirectory, BlobsExpire, BlobsFilled, BlobsFolder,
-    BlobsFound, BlobsGot, BlobsHead, BlobsInfo, BlobsList, BlobsMove, BlobsOpen, BlobsPage, BlobsPiece, BlobsRead,
-    BlobsReserve, BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsSlot, BlobsSlotAt, BlobsSlotFound, BlobsTrim,
-    BlobsTrimmed, BlobsUsage, BlobsWrite, BlobsWritten, Empty, Failure, Handle, method,
+    BlobsFound, BlobsGot, BlobsHead, BlobsInfo, BlobsLink, BlobsLinked, BlobsList, BlobsMove, BlobsOpen, BlobsPage,
+    BlobsPiece, BlobsRead, BlobsReserve, BlobsS3, BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsSlot, BlobsSlotAt,
+    BlobsSlotFound, BlobsTrim, BlobsTrimmed, BlobsUsage, BlobsWrite, BlobsWritten, Empty, Failure, Handle, method,
 };
 use super::{Lent, Link, Route};
 use crate::blobs::{
@@ -66,6 +66,9 @@ pub(crate) struct Handles {
     token: bool,
     /// The folders the server was given, by their directory's name.
     given: Option<Arc<BTreeMap<String, PathBuf>>>,
+    /// The buckets the server was given, by the name of their set of files.
+    #[cfg(feature = "s3")]
+    buckets: Option<Arc<BTreeMap<String, crate::blobs::S3>>>,
 }
 
 /// What a handle names: a set of files, or a directory, which no call writes.
@@ -78,7 +81,13 @@ enum Held {
 impl Handles {
     /// The handles of a connection, as its host admits it and the folders it was given.
     pub(crate) fn of(connect: &crate::pipe::Connect) -> Handles {
-        Handles { token: connect.admit.is_some(), given: connect.directories.clone(), ..Handles::default() }
+        Handles {
+            token: connect.admit.is_some(),
+            given: connect.directories.clone(),
+            #[cfg(feature = "s3")]
+            buckets: connect.buckets.clone(),
+            ..Handles::default()
+        }
     }
 
     /// The files or the directory a handle names, in the folder of these segments.
@@ -367,6 +376,16 @@ pub(crate) fn call(
             hold_at(handles, &BlobsSlotAt::decode(body)?)?.cancel()?;
             Ok(Empty {}.encode())
         }
+        method::BLOBS_LINK => Ok(BlobsLinked { url: link(handles, &BlobsLink::decode(body)?)? }.encode()),
+        method::BLOBS_SLOT_LINK => {
+            let url = slot_link(&hold_at(handles, &BlobsSlotAt::decode(body)?)?)?;
+            Ok(BlobsLinked { url: Some(url) }.encode())
+        }
+        #[cfg(feature = "s3")]
+        method::BLOBS_CHECK => {
+            let found = hold_at(handles, &BlobsSlotAt::decode(body)?)?.check()?;
+            Ok(BlobsFound { found }.encode())
+        }
         other => Err(Failure::unimplemented(format!("method {other:#06x}"))),
     }
 }
@@ -504,6 +523,7 @@ fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read
     if let Some(idle) = asked.idle {
         files = files.idle(Duration::from_millis(idle));
     }
+    let mut files = bucketed(handles, files, &asked.name, asked.s3)?;
     let files = if read_only {
         let files = files.observing().open()?;
         let kept = files.kept_ceiling()?;
@@ -526,6 +546,84 @@ fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read
     };
     let handle = handles.open.keep(Held::Files(files));
     Ok(Handle { handle }.encode())
+}
+
+/// The set in the bucket the connection names, or in the one the server was
+/// given for the set. A connection that came with a token names none: it
+/// would send the server's requests where it likes (SEC-09).
+#[cfg(feature = "s3")]
+fn bucketed<'s>(
+    handles: &Handles,
+    files: crate::blobs::FilesBuilder<'s>,
+    name: &str,
+    asked: Option<BlobsS3>,
+) -> Result<crate::blobs::FilesBuilder<'s>, Failure> {
+    if asked.is_some() && handles.token {
+        return Err(Failure::invalid(format!(
+            "files {name}: a connection that came with a token names no bucket: the server is given one with --s3"
+        )));
+    }
+    let given = || handles.buckets.as_ref().and_then(|given| given.get(name)).cloned();
+    Ok(match asked.map(bucket_of).or_else(given) {
+        Some(bucket) => files.s3(bucket),
+        None => files,
+    })
+}
+
+#[cfg(not(feature = "s3"))]
+fn bucketed<'s>(
+    _: &Handles,
+    files: crate::blobs::FilesBuilder<'s>,
+    name: &str,
+    asked: Option<BlobsS3>,
+) -> Result<crate::blobs::FilesBuilder<'s>, Failure> {
+    match asked {
+        Some(_) => Err(Failure::invalid(format!("files {name}: this server speaks to no bucket"))),
+        None => Ok(files),
+    }
+}
+
+#[cfg(feature = "s3")]
+fn bucket_of(asked: BlobsS3) -> crate::blobs::S3 {
+    let mut bucket = crate::blobs::S3::new(asked.endpoint, asked.bucket)
+        .prefix(asked.prefix)
+        .keys(asked.access_key, asked.secret_key);
+    if !asked.region.is_empty() {
+        bucket = bucket.region(asked.region);
+    }
+    if let Some(keep) = asked.keep {
+        bucket = bucket.keep(Duration::from_millis(keep));
+    }
+    if asked.adopt { bucket.adopt() } else { bucket }
+}
+
+#[cfg(feature = "s3")]
+fn link(handles: &Handles, asked: &BlobsLink) -> Result<Option<String>, Failure> {
+    let files = handles.at(asked.handle, &asked.folder)?;
+    let mut call = files.key(&asked.path);
+    if let Some(name) = &asked.download {
+        call = call.download(name.clone());
+    }
+    Ok(call.link(Duration::from_millis(asked.ttl))?)
+}
+
+#[cfg(feature = "s3")]
+fn slot_link(hold: &HoldAt) -> Result<String, Failure> {
+    Ok(hold.link()?)
+}
+
+// a library built without s3 keeps every set on its disk, and refuses as one
+// with it refuses for such a set
+
+#[cfg(not(feature = "s3"))]
+fn link(handles: &Handles, asked: &BlobsLink) -> Result<Option<String>, Failure> {
+    handles.at(asked.handle, &asked.folder)?;
+    Err(Failure::invalid("a link: the set's bytes are on this disk"))
+}
+
+#[cfg(not(feature = "s3"))]
+fn slot_link(_: &HoldAt) -> Result<String, Failure> {
+    Err(Failure::invalid("a slot's link: the set's bytes are on this disk"))
 }
 
 fn set_max_size(handles: &Handles, asked: &BlobsSetMaxSize) -> Answered {

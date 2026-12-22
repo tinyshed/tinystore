@@ -65,6 +65,9 @@ pub(crate) struct Serve {
     /// The folders of this machine the server opens as directories, by name,
     /// `--directory movies=/mnt/media`: the only ones a token reaches.
     pub(crate) directories: BTreeMap<String, PathBuf>,
+    /// The buckets the server keeps sets of files in, by the set's name,
+    /// `--s3 spaces=s3.toml`: the only ones a token reaches.
+    pub(crate) buckets: BTreeMap<String, tinystore::blobs::S3>,
 }
 
 /// What `--node-listen`, `--from` and `--node-config` say of the node the
@@ -172,6 +175,7 @@ pub(crate) fn serve(args: &[String]) -> Result<Serve, String> {
         max_series,
         node,
         directories,
+        buckets: given.buckets,
     })
 }
 
@@ -201,6 +205,7 @@ struct Given {
     node: Node,
     node_config: Option<PathBuf>,
     directories: BTreeMap<String, PathBuf>,
+    buckets: BTreeMap<String, tinystore::blobs::S3>,
 }
 
 impl Given {
@@ -249,6 +254,15 @@ impl Given {
                     let (name, path) = directory(&value("--directory")?)?;
                     if given.directories.insert(name.clone(), path).is_some() {
                         return Err(format!("--directory {name} given twice"));
+                    }
+                }
+                "--s3" => {
+                    let given_as = value("--s3")?;
+                    let (name, file) =
+                        given_as.split_once('=').ok_or_else(|| format!("--s3 {given_as}: <set>=<file.toml>"))?;
+                    let bucket = crate::bucket::read(std::path::Path::new(file))?;
+                    if given.buckets.insert(name.to_owned(), bucket).is_some() {
+                        return Err(format!("--s3 {name} given twice"));
                     }
                 }
                 "--durability" => {
@@ -333,7 +347,7 @@ pub(crate) fn size(text: &str) -> Result<u64, String> {
 /// ```text
 /// 30000ms → 30 s     30s → 30 s     5m → 300 s     0 → for ever
 /// ```
-fn span(text: &str) -> Result<Duration, String> {
+pub(crate) fn span(text: &str) -> Result<Duration, String> {
     let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
     let (number, unit) = text.split_at(digits);
     let number: u64 = number.parse().map_err(|_| format!("the span {text}: a number and a unit, as 30s"))?;

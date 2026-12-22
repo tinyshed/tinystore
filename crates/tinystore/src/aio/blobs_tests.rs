@@ -366,3 +366,28 @@ async fn on_a_copy_a_write_waits_for_its_home_on_a_thread_of_its_own_while_every
     copy.close().await.unwrap();
     home.close().await.unwrap();
 }
+
+// contract: BLOB-31, BLOB-33
+#[cfg(feature = "s3")]
+#[tokio::test]
+async fn a_set_in_a_bucket_is_written_linked_and_read_awaited() {
+    use crate::blobs::s3::fake::{FakeS3, follow};
+    let (f, bucket) = (fixture(), FakeS3::start());
+    let store = Store::from(f.store.clone());
+    let files = store.files("spaces").s3(bucket.options()).open().unwrap();
+    for size in [10, 100 << 10] {
+        files.put("a", bytes(size)).await.unwrap();
+        assert_eq!(files.get("a").await.unwrap().unwrap().read_all().await.unwrap(), bytes(size));
+    }
+    let link = files.key("a").download("a.bin").link(HOUR).await.unwrap().unwrap();
+    assert_eq!(follow("GET", &link, b"").1, bytes(100 << 10));
+    let slot = files.key("b").reserve(5, HOUR).await.unwrap();
+    assert!(!slot.check().await.unwrap());
+    assert_eq!(follow("PUT", &slot.link().await.unwrap(), b"bytes").0, 200);
+    slot.commit().await.unwrap();
+    assert_eq!(files.get("b").await.unwrap().unwrap().read_all().await.unwrap(), b"bytes");
+    let slot = files.key("c").reserve(5, HOUR).await.unwrap();
+    slot.put(b"bytes").await.unwrap();
+    assert!(slot.check().await.unwrap());
+    slot.commit().await.unwrap();
+}

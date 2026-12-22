@@ -121,6 +121,17 @@ pub(super) fn write_in(
     condition: Condition,
 ) -> Result<Option<FileInfo>> {
     check_size(files, options, bytes.len() as u64)?;
+    #[cfg(feature = "s3")]
+    if files.bucket()?.is_some() {
+        return Err(Error::invalid(
+            "a put inside a transaction of files kept in a bucket, which its writer would wait for: reserve the \
+             place and put its bytes before, and commit the slot in it",
+        ));
+    }
+    #[cfg(not(feature = "s3"))]
+    if files.far {
+        return Err(super::read::built_without_s3());
+    }
     if bytes.len() > INLINE {
         files.blobs.room(bytes.len() as u64)?;
     }

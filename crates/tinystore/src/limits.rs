@@ -277,6 +277,10 @@ pub(crate) const SET_BYTES: Limit = Limit::of("set bytes", u64::MAX, Kind::Optio
 #[cfg(feature = "blobs")]
 pub(crate) const FOLDER_BYTES: Limit = Limit::of("folder bytes", u64::MAX, Kind::Option);
 
+/// What one request to a bucket writes, a slot's link's: S3's own bound.
+#[cfg(feature = "s3")]
+pub(crate) const LINK_BYTES: Limit = Limit::of("link bytes", 5 << 30, Kind::Item);
+
 /// The room one body's lists may take of the store's memory as they are read.
 #[cfg(feature = "wire")]
 pub(crate) const BODY_MEMORY: Limit = Limit::of("body memory", u64::MAX, Kind::Option);
@@ -364,6 +368,8 @@ const INNER: &[Limit] = &[
     FILE_BYTES,
     SET_BYTES,
     FOLDER_BYTES,
+    #[cfg(feature = "s3")]
+    LINK_BYTES,
     BODY_MEMORY,
 ];
 

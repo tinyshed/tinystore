@@ -357,6 +357,12 @@ pub(crate) const SERVE: Command = Command {
             "<name=path>",
             "a folder the store lists and reads as a directory, all a token reaches; again for more",
         ),
+        under(
+            "store",
+            "--s3",
+            "<set=file.toml>",
+            "the bucket a set of files keeps its bytes in, all a token reaches; again for more",
+        ),
         under("output", "--log-file", "<file>", "JSON lines to a file as well"),
         under("output", "--quiet", "", "the banner, warnings and errors only"),
         under(HIDDEN, "--local", "", "a sidecar an SDK started"),

@@ -15,6 +15,20 @@ message blobs.Open {
   6 maxSize: uint?        # the set's ceiling, kept in the set: an open with another is a conflict
   7 whenFull: str?        # evict or refuse, what a write past the ceiling does; kept with it
   8 maxFolderSize: uint?  # the most a write through this handle may grow a folder directly in the set to, its files and its reservations together
+  9 s3: blobs.S3?         # keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set
+}
+
+# A bucket of S3, or of a service that speaks as it does. The set keeps the
+# endpoint, the bucket and the prefix; its keys stay in the server's memory.
+message blobs.S3 {
+  1 endpoint: str         # https:// and a host
+  2 bucket: str
+  3 region: str           # us-east-1 when empty
+  4 prefix: str           # what every object's key starts with
+  5 accessKey: str
+  6 secretKey: str
+  7 keep: duration?       # how long an object stays once no file names it; 7 days when absent
+  8 adopt: bool           # takes the prefix over from the store that wrote it first
 }
 
 # Where a call stands: the files, a folder's segments, a path within it.
@@ -181,6 +195,19 @@ message blobs.SlotAt {
   4 id: uint
 }
 
+# An address that reads a file from its set's bucket, whoever has it.
+message blobs.Link {
+  1 handle: uint
+  2 folder: [str]
+  3 path: str
+  4 ttl: duration         # 7 days at most
+  5 download: str?        # what a browser saves the file as, rather than show it
+}
+
+message blobs.Linked {
+  1 url: str?             # none when no file is there; a slot's always is
+}
+
 # A change of a set's ceiling, which every handle follows from its commit:
 # a lower one evicts at once, and one the set keeps already writes nothing.
 message blobs.SetMaxSize {
@@ -294,3 +321,7 @@ write 0x0415 blobs.reserve(blobs.Reserve)       -> blobs.Slot
 read  0x0416 blobs.slot(blobs.At)               -> blobs.SlotFound
 write 0x0417 blobs.commit(blobs.SlotAt)         -> blobs.Info
 write 0x0418 blobs.cancel(blobs.SlotAt)         -> Empty
+# of a set in a bucket: a file's address; one a browser puts a slot's bytes to; whether they are there, landing them
+read  0x0419 blobs.link(blobs.Link)             -> blobs.Linked
+write 0x041a blobs.slotLink(blobs.SlotAt)       -> blobs.Linked
+write 0x041b blobs.check(blobs.SlotAt)          -> blobs.Found

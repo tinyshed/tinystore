@@ -728,3 +728,60 @@ fn a_read_connection_writes_no_policy_and_its_reads_record_no_use() {
     let _ = dir;
     store.close().unwrap();
 }
+
+// contract: BLOB-33, SEC-09
+#[test]
+#[cfg(feature = "s3")]
+fn a_set_in_a_bucket_is_linked_over_the_wire_and_a_token_reaches_the_servers_bucket_alone() {
+    use crate::blobs::s3::fake::{FakeS3, follow};
+    use crate::wire::protocol::{BlobsFound, BlobsLink, BlobsLinked, BlobsS3};
+    let bucket = FakeS3::start();
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(dir.path(), crate::Options { background: false, ..Default::default() }).unwrap();
+    let given = std::collections::BTreeMap::from([("spaces".to_owned(), bucket.options())]);
+    let given = std::sync::Arc::new(given);
+    let connect = |token: bool| {
+        let admit = token.then(|| -> crate::pipe::Admit { std::sync::Arc::new(|_| Some(Capability::Data)) });
+        let connect = crate::pipe::Connect { admit, buckets: Some(given.clone()), ..Default::default() };
+        let mut client = Client::over(crate::pipe::Pipe::connect(&store, connect).unwrap());
+        let hello = Hello { protocol: 1, token: token.then(|| "a token".to_owned()), ..Hello::default() };
+        client.greet(hello).unwrap();
+        client
+    };
+    let named = BlobsS3 {
+        endpoint: bucket.endpoint(),
+        bucket: "app".to_owned(),
+        prefix: "prod".to_owned(),
+        access_key: "AKTEST".to_owned(),
+        secret_key: "a+secret/of the tests".to_owned(),
+        ..BlobsS3::default()
+    };
+    let mut remote = connect(true);
+    let spaces = BlobsOpen { name: "spaces".to_owned(), ..BlobsOpen::default() };
+    let naming = BlobsOpen { s3: Some(named.clone()), ..spaces.clone() };
+    let refused = remote.call::<Handle>(method::BLOBS_OPEN, &naming).unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    assert!(!refused.message.contains("secret"), "{}", refused.message);
+    let handle = remote.call::<Handle>(method::BLOBS_OPEN, &spaces).unwrap().handle;
+    put(&mut remote, handle, "a", 100).unwrap();
+    assert_eq!(bucket.keys().len(), 1, "the server's bucket has it");
+    let link = BlobsLink { handle, path: "a".to_owned(), ttl: 60_000, ..BlobsLink::default() };
+    let url = remote.call::<BlobsLinked>(method::BLOBS_LINK, &link).unwrap().url.unwrap();
+    assert_eq!(follow("GET", &url, b"").1, bytes(100));
+    let missing = BlobsLink { path: "none".to_owned(), ..link };
+    assert!(remote.call::<BlobsLinked>(method::BLOBS_LINK, &missing).unwrap().url.is_none());
+    // a client of this machine names a bucket of its own
+    let mut local = connect(false);
+    let own = BlobsOpen { name: "own".to_owned(), s3: Some(named), ..BlobsOpen::default() };
+    let handle = local.call::<Handle>(method::BLOBS_OPEN, &own).unwrap().handle;
+    let reserve = BlobsReserve { handle, path: "b".to_owned(), size: 5, hold: 60_000, ..BlobsReserve::default() };
+    let slot: BlobsSlot = local.call(method::BLOBS_RESERVE, &reserve).unwrap();
+    let at = BlobsSlotAt { handle, path: "b".to_owned(), id: slot.id, ..BlobsSlotAt::default() };
+    let url = local.call::<BlobsLinked>(method::BLOBS_SLOT_LINK, &at).unwrap().url.unwrap();
+    assert!(!local.call::<BlobsFound>(method::BLOBS_CHECK, &at).unwrap().found);
+    assert_eq!(follow("PUT", &url, b"bytes").0, 200);
+    assert!(local.call::<BlobsFound>(method::BLOBS_CHECK, &at).unwrap().found);
+    assert_eq!(local.call::<BlobsInfo>(method::BLOBS_COMMIT, &at).unwrap().size, 5);
+    drop((remote, local));
+    store.close().unwrap();
+}

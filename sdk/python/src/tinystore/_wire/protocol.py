@@ -42,6 +42,10 @@ methods: dict[str, int] = {
     "blobs.slot": 0x0416,
     "blobs.commit": 0x0417,
     "blobs.cancel": 0x0418,
+    # of a set in a bucket: a file's address; one a browser puts a slot's bytes to; whether they are there, landing them
+    "blobs.link": 0x0419,
+    "blobs.slotLink": 0x041A,
+    "blobs.check": 0x041B,
     # Answers once the store has the message, not once anyone handled it; in a
     # database's transaction, it is handed over once the transaction commits.
     "channels.publish": 0x0A01,
@@ -344,96 +348,92 @@ BackupWritten = Message(
 )
 
 
-def _write_blobs_open(w: Writer, v: Mapping[str, Any]) -> None:
+def _write_blobs_s3(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
-    if (x := v.get("name")) is not None:
+    if (x := v.get("endpoint")) is not None:
         w.uint(1)
         w.str(x)
         n += 1
-    if (x := v.get("ttl")) is not None:
+    if (x := v.get("bucket")) is not None:
         w.uint(2)
-        w.uint(x)
-        n += 1
-    if (x := v.get("max_file_size")) is not None:
-        w.uint(3)
-        w.uint(x)
-        n += 1
-    if (x := v.get("database")) is not None:
-        w.uint(4)
-        w.uint(x)
-        n += 1
-    if (x := v.get("idle")) is not None:
-        w.uint(5)
-        w.uint(x)
-        n += 1
-    if (x := v.get("max_size")) is not None:
-        w.uint(6)
-        w.uint(x)
-        n += 1
-    if (x := v.get("when_full")) is not None:
-        w.uint(7)
         w.str(x)
         n += 1
-    if (x := v.get("max_folder_size")) is not None:
-        w.uint(8)
+    if (x := v.get("region")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("prefix")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    if (x := v.get("access_key")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
+    if (x := v.get("secret_key")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("keep")) is not None:
+        w.uint(7)
         w.uint(x)
+        n += 1
+    if (x := v.get("adopt")) is not None:
+        w.uint(8)
+        w.bool(x)
         n += 1
     w.close_map(head, n)
 
 
-def _read_blobs_open(r: Reader) -> dict[str, Any]:
+def _read_blobs_s3(r: Reader) -> dict[str, Any]:
     read: dict[str, Any] = {}
     seen: set[int] = set()
     for _ in range(r.map()):
         match r.field(seen):
             case 1:
-                read["name"] = r.str()
+                read["endpoint"] = r.str()
             case 2:
-                read["ttl"] = r.uint()
+                read["bucket"] = r.str()
             case 3:
-                read["max_file_size"] = r.uint()
+                read["region"] = r.str()
             case 4:
-                read["database"] = r.uint()
+                read["prefix"] = r.str()
             case 5:
-                read["idle"] = r.uint()
+                read["access_key"] = r.str()
             case 6:
-                read["max_size"] = r.uint()
+                read["secret_key"] = r.str()
             case 7:
-                read["when_full"] = r.str()
+                read["keep"] = r.uint()
             case 8:
-                read["max_folder_size"] = r.uint()
+                read["adopt"] = r.bool()
             case _:
                 r.skip()
     r.leave()
     return read
 
 
-# Opens a set of files by name, made the first time.
-BlobsOpen = Message(
-    "blobs.Open",
+# A bucket of S3, or of a service that speaks as it does. The set keeps the
+# endpoint, the bucket and the prefix; its keys stay in the server's memory.
+BlobsS3 = Message(
+    "blobs.S3",
     {
-        # [a-z0-9][a-z0-9_-]{0,63}
-        "name": (1, str_),
-        # the term of every file written without its own
-        "ttl": (2, uint),
-        # the largest file a write may leave
-        "max_file_size": (3, uint),
-        # a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its
-        # transactions; blobs.db when absent
-        "database": (4, uint),
-        # the term of every file written without its own, from its last get or head; never beside ttl
-        "idle": (5, uint),
-        # the set's ceiling, kept in the set: an open with another is a conflict
-        "max_size": (6, uint),
-        # evict or refuse, what a write past the ceiling does; kept with it
-        "when_full": (7, str_),
-        # the most a write through this handle may grow a folder directly in the set to, its files and its reservations
-        # together
-        "max_folder_size": (8, uint),
+        # https:// and a host
+        "endpoint": (1, str_),
+        "bucket": (2, str_),
+        # us-east-1 when empty
+        "region": (3, str_),
+        # what every object's key starts with
+        "prefix": (4, str_),
+        "access_key": (5, str_),
+        "secret_key": (6, str_),
+        # how long an object stays once no file names it; 7 days when absent
+        "keep": (7, uint),
+        # takes the prefix over from the store that wrote it first
+        "adopt": (8, bool_),
     },
-    _write_blobs_open,
-    _read_blobs_open,
+    _write_blobs_s3,
+    _read_blobs_s3,
 )
 
 
@@ -1657,6 +1657,108 @@ BlobsSlotAt = Message(
     },
     _write_blobs_slot_at,
     _read_blobs_slot_at,
+)
+
+
+def _write_blobs_link(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("folder")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("path")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("ttl")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("download")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_link(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["folder"] = items0
+            case 3:
+                read["path"] = r.str()
+            case 4:
+                read["ttl"] = r.uint()
+            case 5:
+                read["download"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# An address that reads a file from its set's bucket, whoever has it.
+BlobsLink = Message(
+    "blobs.Link",
+    {
+        "handle": (1, uint),
+        "folder": (2, list_(str_)),
+        "path": (3, str_),
+        # 7 days at most
+        "ttl": (4, uint),
+        # what a browser saves the file as, rather than show it
+        "download": (5, str_),
+    },
+    _write_blobs_link,
+    _read_blobs_link,
+)
+
+
+def _write_blobs_linked(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("url")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_linked(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["url"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+BlobsLinked = Message(
+    "blobs.Linked",
+    {
+        # none when no file is there; a slot's always is
+        "url": (1, str_),
+    },
+    _write_blobs_linked,
+    _read_blobs_linked,
 )
 
 
@@ -13493,6 +13595,108 @@ SqlRun = Message(
 )
 
 
+def _write_blobs_open(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("name")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("ttl")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("max_file_size")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("database")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("idle")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
+    if (x := v.get("max_size")) is not None:
+        w.uint(6)
+        w.uint(x)
+        n += 1
+    if (x := v.get("when_full")) is not None:
+        w.uint(7)
+        w.str(x)
+        n += 1
+    if (x := v.get("max_folder_size")) is not None:
+        w.uint(8)
+        w.uint(x)
+        n += 1
+    if (x := v.get("s3")) is not None:
+        w.uint(9)
+        BlobsS3.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_open(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["name"] = r.str()
+            case 2:
+                read["ttl"] = r.uint()
+            case 3:
+                read["max_file_size"] = r.uint()
+            case 4:
+                read["database"] = r.uint()
+            case 5:
+                read["idle"] = r.uint()
+            case 6:
+                read["max_size"] = r.uint()
+            case 7:
+                read["when_full"] = r.str()
+            case 8:
+                read["max_folder_size"] = r.uint()
+            case 9:
+                read["s3"] = BlobsS3.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Opens a set of files by name, made the first time.
+BlobsOpen = Message(
+    "blobs.Open",
+    {
+        # [a-z0-9][a-z0-9_-]{0,63}
+        "name": (1, str_),
+        # the term of every file written without its own
+        "ttl": (2, uint),
+        # the largest file a write may leave
+        "max_file_size": (3, uint),
+        # a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its
+        # transactions; blobs.db when absent
+        "database": (4, uint),
+        # the term of every file written without its own, from its last get or head; never beside ttl
+        "idle": (5, uint),
+        # the set's ceiling, kept in the set: an open with another is a conflict
+        "max_size": (6, uint),
+        # evict or refuse, what a write past the ceiling does; kept with it
+        "when_full": (7, str_),
+        # the most a write through this handle may grow a folder directly in the set to, its files and its reservations
+        # together
+        "max_folder_size": (8, uint),
+        # keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its
+        # server was given for the set
+        "s3": (9, BlobsS3),
+    },
+    _write_blobs_open,
+    _read_blobs_open,
+)
+
+
 def _write_blobs_filled(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -14797,7 +15001,7 @@ messages: dict[str, Message] = {
     "backup.Write": BackupWrite,
     "backup.Piece": BackupPiece,
     "backup.Written": BackupWritten,
-    "blobs.Open": BlobsOpen,
+    "blobs.S3": BlobsS3,
     "blobs.At": BlobsAt,
     "blobs.Info": BlobsInfo,
     "blobs.Write": BlobsWrite,
@@ -14818,6 +15022,8 @@ messages: dict[str, Message] = {
     "blobs.Slot": BlobsSlot,
     "blobs.SlotFound": BlobsSlotFound,
     "blobs.SlotAt": BlobsSlotAt,
+    "blobs.Link": BlobsLink,
+    "blobs.Linked": BlobsLinked,
     "blobs.SetMaxSize": BlobsSetMaxSize,
     "blobs.Trim": BlobsTrim,
     "blobs.Trimmed": BlobsTrimmed,
@@ -15018,6 +15224,7 @@ messages: dict[str, Message] = {
     "sql.Begin": SqlBegin,
     "sql.Add": SqlAdd,
     "sql.Run": SqlRun,
+    "blobs.Open": BlobsOpen,
     "blobs.Filled": BlobsFilled,
     "channels.Batch": ChannelsBatch,
     "config.Given": ConfigGiven,

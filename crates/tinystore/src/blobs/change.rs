@@ -37,6 +37,13 @@ pub(crate) enum Place {
     Shared,
     /// The name a hold's bytes had from it, which its file takes over.
     Held,
+    /// An object of the set's bucket, `hashed` once the store saw its bytes.
+    #[cfg(feature = "s3")]
+    Remote {
+        set: i64,
+        key: String,
+        hashed: bool,
+    },
 }
 
 /// A file's row as a write makes it.
@@ -132,6 +139,14 @@ const SELECT_CURRENT: &str = concat!(
 );
 const INSERT_CONTENT: &str =
     "insert into _tinystore_blobs_contents (id, names, size, sha256, inline) values (?1, 1, ?2, ?3, ?4)";
+#[cfg(feature = "s3")]
+const INSERT_REMOTE: &str =
+    "insert into _tinystore_blobs_contents (id, names, size, sha256, inline, key, set_id, hashed)
+    values (?1, 1, ?2, ?3, 0, ?4, ?5, ?6)";
+/// Has the object of a content without names leave its set's bucket, once the
+/// set's `keep` is over.
+const LEAVES: &str = "insert into _tinystore_blobs_leaving (key, set_id, due)
+    select ?1, id, ?3 + coalesce(keep, 0) from _tinystore_blobs_sets where id = ?2";
 const INSERT_BODY: &str = "insert into _tinystore_blobs_bodies (id, bytes) values (?1, ?2)";
 const NAME_CONTENT: &str = "update _tinystore_blobs_contents set names = names + 1 where id = ?1 returning names";
 const UPSERT_FILE: &str =
@@ -142,7 +157,7 @@ const UPSERT_FILE: &str =
         expires = excluded.expires, meta = excluded.meta, used = null, rank = null";
 const DELETE_FILE: &str = "delete from _tinystore_blobs_files where set_id = ?1 and path = ?2 returning content";
 const UNNAME_CONTENT: &str =
-    "update _tinystore_blobs_contents set names = names - ?2 where id = ?1 returning names, inline";
+    "update _tinystore_blobs_contents set names = names - ?2 where id = ?1 returning names, inline, key, set_id";
 const DROP_CONTENT: &str = "delete from _tinystore_blobs_contents where id = ?1";
 const DROP_BODY: &str = "delete from _tinystore_blobs_bodies where id = ?1";
 
@@ -239,6 +254,11 @@ impl<'t, 'c> Change<'t, 'c> {
                 self.execute(INSERT_CONTENT, params![content.id, content.size, content.sha256, true])?;
                 self.execute(INSERT_BODY, params![content.id, body])
             }
+            #[cfg(feature = "s3")]
+            Place::Remote { set, key, hashed } => {
+                self.arrived(key)?;
+                self.execute(INSERT_REMOTE, params![content.id, content.size, content.sha256, key, set, hashed])
+            }
             Place::File => self.execute(INSERT_CONTENT, params![content.id, content.size, content.sha256, false]),
         }
     }
@@ -261,22 +281,28 @@ impl<'t, 'c> Change<'t, 'c> {
     /// Takes `count` names from a content: one left without names goes, an
     /// inline one here with its bytes, a file's once the write has committed.
     pub(crate) fn release(&mut self, id: i64, count: i64) -> Result<()> {
-        let left: Option<(i64, bool)> = self
+        let left: Option<(i64, bool, Option<String>, Option<i64>)> = self
             .tx
             .prepare_cached(UNNAME_CONTENT)
             .and_then(|mut statement| {
-                statement.query_row(params![id, count], |row| Ok((row.get(0)?, row.get(1)?))).optional()
+                statement
+                    .query_row(params![id, count], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                    .optional()
             })
             .map_err(|error| sql_error("blobs: unname a content", error))?;
         match left {
             None => Err(Error::corrupt(format!("content {id}, which a file named, is missing"))),
-            Some((names, _)) if names < 0 => Err(Error::corrupt(format!("content {id} lost more names than it had"))),
-            Some((names, _)) if names > 0 => Ok(()),
-            Some((_, false)) => {
+            Some((names, ..)) if names < 0 => Err(Error::corrupt(format!("content {id} lost more names than it had"))),
+            Some((names, ..)) if names > 0 => Ok(()),
+            Some((_, _, Some(key), set)) => {
+                self.execute(LEAVES, params![key, set, self.now])?;
+                self.execute(DROP_CONTENT, [id])
+            }
+            Some((_, false, ..)) => {
                 self.freed.push(id);
                 Ok(())
             }
-            Some((_, true)) => {
+            Some((_, true, ..)) => {
                 self.execute(DROP_BODY, [id])?;
                 self.execute(DROP_CONTENT, [id])
             }

@@ -1242,6 +1242,11 @@
           "value": "<name=path>"
         },
         {
+          "means": "the bucket a set of files keeps its bytes in, all a token reaches; again for more",
+          "name": "--s3",
+          "value": "<set=file.toml>"
+        },
+        {
           "means": "JSON lines to a file as well",
           "name": "--log-file",
           "value": "<file>"

@@ -99,9 +99,7 @@ impl Hold {
 impl Change<'_, '_> {
     /// The live hold `id` of a path; `lost` once it is not there.
     fn hold(&self, set: i64, path: &str, id: i64) -> Result<Hold> {
-        Hold::at(self.tx, set, path, self.now)?.filter(|hold| hold.id == id).ok_or_else(|| {
-            Error::new(ErrorKind::Lost, "the reservation, which ran out, was cancelled or was committed")
-        })
+        Hold::at(self.tx, set, path, self.now)?.filter(|hold| hold.id == id).ok_or_else(over)
     }
 
     /// Ends the set's holds that ran out, so that their place is the next
@@ -267,6 +265,11 @@ impl Files {
     }
 }
 
+/// What a call of a hold that ended answers.
+pub(super) fn over() -> Error {
+    Error::new(ErrorKind::Lost, "the reservation, which ran out, was cancelled or was committed")
+}
+
 /// The largest id a hold takes: JavaScript reads a whole number as a double.
 const MOST_ID: i64 = (1 << 53) - 1;
 
@@ -351,6 +354,24 @@ impl Slot {
         Upload::start(self.at.files.clone(), self.at.whole.clone(), self.options())
     }
 
+    /// An address a browser puts the file's bytes to, straight into the
+    /// set's bucket, until the hold ends: `fetch(link, { method: 'PUT', body })`
+    /// with a body of the slot's size. The slot's [`check`](Self::check) lands
+    /// them. What the link writes after that changes nothing.
+    #[cfg(feature = "s3")]
+    pub fn link(&self) -> Result<String> {
+        self.at.link()
+    }
+
+    /// Whether the slot's bytes are there: those sent to its
+    /// [`link`](Self::link) land in it here, a copy the link reaches no more.
+    /// A `commit` outside a transaction does it itself; one inside needs it
+    /// before, since no transaction waits for a bucket.
+    #[cfg(feature = "s3")]
+    pub fn check(&self) -> Result<bool> {
+        self.at.check()
+    }
+
     /// Makes the bytes put the file, replacing what the path holds, in rows
     /// alone. It never fails for room, since its place was held; without
     /// bytes it is `invalid` and keeps the hold.
@@ -393,11 +414,24 @@ impl HoldAt {
     }
 
     pub(crate) fn commit(&self) -> Result<FileInfo> {
+        // what a browser sent to the slot's link lands first
+        #[cfg(feature = "s3")]
+        self.ended(self.files.land_what_came(&self.whole, self.id))?;
         self.ended(self.files.write_slot(self.committing()))
     }
 
     pub(crate) fn cancel(&self) -> Result<()> {
         self.ended(self.files.write_slot(self.cancelling()))
+    }
+
+    #[cfg(feature = "s3")]
+    pub(crate) fn link(&self) -> Result<String> {
+        self.ended(self.files.slot_link(&self.whole, self.id))
+    }
+
+    #[cfg(feature = "s3")]
+    pub(crate) fn check(&self) -> Result<bool> {
+        self.ended(self.files.slot_check(&self.whole, self.id))
     }
 
     /// [`HoldAt::commit`] inside a database's transaction. The contents it

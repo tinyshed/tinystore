@@ -44,6 +44,8 @@ pub struct Maintenance {
     pub evicted: usize,
     /// Files on disk of contents no file names, removed.
     pub removed: usize,
+    /// Objects of buckets no file names, deleted.
+    pub left: usize,
     /// Bytes the scrub read.
     pub scrubbed: u64,
     /// Contents the scrub found changed, missing, or that the disk will not
@@ -56,7 +58,10 @@ pub struct Maintenance {
 /// minute; a store opened without background work leaves it to the caller.
 pub fn maintain(store: &Store) -> Result<Maintenance> {
     let blobs = Blobs::of(store)?;
-    crate::sqlite::own_work(|| blobs.maintain())
+    let done = crate::sqlite::own_work(|| blobs.maintain())?;
+    #[cfg(feature = "s3")]
+    let done = Maintenance { left: blobs.leave_buckets(), ..done };
+    Ok(done)
 }
 
 impl Blobs {

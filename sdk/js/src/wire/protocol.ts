@@ -51,6 +51,12 @@ export const methods = {
 	'blobs.commit': 0x0417,
 	'blobs.cancel': 0x0418,
 	/**
+	 * of a set in a bucket: a file's address; one a browser puts a slot's bytes to; whether they are there, landing them
+	 */
+	'blobs.link': 0x0419,
+	'blobs.slotLink': 0x041a,
+	'blobs.check': 0x041b,
+	/**
 	 * Answers once the store has the message, not once anyone handled it; in a
 	 * database's transaction, it is handed over once the transaction commits.
 	 */
@@ -420,108 +426,106 @@ export const BackupWritten = message(
 )
 
 /**
- * Opens a set of files by name, made the first time.
+ * A bucket of S3, or of a service that speaks as it does. The set keeps the
+ * endpoint, the bucket and the prefix; its keys stay in the server's memory.
  */
-export const BlobsOpen = message(
-	'blobs.Open',
+export const BlobsS3 = message(
+	'blobs.S3',
 	{
-		/** [a-z0-9][a-z0-9_-]{0,63} */
-		name: [1, str],
-		/** the term of every file written without its own */
-		ttl: [2, uint],
-		/** the largest file a write may leave */
-		maxFileSize: [3, uint],
-		/** a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its transactions; blobs.db when absent */
-		database: [4, uint],
-		/** the term of every file written without its own, from its last get or head; never beside ttl */
-		idle: [5, uint],
-		/** the set's ceiling, kept in the set: an open with another is a conflict */
-		maxSize: [6, uint],
-		/** evict or refuse, what a write past the ceiling does; kept with it */
-		whenFull: [7, str],
-		/** the most a write through this handle may grow a folder directly in the set to, its files and its reservations together */
-		maxFolderSize: [8, uint],
+		/** https:// and a host */
+		endpoint: [1, str],
+		bucket: [2, str],
+		/** us-east-1 when empty */
+		region: [3, str],
+		/** what every object's key starts with */
+		prefix: [4, str],
+		accessKey: [5, str],
+		secretKey: [6, str],
+		/** how long an object stays once no file names it; 7 days when absent */
+		keep: [7, uint],
+		/** takes the prefix over from the store that wrote it first */
+		adopt: [8, bool],
 	},
 	{
 		write(w, v) {
 			const head = w.openMap()
 			let n = 0
-			if (v.name !== undefined) {
+			if (v.endpoint !== undefined) {
 				w.field(1)
-				w.str(v.name)
+				w.str(v.endpoint)
 				n++
 			}
-			if (v.ttl !== undefined) {
+			if (v.bucket !== undefined) {
 				w.field(2)
-				w.uint(v.ttl)
+				w.str(v.bucket)
 				n++
 			}
-			if (v.maxFileSize !== undefined) {
+			if (v.region !== undefined) {
 				w.field(3)
-				w.uint(v.maxFileSize)
+				w.str(v.region)
 				n++
 			}
-			if (v.database !== undefined) {
+			if (v.prefix !== undefined) {
 				w.field(4)
-				w.uint(v.database)
+				w.str(v.prefix)
 				n++
 			}
-			if (v.idle !== undefined) {
+			if (v.accessKey !== undefined) {
 				w.field(5)
-				w.uint(v.idle)
+				w.str(v.accessKey)
 				n++
 			}
-			if (v.maxSize !== undefined) {
+			if (v.secretKey !== undefined) {
 				w.field(6)
-				w.uint(v.maxSize)
+				w.str(v.secretKey)
 				n++
 			}
-			if (v.whenFull !== undefined) {
+			if (v.keep !== undefined) {
 				w.field(7)
-				w.str(v.whenFull)
+				w.uint(v.keep)
 				n++
 			}
-			if (v.maxFolderSize !== undefined) {
+			if (v.adopt !== undefined) {
 				w.field(8)
-				w.uint(v.maxFolderSize)
+				w.bool(v.adopt)
 				n++
 			}
 			w.closeMap(head, n)
 		},
 		read(r) {
-			let $name: string | undefined
-			let $ttl: number | undefined
-			let $maxFileSize: number | undefined
-			let $database: number | undefined
-			let $idle: number | undefined
-			let $maxSize: number | undefined
-			let $whenFull: string | undefined
-			let $maxFolderSize: number | undefined
+			let $endpoint: string | undefined
+			let $bucket: string | undefined
+			let $region: string | undefined
+			let $prefix: string | undefined
+			let $accessKey: string | undefined
+			let $secretKey: string | undefined
+			let $keep: number | undefined
+			let $adopt: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
-						$name = r.str()
+						$endpoint = r.str()
 						break
 					case 2:
-						$ttl = r.uint()
+						$bucket = r.str()
 						break
 					case 3:
-						$maxFileSize = r.uint()
+						$region = r.str()
 						break
 					case 4:
-						$database = r.uint()
+						$prefix = r.str()
 						break
 					case 5:
-						$idle = r.uint()
+						$accessKey = r.str()
 						break
 					case 6:
-						$maxSize = r.uint()
+						$secretKey = r.str()
 						break
 					case 7:
-						$whenFull = r.str()
+						$keep = r.uint()
 						break
 					case 8:
-						$maxFolderSize = r.uint()
+						$adopt = r.bool()
 						break
 					default:
 						r.skip()
@@ -529,14 +533,14 @@ export const BlobsOpen = message(
 			}
 			r.leave()
 			return {
-				name: $name,
-				ttl: $ttl,
-				maxFileSize: $maxFileSize,
-				database: $database,
-				idle: $idle,
-				maxSize: $maxSize,
-				whenFull: $whenFull,
-				maxFolderSize: $maxFolderSize,
+				endpoint: $endpoint,
+				bucket: $bucket,
+				region: $region,
+				prefix: $prefix,
+				accessKey: $accessKey,
+				secretKey: $secretKey,
+				keep: $keep,
+				adopt: $adopt,
 			}
 		},
 	},
@@ -2036,6 +2040,127 @@ export const BlobsSlotAt = message(
 			}
 			r.leave()
 			return { handle: $handle, folder: $folder, path: $path, id: $id }
+		},
+	},
+)
+
+/**
+ * An address that reads a file from its set's bucket, whoever has it.
+ */
+export const BlobsLink = message(
+	'blobs.Link',
+	{
+		handle: [1, uint],
+		folder: [2, list(str)],
+		path: [3, str],
+		/** 7 days at most */
+		ttl: [4, uint],
+		/** what a browser saves the file as, rather than show it */
+		download: [5, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.folder !== undefined) {
+				w.field(2)
+				w.array(v.folder.length)
+				for (const item0 of v.folder) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.path !== undefined) {
+				w.field(3)
+				w.str(v.path)
+				n++
+			}
+			if (v.ttl !== undefined) {
+				w.field(4)
+				w.uint(v.ttl)
+				n++
+			}
+			if (v.download !== undefined) {
+				w.field(5)
+				w.str(v.download)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $folder: string[] | undefined
+			let $path: string | undefined
+			let $ttl: number | undefined
+			let $download: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$folder = items0
+						break
+					}
+					case 3:
+						$path = r.str()
+						break
+					case 4:
+						$ttl = r.uint()
+						break
+					case 5:
+						$download = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, folder: $folder, path: $path, ttl: $ttl, download: $download }
+		},
+	},
+)
+
+export const BlobsLinked = message(
+	'blobs.Linked',
+	{
+		/** none when no file is there; a slot's always is */
+		url: [1, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.url !== undefined) {
+				w.field(1)
+				w.str(v.url)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $url: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$url = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { url: $url }
 		},
 	},
 )
@@ -16583,6 +16708,141 @@ export const SqlRun = message(
 			}
 			r.leave()
 			return { run: $run }
+		},
+	},
+)
+
+/**
+ * Opens a set of files by name, made the first time.
+ */
+export const BlobsOpen = message(
+	'blobs.Open',
+	{
+		/** [a-z0-9][a-z0-9_-]{0,63} */
+		name: [1, str],
+		/** the term of every file written without its own */
+		ttl: [2, uint],
+		/** the largest file a write may leave */
+		maxFileSize: [3, uint],
+		/** a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its transactions; blobs.db when absent */
+		database: [4, uint],
+		/** the term of every file written without its own, from its last get or head; never beside ttl */
+		idle: [5, uint],
+		/** the set's ceiling, kept in the set: an open with another is a conflict */
+		maxSize: [6, uint],
+		/** evict or refuse, what a write past the ceiling does; kept with it */
+		whenFull: [7, str],
+		/** the most a write through this handle may grow a folder directly in the set to, its files and its reservations together */
+		maxFolderSize: [8, uint],
+		/** keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set */
+		s3: [9, BlobsS3],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.name !== undefined) {
+				w.field(1)
+				w.str(v.name)
+				n++
+			}
+			if (v.ttl !== undefined) {
+				w.field(2)
+				w.uint(v.ttl)
+				n++
+			}
+			if (v.maxFileSize !== undefined) {
+				w.field(3)
+				w.uint(v.maxFileSize)
+				n++
+			}
+			if (v.database !== undefined) {
+				w.field(4)
+				w.uint(v.database)
+				n++
+			}
+			if (v.idle !== undefined) {
+				w.field(5)
+				w.uint(v.idle)
+				n++
+			}
+			if (v.maxSize !== undefined) {
+				w.field(6)
+				w.uint(v.maxSize)
+				n++
+			}
+			if (v.whenFull !== undefined) {
+				w.field(7)
+				w.str(v.whenFull)
+				n++
+			}
+			if (v.maxFolderSize !== undefined) {
+				w.field(8)
+				w.uint(v.maxFolderSize)
+				n++
+			}
+			if (v.s3 !== undefined) {
+				w.field(9)
+				BlobsS3.write(w, v.s3)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $name: string | undefined
+			let $ttl: number | undefined
+			let $maxFileSize: number | undefined
+			let $database: number | undefined
+			let $idle: number | undefined
+			let $maxSize: number | undefined
+			let $whenFull: string | undefined
+			let $maxFolderSize: number | undefined
+			let $s3: Read<typeof BlobsS3.fields> | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$name = r.str()
+						break
+					case 2:
+						$ttl = r.uint()
+						break
+					case 3:
+						$maxFileSize = r.uint()
+						break
+					case 4:
+						$database = r.uint()
+						break
+					case 5:
+						$idle = r.uint()
+						break
+					case 6:
+						$maxSize = r.uint()
+						break
+					case 7:
+						$whenFull = r.str()
+						break
+					case 8:
+						$maxFolderSize = r.uint()
+						break
+					case 9:
+						$s3 = BlobsS3.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				name: $name,
+				ttl: $ttl,
+				maxFileSize: $maxFileSize,
+				database: $database,
+				idle: $idle,
+				maxSize: $maxSize,
+				whenFull: $whenFull,
+				maxFolderSize: $maxFolderSize,
+				s3: $s3,
+			}
 		},
 	},
 )

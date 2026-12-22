@@ -26,7 +26,7 @@ pub(crate) const PIECE: usize = 256 << 10;
 const SELECT_OPEN: &str = concat!(
     "select ",
     file_columns!(),
-    ", f.content, c.id, c.inline, c.damaged, b.bytes, f.revision, f.used, ",
+    ", f.content, c.id, c.inline, c.damaged, b.bytes, f.revision, f.used, c.key, c.set_id, c.hashed, ",
     ceiled!(),
     "
     from _tinystore_blobs_files as f left join _tinystore_blobs_contents as c on c.id = f.content
@@ -65,6 +65,9 @@ enum Body {
     File(std::fs::File),
     /// A directory's file on the disk, held to the version it opened.
     Outside(Outside),
+    /// An object of the set's bucket.
+    #[cfg(feature = "s3")]
+    Far(super::s3::Far),
 }
 
 impl std::fmt::Debug for StoredFile {
@@ -85,6 +88,10 @@ struct Found {
     revision: i64,
     used: Option<i64>,
     ceiled: bool,
+    /// The object that holds the bytes, and the set whose bucket has it.
+    key: Option<String>,
+    remote: Option<i64>,
+    hashed: Option<bool>,
 }
 
 impl StoredFile {
@@ -147,6 +154,11 @@ impl StoredFile {
                 return Ok(Err(Error::corrupt(format!("the bytes of content {content} do not hash to its SHA-256"))));
             }
             Body::Inline(body)
+        } else if let Some(key) = found.key {
+            match far(files, found.remote, key) {
+                Ok(body) => body,
+                Err(error) => return Ok(Err(error)),
+            }
         } else {
             match std::fs::File::open(files.blobs.disk.object_path(content)) {
                 Ok(file) => Body::File(file),
@@ -162,7 +174,8 @@ impl StoredFile {
         };
         // an inline file's bytes were hashed as they were found, and a read
         // of them hashes nothing again
-        let hashed = if inline { info.size } else { 0 };
+        // and nobody hashed the bytes a browser sent to the bucket
+        let hashed = if inline || found.hashed == Some(false) { info.size } else { 0 };
         Ok(Ok(StoredFile {
             info,
             body,
@@ -203,7 +216,7 @@ impl StoredFile {
     pub(crate) fn matches(&self, etag: &str) -> bool {
         match &self.body {
             Body::Outside(_) => etag.trim_matches('"') == self.info.etag.trim_matches('"'),
-            Body::Inline(_) | Body::File(_) => super::info::matches(etag, &self.sha256),
+            _ => super::info::matches(etag, &self.sha256),
         }
     }
 
@@ -299,6 +312,8 @@ impl StoredFile {
                 wanted
             }
             Body::File(file) => read_at(file, &mut bytes[..wanted], offset)?,
+            #[cfg(feature = "s3")]
+            Body::Far(far) => far.read_at(&mut bytes[..wanted], offset).map_err(|error| self.labelled(error))?,
             Body::Outside(_) => unreachable!("a directory's file reads above"),
         };
         if read == 0 && wanted > 0 {
@@ -360,6 +375,28 @@ impl StoredFile {
     }
 }
 
+/// The bytes of an object in the bucket of the set `remote`, whose keys an
+/// open of this process gave: nothing is asked of it before the first read.
+#[cfg(feature = "s3")]
+fn far(files: &Files, remote: Option<i64>, key: String) -> Result<Body> {
+    let bucket = remote.and_then(|set| crate::sync::lock(&files.blobs.buckets).get(&set).cloned());
+    match bucket {
+        Some(bucket) => Ok(Body::Far(super::s3::Far::new(bucket, key))),
+        None => Err(files.bucket().err().unwrap_or_else(|| Error::internal("an object of a set with no bucket"))),
+    }
+}
+
+#[cfg(not(feature = "s3"))]
+fn far(_: &Files, _: Option<i64>, _: String) -> Result<Body> {
+    Err(built_without_s3())
+}
+
+/// What a call on a bucket's bytes answers in a build that speaks to none.
+#[cfg(not(feature = "s3"))]
+pub(super) fn built_without_s3() -> Error {
+    Error::invalid("the set's bytes lie in a bucket, which this build cannot reach: turn on the feature s3")
+}
+
 /// A file gone between its lookup and its open, by its content's id.
 struct Gone(i64);
 
@@ -403,6 +440,25 @@ pub(crate) fn position_after(position: u64, size: u64, to: SeekFrom) -> io::Resu
     after.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a seek before the file's start"))
 }
 
+impl Files {
+    /// The file at a whole path and the object that holds its bytes, its use
+    /// recorded as a `get`'s is; none when no file is there.
+    #[cfg(feature = "s3")]
+    pub(super) fn object_of(&self, whole: &str) -> Result<Option<(FileInfo, String)>> {
+        let Some(found) = lookup(self, whole)? else { return Ok(None) };
+        let seen = Seen {
+            revision: found.revision,
+            modified: found.row.modified,
+            used: found.used,
+            expires: found.row.expires,
+            ceiled: found.ceiled,
+        };
+        self.used(whole, &seen)?;
+        let key = found.key.ok_or_else(|| Error::invalid("a link: the file's bytes are on this disk"))?;
+        Ok(Some((found.row.info(&self.folder)?, key)))
+    }
+}
+
 fn lookup(files: &Files, whole: &str) -> Result<Option<Found>> {
     let now = files.blobs.now();
     files.blobs.file.read(|connection| {
@@ -420,7 +476,10 @@ fn lookup(files: &Files, whole: &str) -> Result<Option<Found>> {
                             body: row.get(11)?,
                             revision: row.get(12)?,
                             used: row.get(13)?,
-                            ceiled: row.get(14)?,
+                            key: row.get(14)?,
+                            remote: row.get(15)?,
+                            hashed: row.get(16)?,
+                            ceiled: row.get(17)?,
                         })
                     })
                     .optional()

@@ -33,6 +33,10 @@ const (
 	MethodBlobsSlot    = 0x0416
 	MethodBlobsCommit  = 0x0417
 	MethodBlobsCancel  = 0x0418
+	// of a set in a bucket: a file's address; one a browser puts a slot's bytes to; whether they are there, landing them
+	MethodBlobsLink     = 0x0419
+	MethodBlobsSlotLink = 0x041a
+	MethodBlobsCheck    = 0x041b
 	// Answers once the store has the message, not once anyone handled it; in a
 	// database's transaction, it is handed over once the transaction commits.
 	MethodChannelsPublish = 0x0a01
@@ -222,6 +226,9 @@ var methodNames = []struct {
 	{"blobs.slot", MethodBlobsSlot},
 	{"blobs.commit", MethodBlobsCommit},
 	{"blobs.cancel", MethodBlobsCancel},
+	{"blobs.link", MethodBlobsLink},
+	{"blobs.slotLink", MethodBlobsSlotLink},
+	{"blobs.check", MethodBlobsCheck},
 	{"channels.publish", MethodChannelsPublish},
 	{"channels.subscribe", MethodChannelsSubscribe},
 	{"channels.subscribers", MethodChannelsSubscribers},
@@ -366,6 +373,8 @@ func NewMessage(name string) Message {
 		return &BackupWritten{}
 	case "blobs.Open":
 		return &BlobsOpen{}
+	case "blobs.S3":
+		return &BlobsS3{}
 	case "blobs.At":
 		return &BlobsAt{}
 	case "blobs.Info":
@@ -406,6 +415,10 @@ func NewMessage(name string) Message {
 		return &BlobsSlotFound{}
 	case "blobs.SlotAt":
 		return &BlobsSlotAt{}
+	case "blobs.Link":
+		return &BlobsLink{}
+	case "blobs.Linked":
+		return &BlobsLinked{}
 	case "blobs.SetMaxSize":
 		return &BlobsSetMaxSize{}
 	case "blobs.Trim":
@@ -1033,6 +1046,8 @@ type BlobsOpen struct {
 	WhenFull *string `wire:"7,whenFull"`
 	// the most a write through this handle may grow a folder directly in the set to, its files and its reservations together
 	MaxFolderSize *uint64 `wire:"8,maxFolderSize"`
+	// keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set
+	S3 *BlobsS3 `wire:"9,s3"`
 }
 
 func (m BlobsOpen) Write(w *Writer) {
@@ -1078,6 +1093,11 @@ func (m BlobsOpen) Write(w *Writer) {
 		w.Uint(*m.MaxFolderSize)
 		n++
 	}
+	if m.S3 != nil {
+		w.Uint(9)
+		m.S3.Write(w)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1109,6 +1129,10 @@ func (m *BlobsOpen) Read(r *Reader) {
 		case 8:
 			v := r.Uint()
 			m.MaxFolderSize = &v
+		case 9:
+			var v BlobsS3
+			v.Read(r)
+			m.S3 = &v
 		default:
 			r.Skip()
 		}
@@ -1125,7 +1149,115 @@ func (m BlobsOpen) IsZero() bool {
 		m.Idle == nil &&
 		m.MaxSize == nil &&
 		m.WhenFull == nil &&
-		m.MaxFolderSize == nil
+		m.MaxFolderSize == nil &&
+		m.S3 == nil
+}
+
+// BlobsS3 is the schema's blobs.S3.
+//
+// A bucket of S3, or of a service that speaks as it does. The set keeps the
+// endpoint, the bucket and the prefix; its keys stay in the server's memory.
+type BlobsS3 struct {
+	// https:// and a host
+	Endpoint string `wire:"1,endpoint"`
+	Bucket   string `wire:"2,bucket"`
+	// us-east-1 when empty
+	Region string `wire:"3,region"`
+	// what every object's key starts with
+	Prefix    string `wire:"4,prefix"`
+	AccessKey string `wire:"5,accessKey"`
+	SecretKey string `wire:"6,secretKey"`
+	// how long an object stays once no file names it; 7 days when absent
+	Keep *uint64 `wire:"7,keep"`
+	// takes the prefix over from the store that wrote it first
+	Adopt bool `wire:"8,adopt"`
+}
+
+func (m BlobsS3) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Endpoint != "" {
+		w.Uint(1)
+		w.Str(m.Endpoint)
+		n++
+	}
+	if m.Bucket != "" {
+		w.Uint(2)
+		w.Str(m.Bucket)
+		n++
+	}
+	if m.Region != "" {
+		w.Uint(3)
+		w.Str(m.Region)
+		n++
+	}
+	if m.Prefix != "" {
+		w.Uint(4)
+		w.Str(m.Prefix)
+		n++
+	}
+	if m.AccessKey != "" {
+		w.Uint(5)
+		w.Str(m.AccessKey)
+		n++
+	}
+	if m.SecretKey != "" {
+		w.Uint(6)
+		w.Str(m.SecretKey)
+		n++
+	}
+	if m.Keep != nil {
+		w.Uint(7)
+		w.Uint(*m.Keep)
+		n++
+	}
+	if m.Adopt {
+		w.Uint(8)
+		w.Bool(m.Adopt)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsS3) Read(r *Reader) {
+	*m = BlobsS3{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Endpoint = r.Str()
+		case 2:
+			m.Bucket = r.Str()
+		case 3:
+			m.Region = r.Str()
+		case 4:
+			m.Prefix = r.Str()
+		case 5:
+			m.AccessKey = r.Str()
+		case 6:
+			m.SecretKey = r.Str()
+		case 7:
+			v := r.Uint()
+			m.Keep = &v
+		case 8:
+			m.Adopt = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsS3 writes as no field at all.
+func (m BlobsS3) IsZero() bool {
+	return m.Endpoint == "" &&
+		m.Bucket == "" &&
+		m.Region == "" &&
+		m.Prefix == "" &&
+		m.AccessKey == "" &&
+		m.SecretKey == "" &&
+		m.Keep == nil &&
+		!m.Adopt
 }
 
 // BlobsAt is the schema's blobs.At.
@@ -2618,6 +2750,128 @@ func (m BlobsSlotAt) IsZero() bool {
 		len(m.Folder) == 0 &&
 		m.Path == "" &&
 		m.Id == 0
+}
+
+// BlobsLink is the schema's blobs.Link.
+//
+// An address that reads a file from its set's bucket, whoever has it.
+type BlobsLink struct {
+	Handle uint64   `wire:"1,handle"`
+	Folder []string `wire:"2,folder"`
+	Path   string   `wire:"3,path"`
+	// 7 days at most
+	Ttl uint64 `wire:"4,ttl"`
+	// what a browser saves the file as, rather than show it
+	Download *string `wire:"5,download"`
+}
+
+func (m BlobsLink) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if len(m.Folder) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Folder))
+		for _, item0 := range m.Folder {
+			w.Str(item0)
+		}
+		n++
+	}
+	if m.Path != "" {
+		w.Uint(3)
+		w.Str(m.Path)
+		n++
+	}
+	if m.Ttl != 0 {
+		w.Uint(4)
+		w.Uint(m.Ttl)
+		n++
+	}
+	if m.Download != nil {
+		w.Uint(5)
+		w.Str(*m.Download)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsLink) Read(r *Reader) {
+	*m = BlobsLink{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Folder = v
+		case 3:
+			m.Path = r.Str()
+		case 4:
+			m.Ttl = r.Uint()
+		case 5:
+			v := r.Str()
+			m.Download = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsLink writes as no field at all.
+func (m BlobsLink) IsZero() bool {
+	return m.Handle == 0 &&
+		len(m.Folder) == 0 &&
+		m.Path == "" &&
+		m.Ttl == 0 &&
+		m.Download == nil
+}
+
+// BlobsLinked is the schema's blobs.Linked.
+type BlobsLinked struct {
+	// none when no file is there; a slot's always is
+	Url *string `wire:"1,url"`
+}
+
+func (m BlobsLinked) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Url != nil {
+		w.Uint(1)
+		w.Str(*m.Url)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsLinked) Read(r *Reader) {
+	*m = BlobsLinked{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := r.Str()
+			m.Url = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsLinked writes as no field at all.
+func (m BlobsLinked) IsZero() bool {
+	return m.Url == nil
 }
 
 // BlobsSetMaxSize is the schema's blobs.SetMaxSize.

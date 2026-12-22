@@ -41,7 +41,7 @@ research's submodule is pinned to `v0.1.0-rc.5`.
 | sql            | the application's databases, migrations, tables, a query builder, batches, transactions, a read over several, deleted rows, versions, mirrors | [sql](docs/guides/sql/README.md)                     |
 | kv             | buckets, branches, expiry, versions, encrypted values, counters, rate limits, quotas, `once`                                                  | [kv](docs/guides/kv/README.md)                       |
 | jobs           | queues, ids, gathers, repeats and cron, schedules, alerts, quiet hours, limits, retries, steps, workers                                       | [jobs](docs/guides/jobs/README.md)                   |
-| blobs          | files by path, uploads, reservations, conditions, copies, expiry, ceilings, checked reads, a scrub, directories                               | [blobs](docs/guides/blobs/README.md)                 |
+| blobs          | files by path, uploads, reservations, a bucket of S3, conditions, copies, expiry, ceilings, checked reads, a scrub, directories                               | [blobs](docs/guides/blobs/README.md)                 |
 | search         | words, vectors or both, filters, typos, synonyms, aliases, prefixes, layouts, matches, snippets, rebuilds, a table's index, many at once      | [search](docs/guides/search/README.md)               |
 | channels       | messages to whoever listens now, a transaction's at its commit, how many listen                                                               | [channels](docs/guides/channels/README.md)           |
 | locks          | locks and semaphores with fences, urgent and background holds, a breaker, leases over the wire                                                | [locks](docs/guides/locks/README.md)                 |
@@ -150,7 +150,7 @@ and `node` Node's addon, `crates/cli`, and `crates/protocol`, a tool that
 writes code and ships in nothing. Only `crates/cli` runs tokio; the library runs no async
 runtime, and its tests of `aio` take tokio as a dev-dependency.
 
-- **Each engine is a cargo feature**, `kv`, `config`, `locks`, `channels`, `jobs`, `sql`, `blobs`, `records`, `metrics` and `search` the defaults today, with `system`, the machine among the store's own metrics, which turns on `metrics`, and `backup`, `replication` and `replication-tls` beside them. `async`, the
+- **Each engine is a cargo feature**, `kv`, `config`, `locks`, `channels`, `jobs`, `sql`, `blobs`, `records`, `metrics` and `search` the defaults today, with `system`, the machine among the store's own metrics, which turns on `metrics`, and `backup`, `replication`, `replication-tls` and `s3`, a set of files' bytes in a bucket, beside them. `async`, the
   Rust async API `tinystore::aio`, turns on nothing: it awaits what is built
   beside it, the store's and each engine's calls where `store` and that engine
   are on, and the MCP server with `mcp`; it brings no runtime. A program links
@@ -221,7 +221,7 @@ runtime, and its tests of `aio` take tokio as a dev-dependency.
   it: rusqlite pinned to one release with SQLite bundled, serde, serde_json,
   tracing, tracing-subscriber's registry for a logger's layer, jiff for a
   cron's zone, a console line's time and an aggregate's calendar, sha2 for blobs' hashes, a key's id,
-  a series' identity, a backup's files, a table's row in its index and a log's entries, rustls, with `replication-tls` alone, for a node's links,
+  a series' identity, a backup's files, a table's row in its index and a log's entries, rustls, with `replication-tls` or `s3` alone, for a node's links and a bucket's requests, ureq, with `s3` alone, for those requests,
   chacha20poly1305 for the values of encrypted
   buckets, zstd for the rows of records, the runs of metrics and a node's links, the
   `metrics` facade, whose recorder the metrics engine is, toml and
@@ -230,8 +230,8 @@ runtime, and its tests of `aio` take tokio as a dev-dependency.
   unicode-normalization and unicode-segmentation, whose Unicode an index keeps, and rust-stemmers, pinned, for
   a search's words, libc on Unix for the disk's free space and a directory's `openat`, and futures-core,
   with `async` alone, for the `Stream` trait every runtime's stream helpers
-  take, a trait with no code to run. With `local` alone, hmac for `SERVE`'s
-  proof, and windows-sys on Windows, the release tokio already builds, for
+  take, a trait with no code to run. With `local` or `s3` alone, hmac for `SERVE`'s
+  proof and a request's signature, and windows-sys on Windows, the release tokio already builds, for
   the DACL of a store's `SERVE` and pipe and the pipe's calls: no maintained
   crate wraps a security descriptor safely, and std makes no named pipe.
   Anything a measurement needs belongs in research, not here.
