@@ -17,9 +17,9 @@ use serde_json::value::RawValue;
 
 use super::codec::Message;
 use super::protocol::{
-    Empty, Failure, Handle, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts, JobsGather, JobsGathered,
-    JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen, JobsQuiet, JobsScheduleOpen,
-    JobsStep, JobsTx, JobsTxResults, JobsWork, method,
+    Empty, Failure, Handle, JobsAlert, JobsAlertOpen, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts,
+    JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen,
+    JobsQuiet, JobsScheduleOpen, JobsStep, JobsTx, JobsTxResults, JobsWork, method,
 };
 use super::{Lent, Route};
 #[cfg(feature = "sql")]
@@ -28,8 +28,8 @@ use crate::clock::from_unix_millis;
 use crate::engine::Home;
 use crate::jobs::{
     Answers, Change, Concurrency, Counts, Dedupe, Ended, Filter, Gather, Gathered, Hand, Hears, How, Job, JobCall,
-    Lease, Queue, QueueBuilder, Quiet, Remote, RemoteWork, Report, Row, Seen, State, Subscription, Which, keep_encoded,
-    kept, read_value, run_now_then, start_remote,
+    Kind, Lease, Queue, QueueBuilder, Quiet, Remote, RemoteWork, Report, Row, Seen, State, Subscription, Which,
+    keep_encoded, kept, read_value, run_now_then, start_remote, status_of,
 };
 use crate::limits::{ANSWER_BYTES, PROGRESS_BYTES};
 use crate::{Calendar, Error, ErrorKind, Store, Transaction, unix_millis};
@@ -90,8 +90,9 @@ pub(crate) struct Handles {
 #[derive(Clone)]
 struct Opened {
     queue: Queue<Raw>,
-    /// A schedule's one job is its repeat, which no call adds, sets or updates.
-    schedule: bool,
+    /// The one job of a schedule or an alert is its repeat, which no call
+    /// adds, sets or updates.
+    kind: Kind,
 }
 
 /// Answers a call that runs to its end on this thread; a read connection's
@@ -108,9 +109,13 @@ pub(crate) fn call(
         method::JOBS_QUEUE_OPEN => {
             let open = JobsQueueOpen::decode(body)?;
             let queue = if read_only { queue_as_it_is(store, lent, &open)? } else { open_queue(store, lent, open)? };
-            handles.open(queue, false)
+            handles.open(queue, Kind::Queue)
         }
-        method::JOBS_SCHEDULE_OPEN => handles.open(open_schedule(store, JobsScheduleOpen::decode(body)?)?, true),
+        method::JOBS_SCHEDULE_OPEN => {
+            handles.open(open_schedule(store, JobsScheduleOpen::decode(body)?)?, Kind::Schedule)
+        }
+        method::JOBS_ALERT_OPEN => handles.open(open_alert(store, handles, JobsAlertOpen::decode(body)?)?, Kind::Alert),
+        method::JOBS_ALERT_GET => alert(handles, Handle::decode(body)?.handle),
         method::JOBS_GET => {
             let id = by_id(JobsId::decode(body)?, "a get")?;
             let job = handles.opened(id.handle)?.queue.get(&id.id)?;
@@ -135,11 +140,11 @@ pub(crate) fn call(
 pub(crate) fn submit(handles: &Handles, called: u16, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
     if called == method::JOBS_RUN_NOW {
         return match Handle::decode(body).and_then(|asked| handles.opened(asked.handle)) {
-            Ok(Opened { queue, schedule: true }) => {
+            Ok(Opened { queue, kind: Kind::Schedule | Kind::Alert }) => {
                 run_now_then(&queue, move |ran| done(ran.map(|()| Empty {}.encode()).map_err(Failure::from)));
             }
             Ok(_) => done(Err(Failure::invalid(
-                "a run now is a schedule's; a queue's job runs now with an update of delay 0",
+                "a run now is a schedule's or an alert's; a queue's job runs now with an update of delay 0",
             ))),
             Err(failure) => done(Err(failure)),
         };
@@ -361,12 +366,10 @@ fn open_queue(store: &Store, lent: Lent<'_>, open: JobsQueueOpen) -> Result<Queu
 }
 
 fn open_schedule(store: &Store, open: JobsScheduleOpen) -> Result<Queue<Raw>, Failure> {
-    let builder = store.schedule(&open.name);
-    let mut builder = match (open.every, open.cron, open.time_zone) {
-        (Some(every), None, None) => builder.every(span(every)),
-        (None, Some(cron), zone) => builder.cron(&cron, zone.as_deref().unwrap_or_default()),
-        (None, None, _) => return Err(Failure::invalid("a schedule repeats by every or by cron")),
-        _ => return Err(Failure::invalid("a schedule repeats by every or by cron, not both; a time zone is a cron's")),
+    let mut builder = store.schedule(&open.name);
+    builder = match repeat_of((open.every, open.cron, open.time_zone), "a schedule repeats")? {
+        Repeats::Every(span) => builder.every(span),
+        Repeats::Cron(cron, zone) => builder.cron(&cron, &zone),
     };
     if let Some(attempts) = open.attempts {
         builder = builder.attempts(small(attempts, "attempts")?);
@@ -380,6 +383,66 @@ fn open_schedule(store: &Store, open: JobsScheduleOpen) -> Result<Queue<Raw>, Fa
     Ok(builder.open()?.queue().retyped())
 }
 
+fn open_alert(store: &Store, handles: &Handles, open: JobsAlertOpen) -> Result<Queue<Raw>, Failure> {
+    let mut builder = store.alert(&open.name).notify(&handles.opened(open.notify)?.queue.retyped());
+    builder = match repeat_of((open.every, open.cron, open.time_zone), "an alert is checked")? {
+        Repeats::Every(span) => builder.every(span),
+        Repeats::Cron(cron, zone) => builder.cron(&cron, &zone),
+    };
+    if let Some(lasting) = open.r#for {
+        builder = builder.held_for(span(lasting));
+    }
+    if let Some(attempts) = open.attempts {
+        builder = builder.attempts(small(attempts, "attempts")?);
+    }
+    if let Some(backoff) = open.backoff {
+        builder = builder.backoff(span(backoff.initial), span(backoff.max));
+    }
+    if let Some(timeout) = open.timeout {
+        builder = builder.timeout(span(timeout));
+    }
+    Ok(builder.open()?.queue().retyped())
+}
+
+/// Where an alert stands.
+fn alert(handles: &Handles, handle: u64) -> Answered {
+    let opened = handles.opened(handle)?;
+    if opened.kind != Kind::Alert {
+        return Err(Failure::invalid(format!("handle {handle} names no alert this connection opened")));
+    }
+    let Some(status) = status_of(&opened.queue)? else {
+        return Ok(JobsAlert::default().encode());
+    };
+    Ok(JobsAlert {
+        found: true,
+        state: status.state.as_str().to_owned(),
+        since: status.since.map(unix_millis),
+        checked_at: status.checked_at.map(unix_millis),
+        next: Some(unix_millis(status.next)),
+        error: status.error,
+    }
+    .encode())
+}
+
+/// When a schedule runs or an alert is checked.
+enum Repeats {
+    Every(Duration),
+    /// A cron, and the time zone it reads, empty when none was given.
+    Cron(String, String),
+}
+
+fn repeat_of(
+    (every, cron, zone): (Option<u64>, Option<String>, Option<String>),
+    what: &str,
+) -> Result<Repeats, Failure> {
+    match (every, cron, zone) {
+        (Some(every), None, None) => Ok(Repeats::Every(span(every))),
+        (None, Some(cron), zone) => Ok(Repeats::Cron(cron, zone.unwrap_or_default())),
+        (None, None, _) => Err(Failure::invalid(format!("{what} by every or by cron"))),
+        _ => Err(Failure::invalid(format!("{what} by every or by cron, not both; a time zone is a cron's"))),
+    }
+}
+
 /// Runs an add, a set or an update on the job a call names, in `tx` when
 /// there is one.
 fn on_job<T>(
@@ -389,8 +452,9 @@ fn on_job<T>(
     write: impl FnOnce(JobCall<'_, Raw>, Raw) -> crate::Result<T>,
 ) -> Result<T, Failure> {
     let opened = handles.opened(call.handle)?;
-    if opened.schedule {
-        return Err(Failure::invalid("a schedule's one job is its repeat, which no call adds, sets or updates"));
+    if opened.kind != Kind::Queue {
+        let kept = "the one job of a schedule or an alert is its repeat, which no call adds, sets or updates";
+        return Err(Failure::invalid(kept));
     }
     let value = RawValue::from_string(call.value)
         .map_err(|error| Failure::invalid(format!("a value that is not JSON: {error}")))?;
@@ -662,7 +726,7 @@ impl Work {
             "progress" => self.stream.progress(answer.run, answer.progress)?,
             _ => {
                 let run = answer.run;
-                let how = how_of(answer, self.stream.queue.jobs.now())?;
+                let how = how_of(answer, self.stream.queue.state.kind, self.stream.queue.jobs.now())?;
                 self.stream.answer(run, how);
             }
         }
@@ -708,15 +772,23 @@ impl Work {
 
 /// How a client's answer settles its job; a time given as a delay counts from
 /// `now`, the server's clock. A time no job may have is refused, and settles
-/// nothing.
-fn how_of(answer: JobsAnswer, now: i64) -> Result<How, Failure> {
+/// nothing, and so is a done of an alert that does not say whether its
+/// condition holds.
+fn how_of(answer: JobsAnswer, kind: Kind, now: i64) -> Result<How, Failure> {
     let at = match (answer.at, answer.delay) {
         (Some(_), Some(_)) => return Err(Failure::invalid("an answer's time given twice: at or delay, not both")),
         (at, None) => at,
         (None, Some(delay)) => Some(now.saturating_add(i64::try_from(delay).unwrap_or(i64::MAX))),
     };
     let how = match answer.how.as_str() {
-        "done" => How::Done,
+        "done" => match (kind, answer.holds) {
+            (Kind::Alert, Some(holds)) => How::Checked { holds },
+            (Kind::Alert, None) => {
+                return Err(Failure::invalid("an alert's check answers holds, whether its condition holds"));
+            }
+            (_, None) => How::Done,
+            (_, Some(_)) => return Err(Failure::invalid("holds is the answer of an alert's check alone")),
+        },
         "retry" => How::Retry { at, cause: answer.error.unwrap_or_else(|| "its handler asked for a retry".to_owned()) },
         "snooze" => How::Snooze { at: at.ok_or_else(|| Failure::invalid("a snooze without its time"))? },
         "fail" => How::Fail { cause: answer.error.unwrap_or_else(|| "its handler failed it".to_owned()) },
@@ -991,9 +1063,9 @@ impl Stream {
 }
 
 impl Handles {
-    fn open(&self, queue: Queue<Raw>, schedule: bool) -> Answered {
+    fn open(&self, queue: Queue<Raw>, kind: Kind) -> Answered {
         let handle = self.last.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(handle, Opened { queue, schedule });
+        self.lock().insert(handle, Opened { queue, kind });
         Ok(Handle { handle }.encode())
     }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::maintain;
 use super::policy::Policy;
 use super::rows;
-use super::state::{Kind, QueueState};
+use super::state::{Kind, QueueState, a_kind};
 use super::work::Running;
 use crate::engine::{Claim, Copying, Engine, Handling, Home, Host, to_copy};
 use crate::sqlite::{Config, File, Migration};
@@ -178,7 +178,7 @@ impl Jobs {
         let mut queues = lock(&self.queues);
         if let Some(state) = queues.get(name) {
             if state.kind != kind || state.policy != policy {
-                let why = format!("open in this process as a {} with other options", state.kind.as_str());
+                let why = format!("open in this process as {} with other options", a_kind(state.kind.as_str()));
                 return Err(Error::invalid(why).within(describe()));
             }
             return Ok(Arc::clone(state));
@@ -190,14 +190,14 @@ impl Jobs {
             drop(queues);
             let (id, stored) = self.queue_from_home(name, kind).map_err(|error| error.within(describe()))?;
             if stored != kind.as_str() {
-                return Err(Error::invalid(format!("the name is a {stored}")).within(describe()));
+                return Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe()));
             }
             let state = Arc::new(QueueState::new(id, name, kind, policy.clone(), self.lent_by.clone()));
             let mut queues = lock(&self.queues);
             let kept = queues.entry(name.to_owned()).or_insert(state);
             // Another open may have kept one while the home answered.
             if kept.kind != kind || kept.policy != policy {
-                let why = format!("open in this process as a {} with other options", kept.kind.as_str());
+                let why = format!("open in this process as {} with other options", a_kind(kept.kind.as_str()));
                 return Err(Error::invalid(why).within(describe()));
             }
             return Ok(Arc::clone(kept));
@@ -214,7 +214,7 @@ impl Jobs {
         });
         let (id, stored) = made.map_err(|error| error.within(describe()))?;
         if stored != kind.as_str() {
-            return Err(Error::invalid(format!("the name is a {stored}")).within(describe()));
+            return Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe()));
         }
         let state = Arc::new(QueueState::new(id, name, kind, policy, self.lent_by.clone()));
         queues.insert(name.to_owned(), Arc::clone(&state));
@@ -250,7 +250,7 @@ impl Jobs {
                 let state = QueueState::new(id, name, Kind::Queue, Policy::default(), self.lent_by.clone());
                 Ok(Arc::new(state))
             }
-            Some((_, stored)) => Err(Error::invalid(format!("the name is a {stored}")).within(describe())),
+            Some((_, stored)) => Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe())),
             None => Err(crate::engine::not_held("queue").within(describe())),
         }
     }
@@ -423,7 +423,7 @@ impl std::fmt::Debug for Jobs {
 /// which a read beside would otherwise try to make.
 #[cfg(feature = "client")]
 pub(crate) fn queues(store: &Store) -> Result<Vec<String>> {
-    const SELECT_QUEUES: &str = "select name from _tinystore_jobs_queues order by name";
+    const SELECT_QUEUES: &str = "select name from _tinystore_jobs_queues where kind <> 'alert' order by name";
     if !store.dir().join("jobs.db").exists() {
         return Ok(Vec::new());
     }
@@ -458,7 +458,7 @@ const SELECT_HELD: &str = "select
 /// queue at a time, so that a big store keeps no reader open for long.
 #[cfg(feature = "client")]
 pub(crate) fn held(store: &Store) -> Result<Vec<crate::engine::Held>> {
-    const SELECT_IDS: &str = "select id, name from _tinystore_jobs_queues order by name";
+    const SELECT_IDS: &str = "select id, name from _tinystore_jobs_queues where kind <> 'alert' order by name";
     if !store.dir().join("jobs.db").exists() {
         return Ok(Vec::new());
     }

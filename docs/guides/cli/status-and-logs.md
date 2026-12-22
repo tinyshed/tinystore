@@ -36,6 +36,25 @@ tinystore status ./data --json | jq '.names'
  "streams": ["audit"], "metrics": ["ping_rtt_ms"], "databases": ["app"], "indexes": []}
 ```
 
+## Alerts
+
+```sh
+tinystore alerts ./data
+```
+
+```text
+lms-slow    firing   since 14:05:00            checked 12s ago  for 5m → notices
+disk-low    clear                              checked 12s ago  → notices  its last check failed: disk: timed out
+old-rule    firing   since 19 Dec 09:12:00     checked 3d ago   → notices  no program checks it, due 3d ago
+```
+
+`alerts` lists the [alerts](../jobs/alerts.md) that the store's program
+checks, by name: whether each is firing, pending or clear, since when, and
+which queue it tells. One whose check is more than five minutes late says that
+no program checks it. `status` says the same in a line, and doesn't count such
+an alert as firing (contract CLI-12). `--json` gives a list, and the command
+ends 0 whatever fires.
+
 ## What each name holds
 
 ```sh

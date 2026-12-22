@@ -59,6 +59,8 @@ from .errors import (
 )
 from .jobs import (
     Adding,
+    Alert,
+    AlertStatus,
     Backoff,
     Concurrency,
     Dedupe,
@@ -67,6 +69,7 @@ from .jobs import (
     JobCounts,
     JobPage,
     LastRun,
+    Notice,
     Outcome,
     Queue,
     Quiet,
@@ -149,6 +152,8 @@ __all__ = [
     "Adding",
     "Aggregate",
     "AggregateBucket",
+    "Alert",
+    "AlertStatus",
     "AllEvents",
     "Allowance",
     "Among",
@@ -239,6 +244,7 @@ __all__ = [
     "NameInfo",
     "NamePage",
     "NotFoundError",
+    "Notice",
     "Once",
     "Origin",
     "Outcome",

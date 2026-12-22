@@ -1,7 +1,7 @@
 """jobs as docs/guides/jobs/README.md has it, through each way a store is reached.
 
-Ids, answers, steps, progress, cancels, schedules, pages, concurrency and
-dedupe, the handlers running here while the store's loop claims their jobs.
+Ids, answers, steps, progress, cancels, schedules, alerts, pages, concurrency
+and dedupe, the handlers running here while the store's loop claims their jobs.
 """
 
 from __future__ import annotations
@@ -14,9 +14,12 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import pytest
 
 import tinystore
-from ways import SERVED, until
+from tinystore._values import from_json, to_json
+from tinystore.testing import open_temp
+from ways import CORE, SERVED, until
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
 
@@ -331,6 +334,177 @@ async def test_a_schedule_keeps_its_one_job_and_a_cron_needs_a_time_zone(store: 
     digests = store.queue("digests")
     with pytest.raises(tinystore.InvalidError, match="time zone"):
         await digests.set("user:42", {}, cron="0 20 * * *", time_zone=zone)
+
+
+class Finding:
+    """A check that finds what the test set last, or raises it."""
+
+    def __init__(self, finds: object) -> None:
+        self.finds = finds
+
+    async def check(self, _: tinystore.Run) -> bool:
+        if isinstance(self.finds, Exception):
+            raise self.finds
+        return self.finds  # pyright: ignore[reportReturnType]
+
+
+async def _standing(
+    alert: tinystore.Alert, done: Callable[[tinystore.AlertStatus], bool]
+) -> tinystore.AlertStatus | None:
+    """Where an alert stands once it stands as done asks, or after ten seconds."""
+    status = None
+    for _ in range(500):
+        status = await alert.get()
+        if status is not None and done(status):
+            break
+        await asyncio.sleep(0.02)
+    return status
+
+
+# contract: JOB-26, JOB-27
+async def test_an_alert_tells_its_queues_worker_when_it_fires_and_clears_and_a_cancel_forgets_it(
+    store: tinystore.Store,
+) -> None:
+    notices = store.queue("notices", tinystore.Notice)
+    heard: list[tinystore.Notice] = []
+
+    async def hear(notice: tinystore.Notice, _: tinystore.Run) -> None:
+        heard.append(notice)
+
+    hearing = notices.work(hear)
+    probe = Finding(True)
+    disk = store.alert("disk", probe.check, every="1h", notify=notices)
+    await disk.run_now()
+    await until(lambda: len(heard) == 1)
+    [fired] = heard
+    assert fired == tinystore.Notice(alert="disk", firing=True, since=fired.at, at=fired.at)
+    assert abs(datetime.now(UTC) - fired.at) < timedelta(minutes=1)
+    firing = await disk.get()
+    assert firing is not None and (firing.state, firing.since) == ("firing", fired.since)
+
+    for finds, why in (
+        (RuntimeError("disk: timed out"), "disk: timed out"),
+        (None, "the check answered NoneType, not a bool"),
+    ):
+        probe.finds = finds
+        await disk.run_now()
+        failed = await _standing(disk, lambda status, why=why: why in (status.error or ""))
+        assert failed is not None and why in (failed.error or "")
+        assert (failed.state, failed.since) == ("firing", fired.since)
+
+    probe.finds = False
+    await disk.run_now()
+    await until(lambda: len(heard) == 2)
+    cleared = heard[1]
+    assert (cleared.alert, cleared.firing, cleared.since) == ("disk", False, fired.since)
+    clear = await disk.get()
+    assert clear is not None and (clear.state, clear.since, clear.error) == ("clear", None, None)
+    assert clear.checked_at is not None and clear.checked_at >= cleared.at
+
+    await disk.stop()
+    await hearing.stop()
+    assert await disk.cancel()
+    assert await disk.get() is None
+    with pytest.raises(tinystore.NotFoundError):
+        await disk.run_now()
+
+
+async def test_an_alert_without_a_queue_it_can_tell_is_refused(store: tinystore.Store) -> None:
+    check = Finding(False).check
+    with pytest.raises(tinystore.InvalidError, match="notify"):
+        store.alert("untold", check, every="1m", notify=None)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(tinystore.InvalidError, match="one of them"):
+        store.alert("never", check, notify=store.queue("notices", tinystore.Notice))
+    db = await store.database("alerted")
+    kept = store.alert("kept", check, every="1h", notify=db.queue("notices", tinystore.Notice))
+    with pytest.raises(tinystore.InvalidError, match="sql alerted: jobs queue notices"):
+        await kept.get()
+    await kept.stop()
+
+
+def test_a_notice_is_the_same_json_every_language_writes() -> None:
+    since = datetime(2026, 10, 9, 12, 0, 0, 12_000, tzinfo=UTC)
+    notice = tinystore.Notice(alert="lms-slow", firing=True, since=since, at=datetime(2026, 10, 9, 12, 5, tzinfo=UTC))
+    text = '{"alert":"lms-slow","firing":true,"since":"2026-10-09T12:00:00.012Z","at":"2026-10-09T12:05:00Z"}'
+    assert to_json(notice) == text
+    assert from_json(text, tinystore.Notice) == notice
+
+
+CLOCKED = [
+    pytest.param({}, marks=pytest.mark.skipif(not CORE, reason="the core in this process is not built"), id="core"),
+    pytest.param(
+        {"private": True}, marks=pytest.mark.skipif(not SERVED, reason="no tinystore binary"), id="private child"
+    ),
+]
+
+
+async def _five_minutes(
+    store: tinystore.Store,
+) -> tuple[tinystore.Alert, tinystore.Queue[tinystore.Notice], Callable[[object], Awaitable[datetime]]]:
+    """An alert checked every minute that fires after five, its queue, and what runs its next check with an answer."""
+    notices = store.queue("notices", tinystore.Notice)
+    probe = Finding(False)
+    slow = store.alert("slow", probe.check, every="1m", for_="5m", notify=notices)
+    await slow.stop()
+
+    async def check(finds: object) -> datetime:
+        probe.finds = finds
+        status = await slow.get()
+        assert status is not None
+        now = await store.clock.now()
+        at = await store.clock.set(status.next) if status.next > now else now
+        assert await slow.run_due() == 1
+        return at
+
+    return slow, notices, check
+
+
+# contract: JOB-26
+@pytest.mark.parametrize("options", CLOCKED)
+async def test_an_alert_fires_once_its_condition_held_for_long_enough_and_clears_once(options: dict[str, Any]) -> None:
+    async with open_temp(clock=datetime(2026, 12, 22, 14, tzinfo=UTC), **options) as store:
+        slow, notices, check = await _five_minutes(store)
+
+        async def told() -> list[tinystore.Notice]:
+            return [job.value for job in (await notices.list()).jobs]
+
+        await check(False)
+        status = await slow.get()
+        assert status is not None and status.state == "clear"
+        since = await check(True)
+        for _ in range(4):
+            await check(True)
+            status = await slow.get()
+            assert status is not None and (status.state, await told()) == ("pending", [])
+        fired = tinystore.Notice(alert="slow", firing=True, since=since, at=await check(True))
+        assert await told() == [fired]
+
+        still = await check(True)
+        assert await slow.get() == tinystore.AlertStatus("firing", since, still, still + timedelta(minutes=1), None)
+
+        cleared = tinystore.Notice(alert="slow", firing=False, since=since, at=await check(False))
+        await check(False)
+        assert await told() == [fired, cleared]
+
+
+# contract: JOB-27
+@pytest.mark.parametrize("options", CLOCKED)
+async def test_a_check_that_raises_or_answers_no_bool_leaves_its_alert_as_it_was_and_says_why(
+    options: dict[str, Any],
+) -> None:
+    async with open_temp(clock=datetime(2026, 12, 22, 14, tzinfo=UTC), **options) as store:
+        slow, notices, check = await _five_minutes(store)
+        since = await check(True)
+        for finds, why in ((RuntimeError("the disk is asleep"), "the disk is asleep"), (None, "bool"), (0, "bool")):
+            await check(finds)
+            status = await slow.get()
+            assert status is not None and (status.state, status.since) == ("pending", since)
+            assert why in (status.error or "")
+        await store.clock.advance("5m")
+        await check(True)
+        status = await slow.get()
+        assert status is not None and (status.state, status.error) == ("firing", None)
+        assert len((await notices.list()).jobs) == 1
 
 
 async def test_a_page_reads_the_ids_under_a_prefix(store: tinystore.Store) -> None:

@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(started["result"]["serverInfo"]["name"], "tinystore");
         assert!(answered(dir.path(), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let listed = asked(dir.path(), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
-        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 8);
         let called = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": { "name": "kv_get", "arguments": { "bucket": "sessions", "key": "42" } } });
         let got = asked(dir.path(), called);

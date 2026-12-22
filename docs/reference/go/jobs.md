@@ -77,7 +77,7 @@ Delay is how long from now a job runs, on the store's clock.
 func Every(d time.Duration) every
 ```
 
-Every repeats a job every span, which needs an id; a schedule's repeat too.
+Every repeats a job every span, which needs an id; a schedule's repeat and an alert's checks too.
 
 ## ExpiresAt
 
@@ -86,6 +86,14 @@ func ExpiresAt(t time.Time) expiresAt
 ```
 
 ExpiresAt is when a job leaves its queue, as TTL says; one already past is gone at once.
+
+## For
+
+```go
+func For(d time.Duration) lasting
+```
+
+For is how long every check finds an alert's condition before the alert fires; without it the first check that finds it fires. Time the program was down counts, when the check after it finds the condition still.
 
 ## Group
 
@@ -142,6 +150,14 @@ func NoQuiet() noQuiet
 ```
 
 NoQuiet holds a job by no quiet hours, its queue's neither.
+
+## Notify
+
+```go
+func Notify(queue *Queue[Notice]) notify
+```
+
+Notify is the queue an alert's notices go to, which may take many alerts'. One kept in a database is refused, since its jobs commit in another file than the alert.
 
 ## Prefix
 
@@ -200,6 +216,124 @@ type AddOption interface {
 ```
 
 AddOption is what an Add gives besides its value: an id, a time, a group, a repeat, and a dedupe or a keep of the job's own.
+
+## Alert
+
+```go
+type Alert struct {
+	// contains filtered or unexported fields
+}
+```
+
+Alert is a condition the program checks on a repeat, and the worker that checks it. Once every check has found it for as long as For says, one Notice goes to the queue Notify names, and one more once a check no longer finds it. What the checks found is kept through a restart.
+
+### OpenAlert
+
+```go
+func OpenAlert(home tinystore.Home, name string, opts ...AlertOption) (*Alert, error)
+```
+
+OpenAlert opens an alert of the store: jobs.Every(d) or jobs.Cron(expr, zone), one of them, jobs.Notify(queue), jobs.For(d), and its attempts, backoff and timeout. Work checks it.
+
+	notices, err := jobs.OpenQueue[jobs.Notice](store, "notices")
+	long, err := jobs.OpenAlert(store, "queue-long", jobs.Every(time.Minute), jobs.For(5*time.Minute), jobs.Notify(notices))
+	err = long.Work(ctx, func(ctx context.Context, run *jobs.Run) (bool, error) {
+		counts, err := emails.Counts(ctx)
+		return counts.Waiting > 1000, err
+	})
+
+### Alert.Cancel
+
+```go
+func (a *Alert) Cancel(ctx context.Context) (bool, error)
+```
+
+Cancel forgets the alert and where it stood, until the program opens it again: one that fires says nothing more. It says whether there was one.
+
+### Alert.Get
+
+```go
+func (a *Alert) Get(ctx context.Context) (AlertStatus, error)
+```
+
+Get is where the alert stands; tinystore.ErrNotFound once a cancel took it.
+
+### Alert.RunDue
+
+```go
+func (a *Alert) RunDue(ctx context.Context, check func(ctx context.Context, run *Run) (bool, error)) error
+```
+
+RunDue checks the condition when a check is due, as a queue's RunDue runs what is due.
+
+### Alert.RunNow
+
+```go
+func (a *Alert) RunNow(ctx context.Context) error
+```
+
+RunNow checks once as soon as a worker is free, its later times as they were, as a schedule's RunNow does.
+
+### Alert.Work
+
+```go
+func (a *Alert) Work(ctx context.Context, check func(ctx context.Context, run *Run) (bool, error)) error
+```
+
+Work runs check at each of the alert's times until ctx ends or the store closes, as a queue's Work does: whether the condition holds now. A check that returns an error runs again after its backoff, and leaves the alert as it was.
+
+## AlertOption
+
+```go
+type AlertOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+AlertOption is how an alert opens: when it is checked, for how long its condition holds before it fires, the queue it tells, and a check's attempts, backoff and timeout.
+
+## AlertState
+
+```go
+type AlertState string
+```
+
+AlertState is where an alert stands.
+
+### AlertClear
+
+```go
+const (
+	// AlertClear is an alert whose last check found nothing.
+	AlertClear AlertState = "clear"
+	// AlertPending is an alert whose condition has not held for long enough.
+	AlertPending AlertState = "pending"
+	AlertFiring  AlertState = "firing"
+)
+```
+
+An alert's states.
+
+## AlertStatus
+
+```go
+type AlertStatus struct {
+	State AlertState
+	// Since is when a check first found the condition that holds now, the
+	// zero time while it is clear.
+	Since time.Time
+	// CheckedAt is when the last check began, one that failed among them; the
+	// zero time before the first.
+	CheckedAt time.Time
+	// Next is when the next check is due.
+	Next time.Time
+	// Error is why the last check failed, when it did: the state is of the
+	// check before it.
+	Error string
+}
+```
+
+AlertStatus is where an alert stands, as its last check left it.
 
 ## Backoff
 
@@ -303,6 +437,24 @@ type ListOption interface {
 ```
 
 ListOption is how a page of jobs reads.
+
+## Notice
+
+```go
+type Notice struct {
+	// Alert is the alert's name.
+	Alert string `json:"alert"`
+	// Firing is true when it fires, false when it cleared.
+	Firing bool `json:"firing"`
+	// Since is when a check first found the condition: the notice that it
+	// cleared repeats it, which pairs the two.
+	Since time.Time `json:"since"`
+	// At is when the check that decided it began.
+	At time.Time `json:"at"`
+}
+```
+
+Notice is what an alert's job says: that its condition has held long enough, or that it no longer holds.
 
 ## Page
 

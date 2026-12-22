@@ -103,9 +103,9 @@ offered only when the list names it:
 
 `mcp::read_tools(&store)` gives the read tools of `tinystore mcp` for the
 engines your program is built with: `logs`, `kv_get`, `kv_list`, `jobs_list`,
-`sql_query` and `search_list`. They take the same arguments and answer the same
-JSON as in [AI agents](mcp.md#tools). `prefix` renames them so that they don't
-clash with yours:
+`alerts_list`, `sql_query` and `search_list`. They take the same arguments and
+answer the same JSON as in [AI agents](mcp.md#tools). `prefix` renames them so
+that they don't clash with yours:
 
 ```rust
 .tools(mcp::read_tools(&store).prefix("store_")) // store_logs, store_kv_get, store_jobs_list, …

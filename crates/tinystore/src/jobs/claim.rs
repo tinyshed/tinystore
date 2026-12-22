@@ -4,10 +4,11 @@
 //! ended and whose job another claim has taken since changes nothing.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::alert::{self, Checked};
 use super::call::{LONGEST_SPAN, in_years};
 use super::dedupe::Dedupe;
 use super::gather;
@@ -617,6 +618,11 @@ pub(crate) fn next_claim(c: &Connection, claiming: &Claiming<'_>) -> Result<Opti
 #[derive(Clone, Debug)]
 pub(crate) enum How {
     Done,
+    /// An alert's check answered whether its condition holds: done, and what
+    /// it found is kept in the same write.
+    Checked {
+        holds: bool,
+    },
     /// An attempt failed: again at `at`, or after the queue's backoff, and past
     /// its attempts it fails for good.
     Retry {
@@ -658,6 +664,8 @@ pub(crate) struct Settled {
     /// The lease was no longer the settlement's: nothing was written.
     pub(crate) lost: bool,
     pub(crate) until: Option<i64>,
+    /// A job an alert's check added to another queue, and when it is due.
+    pub(crate) added: Option<(Arc<QueueState>, i64)>,
 }
 
 /// Writes one settlement. A lease that is no longer this worker's writes
@@ -692,6 +700,10 @@ fn write(c: &Connection, queue: &QueueState, lease: &Lease, how: &How, now: i64)
     let ran = lease.last_run(now);
     match how {
         How::Done => done(c, queue, lease, &held, now),
+        How::Checked { holds } => match alert::checked(c, queue, lease, *holds, now)? {
+            Checked::Kept(added) => Ok(Settled { added, ..done(c, queue, lease, &held, now)? }),
+            Checked::Full(cause) => retry(c, queue, lease, &held, (None, &cause), now),
+        },
         How::Retry { at, cause } => retry(c, queue, lease, &held, (*at, cause), now),
         How::Fail { cause } => fail(c, queue, lease, &held, cause, now),
         How::Snooze { at } => {
@@ -735,7 +747,7 @@ fn superseded(
         How::Retry { .. } if held.taken.is_some() => return Ok(None),
         How::Retry { cause, .. } => Some(bounded(cause)),
         How::Snooze { .. } | How::GiveBack => None,
-        How::Done | How::Fail { .. } | How::Extend { .. } => return Ok(None),
+        How::Done | How::Checked { .. } | How::Fail { .. } | How::Extend { .. } => return Ok(None),
     };
     match (held.again, next_run(queue, lease.at, held, now)) {
         (Some(_), Some(next)) => {
@@ -938,7 +950,7 @@ fn fail_gathered(
 /// `at`, or the end of the job's quiet hours, its own as it keeps them or its
 /// queue's, when it falls inside them. A job and a queue without any pay one
 /// check each.
-fn hold(queue: &QueueState, kept: Option<&str>, at: i64) -> i64 {
+pub(super) fn hold(queue: &QueueState, kept: Option<&str>, at: i64) -> i64 {
     let hours = match (kept, &queue.policy.quiet) {
         (None, None) => return at,
         (Some(kept), _) => Hours::parse(kept),

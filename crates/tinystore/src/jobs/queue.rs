@@ -1005,6 +1005,9 @@ impl Settling {
         if let Some(due) = settled.due {
             queue.alarm.lower(due);
         }
+        if let Some((told, due)) = &settled.added {
+            told.wake(*due);
+        }
         if let Some(failed) = &settled.failed {
             queue.failures.observe(&queue.name, failed);
         }

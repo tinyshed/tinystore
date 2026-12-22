@@ -178,6 +178,8 @@ pub struct Outcome(Answer);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
     Done,
+    /// An alert's check, and whether its condition holds.
+    Checked(bool),
     Retry(When),
     Snooze(When),
     Fail(String),
@@ -190,6 +192,10 @@ impl From<()> for Outcome {
 }
 
 impl Outcome {
+    pub(crate) fn checked(holds: bool) -> Outcome {
+        Outcome(Answer::Checked(holds))
+    }
+
     pub(crate) fn fail_with(cause: String) -> Outcome {
         Outcome(Answer::Fail(cause))
     }
@@ -199,6 +205,7 @@ impl Outcome {
     pub(crate) fn how(self, now: i64) -> How {
         let how = match self.0 {
             Answer::Done => How::Done,
+            Answer::Checked(holds) => How::Checked { holds },
             Answer::Retry(when) => {
                 How::Retry { at: Some(when.at(now)), cause: "the handler asked to retry".to_owned() }
             }

@@ -1937,6 +1937,84 @@
     },
     {
       "fields": {
+        "attempts": {
+          "uint": "707"
+        },
+        "backoff": {
+          "fields": {
+            "initial": {
+              "uint": "1500"
+            },
+            "max": {
+              "uint": "1500"
+            }
+          }
+        },
+        "cron": {
+          "str": "cron"
+        },
+        "every": {
+          "uint": "1500"
+        },
+        "for": {
+          "uint": "1500"
+        },
+        "name": {
+          "str": "name"
+        },
+        "notify": {
+          "uint": "207"
+        },
+        "timeZone": {
+          "str": "timeZone"
+        },
+        "timeout": {
+          "uint": "1500"
+        }
+      },
+      "hex": "8901a46e616d6502cccf03cd05dc04cd05dc05a463726f6e06a874696d655a6f6e6507cd02c3088201cd05dc02cd05dc09cd05dc",
+      "message": "jobs.AlertOpen",
+      "name": "jobs.AlertOpen with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.AlertOpen",
+      "name": "jobs.AlertOpen with no field"
+    },
+    {
+      "fields": {
+        "checkedAt": {
+          "int": "1790000000000"
+        },
+        "error": {
+          "str": "error"
+        },
+        "found": {
+          "bool": true
+        },
+        "next": {
+          "int": "1790000000000"
+        },
+        "since": {
+          "int": "1790000000000"
+        },
+        "state": {
+          "str": "state"
+        }
+      },
+      "hex": "8601c302a5737461746503cf000001a0c4506c0004cf000001a0c4506c0005cf000001a0c4506c0006a56572726f72",
+      "message": "jobs.Alert",
+      "name": "jobs.Alert with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.Alert",
+      "name": "jobs.Alert with no field"
+    },
+    {
+      "fields": {
         "at": {
           "int": "1790000000000"
         },
@@ -2451,6 +2529,9 @@
         "error": {
           "str": "error"
         },
+        "holds": {
+          "bool": true
+        },
         "how": {
           "str": "how"
         },
@@ -2461,7 +2542,7 @@
           "uint": "107"
         }
       },
-      "hex": "86016b02a3686f7703cf000001a0c4506c0004a56572726f7205a77b2261223a317d06cd05dc",
+      "hex": "87016b02a3686f7703cf000001a0c4506c0004a56572726f7205a77b2261223a317d06cd05dc07c3",
       "message": "jobs.Answer",
       "name": "jobs.Answer with every field"
     },
@@ -9467,6 +9548,8 @@
     "config.reset": 1796,
     "config.update": 1795,
     "jobs.add": 515,
+    "jobs.alert.get": 531,
+    "jobs.alert.open": 530,
     "jobs.cancel": 518,
     "jobs.counts": 526,
     "jobs.gather": 529,

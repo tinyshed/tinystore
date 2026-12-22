@@ -46,6 +46,8 @@ test:
 # contract: STORE-07
 lint: no-sqlite && (lint-alone "console") (lint-alone "typos") (lint-alone "kv") (lint-alone "config-load") (lint-alone "config") (lint-alone "locks") (lint-alone "channels") (lint-alone "jobs") (lint-alone "sql") (lint-alone "blobs") (lint-alone "records") (lint-alone "metrics") (lint-alone "system") (lint-alone "search") (lint-alone "wire") (lint-alone "client") (lint-alone "local") (lint-alone "metrics,client") (lint-alone "records,client") (lint-alone "kv,backup") (lint-alone "kv,channels") (lint-alone "sql,search") (lint-alone "wire,search") (lint-alone "wire,records") (lint-alone "wire,jobs") (lint-alone "kv,replication") (lint-alone "kv,replication,replication-tls") (lint-alone "testing") (lint-alone "async") (lint-alone "kv,async") (lint-alone "config,async") (lint-alone "locks,async") (lint-alone "channels,async") (lint-alone "jobs,async") (lint-alone "sql,async") (lint-alone "blobs,async") (lint-alone "records,async") (lint-alone "metrics,async") (lint-alone "search,async") (lint-alone "mcp") (lint-alone "mcp,records") (lint-alone "mcp,kv") (lint-alone "mcp,jobs") (lint-alone "mcp,sql") (lint-alone "mcp,search") (lint-alone "mcp,async") (lint-alone "mcp,async,sql") (lint-alone "kv,config,locks,channels,jobs,sql,blobs,records,metrics,search,backup,replication,async")
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    # as a program builds it: the tests' own dependencies turn on features of the library's, serde's derive among them
+    cargo check -p tinystore --locked
 
 # run clippy on the library built with these features alone
 lint-alone features:

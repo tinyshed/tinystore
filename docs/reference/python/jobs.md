@@ -679,6 +679,82 @@ is followed by one more right after it, never beside it. A schedule
 whose job a cancel took is ``NotFoundError`` until the program opens it
 again.
 
+## Notice
+
+```python
+@dataclass(frozen=True, slots=True)
+class Notice:
+    alert: str  # the alert's name
+    firing: bool  # True when it fires, False when it cleared
+    since: datetime  # when a check first found the condition: the notice that it cleared repeats it, which pairs the two
+    at: datetime  # when the check that decided it began
+```
+
+What an alert's job says: that its condition has held long enough, or that it no longer holds.
+
+## AlertStatus
+
+```python
+@dataclass(frozen=True, slots=True)
+class AlertStatus:
+    state: AlertState
+    since: datetime | None  # when a check first found the condition that holds now
+    checked_at: datetime | None  # when the last check began, one that failed among them
+    next: datetime  # when the next check is due
+    error: str | None  # why the last check failed, when it did: the state is of the check before it
+```
+
+Where an alert stands, as its last check left it.
+
+## Alert
+
+```python
+class Alert:
+    name: str
+```
+
+A condition the program checks on a repeat, and the worker that checks it.
+
+### Alert.get
+
+```python
+async def get() -> AlertStatus | None: ...
+```
+
+Where the alert stands; None once a cancel took it.
+
+### Alert.run_due
+
+```python
+async def run_due() -> int: ...
+```
+
+Checks the condition when a check is due, as a queue's run_due runs what is due.
+
+### Alert.run_now
+
+```python
+async def run_now() -> None: ...
+```
+
+Checks once as soon as a worker is free, its later times as they were, as a schedule's run_now does.
+
+### Alert.stop
+
+```python
+async def stop() -> None: ...
+```
+
+Stops the alert's worker, as a worker's stop does; where the alert stands is kept.
+
+### Alert.cancel
+
+```python
+async def cancel() -> bool: ...
+```
+
+Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more.
+
 ## Worker
 
 ```python

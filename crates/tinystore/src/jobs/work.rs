@@ -407,6 +407,9 @@ impl Loop {
             if let Some(due) = settled.due {
                 self.queue.alarm.lower(due);
             }
+            if let Some((queue, due)) = &settled.added {
+                queue.wake(*due);
+            }
             if let Some(failed) = &settled.failed {
                 self.queue.failures.observe(&self.queue.name, failed);
             }

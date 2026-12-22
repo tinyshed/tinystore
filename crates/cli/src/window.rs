@@ -145,6 +145,17 @@ pub(crate) fn date(at: SystemTime) -> String {
     local(at, zone()).strftime("%Y-%m-%d").to_string()
 }
 
+/// The second a time is in.
+pub(crate) fn whole_second(at: SystemTime) -> SystemTime {
+    let past = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    SystemTime::UNIX_EPOCH + Duration::from_secs(past.as_secs())
+}
+
+/// Whether a time is of today in the command's zone.
+pub(crate) fn today(at: SystemTime) -> bool {
+    date(at) == date(SystemTime::now())
+}
+
 /// How long ago a time was, as a person reads it: `2s ago`, `3h ago`.
 pub(crate) fn ago(at: SystemTime) -> String {
     let past = SystemTime::now().duration_since(at).unwrap_or_default().as_secs();

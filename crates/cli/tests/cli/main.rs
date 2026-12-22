@@ -6,6 +6,7 @@
 //! is a module here, never a neighbour of this directory. One command's tests
 //! alone: `cargo test -p tinystore-cli --test cli kv::`.
 
+mod alerts;
 mod backup;
 mod channels;
 mod closed_pipe;

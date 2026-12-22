@@ -22,10 +22,10 @@ use crate::{Error, ErrorKind, Result, Store};
 /// A schedule being opened: its name and its repeat.
 #[must_use = "a schedule opens with work() or open()"]
 pub struct ScheduleBuilder {
-    store: Store,
-    name: String,
-    repeat: Option<Asked>,
-    policy: Policy,
+    pub(super) store: Store,
+    pub(super) name: String,
+    pub(super) repeat: Option<Asked>,
+    pub(super) policy: Policy,
 }
 
 impl Store {
@@ -168,9 +168,9 @@ impl fmt::Debug for Schedule {
     }
 }
 
-/// Refuses a worker of a schedule kept in a copy of jobs' file, whose home's
-/// workers run it.
-pub(crate) fn refuse_on_a_copy(queue: &Queue<()>) -> Result<()> {
+/// Refuses a worker of a schedule or an alert kept in a copy of jobs' file,
+/// whose home's workers run it.
+pub(crate) fn refuse_on_a_copy<V>(queue: &Queue<V>) -> Result<()> {
     #[cfg(feature = "replication")]
     let copy = queue.jobs.file().is_copy();
     #[cfg(not(feature = "replication"))]
@@ -178,7 +178,10 @@ pub(crate) fn refuse_on_a_copy(queue: &Queue<()>) -> Result<()> {
     if copy {
         return Err(Error::new(
             crate::ErrorKind::Unavailable,
-            "a copy runs no schedule: its home's workers run it, as its file is written there",
+            format!(
+                "a copy runs no {}: its home's workers run it, as its file is written there",
+                queue.state.kind.as_str()
+            ),
         )
         .within(queue.state.describe()));
     }
@@ -251,7 +254,7 @@ where
 fn due_now(c: &Connection, queue: &QueueState, now: i64) -> Result<()> {
     let key = queue.name.as_str();
     let Some(there) = rows::job_by_key(c, queue.id, key)? else {
-        let why = "the schedule has no job: a cancel took it, until the program opens the schedule again";
+        let why = format!("it has no job: a cancel took it, until the program opens the {} again", queue.kind.as_str());
         return Err(Error::new(ErrorKind::NotFound, why));
     };
     if rows::lease_held(c, there.id, now)? {
@@ -263,9 +266,15 @@ fn due_now(c: &Connection, queue: &QueueState, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Keeps the schedule's job as the code's repeat says, and answers when it
-/// is due.
-fn register(c: &Connection, queue: &QueueState, (now, next): (i64, i64), text: &str, value: &Kept) -> Result<i64> {
+/// Keeps the one job of a schedule or an alert as the code's repeat says, and
+/// answers when it is due.
+pub(super) fn register(
+    c: &Connection,
+    queue: &QueueState,
+    (now, next): (i64, i64),
+    text: &str,
+    value: &Kept,
+) -> Result<i64> {
     let key = queue.name.as_str();
     let Some(there) = rows::job_by_key(c, queue.id, key)? else {
         // a job failed for good holds the id, as a set finds it: the schedule starts again in its place

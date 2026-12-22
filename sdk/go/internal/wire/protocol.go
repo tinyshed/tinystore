@@ -69,7 +69,11 @@ const (
 	// were: a schedule's handle alone.
 	MethodJobsRunNow = 0x0210
 	// Gathers what arrives under one id into one job: see jobs.Gather.
-	MethodJobsGather       = 0x0211
+	MethodJobsGather = 0x0211
+	// An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
+	// schedule's does.
+	MethodJobsAlertOpen    = 0x0212
+	MethodJobsAlertGet     = 0x0213
 	MethodKvBucketOpen     = 0x0101
 	MethodKvGet            = 0x0102
 	MethodKvHas            = 0x0103
@@ -234,6 +238,8 @@ var methodNames = []struct {
 	{"jobs.upsert", MethodJobsUpsert},
 	{"jobs.runNow", MethodJobsRunNow},
 	{"jobs.gather", MethodJobsGather},
+	{"jobs.alert.open", MethodJobsAlertOpen},
+	{"jobs.alert.get", MethodJobsAlertGet},
 	{"kv.bucket.open", MethodKvBucketOpen},
 	{"kv.get", MethodKvGet},
 	{"kv.has", MethodKvHas},
@@ -457,6 +463,10 @@ func NewMessage(name string) Message {
 		return &JobsQueueOpen{}
 	case "jobs.ScheduleOpen":
 		return &JobsScheduleOpen{}
+	case "jobs.AlertOpen":
+		return &JobsAlertOpen{}
+	case "jobs.Alert":
+		return &JobsAlert{}
 	case "jobs.Call":
 		return &JobsCall{}
 	case "jobs.Id":
@@ -4999,6 +5009,221 @@ func (m JobsScheduleOpen) IsZero() bool {
 		m.Timeout == nil
 }
 
+// JobsAlertOpen is the schema's jobs.AlertOpen.
+//
+// Opens an alert: a schedule whose runs say whether a condition holds, each
+// by its answer's holds. Once it has held for `for`, one job goes to the queue
+// notify names, and one more once it no longer holds, each kept with the
+// answer that decided it. What the checks found stays through another open.
+type JobsAlertOpen struct {
+	Name string `wire:"1,name"`
+	// a queue's handle, one kept in jobs.db
+	Notify uint64 `wire:"2,notify"`
+	// the first check that finds the condition fires when absent
+	For   *uint64 `wire:"3,for"`
+	Every *uint64 `wire:"4,every"`
+	// five fields, with timeZone
+	Cron *string `wire:"5,cron"`
+	// an IANA name, UTC among them
+	TimeZone *string      `wire:"6,timeZone"`
+	Attempts *uint64      `wire:"7,attempts"`
+	Backoff  *JobsBackoff `wire:"8,backoff"`
+	Timeout  *uint64      `wire:"9,timeout"`
+}
+
+func (m JobsAlertOpen) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Name != "" {
+		w.Uint(1)
+		w.Str(m.Name)
+		n++
+	}
+	if m.Notify != 0 {
+		w.Uint(2)
+		w.Uint(m.Notify)
+		n++
+	}
+	if m.For != nil {
+		w.Uint(3)
+		w.Uint(*m.For)
+		n++
+	}
+	if m.Every != nil {
+		w.Uint(4)
+		w.Uint(*m.Every)
+		n++
+	}
+	if m.Cron != nil {
+		w.Uint(5)
+		w.Str(*m.Cron)
+		n++
+	}
+	if m.TimeZone != nil {
+		w.Uint(6)
+		w.Str(*m.TimeZone)
+		n++
+	}
+	if m.Attempts != nil {
+		w.Uint(7)
+		w.Uint(*m.Attempts)
+		n++
+	}
+	if m.Backoff != nil {
+		w.Uint(8)
+		m.Backoff.Write(w)
+		n++
+	}
+	if m.Timeout != nil {
+		w.Uint(9)
+		w.Uint(*m.Timeout)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsAlertOpen) Read(r *Reader) {
+	*m = JobsAlertOpen{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Name = r.Str()
+		case 2:
+			m.Notify = r.Uint()
+		case 3:
+			v := r.Uint()
+			m.For = &v
+		case 4:
+			v := r.Uint()
+			m.Every = &v
+		case 5:
+			v := r.Str()
+			m.Cron = &v
+		case 6:
+			v := r.Str()
+			m.TimeZone = &v
+		case 7:
+			v := r.Uint()
+			m.Attempts = &v
+		case 8:
+			var v JobsBackoff
+			v.Read(r)
+			m.Backoff = &v
+		case 9:
+			v := r.Uint()
+			m.Timeout = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsAlertOpen writes as no field at all.
+func (m JobsAlertOpen) IsZero() bool {
+	return m.Name == "" &&
+		m.Notify == 0 &&
+		m.For == nil &&
+		m.Every == nil &&
+		m.Cron == nil &&
+		m.TimeZone == nil &&
+		m.Attempts == nil &&
+		m.Backoff == nil &&
+		m.Timeout == nil
+}
+
+// JobsAlert is the schema's jobs.Alert.
+//
+// Where an alert stands, as its last check left it.
+type JobsAlert struct {
+	// false once a cancel took it
+	Found bool `wire:"1,found"`
+	// clear, pending or firing
+	State string `wire:"2,state"`
+	// when a check first found the condition that holds now
+	Since *int64 `wire:"3,since"`
+	// when the last check began
+	CheckedAt *int64 `wire:"4,checkedAt"`
+	Next      *int64 `wire:"5,next"`
+	// why the last check failed; the state is of the check before it
+	Error *string `wire:"6,error"`
+}
+
+func (m JobsAlert) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Found {
+		w.Uint(1)
+		w.Bool(m.Found)
+		n++
+	}
+	if m.State != "" {
+		w.Uint(2)
+		w.Str(m.State)
+		n++
+	}
+	if m.Since != nil {
+		w.Uint(3)
+		w.Int(*m.Since)
+		n++
+	}
+	if m.CheckedAt != nil {
+		w.Uint(4)
+		w.Int(*m.CheckedAt)
+		n++
+	}
+	if m.Next != nil {
+		w.Uint(5)
+		w.Int(*m.Next)
+		n++
+	}
+	if m.Error != nil {
+		w.Uint(6)
+		w.Str(*m.Error)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsAlert) Read(r *Reader) {
+	*m = JobsAlert{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Found = r.Bool()
+		case 2:
+			m.State = r.Str()
+		case 3:
+			v := r.Int()
+			m.Since = &v
+		case 4:
+			v := r.Int()
+			m.CheckedAt = &v
+		case 5:
+			v := r.Int()
+			m.Next = &v
+		case 6:
+			v := r.Str()
+			m.Error = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsAlert writes as no field at all.
+func (m JobsAlert) IsZero() bool {
+	return !m.Found &&
+		m.State == "" &&
+		m.Since == nil &&
+		m.CheckedAt == nil &&
+		m.Next == nil &&
+		m.Error == nil
+}
+
 // JobsCall is the schema's jobs.Call.
 //
 // A call on one job: an add, a set or an update.
@@ -6006,6 +6231,8 @@ type JobsAnswer struct {
 	Progress *string `wire:"5,progress"`
 	// from now on the server's clock; not beside at
 	Delay *uint64 `wire:"6,delay"`
+	// with done, an alert's: whether its condition holds, which an alert's done says and no other's
+	Holds *bool `wire:"7,holds"`
 }
 
 func (m JobsAnswer) Write(w *Writer) {
@@ -6041,6 +6268,11 @@ func (m JobsAnswer) Write(w *Writer) {
 		w.Uint(*m.Delay)
 		n++
 	}
+	if m.Holds != nil {
+		w.Uint(7)
+		w.Bool(*m.Holds)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6065,6 +6297,9 @@ func (m *JobsAnswer) Read(r *Reader) {
 		case 6:
 			v := r.Uint()
 			m.Delay = &v
+		case 7:
+			v := r.Bool()
+			m.Holds = &v
 		default:
 			r.Skip()
 		}
@@ -6079,7 +6314,8 @@ func (m JobsAnswer) IsZero() bool {
 		m.At == nil &&
 		m.Error == nil &&
 		m.Progress == nil &&
-		m.Delay == nil
+		m.Delay == nil &&
+		m.Holds == nil
 }
 
 // JobsStep is the schema's jobs.Step.

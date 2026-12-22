@@ -67,6 +67,32 @@ message jobs.ScheduleOpen {
   7 timeout: duration?
 }
 
+# Opens an alert: a schedule whose runs say whether a condition holds, each
+# by its answer's holds. Once it has held for `for`, one job goes to the queue
+# notify names, and one more once it no longer holds, each kept with the
+# answer that decided it. What the checks found stays through another open.
+message jobs.AlertOpen {
+  1 name: str
+  2 notify: uint                     # a queue's handle, one kept in jobs.db
+  3 for: duration?                   # the first check that finds the condition fires when absent
+  4 every: duration?
+  5 cron: str?                       # five fields, with timeZone
+  6 timeZone: str?                   # an IANA name, UTC among them
+  7 attempts: uint?
+  8 backoff: jobs.Backoff?
+  9 timeout: duration?
+}
+
+# Where an alert stands, as its last check left it.
+message jobs.Alert {
+  1 found: bool                      # false once a cancel took it
+  2 state: str                       # clear, pending or firing
+  3 since: time?                     # when a check first found the condition that holds now
+  4 checkedAt: time?                 # when the last check began
+  5 next: time?
+  6 error: str?                      # why the last check failed; the state is of the check before it
+}
+
 # A call on one job: an add, a set or an update.
 message jobs.Call {
   1 handle: uint
@@ -202,6 +228,7 @@ message jobs.Answer {
   4 error: str?                      # why a retry or a failure
   5 progress: json?                  # 4 KiB at most
   6 delay: duration?                 # from now on the server's clock; not beside at
+  7 holds: bool?                     # with done, an alert's: whether its condition holds, which an alert's done says and no other's
 }
 
 # A step of a held job's run: jobs.step asks for its kept answer, jobs.keep
@@ -262,3 +289,8 @@ write 0x0210 jobs.runNow(Handle) -> Empty
 
 # Gathers what arrives under one id into one job: see jobs.Gather.
 write 0x0211 jobs.gather(jobs.Gather) -> jobs.Gathered
+
+# An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
+# schedule's does.
+write 0x0212 jobs.alert.open(jobs.AlertOpen) -> Handle
+read  0x0213 jobs.alert.get(Handle)          -> jobs.Alert

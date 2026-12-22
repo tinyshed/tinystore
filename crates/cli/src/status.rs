@@ -14,6 +14,7 @@
 //!   total       1.3 MiB
 //!
 //!   node  from us.internal:7444 · 2 nodes copy from it
+//!   alerts  1 firing: lms-slow
 //! ```
 
 use std::path::Path;
@@ -22,8 +23,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nu_ansi_term::{Color, Style};
 use serde_json::json;
+use tinystore::jobs::Standing;
+use tinystore::mcp::jobs::alert_json;
 use tinystore::replication::{FileStatus, Links};
 
+use crate::alerts;
 use crate::asked::{self, Asked, Done, failed};
 use crate::client;
 use crate::help;
@@ -66,6 +70,7 @@ struct Report {
     node: bool,
     links: Option<Links>,
     names: Named,
+    alerts: Vec<Standing>,
 }
 
 /// The store's names, with what each holds when `--names` asked.
@@ -117,7 +122,8 @@ impl Report {
             .collect();
         let links = tinystore::replication::links(dir)?;
         let names = if holdings { Named::Held(Holdings::of(dir)) } else { Named::Listed(Names::of(dir)) };
-        Ok(Report { dir: dir.display().to_string(), served, files, node, links, names })
+        let alerts = if dir.join("LOCK").is_file() { alerts::of(dir).unwrap_or_default() } else { Vec::new() };
+        Ok(Report { dir: dir.display().to_string(), served, files, node, links, names, alerts })
     }
 
     fn text(&self, colours: bool) -> String {
@@ -166,6 +172,9 @@ impl Report {
         text.push_str(&format!("  {:name_width$}  {total:>size_width$}\n", "total"));
         if let Some(node) = self.node_line() {
             text.push_str(&format!("\n  {} {}\n", paint(bold, "node"), node));
+        }
+        if let Some(alerts) = alerts::summed(&self.alerts) {
+            text.push_str(&format!("\n  {} {}\n", paint(bold, "alerts"), alerts));
         }
         text
     }
@@ -249,6 +258,7 @@ impl Report {
                 Named::Listed(names) => names.json(),
                 Named::Held(holdings) => holdings.json(),
             },
+            "alerts": self.alerts.iter().map(alert_json).collect::<Vec<_>>(),
         })
     }
 }

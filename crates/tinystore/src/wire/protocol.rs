@@ -3914,6 +3914,209 @@ impl Message for JobsScheduleOpen {
     }
 }
 
+/// Opens an alert: a schedule whose runs say whether a condition holds, each
+/// by its answer's holds. Once it has held for `for`, one job goes to the queue
+/// notify names, and one more once it no longer holds, each kept with the
+/// answer that decided it. What the checks found stays through another open.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsAlertOpen {
+    pub(crate) name: String,
+    /// A queue's handle, one kept in jobs.db.
+    pub(crate) notify: u64,
+    /// The first check that finds the condition fires when absent. Milliseconds.
+    pub(crate) r#for: Option<u64>,
+    /// Milliseconds.
+    pub(crate) every: Option<u64>,
+    /// Five fields, with timeZone.
+    pub(crate) cron: Option<String>,
+    /// An IANA name, UTC among them.
+    pub(crate) time_zone: Option<String>,
+    pub(crate) attempts: Option<u64>,
+    pub(crate) backoff: Option<JobsBackoff>,
+    /// Milliseconds.
+    pub(crate) timeout: Option<u64>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsAlertOpen {
+    const NAME: &'static str = "jobs.AlertOpen";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.name = codec::str(r, "name")?,
+                2 => message.notify = codec::uint(r, "notify")?,
+                3 => message.r#for = Some(codec::uint(r, "for")?),
+                4 => message.every = Some(codec::uint(r, "every")?),
+                5 => message.cron = Some(codec::str(r, "cron")?),
+                6 => message.time_zone = Some(codec::str(r, "timeZone")?),
+                7 => message.attempts = Some(codec::uint(r, "attempts")?),
+                8 => message.backoff = Some(JobsBackoff::read(r)?),
+                9 => message.timeout = Some(codec::uint(r, "timeout")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.name.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.name);
+        }
+        if self.notify != 0 {
+            map.field(out, 2);
+            codec::write_uint(out, &self.notify);
+        }
+        if let Some(r#for) = &self.r#for {
+            map.field(out, 3);
+            codec::write_uint(out, r#for);
+        }
+        if let Some(every) = &self.every {
+            map.field(out, 4);
+            codec::write_uint(out, every);
+        }
+        if let Some(cron) = &self.cron {
+            map.field(out, 5);
+            codec::write_str(out, cron);
+        }
+        if let Some(time_zone) = &self.time_zone {
+            map.field(out, 6);
+            codec::write_str(out, time_zone);
+        }
+        if let Some(attempts) = &self.attempts {
+            map.field(out, 7);
+            codec::write_uint(out, attempts);
+        }
+        if let Some(backoff) = &self.backoff {
+            map.field(out, 8);
+            codec::write_message(out, backoff);
+        }
+        if let Some(timeout) = &self.timeout {
+            map.field(out, 9);
+            codec::write_uint(out, timeout);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.name.len()
+            + 10
+            + self.r#for.map_or(0, |_| 10)
+            + self.every.map_or(0, |_| 10)
+            + self.cron.as_ref().map_or(0, |cron| 1 + 5 + cron.len())
+            + self.time_zone.as_ref().map_or(0, |time_zone| 1 + 5 + time_zone.len())
+            + self.attempts.map_or(0, |_| 10)
+            + self.backoff.as_ref().map_or(0, |backoff| 1 + backoff.size())
+            + self.timeout.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.name.is_empty()
+            && self.notify == 0
+            && self.r#for.is_none()
+            && self.every.is_none()
+            && self.cron.is_none()
+            && self.time_zone.is_none()
+            && self.attempts.is_none()
+            && self.backoff.is_none()
+            && self.timeout.is_none()
+    }
+}
+
+/// Where an alert stands, as its last check left it.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsAlert {
+    /// False once a cancel took it.
+    pub(crate) found: bool,
+    /// Clear, pending or firing.
+    pub(crate) state: String,
+    /// When a check first found the condition that holds now. Unix milliseconds.
+    pub(crate) since: Option<i64>,
+    /// When the last check began. Unix milliseconds.
+    pub(crate) checked_at: Option<i64>,
+    /// Unix milliseconds.
+    pub(crate) next: Option<i64>,
+    /// Why the last check failed; the state is of the check before it.
+    pub(crate) error: Option<String>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsAlert {
+    const NAME: &'static str = "jobs.Alert";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.found = codec::bool(r, "found")?,
+                2 => message.state = codec::str(r, "state")?,
+                3 => message.since = Some(codec::int(r, "since")?),
+                4 => message.checked_at = Some(codec::int(r, "checkedAt")?),
+                5 => message.next = Some(codec::int(r, "next")?),
+                6 => message.error = Some(codec::str(r, "error")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.found {
+            map.field(out, 1);
+            codec::write_bool(out, &self.found);
+        }
+        if !self.state.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.state);
+        }
+        if let Some(since) = &self.since {
+            map.field(out, 3);
+            codec::write_int(out, since);
+        }
+        if let Some(checked_at) = &self.checked_at {
+            map.field(out, 4);
+            codec::write_int(out, checked_at);
+        }
+        if let Some(next) = &self.next {
+            map.field(out, 5);
+            codec::write_int(out, next);
+        }
+        if let Some(error) = &self.error {
+            map.field(out, 6);
+            codec::write_str(out, error);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 2
+            + 1 + 5 + self.state.len()
+            + self.since.map_or(0, |_| 10)
+            + self.checked_at.map_or(0, |_| 10)
+            + self.next.map_or(0, |_| 10)
+            + self.error.as_ref().map_or(0, |error| 1 + 5 + error.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        !self.found
+            && self.state.is_empty()
+            && self.since.is_none()
+            && self.checked_at.is_none()
+            && self.next.is_none()
+            && self.error.is_none()
+    }
+}
+
 /// A call on one job: an add, a set or an update.
 #[cfg(feature = "jobs")]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -4877,6 +5080,8 @@ pub(crate) struct JobsAnswer {
     pub(crate) progress: Option<String>,
     /// From now on the server's clock; not beside at. Milliseconds.
     pub(crate) delay: Option<u64>,
+    /// With done, an alert's: whether its condition holds, which an alert's done says and no other's.
+    pub(crate) holds: Option<bool>,
 }
 
 #[cfg(feature = "jobs")]
@@ -4894,6 +5099,7 @@ impl Message for JobsAnswer {
                 4 => message.error = Some(codec::str(r, "error")?),
                 5 => message.progress = Some(codec::str(r, "progress")?),
                 6 => message.delay = Some(codec::uint(r, "delay")?),
+                7 => message.holds = Some(codec::bool(r, "holds")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -4926,6 +5132,10 @@ impl Message for JobsAnswer {
             map.field(out, 6);
             codec::write_uint(out, delay);
         }
+        if let Some(holds) = &self.holds {
+            map.field(out, 7);
+            codec::write_bool(out, holds);
+        }
         map.close(out);
     }
 
@@ -4937,6 +5147,7 @@ impl Message for JobsAnswer {
             + self.error.as_ref().map_or(0, |error| 1 + 5 + error.len())
             + self.progress.as_ref().map_or(0, |progress| 1 + 5 + progress.len())
             + self.delay.map_or(0, |_| 10)
+            + self.holds.map_or(0, |_| 2)
     }
 
     fn is_zero(&self) -> bool {
@@ -4946,6 +5157,7 @@ impl Message for JobsAnswer {
             && self.error.is_none()
             && self.progress.is_none()
             && self.delay.is_none()
+            && self.holds.is_none()
     }
 }
 
@@ -16005,6 +16217,12 @@ pub(crate) mod method {
     /// Gathers what arrives under one id into one job: see jobs.Gather.
     #[cfg(feature = "jobs")]
     pub(crate) const JOBS_GATHER: u16 = 0x0211;
+    /// An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
+    /// schedule's does.
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_ALERT_OPEN: u16 = 0x0212;
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_ALERT_GET: u16 = 0x0213;
     #[cfg(feature = "kv")]
     pub(crate) const KV_BUCKET_OPEN: u16 = 0x0101;
     #[cfg(feature = "kv")]
@@ -16312,6 +16530,10 @@ pub(crate) mod method {
             JOBS_RUN_NOW => Some(Access::Write),
             #[cfg(feature = "jobs")]
             JOBS_GATHER => Some(Access::Write),
+            #[cfg(feature = "jobs")]
+            JOBS_ALERT_OPEN => Some(Access::Write),
+            #[cfg(feature = "jobs")]
+            JOBS_ALERT_GET => Some(Access::Read),
             #[cfg(feature = "kv")]
             KV_BUCKET_OPEN => Some(Access::Read),
             #[cfg(feature = "kv")]
@@ -16599,6 +16821,10 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("jobs.runNow", 0x0210, "call"),
     #[cfg(feature = "jobs")]
     ("jobs.gather", 0x0211, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.alert.open", 0x0212, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.alert.get", 0x0213, "call"),
     #[cfg(feature = "kv")]
     ("kv.bucket.open", 0x0101, "call"),
     #[cfg(feature = "kv")]
@@ -16900,6 +17126,10 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "jobs.QueueOpen" => JobsQueueOpen::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "jobs")]
         "jobs.ScheduleOpen" => JobsScheduleOpen::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.AlertOpen" => JobsAlertOpen::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.Alert" => JobsAlert::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "jobs")]
         "jobs.Call" => JobsCall::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "jobs")]

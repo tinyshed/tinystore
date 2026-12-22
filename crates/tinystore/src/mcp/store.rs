@@ -23,8 +23,8 @@ pub(super) const MOST: usize = 200;
 pub(super) type Opener = Arc<dyn Fn() -> crate::Result<Store> + Send + Sync>;
 
 /// tinystore's tools that read `store`, for the engines this program was
-/// built with: `logs`, `kv_get`, `kv_list`, `jobs_list`, `sql_query` and
-/// `search_list`. They read beside it, so a call sees what was committed
+/// built with: `logs`, `kv_get`, `kv_list`, `jobs_list`,
+/// `alerts_list`, `sql_query` and `search_list`. They read beside it, so a call sees what was committed
 /// before it and writes nothing.
 pub fn read_tools(store: &Store) -> Tools {
     read_tools_in(store.dir())

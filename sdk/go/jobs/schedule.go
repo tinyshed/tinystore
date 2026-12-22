@@ -26,40 +26,48 @@ func OpenSchedule(home tinystore.Home, name string, opts ...ScheduleOption) (*Sc
 	for _, opt := range opts {
 		opt.schedule(&o)
 	}
-	describe := "jobs schedule " + name
-	if err := core.CheckName(name, "schedule"); err != nil {
+	s, message, err := openRepeat(home, "schedule", name, o)
+	if err != nil {
 		return nil, err
+	}
+	s.opener = &core.Opener{Method: wire.MethodJobsScheduleOpen, Body: wire.Encode(&message)}
+	return &s, nil
+}
+
+// openRepeat checks what a schedule's open and an alert's both take, and
+// makes what their calls and worker need but the opener, which is each one's own.
+func openRepeat(home tinystore.Home, kind, name string, o queueOptions) (Schedule, wire.JobsScheduleOpen, error) {
+	describe := "jobs " + kind + " " + name
+	message := wire.JobsScheduleOpen{Name: name, Attempts: o.attempts, Backoff: o.backoff}
+	refused := func(err error) (Schedule, wire.JobsScheduleOpen, error) { return Schedule{}, message, err }
+	if err := core.CheckName(name, kind); err != nil {
+		return refused(err)
 	}
 	if o.err != nil {
-		return nil, core.Wrap(core.Invalid, o.err, "%s", describe)
+		return refused(core.Wrap(core.Invalid, o.err, "%s", describe))
 	}
 	if (o.every == nil) == (o.cron == nil) {
-		return nil, core.Errorf(core.Invalid, "%s: a schedule runs every span or by a cron, one of them", describe)
+		return refused(core.Errorf(core.Invalid, "%s: it runs every span or by a cron, one of them", describe))
 	}
-	message := wire.JobsScheduleOpen{Name: name, Attempts: o.attempts, Backoff: o.backoff}
 	var err error
 	if message.Every, err = millis(o.every, describe+": every"); err != nil {
-		return nil, err
+		return refused(err)
 	}
 	if message.Timeout, err = millis(o.timeout, describe+": timeout"); err != nil {
-		return nil, err
+		return refused(err)
 	}
 	if o.cron != nil {
 		if o.cron.timeZone == "" {
-			return nil, core.Errorf(core.Invalid, "%s: a cron needs a time zone, \"UTC\" among them", describe)
+			return refused(core.Errorf(core.Invalid, "%s: a cron needs a time zone, \"UTC\" among them", describe))
 		}
 		message.Cron, message.TimeZone = &o.cron.expr, &o.cron.timeZone
 	}
 	of := home.CoreHome()
-	s := &Schedule{name: name, source: source{
-		store: of.Store, describe: describe, timeout: time.Minute,
-		opener: &core.Opener{Method: wire.MethodJobsScheduleOpen, Body: wire.Encode(&message)},
-		via:    core.ViaLink{Link: of.Store.Link},
-	}}
+	s := Schedule{name: name, source: source{store: of.Store, describe: describe, timeout: time.Minute, via: core.ViaLink{Link: of.Store.Link}}}
 	if o.timeout != nil {
 		s.timeout = *o.timeout
 	}
-	return s, nil
+	return s, message, nil
 }
 
 // Work runs handler at each of the schedule's times until ctx ends or the

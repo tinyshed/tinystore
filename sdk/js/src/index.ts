@@ -80,6 +80,10 @@ export type { Page } from './handles.ts'
 export type {
 	Adding,
 	AddOptions,
+	Alert,
+	AlertOptions,
+	AlertState,
+	AlertStatus,
 	Answer,
 	Backoff,
 	Concurrency,
@@ -93,6 +97,7 @@ export type {
 	JobPage,
 	JobState,
 	ListOptions,
+	Notice,
 	Queue,
 	QueueOptions,
 	Quiet,

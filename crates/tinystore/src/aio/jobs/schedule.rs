@@ -156,12 +156,20 @@ impl Schedule {
     /// they were, as [`jobs::Schedule::run_now`] does; a write queued at
     /// jobs.db's writer at the first poll.
     pub fn run_now(&self) -> impl Future<Output = Result<()>> + Send + 'static {
-        let queue = self.queue.queue.clone();
-        let what = format!("{queue:?}: a run now");
-        crate::aio::run::write(&self.queue.pool, what, move |answer| {
-            jobs::run_now_then(&queue, move |ran| answer.send(ran));
-        })
+        run_now(&self.queue)
     }
+}
+
+/// Runs the one job of a schedule or an alert now.
+pub(super) fn run_now<V>(queue: &Queue<V>) -> impl Future<Output = Result<()>> + Send + 'static + use<V>
+where
+    V: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+{
+    let (queue, pool) = (queue.queue.clone(), &queue.pool);
+    let what = format!("{queue:?}: a run now");
+    crate::aio::run::write(pool, what, move |answer| {
+        jobs::run_now_then(&queue, move |ran| answer.send(ran));
+    })
 }
 
 impl fmt::Debug for Schedule {

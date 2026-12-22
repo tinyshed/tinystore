@@ -8,6 +8,29 @@ Every public type, trait and function of the Jobs engine in `tinystore::jobs` an
 impl Store
 ```
 
+### Store.alert
+
+```rust
+pub fn alert(&self, name: &str) -> AlertBuilder
+```
+
+An alert: a condition of the program's own, checked on a repeat. Once
+it has held for as long as the alert asks, one `Notice` goes to the
+queue, and one more once it no longer holds.
+
+```rust
+let notices = store.queue::<Notice>("notices").open()?;
+store
+    .alert("queue-long")
+    .every(Duration::from_secs(60))
+    .held_for(Duration::from_secs(5 * 60))
+    .notify(&notices)
+    .work(|_run| Ok::<_, tinystore::Error>(waiting()? > 1000))?;
+notices.work(|notice: Notice, _run| {
+    tell(&format!("{} {}", notice.alert, if notice.firing { "fires" } else { "cleared" }))
+})?;
+```
+
 ### Store.queue
 
 ```rust
@@ -54,6 +77,216 @@ pub fn schedule(&self, name: &str) -> ScheduleBuilder
 
 A schedule: one repeating job under `name`, the code's own, as
 the blocking `Store::schedule` opens one.
+
+### aio::Store.alert
+
+```rust
+pub fn alert(&self, name: &str) -> AlertBuilder
+```
+
+An alert: a condition checked on a repeat, and a notice once it has
+held long enough and once it no longer does, as the blocking
+`Store::alert` opens one.
+
+## Alert
+
+```rust
+pub struct Alert { /* private fields */ }
+```
+
+A condition the program checks, and the worker checking it when it was
+opened with one.
+
+### Alert.get
+
+```rust
+pub fn get(&self) -> Result<Option<AlertStatus>>
+```
+
+Where the alert stands; none once a cancel took it.
+
+### Alert.run_due
+
+```rust
+pub fn run_due<F, E>(&self, check: F) -> Result<usize>
+where
+    F: Fn(&Run) -> Result<bool, E> + Sync,
+    E: Display,
+```
+
+Checks the condition if a check is due, as `Queue::run_due` runs what
+is due.
+
+### Alert.run_now
+
+```rust
+pub fn run_now(&self) -> Result<()>
+```
+
+Checks once as soon as a worker is free, its later times as they were,
+as `Schedule::run_now` does.
+
+### Alert.stop
+
+```rust
+pub fn stop(&self)
+```
+
+Stops the alert's worker, as `Worker::stop` does; where the alert
+stands is kept.
+
+### Alert.cancel
+
+```rust
+pub fn cancel(&self) -> Result<bool>
+```
+
+Forgets the alert and where it stood, until the program opens it
+again: one that fires says nothing more.
+
+## AlertBuilder
+
+```rust
+pub struct AlertBuilder { /* private fields */ }
+```
+
+An alert being opened: its name, when it is checked, how long its
+condition holds before it fires and the queue it tells.
+
+### AlertBuilder.every
+
+```rust
+pub fn every(self, span: Duration) -> Self
+```
+
+Checks every `span`, as `ScheduleBuilder::every` runs.
+
+### AlertBuilder.cron
+
+```rust
+pub fn cron(self, expr: &str, zone: &str) -> Self
+```
+
+Checks by a five-field cron expression on the wall clock of `zone`, as
+`ScheduleBuilder::cron` runs.
+
+### AlertBuilder.held_for
+
+```rust
+pub fn held_for(self, lasting: Duration) -> Self
+```
+
+How long the condition holds, each check of it finding it so, before
+the alert fires: the first check that finds it fires without one. Time
+the program was down counts, when the check after it finds the
+condition still.
+
+### AlertBuilder.notify
+
+```rust
+pub fn notify(self, queue: &Queue<Notice>) -> Self
+```
+
+The queue its jobs go to, `store.queue::<Notice>(…)`: one queue may
+take the notices of many alerts. A queue kept in a database is
+`invalid`, since its jobs commit in another file than the alert.
+
+### AlertBuilder.attempts
+
+```rust
+pub fn attempts(self, attempts: u32) -> Self
+```
+
+Tries a check gets before it is left for the next, the first counted:
+10. A check that fails says nothing of the condition, and the alert
+stays as it was.
+
+### AlertBuilder.backoff
+
+```rust
+pub fn backoff(self, initial: Duration, max: Duration) -> Self
+```
+
+### AlertBuilder.timeout
+
+```rust
+pub fn timeout(self, timeout: Duration) -> Self
+```
+
+### AlertBuilder.work
+
+```rust
+pub fn work<F, E>(self, check: F) -> Result<Alert>
+where
+    F: Fn(&Run) -> Result<bool, E> + Send + Sync + 'static,
+    E: Display,
+```
+
+Opens the alert and runs `check` at each of its times on a worker of
+the store's: whether the condition holds now.
+
+### AlertBuilder.open
+
+```rust
+pub fn open(self) -> Result<Alert>
+```
+
+Opens the alert without checking it: for a program that reads where it
+is, or a test that checks it with `run_due`. Its repeat, its
+`held_for` and its queue replace the ones kept, and what its checks
+found stays: one that fires goes on firing, and says so to nobody
+again.
+
+## AlertState
+
+```rust
+pub enum AlertState {
+    Clear,
+    Pending,
+    Firing,
+}
+```
+
+Where an alert stands.
+
+### AlertState.as_str
+
+```rust
+pub fn as_str(self) -> &'static str
+```
+
+Its word in every language: `clear`, `pending` or `firing`.
+
+## AlertStatus
+
+```rust
+pub struct AlertStatus {
+    pub state: AlertState,
+    pub since: Option<SystemTime>,
+    pub checked_at: Option<SystemTime>,
+    pub next: SystemTime,
+    pub error: Option<String>,
+}
+```
+
+An alert as its last check left it.
+
+## Notice
+
+```rust
+pub struct Notice {
+    pub alert: String,
+    pub firing: bool,
+    pub since: SystemTime,
+    pub at: SystemTime,
+}
+```
+
+What an alert's job says, in every language the same JSON:
+
+```json
+{"alert":"lms-slow","firing":true,"since":"2026-12-22T14:05:00.012Z","at":"2026-12-22T14:10:00.009Z"}
+```
 
 ## JobCall
 
@@ -1289,6 +1522,159 @@ Takes no job more and waits for the handlers under way, each bounded by
 its queue's timeout; the store's close stops every worker so. Called
 from one of its own handlers, it returns at once, and the worker ends
 once its handlers have returned and their answers are written.
+
+## aio::jobs::Alert
+
+```rust
+pub struct Alert { /* private fields */ }
+```
+
+A condition the program checks, as `jobs::Alert`. It holds no worker:
+the program spawns the one `Alert::work` gives.
+
+### aio::jobs::Alert.blocking
+
+```rust
+pub fn blocking(&self) -> &Alert
+```
+
+The same alert, for its blocking calls.
+
+### aio::jobs::Alert.get
+
+```rust
+pub fn get(&self) -> impl Future<Output = Result<Option<AlertStatus>>> + Send + 'static
+```
+
+Where the alert stands, read on the store's pool; none once a cancel
+took it.
+
+### aio::jobs::Alert.work
+
+```rust
+pub fn work<F, W, E>(&self, check: F) -> Worker
+where
+    F: Fn(Run) -> W + Send + Sync + 'static,
+    W: Future<Output = Result<bool, E>> + Send + 'static,
+    E: Display + 'static,
+```
+
+The worker that runs `check` at each time, whether the condition holds
+now: it starts at its first poll, as a schedule's does.
+
+### aio::jobs::Alert.run_due
+
+```rust
+pub fn run_due<F, W, E>(&self, check: F) -> impl Future<Output = Result<usize>> + Send + 'static
+where
+    F: Fn(Run) -> W + Send + Sync + 'static,
+    W: Future<Output = Result<bool, E>> + Send + 'static,
+    E: Display + 'static,
+```
+
+Checks the condition if a check is due, as `Queue::run_due` runs
+what is due.
+
+### aio::jobs::Alert.run_now
+
+```rust
+pub fn run_now(&self) -> impl Future<Output = Result<()>> + Send + 'static
+```
+
+Checks once as soon as a worker is free, its later times as they were.
+
+### aio::jobs::Alert.cancel
+
+```rust
+pub fn cancel(&self) -> impl Future<Output = Result<bool>> + Send + 'static
+```
+
+Forgets the alert and where it stood, until the program opens it again.
+
+## aio::jobs::AlertBuilder
+
+```rust
+pub struct AlertBuilder { /* private fields */ }
+```
+
+An alert being opened, as `jobs::AlertBuilder`: its name, when it is
+checked, how long its condition holds before it fires and the queue it
+tells.
+
+### aio::jobs::AlertBuilder.every
+
+```rust
+pub fn every(self, span: Duration) -> Self
+```
+
+Checks every `span`.
+
+### aio::jobs::AlertBuilder.cron
+
+```rust
+pub fn cron(self, expr: &str, zone: &str) -> Self
+```
+
+Checks by a five-field cron expression on the wall clock of `zone`.
+
+### aio::jobs::AlertBuilder.held_for
+
+```rust
+pub fn held_for(self, lasting: Duration) -> Self
+```
+
+How long the condition holds before the alert fires, as
+`jobs::AlertBuilder::held_for` says.
+
+### aio::jobs::AlertBuilder.notify
+
+```rust
+pub fn notify(self, queue: &Queue<Notice>) -> Self
+```
+
+The queue its notices go to, as `jobs::AlertBuilder::notify` says.
+
+### aio::jobs::AlertBuilder.attempts
+
+```rust
+pub fn attempts(self, attempts: u32) -> Self
+```
+
+Tries a check gets before it is left for the next, the first counted: 10.
+
+### aio::jobs::AlertBuilder.backoff
+
+```rust
+pub fn backoff(self, initial: Duration, max: Duration) -> Self
+```
+
+### aio::jobs::AlertBuilder.timeout
+
+```rust
+pub fn timeout(self, timeout: Duration) -> Self
+```
+
+### aio::jobs::AlertBuilder.open
+
+```rust
+pub fn open(self) -> Result<Alert>
+```
+
+Opens the alert without checking it, a plain call made once at start,
+as `jobs::AlertBuilder::open`.
+
+### aio::jobs::AlertBuilder.work
+
+```rust
+pub fn work<F, W, E>(self, check: F) -> Result<Worker>
+where
+    F: Fn(Run) -> W + Send + Sync + 'static,
+    W: Future<Output = Result<bool, E>> + Send + 'static,
+    E: Display + 'static,
+```
+
+Opens the alert and gives the worker that runs `check` at each of its
+times, which the program spawns, as `Alert::work`'s.
 
 ## aio::jobs::All
 

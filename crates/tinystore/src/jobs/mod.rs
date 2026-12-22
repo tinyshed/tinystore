@@ -22,6 +22,7 @@
 //! the job names.
 
 mod alarm;
+mod alert;
 mod call;
 mod claim;
 mod cron;
@@ -51,6 +52,7 @@ mod watch;
 mod work;
 mod write;
 
+pub use alert::{Alert, AlertBuilder, AlertState, AlertStatus, Notice};
 pub use call::JobCall;
 pub use dedupe::Dedupe;
 pub use gather::{Gather, Gathered};
@@ -100,6 +102,20 @@ pub(crate) use queue::Change;
 // What the command line lists of a store's names, and what each holds.
 #[cfg(feature = "client")]
 pub(crate) use engine::{held, queues};
+
+// What the command line and a program's MCP server read of every alert, and
+// what the wire and the async API take of one.
+#[cfg(feature = "mcp")]
+#[doc(hidden)]
+pub use alert::Standing;
+#[cfg(feature = "async")]
+pub(crate) use alert::Watched;
+#[cfg(feature = "mcp")]
+pub(crate) use alert::alerts;
+#[cfg(any(feature = "wire", feature = "async"))]
+pub(crate) use alert::status_of;
+#[cfg(feature = "wire")]
+pub(crate) use state::Kind;
 
 #[cfg(test)]
 #[path = "gather_tests.rs"]

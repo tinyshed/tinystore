@@ -52,6 +52,7 @@ fn a_programs_own_tools_and_the_stores_sit_in_one_list_the_stores_under_a_prefix
             "store_kv_get",
             "store_kv_list",
             "store_jobs_list",
+            "store_alerts_list",
             "store_sql_query",
             "store_search_list",
             "dashboards_list"

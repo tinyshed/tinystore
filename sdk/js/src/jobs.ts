@@ -17,6 +17,8 @@ import { type Calendar, type Duration, ms, type Time, unixMs } from './time.ts'
 import type { Read, Written } from './wire/codec.ts'
 import {
 	Handle,
+	JobsAlert,
+	JobsAlertOpen,
 	JobsAnswer,
 	JobsCall,
 	JobsChanged,
@@ -253,6 +255,49 @@ export interface ScheduleOptions {
 	timeout?: Duration | undefined
 }
 
+/**
+ * How an alert opens: when it is checked, as a schedule runs, by `every` or
+ * by `cron` with its `timeZone`, for how long its condition holds before it
+ * fires, the queue it tells and the check.
+ */
+export type AlertOptions = ScheduleWhen &
+	ScheduleOptions & {
+		/** how long every check finds the condition before the alert fires: the first that finds it fires without one */
+		for?: Duration | undefined
+		/** the queue its notices go to, `store.queue<Notice>(…)`, which may take many alerts'; one kept in a database is refused */
+		notify: Queue<Notice>
+		/** whether the condition holds now: one that throws, or answers no boolean, runs again and leaves the alert as it was */
+		check: (run: Run) => boolean | Promise<boolean>
+	}
+
+/** What an alert's job says: that its condition has held long enough, or that it no longer holds. */
+export interface Notice {
+	/** the alert's name */
+	alert: string
+	/** true when it fires, false when it cleared */
+	firing: boolean
+	/** when a check first found the condition, '2026-12-22T14:05:00.012Z': the notice that it cleared repeats it, which pairs the two */
+	since: string
+	/** when the check that decided it began */
+	at: string
+}
+
+/** clear when the last check found nothing; pending while the condition has not held for long enough */
+export type AlertState = 'clear' | 'pending' | 'firing'
+
+/** Where an alert stands, as its last check left it. */
+export interface AlertStatus {
+	state: AlertState
+	/** when a check first found the condition that holds now */
+	since?: Date | undefined
+	/** when the last check began, one that failed among them */
+	checkedAt?: Date | undefined
+	/** when the next check is due */
+	next: Date
+	/** why the last check failed, when it did: the state is of the check before it */
+	error?: string | undefined
+}
+
 /** A run's answer as the stream carries it. */
 type AnswerFields = Omit<Written<typeof JobsAnswer.fields>, 'run'>
 
@@ -286,6 +331,9 @@ interface RunParts {
 	/** the answers the run made, which the worker reads what the handler returned against */
 	made: Map<Answer, AnswerFields>
 }
+
+// ends an alert's run with what its check found, which only this module does
+let checked: (run: Run, holds: boolean) => Answer
 
 /** This call on a job: what it is, its signal, its steps and progress, and the answers its handler returns. */
 export class Run {
@@ -354,10 +402,14 @@ export class Run {
 		return this.#make('fail', { error: messageOf(reason) })
 	}
 
-	#make(how: 'retry' | 'snooze' | 'fail', fields: AnswerFields): Answer {
+	#make(how: 'done' | 'retry' | 'snooze' | 'fail', fields: AnswerFields): Answer {
 		const answer = new Answer(how)
 		this.#made.set(answer, { ...fields, how })
 		return answer
+	}
+
+	static {
+		checked = (run, holds) => run.#make('done', { holds })
 	}
 }
 
@@ -527,7 +579,7 @@ function valuesOf<T>(schema: StandardSchemaV1 | undefined): Values<T> {
 	}
 }
 
-/** What a queue's or a schedule's calls and workers need of it. */
+/** What the calls and workers of a queue, a schedule or an alert need of it. */
 interface Source<T> {
 	link: Link
 	/** 'jobs queue emails', which an error names */
@@ -781,7 +833,7 @@ function showsTheSame(a: Read<typeof JobsJob.fields>, b: Read<typeof JobsJob.fie
 	)
 }
 
-// a queue's source and name, kept out of its public shape, for a database's transaction
+// a queue's source and name, kept out of its public shape, for a database's transaction and an alert that tells it
 const queues = new WeakMap<object, QueueParts>()
 
 /** What a database's transaction needs of a queue it takes in. */
@@ -1249,7 +1301,74 @@ export class Schedule {
 	}
 }
 
-/** What a queue's open sends, checked before anything leaves. */
+/** A condition the program checks on a repeat, and the worker that checks it. */
+export class Alert {
+	readonly name: string
+	readonly #source: Source<null>
+	/** the checks are a schedule's runs: only what they answer, and what get reads, is an alert's own */
+	readonly #checks: Schedule
+
+	/** Alerts come from `store.alert`, started. */
+	constructor(source: Source<null>, name: string, check: (run: Run) => unknown) {
+		this.#source = source
+		this.name = name
+		this.#checks = new Schedule(source, name, async run => {
+			const found = await check(run)
+			if (found instanceof Answer) {
+				return found
+			}
+			if (typeof found !== 'boolean') {
+				const kind = found === null ? 'null' : typeof found
+				throw new InvalidError(
+					`the check answered ${kind}, not a boolean: it says whether the condition holds`,
+				)
+			}
+			return checked(run, found)
+		})
+	}
+
+	/** Where the alert stands; undefined once a cancel took it. */
+	async get(): Promise<AlertStatus | undefined> {
+		const body = await callOf(
+			this.#source,
+			methods['jobs.alert.get'],
+			handle => Handle.encode({ handle }),
+			'read',
+		)
+		const { found, state, since, checkedAt, next, error } = JobsAlert.decode(body)
+		if (found !== true) {
+			return undefined
+		}
+		return {
+			state: state as AlertState,
+			since: since === undefined ? undefined : new Date(since),
+			checkedAt: checkedAt === undefined ? undefined : new Date(checkedAt),
+			next: new Date(next ?? 0),
+			error,
+		}
+	}
+
+	/** Checks the condition when a check is due, as a queue's runDue runs what is due. */
+	runDue(): Promise<number> {
+		return this.#checks.runDue()
+	}
+
+	/** Checks once as soon as a worker is free, its later times as they were, as a schedule's runNow does. */
+	runNow(): Promise<void> {
+		return this.#checks.runNow()
+	}
+
+	/** Stops the alert's worker, as a worker's stop does; where the alert stands is kept. */
+	stop(): Promise<void> {
+		return this.#checks.stop()
+	}
+
+	/** Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more. */
+	cancel(): Promise<boolean> {
+		return this.#checks.cancel()
+	}
+}
+
 /**
  * A queue, its open checked before anything leaves; `home` is the database
  * whose file keeps it, its open naming the database's handle on each
@@ -1317,28 +1436,71 @@ export function openSchedule(
 ): Schedule {
 	checkName(name, 'schedule')
 	const describe = `jobs schedule ${name}`
+	const open = JobsScheduleOpen.encode({ name, ...repeatOf(when, options, describe) })
+	const source = repeating(link, workers, describe, options)
+	return new Schedule({ ...source, openMethod: methods['jobs.schedule.open'], open }, name, handler)
+}
+
+/**
+ * An alert, its open checked before anything leaves, and its worker started.
+ * The open names the queue it tells by that queue's handle, so it is made on
+ * each connection.
+ */
+export function openAlert(
+	link: Link,
+	workers: Set<Worker>,
+	name: string,
+	options: AlertOptions,
+): Alert {
+	checkName(name, 'alert')
+	const describe = `jobs alert ${name}`
+	const told = queues.get(options.notify)?.source
+	if (told === undefined) {
+		throw new InvalidError(`${describe}: an alert needs notify, the queue it tells`)
+	}
+	if (told.link !== link) {
+		throw new InvalidError(`${describe}: it tells a queue of its own store, not another's`)
+	}
+	const fields = { name, for: msOf(options.for), ...repeatOf(options, options, describe) }
+	const open: Open = async connection =>
+		JobsAlertOpen.encode({
+			...fields,
+			notify: await handleOn(connection, told.openMethod, told.open),
+		})
+	const source = repeating(link, workers, describe, options)
+	const opened = { ...source, openMethod: methods['jobs.alert.open'], open }
+	return new Alert(opened, name, options.check)
+}
+
+/** What a schedule's open and an alert's both send: when it runs, its attempts, backoff and timeout. */
+function repeatOf(when: ScheduleWhen, options: ScheduleOptions, describe: string) {
 	const repeat =
 		'cron' in when
 			? { cron: when.cron, timeZone: zoneOf(when.timeZone, describe) }
 			: { every: ms(when.every) }
-	const open = JobsScheduleOpen.encode({
-		name,
+	return {
 		...repeat,
 		attempts: whole(options.attempts, describe, 'attempts'),
 		backoff: backoffOf(options.backoff),
 		timeout: msOf(options.timeout),
-	})
-	const source: Source<null> = {
+	}
+}
+
+/** What the calls and the worker of a schedule or an alert need of it, but its open. */
+function repeating(
+	link: Link,
+	workers: Set<Worker>,
+	describe: string,
+	options: ScheduleOptions,
+): Omit<Source<null>, 'openMethod' | 'open'> {
+	return {
 		link,
 		describe,
-		openMethod: methods['jobs.schedule.open'],
-		open,
 		via: viaLink(link),
 		values: valuesOf<null>(undefined),
 		timeout: options.timeout === undefined ? 60_000 : ms(options.timeout),
 		workers,
 	}
-	return new Schedule(source, name, handler)
 }
 
 /** A cron's zone, which an hour means nothing without: undefined, a user's never set, is refused. */
@@ -1420,7 +1582,7 @@ export class Worker implements AsyncDisposable {
 	readonly #working: Working = { stopping: false, stream: undefined, wake: undefined }
 	readonly #done: Promise<void>
 
-	/** Workers come from a queue's work and from store.schedule, running. */
+	/** Workers come from a queue's work, store.schedule and store.alert, running. */
 	constructor(run: (working: Working) => Promise<void>, workers: Set<Worker>) {
 		workers.add(this)
 		this.#done = run(this.#working).finally(() => workers.delete(this))

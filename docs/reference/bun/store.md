@@ -368,6 +368,23 @@ repeat replaces the one kept each time the program opens it.
       await purgeDeletedBefore(daysBefore(run.at, 30))
     })
 
+### Store.alert
+
+```ts
+alert(name: string, options: AlertOptions): Alert
+```
+
+A condition the program checks on a repeat, started at once as a
+schedule is. Once every check has found it for as long as `for`, one
+`Notice` goes to the `notify` queue, and one more once a check no
+longer finds it. What the checks found is kept through a restart.
+
+    const notices = store.queue<Notice>('notices')
+    store.alert('queue-long', {
+      every: '1m', for: '5m', notify: notices,
+      check: async () => (await emails.counts()).waiting > 1000,
+    })
+
 ### Store.tx
 
 ```ts
@@ -468,6 +485,26 @@ it was applied, is told here, at the start. Without migrations the file
 opens as it is, an empty one when there is none.
 
     const db = await store.database('app', { migrations: `${import.meta.dir}/migrations` })
+
+### Store.reader
+
+```ts
+reader(databases: readonly Database[]): DatabaseReader
+```
+
+Reads several of the store's databases in one statement, each by its
+name as SQL's schema, up to ten. It only reads: a write goes through a
+database of its own, and no transaction is over two. Each is read as it
+stood when the statement first read it, which is no one moment of them all.
+
+    const both = store.reader([lms, university])
+    const enrolled = await both.all<{ title: string }>`
+      select c.title from lms.enrolments e
+      join university.courses c on c.id = e.course_id
+      where e.user_id = ${userId}`
+
+A name SQL reads as something else is quoted, `"my-app".notes`. Open it
+once, beside the databases.
 
 ### Store.close
 

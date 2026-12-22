@@ -88,6 +88,7 @@
 //! for the queue's timeout and ten seconds more, and the jobs under way run
 //! again once their leases end.
 
+mod alert;
 #[cfg(test)]
 mod fixture;
 mod queue;
@@ -101,6 +102,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use alert::{Alert, AlertBuilder};
 pub use queue::{All, Claimed, JobCall, Queue, QueueBuilder};
 pub use run::Run;
 pub use schedule::{Schedule, ScheduleBuilder};
@@ -124,6 +126,13 @@ impl super::Store {
     /// the blocking [`Store::schedule`](crate::Store::schedule) opens one.
     pub fn schedule(&self, name: &str) -> ScheduleBuilder {
         ScheduleBuilder::new(self.blocking().schedule(name), Arc::clone(self.pool()))
+    }
+
+    /// An alert: a condition checked on a repeat, and a notice once it has
+    /// held long enough and once it no longer does, as the blocking
+    /// [`Store::alert`](crate::Store::alert) opens one.
+    pub fn alert(&self, name: &str) -> AlertBuilder {
+        AlertBuilder::new(self.blocking().alert(name), Arc::clone(self.pool()))
     }
 }
 

@@ -17,6 +17,11 @@ type QueueOption interface{ queue(*queueOptions) }
 // ScheduleOption is how a schedule opens: its repeat, attempts, backoff and timeout.
 type ScheduleOption interface{ schedule(*queueOptions) }
 
+// AlertOption is how an alert opens: when it is checked, for how long its
+// condition holds before it fires, the queue it tells, and a check's
+// attempts, backoff and timeout.
+type AlertOption interface{ alert(*queueOptions) }
+
 // AddOption is what an Add gives besides its value: an id, a time, a group, a
 // repeat, and a dedupe or a keep of the job's own.
 type AddOption interface{ add(*jobOptions) }
@@ -45,6 +50,8 @@ type queueOptions struct {
 	quiet       *wire.JobsQuiet
 	every       *time.Duration
 	cron        *cron
+	lasting     *time.Duration
+	notify      *source
 	err         error
 }
 
@@ -79,6 +86,7 @@ func Attempts(n int) attempts { return attempts(n) }
 
 func (a attempts) queue(o *queueOptions)    { n := uint64(max(int(a), 0)); o.attempts = &n }
 func (a attempts) schedule(o *queueOptions) { a.queue(o) }
+func (a attempts) alert(o *queueOptions)    { a.queue(o) }
 
 // Backoff is the wait before a retry: Initial, doubling each time up to Max,
 // a tenth longer or shorter at random; 1 s doubling to 1 h unless given.
@@ -97,6 +105,7 @@ func (b Backoff) queue(o *queueOptions) {
 }
 
 func (b Backoff) schedule(o *queueOptions) { b.queue(o) }
+func (b Backoff) alert(o *queueOptions)    { b.queue(o) }
 
 type timeout time.Duration
 
@@ -106,6 +115,7 @@ func Timeout(d time.Duration) timeout { return timeout(d) }
 
 func (t timeout) queue(o *queueOptions)    { d := time.Duration(t); o.timeout = &d }
 func (t timeout) schedule(o *queueOptions) { t.queue(o) }
+func (t timeout) alert(o *queueOptions)    { t.queue(o) }
 
 // Concurrency is how many jobs of a queue run at once: Total across every
 // worker of the store, Group in each group, so that one customer's backlog
@@ -283,12 +293,14 @@ func (g group) set(o *jobOptions) { g.add(o) }
 
 type every time.Duration
 
-// Every repeats a job every span, which needs an id; a schedule's repeat too.
+// Every repeats a job every span, which needs an id; a schedule's repeat and
+// an alert's checks too.
 func Every(d time.Duration) every { return every(d) }
 
 func (e every) add(o *jobOptions)        { v := time.Duration(e); o.every = &v }
 func (e every) set(o *jobOptions)        { e.add(o) }
 func (e every) schedule(o *queueOptions) { v := time.Duration(e); o.every = &v }
+func (e every) alert(o *queueOptions)    { e.schedule(o) }
 
 type cron struct {
 	expr, timeZone string
@@ -301,6 +313,29 @@ func Cron(expr, timeZone string) cron { return cron{expr, timeZone} }
 func (c cron) add(o *jobOptions)        { o.cron = &c }
 func (c cron) set(o *jobOptions)        { o.cron = &c }
 func (c cron) schedule(o *queueOptions) { o.cron = &c }
+func (c cron) alert(o *queueOptions)    { o.cron = &c }
+
+type lasting time.Duration
+
+// For is how long every check finds an alert's condition before the alert
+// fires; without it the first check that finds it fires. Time the program was
+// down counts, when the check after it finds the condition still.
+func For(d time.Duration) lasting { return lasting(d) }
+
+func (l lasting) alert(o *queueOptions) { d := time.Duration(l); o.lasting = &d }
+
+type notify struct{ queue *Queue[Notice] }
+
+// Notify is the queue an alert's notices go to, which may take many alerts'.
+// One kept in a database is refused, since its jobs commit in another file
+// than the alert.
+func Notify(queue *Queue[Notice]) notify { return notify{queue} }
+
+func (n notify) alert(o *queueOptions) {
+	if n.queue != nil {
+		o.notify = &n.queue.source
+	}
+}
 
 type prefix string
 

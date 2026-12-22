@@ -3,7 +3,8 @@
 A job can repeat: every 30 seconds, or at 20:00 each day in a user's time
 zone. A repeat that the data owns, a user's daily digest, is a job with an id
 and `every` or `cron`. A repeat that the code owns, the nightly cleanup, is a
-schedule: a name, a time and its handler.
+schedule: a name, a time and its handler. If your code checks a condition and
+should tell someone when it holds, open an [alert](alerts.md) instead.
 
 ```ts
 await probes.set(`probe:${site.id}`, { url: site.url }, { every: '30s' })
@@ -174,5 +175,7 @@ night.run_now()?;
 ## See also
 
 - [Jobs](README.md): the engine's overview.
+- [Alerts](alerts.md): a condition checked on a repeat, and a job when it has
+  held for long enough.
 - [Every night](../../handbook/chat/keeping-it.md#every-night): a nightly
   backup with a schedule.

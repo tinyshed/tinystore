@@ -1,5 +1,5 @@
 // jobs as docs/guides/jobs/README.md has it over the protocol, through each way a store
-// is reached: ids, answers, steps, progress, cancels, schedules, pages, a
+// is reached: ids, answers, steps, progress, cancels, schedules, alerts, pages, a
 // schema, concurrency and dedupe, the handlers running here while the
 // server's loop claims their jobs.
 
@@ -14,6 +14,8 @@ import {
 	CorruptError,
 	InvalidError,
 	NotFoundError,
+	type Notice,
+	open,
 	type StandardSchemaV1,
 	type Store,
 } from '../src/index.ts'
@@ -21,6 +23,20 @@ import { caught, removed, until, ways } from './ways.ts'
 
 function fail(): never {
 	throw new Error('push service 503')
+}
+
+/** A check that finds what the test set last, or throws it. */
+function finding(first: unknown): { finds: unknown; check: () => boolean } {
+	const answer = {
+		finds: first,
+		check: () => {
+			if (answer.finds instanceof Error) {
+				throw answer.finds
+			}
+			return answer.finds as boolean
+		},
+	}
+	return answer
 }
 
 interface Reminder {
@@ -361,6 +377,62 @@ for (const way of ways) {
 			expect((err as Error).message).toContain('time zone')
 		})
 
+		// contract: JOB-26, JOB-27
+		test('an alert tells the worker of its queue when it fires and when it clears, and a cancel forgets it', async () => {
+			const notices = store.queue<Notice>('notices')
+			const heard: Notice[] = []
+			const hearing = notices.work(notice => {
+				heard.push(notice)
+			})
+			const probe = finding(true)
+			const disk = store.alert('disk', { every: '1h', notify: notices, check: probe.check })
+			await disk.runNow()
+			await until(() => heard.length === 1)
+			const [fired] = heard
+			expect(fired).toEqual({ alert: 'disk', firing: true, since: fired!.at, at: fired!.at })
+			const firing = await disk.get()
+			expect([firing?.state, firing?.since]).toEqual(['firing', new Date(fired!.since)])
+
+			for (const [answer, why] of [
+				[new Error('disk: timed out'), 'disk: timed out'],
+				[undefined, 'the check answered undefined, not a boolean'],
+			] as const) {
+				probe.finds = answer
+				await disk.runNow()
+				await until(async () => (await disk.get())?.error?.includes(why) === true)
+				const failed = await disk.get()
+				expect(failed?.error).toContain(why)
+				expect([failed?.state, failed?.since]).toEqual(['firing', firing?.since])
+			}
+
+			probe.finds = false
+			await disk.runNow()
+			await until(() => heard.length === 2)
+			expect(heard[1]).toMatchObject({ alert: 'disk', firing: false, since: fired!.since })
+			const clear = await disk.get()
+			expect([clear?.state, clear?.since, clear?.error]).toEqual(['clear', undefined, undefined])
+			expect(clear!.checkedAt!.getTime()).toBeGreaterThanOrEqual(Date.parse(heard[1]!.at))
+
+			await disk.stop()
+			await hearing.stop()
+			expect(await disk.cancel()).toBe(true)
+			expect(await disk.get()).toBeUndefined()
+			expect(await caught(disk.runNow())).toBeInstanceOf(NotFoundError)
+		})
+
+		test('an alert without a queue it can tell is refused', async () => {
+			const { check } = finding(false)
+			const untold = { every: '1m', check } as unknown as Parameters<Store['alert']>[1]
+			expect(() => store.alert('untold', untold)).toThrow(InvalidError)
+			const db = await store.database('alerted')
+			const notify = db.queue<Notice>('notices')
+			const kept = store.alert('kept', { every: '1h', notify, check })
+			const err = await caught(kept.get())
+			expect(err).toBeInstanceOf(InvalidError)
+			expect((err as Error).message).toContain('sql alerted: jobs queue notices')
+			await kept.stop()
+		})
+
 		test('a page reads the ids under a prefix, and the failed jobs the last failed first', async () => {
 			const chats = store.queue<number>('chats')
 			for (const n of [1, 2, 3]) {
@@ -592,6 +664,99 @@ for (const way of ways) {
 				'kept in kv.db, outside this transaction of jobs.db',
 			)
 			expect(await fanout.get('zed')).toBeUndefined()
+		})
+	})
+}
+
+const clock = new Date('2026-12-22T14:00:00Z')
+const library = process.env.TINYSTORE_LIBRARY
+const clocked = [
+	{ way: ways[0]!, options: { embedded: true, library, clock } },
+	{ way: ways[1]!, options: { private: true, clock } },
+]
+
+for (const { way, options } of clocked) {
+	describe.skipIf(!way.ready)(`alerts on a test's clock through ${way.name}`, () => {
+		/** An alert checked every minute that fires after five, each check run when the test says. */
+		async function fiveMinutes(store: Store) {
+			const notices = store.queue<Notice>('notices')
+			const probe = finding(false)
+			const slow = store.alert('slow', {
+				every: '1m',
+				for: '5m',
+				notify: notices,
+				check: probe.check,
+			})
+			await slow.stop()
+			/** Moves the clock to the next check, unless it is past it, and answers it, giving the time it ran at. */
+			const check = async (finds: unknown): Promise<Date> => {
+				probe.finds = finds
+				const { next } = (await slow.get())!
+				const now = await store.clock.now()
+				const at = next > now ? await store.clock.set(next) : now
+				expect(await slow.runDue()).toBe(1)
+				return at
+			}
+			const told = async () => {
+				const { jobs } = await notices.list()
+				return jobs.map(({ value }) => ({
+					...value,
+					since: new Date(value.since),
+					at: new Date(value.at),
+				}))
+			}
+			return { slow, check, told }
+		}
+
+		async function opened(): Promise<Store> {
+			return open(mkdtempSync(join(tmpdir(), 'tinystore-alerts-')), options)
+		}
+
+		// contract: JOB-26
+		test('an alert fires once its condition held for long enough, and clears once', async () => {
+			await using store = await opened()
+			const { slow, check, told } = await fiveMinutes(store)
+			await check(false)
+			expect((await slow.get())?.state).toBe('clear')
+			const since = await check(true)
+			for (let minute = 1; minute < 5; minute++) {
+				await check(true)
+				expect([(await slow.get())?.state, await told()]).toEqual(['pending', []])
+			}
+			const at = await check(true)
+			const fired = { alert: 'slow', firing: true, since, at }
+			expect(await told()).toEqual([fired])
+
+			const still = await check(true)
+			const status = await slow.get()
+			expect([status?.state, status?.since, status?.checkedAt]).toEqual(['firing', since, still])
+			expect(status!.next.getTime()).toBe(still.getTime() + 60_000)
+
+			const cleared = { alert: 'slow', firing: false, since, at: await check(false) }
+			await check(false)
+			expect(await told()).toEqual([fired, cleared])
+		})
+
+		// contract: JOB-27
+		test('a check that throws or answers no boolean leaves its alert as it was and says why', async () => {
+			await using store = await opened()
+			const { slow, check, told } = await fiveMinutes(store)
+			const since = await check(true)
+			for (const [answer, why] of [
+				[new Error('the disk is asleep'), 'the disk is asleep'],
+				[undefined, 'not a boolean'],
+				[0, 'not a boolean'],
+			] as const) {
+				await check(answer)
+				const status = await slow.get()
+				expect([status?.state, status?.since]).toEqual(['pending', since])
+				expect(status?.error).toContain(why)
+			}
+			await store.clock.advance('5m')
+			await check(true)
+			const status = await slow.get()
+			expect([status?.state, status?.error]).toEqual(['firing', undefined])
+			expect((await told()).length).toBe(1)
 		})
 	})
 }

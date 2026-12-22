@@ -15,6 +15,7 @@ import (
 	"tinyshed.org/tinystore/internal/ways"
 	"tinyshed.org/tinystore/jobs"
 	"tinyshed.org/tinystore/kv"
+	"tinyshed.org/tinystore/sqldb"
 )
 
 type Reminder struct {
@@ -314,6 +315,243 @@ func TestAScheduleKeepsItsOneJobAndACronNeedsATimeZone(t *testing.T) {
 		if !errors.Is(err, tinystore.ErrInvalid) {
 			t.Fatalf("got %v", err)
 		}
+	})
+}
+
+// finding is a check that finds what the test set last.
+type finding struct {
+	mu    sync.Mutex
+	holds bool
+	err   error
+}
+
+func (f *finding) set(holds bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holds, f.err = holds, err
+}
+
+func (f *finding) check(context.Context, *jobs.Run) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.holds, f.err
+}
+
+// contract: JOB-26, JOB-27
+func TestAnAlertTellsItsQueuesWorkerWhenItFiresAndClearsAndACancelForgetsIt(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		notices := ways.Must(jobs.OpenQueue[jobs.Notice](store, "notices"))
+		heard := make(chan jobs.Notice, 10)
+		stopHearing := working(t, notices, func(_ context.Context, notice jobs.Notice, _ *jobs.Run) error {
+			heard <- notice
+			return nil
+		})
+		defer stopHearing()
+		next := func() jobs.Notice {
+			t.Helper()
+			select {
+			case notice := <-heard:
+				return notice
+			case <-time.After(10 * time.Second):
+				t.Fatal("no notice within ten seconds")
+				return jobs.Notice{}
+			}
+		}
+		probe := &finding{holds: true}
+		disk := ways.Must(jobs.OpenAlert(store, "disk", jobs.Every(time.Hour), jobs.Notify(notices)))
+		checking, stop := context.WithCancel(ctx)
+		defer stop()
+		done := make(chan error, 1)
+		go func() { done <- disk.Work(checking, probe.check) }()
+
+		ways.Must(0, disk.RunNow(ctx))
+		fired := next()
+		if fired.Alert != "disk" || !fired.Firing || !fired.Since.Equal(fired.At) || time.Since(fired.At).Abs() > time.Minute {
+			t.Fatalf("fired %+v", fired)
+		}
+		if status := ways.Must(disk.Get(ctx)); status.State != jobs.AlertFiring || !status.Since.Equal(fired.Since) {
+			t.Fatalf("firing %+v", status)
+		}
+
+		probe.set(false, errors.New("disk: timed out"))
+		ways.Must(0, disk.RunNow(ctx))
+		ways.Until(t, func() bool { status, err := disk.Get(ctx); return err == nil && status.Error != "" })
+		status := ways.Must(disk.Get(ctx))
+		if status.State != jobs.AlertFiring || !status.Since.Equal(fired.Since) || !strings.Contains(status.Error, "disk: timed out") {
+			t.Fatalf("a check that failed %+v", status)
+		}
+
+		probe.set(false, nil)
+		ways.Must(0, disk.RunNow(ctx))
+		cleared := next()
+		if cleared.Alert != "disk" || cleared.Firing || !cleared.Since.Equal(fired.Since) {
+			t.Fatalf("cleared %+v", cleared)
+		}
+		status = ways.Must(disk.Get(ctx))
+		if status.State != jobs.AlertClear || !status.Since.IsZero() || status.Error != "" || status.CheckedAt.Before(cleared.At) {
+			t.Fatalf("clear %+v", status)
+		}
+
+		stop()
+		ways.Must(0, <-done)
+		if !ways.Must(disk.Cancel(ctx)) {
+			t.Fatal("cancel forgets the alert")
+		}
+		if _, err := disk.Get(ctx); !errors.Is(err, tinystore.ErrNotFound) {
+			t.Fatalf("a cancelled alert: %v", err)
+		}
+		if err := disk.RunNow(ctx); !errors.Is(err, tinystore.ErrNotFound) {
+			t.Fatalf("a run now of a cancelled alert: %v", err)
+		}
+	})
+}
+
+func TestAnAlertWithoutAQueueItCanTellIsRefused(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		notices := ways.Must(jobs.OpenQueue[jobs.Notice](store, "notices"))
+		for _, opts := range [][]jobs.AlertOption{
+			{jobs.Every(time.Minute)},
+			{jobs.Every(time.Minute), jobs.Notify(nil)},
+			{jobs.Notify(notices)},
+			{jobs.Cron("0 20 * * *", ""), jobs.Notify(notices)},
+		} {
+			if _, err := jobs.OpenAlert(store, "refused", opts...); !errors.Is(err, tinystore.ErrInvalid) {
+				t.Fatalf("got %v", err)
+			}
+		}
+		db := ways.Must(sqldb.Open(ctx, store, "alerted"))
+		inDB := ways.Must(jobs.OpenQueue[jobs.Notice](db, "notices"))
+		kept := ways.Must(jobs.OpenAlert(store, "kept", jobs.Every(time.Hour), jobs.Notify(inDB)))
+		err := kept.Work(ctx, (&finding{}).check)
+		if !errors.Is(err, tinystore.ErrInvalid) || !strings.Contains(err.Error(), "sql alerted: jobs queue notices") {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
+// alertOnAClock runs test on an alert checked every minute that fires after
+// five, through each way a store runs on a test's clock.
+func alertOnAClock(t *testing.T, test func(a *clockedAlert)) {
+	start := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	for _, way := range []struct {
+		name  string
+		ready bool
+		opts  []tinystore.Option
+	}{
+		{"the core in this process", ways.Library() != "", []tinystore.Option{tinystore.Library(ways.Library())}},
+		{"a private child", ways.Binary() != "", []tinystore.Option{tinystore.Private(), tinystore.Binary(ways.Binary())}},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			if !way.ready {
+				t.Skip("not built here")
+			}
+			defer ways.Recover(t)
+			store := ways.Must(tinystore.Open(context.Background(), t.TempDir(), append(way.opts, tinystore.Clock(start))...))
+			defer store.Close()
+			notices := ways.Must(jobs.OpenQueue[jobs.Notice](store, "notices"))
+			slow := ways.Must(jobs.OpenAlert(store, "slow", jobs.Every(time.Minute), jobs.For(5*time.Minute), jobs.Notify(notices)))
+			test(&clockedAlert{t, store, slow, notices})
+		})
+	}
+}
+
+type clockedAlert struct {
+	t       *testing.T
+	store   *tinystore.Store
+	alert   *jobs.Alert
+	notices *jobs.Queue[jobs.Notice]
+}
+
+// check moves the clock to the next check, unless it is past it, answers it,
+// and gives the time it ran at.
+func (a *clockedAlert) check(holds bool, err error) time.Time {
+	a.t.Helper()
+	ctx := context.Background()
+	at := ways.Must(a.store.Clock().Now(ctx))
+	if next := ways.Must(a.alert.Get(ctx)).Next; next.After(at) {
+		ways.Must(0, a.store.Clock().Set(ctx, next))
+		at = next
+	}
+	ran := 0
+	ways.Must(0, a.alert.RunDue(ctx, func(context.Context, *jobs.Run) (bool, error) {
+		ran++
+		return holds, err
+	}))
+	if ran != 1 {
+		a.t.Fatalf("%d checks ran", ran)
+	}
+	return at
+}
+
+// told are the notices the alert's queue holds, which must be want.
+func (a *clockedAlert) told(want ...jobs.Notice) {
+	a.t.Helper()
+	page := ways.Must(a.notices.List(context.Background()))
+	var got []jobs.Notice
+	for _, job := range page.Jobs {
+		got = append(got, job.Value)
+	}
+	same := func(a, b jobs.Notice) bool {
+		return a.Alert == b.Alert && a.Firing == b.Firing && a.Since.Equal(b.Since) && a.At.Equal(b.At)
+	}
+	if !slices.EqualFunc(got, want, same) {
+		a.t.Fatalf("told %+v, not %+v", got, want)
+	}
+}
+
+func (a *clockedAlert) status() jobs.AlertStatus {
+	a.t.Helper()
+	return ways.Must(a.alert.Get(context.Background()))
+}
+
+// contract: JOB-26
+func TestAnAlertFiresOnceItsConditionHeldForLongEnoughAndClearsOnce(t *testing.T) {
+	alertOnAClock(t, func(a *clockedAlert) {
+		a.check(false, nil)
+		if status := a.status(); status.State != jobs.AlertClear {
+			a.t.Fatalf("clear %+v", status)
+		}
+		since := a.check(true, nil)
+		for range 4 {
+			a.check(true, nil)
+			if status := a.status(); status.State != jobs.AlertPending {
+				a.t.Fatalf("pending %+v", status)
+			}
+			a.told()
+		}
+		fired := jobs.Notice{Alert: "slow", Firing: true, Since: since, At: a.check(true, nil)}
+		a.told(fired)
+
+		still := a.check(true, nil)
+		status := a.status()
+		if status.State != jobs.AlertFiring || !status.Since.Equal(since) || !status.CheckedAt.Equal(still) || !status.Next.Equal(still.Add(time.Minute)) {
+			a.t.Fatalf("firing %+v", status)
+		}
+
+		cleared := jobs.Notice{Alert: "slow", Since: since, At: a.check(false, nil)}
+		a.check(false, nil)
+		a.told(fired, cleared)
+	})
+}
+
+// contract: JOB-27
+func TestACheckThatFailsLeavesItsAlertAsItWasAndSaysWhy(t *testing.T) {
+	alertOnAClock(t, func(a *clockedAlert) {
+		since := a.check(true, nil)
+		// what a failed check answers beside its error counts for nothing
+		a.check(false, errors.New("the disk is asleep"))
+		status := a.status()
+		if status.State != jobs.AlertPending || !status.Since.Equal(since) || !strings.Contains(status.Error, "the disk is asleep") {
+			a.t.Fatalf("pending %+v", status)
+		}
+		ways.Must(0, a.store.Clock().Advance(context.Background(), 5*time.Minute))
+		at := a.check(true, nil)
+		if status := a.status(); status.State != jobs.AlertFiring || status.Error != "" {
+			a.t.Fatalf("firing %+v", status)
+		}
+		a.told(jobs.Notice{Alert: "slow", Firing: true, Since: since, At: at})
 	})
 }
 

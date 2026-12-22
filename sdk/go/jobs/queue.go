@@ -93,7 +93,7 @@ type Page[T any] struct {
 	Next string
 }
 
-// source is what a queue's or a schedule's calls and workers need of it.
+// source is what the calls and workers of a queue, a schedule or an alert need of it.
 type source struct {
 	store    *core.Store
 	describe string

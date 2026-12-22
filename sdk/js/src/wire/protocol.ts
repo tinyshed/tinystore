@@ -101,6 +101,12 @@ export const methods = {
 	 * Gathers what arrives under one id into one job: see jobs.Gather.
 	 */
 	'jobs.gather': 0x0211,
+	/**
+	 * An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
+	 * schedule's does.
+	 */
+	'jobs.alert.open': 0x0212,
+	'jobs.alert.get': 0x0213,
 	'kv.bucket.open': 0x0101,
 	'kv.get': 0x0102,
 	'kv.has': 0x0103,
@@ -4130,6 +4136,237 @@ export const JobsScheduleOpen = message(
 )
 
 /**
+ * Opens an alert: a schedule whose runs say whether a condition holds, each
+ * by its answer's holds. Once it has held for `for`, one job goes to the queue
+ * notify names, and one more once it no longer holds, each kept with the
+ * answer that decided it. What the checks found stays through another open.
+ */
+export const JobsAlertOpen = message(
+	'jobs.AlertOpen',
+	{
+		name: [1, str],
+		/** a queue's handle, one kept in jobs.db */
+		notify: [2, uint],
+		/** the first check that finds the condition fires when absent */
+		for: [3, uint],
+		every: [4, uint],
+		/** five fields, with timeZone */
+		cron: [5, str],
+		/** an IANA name, UTC among them */
+		timeZone: [6, str],
+		attempts: [7, uint],
+		backoff: [8, JobsBackoff],
+		timeout: [9, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.name !== undefined) {
+				w.field(1)
+				w.str(v.name)
+				n++
+			}
+			if (v.notify !== undefined) {
+				w.field(2)
+				w.uint(v.notify)
+				n++
+			}
+			if (v.for !== undefined) {
+				w.field(3)
+				w.uint(v.for)
+				n++
+			}
+			if (v.every !== undefined) {
+				w.field(4)
+				w.uint(v.every)
+				n++
+			}
+			if (v.cron !== undefined) {
+				w.field(5)
+				w.str(v.cron)
+				n++
+			}
+			if (v.timeZone !== undefined) {
+				w.field(6)
+				w.str(v.timeZone)
+				n++
+			}
+			if (v.attempts !== undefined) {
+				w.field(7)
+				w.uint(v.attempts)
+				n++
+			}
+			if (v.backoff !== undefined) {
+				w.field(8)
+				JobsBackoff.write(w, v.backoff)
+				n++
+			}
+			if (v.timeout !== undefined) {
+				w.field(9)
+				w.uint(v.timeout)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $name: string | undefined
+			let $notify: number | undefined
+			let $for: number | undefined
+			let $every: number | undefined
+			let $cron: string | undefined
+			let $timeZone: string | undefined
+			let $attempts: number | undefined
+			let $backoff: Read<typeof JobsBackoff.fields> | undefined
+			let $timeout: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$name = r.str()
+						break
+					case 2:
+						$notify = r.uint()
+						break
+					case 3:
+						$for = r.uint()
+						break
+					case 4:
+						$every = r.uint()
+						break
+					case 5:
+						$cron = r.str()
+						break
+					case 6:
+						$timeZone = r.str()
+						break
+					case 7:
+						$attempts = r.uint()
+						break
+					case 8:
+						$backoff = JobsBackoff.read(r)
+						break
+					case 9:
+						$timeout = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				name: $name,
+				notify: $notify,
+				for: $for,
+				every: $every,
+				cron: $cron,
+				timeZone: $timeZone,
+				attempts: $attempts,
+				backoff: $backoff,
+				timeout: $timeout,
+			}
+		},
+	},
+)
+
+/**
+ * Where an alert stands, as its last check left it.
+ */
+export const JobsAlert = message(
+	'jobs.Alert',
+	{
+		/** false once a cancel took it */
+		found: [1, bool],
+		/** clear, pending or firing */
+		state: [2, str],
+		/** when a check first found the condition that holds now */
+		since: [3, int],
+		/** when the last check began */
+		checkedAt: [4, int],
+		next: [5, int],
+		/** why the last check failed; the state is of the check before it */
+		error: [6, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.found !== undefined) {
+				w.field(1)
+				w.bool(v.found)
+				n++
+			}
+			if (v.state !== undefined) {
+				w.field(2)
+				w.str(v.state)
+				n++
+			}
+			if (v.since !== undefined) {
+				w.field(3)
+				w.int(v.since)
+				n++
+			}
+			if (v.checkedAt !== undefined) {
+				w.field(4)
+				w.int(v.checkedAt)
+				n++
+			}
+			if (v.next !== undefined) {
+				w.field(5)
+				w.int(v.next)
+				n++
+			}
+			if (v.error !== undefined) {
+				w.field(6)
+				w.str(v.error)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $found: boolean | undefined
+			let $state: string | undefined
+			let $since: number | undefined
+			let $checkedAt: number | undefined
+			let $next: number | undefined
+			let $error: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$found = r.bool()
+						break
+					case 2:
+						$state = r.str()
+						break
+					case 3:
+						$since = r.int()
+						break
+					case 4:
+						$checkedAt = r.int()
+						break
+					case 5:
+						$next = r.int()
+						break
+					case 6:
+						$error = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				found: $found,
+				state: $state,
+				since: $since,
+				checkedAt: $checkedAt,
+				next: $next,
+				error: $error,
+			}
+		},
+	},
+)
+
+/**
  * A call on one job: an add, a set or an update.
  */
 export const JobsCall = message(
@@ -5188,6 +5425,8 @@ export const JobsAnswer = message(
 		progress: [5, str],
 		/** from now on the server's clock; not beside at */
 		delay: [6, uint],
+		/** with done, an alert's: whether its condition holds, which an alert's done says and no other's */
+		holds: [7, bool],
 	},
 	{
 		write(w, v) {
@@ -5223,6 +5462,11 @@ export const JobsAnswer = message(
 				w.uint(v.delay)
 				n++
 			}
+			if (v.holds !== undefined) {
+				w.field(7)
+				w.bool(v.holds)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -5232,6 +5476,7 @@ export const JobsAnswer = message(
 			let $error: string | undefined
 			let $progress: string | undefined
 			let $delay: number | undefined
+			let $holds: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -5252,12 +5497,23 @@ export const JobsAnswer = message(
 					case 6:
 						$delay = r.uint()
 						break
+					case 7:
+						$holds = r.bool()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { run: $run, how: $how, at: $at, error: $error, progress: $progress, delay: $delay }
+			return {
+				run: $run,
+				how: $how,
+				at: $at,
+				error: $error,
+				progress: $progress,
+				delay: $delay,
+				holds: $holds,
+			}
 		},
 	},
 )

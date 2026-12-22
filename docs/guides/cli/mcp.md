@@ -16,15 +16,16 @@ arguments `mcp` and the store's directory.
 
 ## Tools
 
-| Tool          | Takes                                                    | Gives                                                                   |
-|---------------|----------------------------------------------------------|-------------------------------------------------------------------------|
-| `status`      | nothing                                                  | the store's files and sizes, its server, its node                       |
-| `logs`        | `since`, `level`, `grep`, `stream`, `limit`              | the latest lines and events, newest last; 50, 200 at most               |
-| `kv_get`      | `bucket`, `key`, `database`                              | one value                                                               |
-| `kv_list`     | `bucket`, `branch`, `database`, `limit`, `after`         | a bucket's keys and values, in key order; 200 a page, then `next`       |
-| `jobs_list`   | `queue`, `prefix`, `state`, `database`, `limit`, `after` | jobs with their state, attempts and last error; 200 a page, then `next` |
-| `sql_query`   | `database`, `query`                                      | the rows of one statement that reads, 200 at most                       |
-| `search_list` | nothing                                                  | the store's search indexes, with their documents                        |
+| Tool          | Takes                                                    | Gives                                                                                          |
+|---------------|----------------------------------------------------------|------------------------------------------------------------------------------------------------|
+| `status`      | nothing                                                  | the store's files and sizes, its server, its node                                              |
+| `logs`        | `since`, `level`, `grep`, `stream`, `limit`              | the latest lines and events, newest last; 50, 200 at most                                      |
+| `kv_get`      | `bucket`, `key`, `database`                              | one value                                                                                      |
+| `kv_list`     | `bucket`, `branch`, `database`, `limit`, `after`         | a bucket's keys and values, in key order; 200 a page, then `next`                              |
+| `jobs_list`   | `queue`, `prefix`, `state`, `database`, `limit`, `after` | jobs with their state, attempts and last error; 200 a page, then `next`                        |
+| `alerts_list` | none                                                     | each alert of the program: clear, pending or firing, since when, and why its last check failed |
+| `sql_query`   | `database`, `query`                                      | the rows of one statement that reads, 200 at most                                              |
+| `search_list` | nothing                                                  | the store's search indexes, with their documents                                               |
 
 - Every tool reads as [every read](README.md#how-it-behaves) of the command
   line does, beside whoever holds the directory (contract CLI-01).

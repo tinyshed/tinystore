@@ -29,7 +29,7 @@ impl Jobs {
         }
         let labels = [("queue", queue)];
         let ended = match how {
-            How::Done => "tinystore_jobs_completed_total",
+            How::Done | How::Checked { .. } => "tinystore_jobs_completed_total",
             How::Retry { .. } if settled.failed.is_none() => "tinystore_jobs_retried_total",
             How::Retry { .. } | How::Fail { .. } => "tinystore_jobs_failed_total",
             How::Snooze { .. } | How::GiveBack | How::Extend { .. } => return,

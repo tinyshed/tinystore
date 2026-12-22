@@ -49,6 +49,10 @@ def _body(raw: Raw, kind: int, wanted: str) -> bytes:
 
 
 def _default(value: Any) -> Any:
+    # a type of TinyStore's own, whose JSON is the same in every language
+    own = getattr(value, "_tinystore_json", None)
+    if callable(own):
+        return own()
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return dataclasses.asdict(value)
     dump = getattr(value, "model_dump", None)

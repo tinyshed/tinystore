@@ -712,6 +712,8 @@ its name; every other call carries it.
 | `0x020f` | jobs.upsert        | write | `jobs.Call`         | `jobs.Changed`                         |
 | `0x0210` | jobs.runNow        | write | `Handle`            | `Empty`                                |
 | `0x0211` | jobs.gather        | write | `jobs.Gather`       | `jobs.Gathered`                        |
+| `0x0212` | jobs.alert.open    | write | `jobs.AlertOpen`    | `Handle`                               |
+| `0x0213` | jobs.alert.get     | read  | `Handle`            | `jobs.Alert`                           |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/jobs.wire`. A `jobs.work` stream hands the

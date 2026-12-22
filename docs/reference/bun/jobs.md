@@ -285,6 +285,66 @@ interface ScheduleOptions {
 }
 ```
 
+## AlertOptions
+
+```ts
+type AlertOptions = ScheduleWhen & ScheduleOptions & {
+    /** how long every check finds the condition before the alert fires: the first that finds it fires without one */
+    for?: Duration | undefined
+    /** the queue its notices go to, `store.queue<Notice>(…)`, which may take many alerts'; one kept in a database is refused */
+    notify: Queue<Notice>
+    /** whether the condition holds now: one that throws, or answers no boolean, runs again and leaves the alert as it was */
+    check: (run: Run) => boolean | Promise<boolean>
+}
+```
+
+How an alert opens: when it is checked, as a schedule runs, by `every` or
+by `cron` with its `timeZone`, for how long its condition holds before it
+fires, the queue it tells and the check.
+
+## Notice
+
+```ts
+interface Notice {
+    /** the alert's name */
+    alert: string
+    /** true when it fires, false when it cleared */
+    firing: boolean
+    /** when a check first found the condition, '2026-12-22T14:05:00.012Z': the notice that it cleared repeats it, which pairs the two */
+    since: string
+    /** when the check that decided it began */
+    at: string
+}
+```
+
+What an alert's job says: that its condition has held long enough, or that it no longer holds.
+
+## AlertState
+
+```ts
+type AlertState = 'clear' | 'pending' | 'firing'
+```
+
+clear when the last check found nothing; pending while the condition has not held for long enough
+
+## AlertStatus
+
+```ts
+interface AlertStatus {
+    state: AlertState
+    /** when a check first found the condition that holds now */
+    since?: Date | undefined
+    /** when the last check began, one that failed among them */
+    checkedAt?: Date | undefined
+    /** when the next check is due */
+    next: Date
+    /** why the last check failed, when it did: the state is of the check before it */
+    error?: string | undefined
+}
+```
+
+Where an alert stands, as its last check left it.
+
 ## Answer
 
 ```ts
@@ -729,6 +789,56 @@ one more right after it, never beside it. A schedule whose job a cancel
 took is `NotFoundError` until the program opens it again.
 
     if (!(await night.get())?.lastRun) await night.runNow() // the first deploy: run once if it never ran
+
+## Alert
+
+```ts
+class Alert {
+    readonly name: string
+}
+```
+
+A condition the program checks on a repeat, and the worker that checks it.
+
+### Alert.get
+
+```ts
+get(): Promise<AlertStatus | undefined>
+```
+
+Where the alert stands; undefined once a cancel took it.
+
+### Alert.runDue
+
+```ts
+runDue(): Promise<number>
+```
+
+Checks the condition when a check is due, as a queue's runDue runs what is due.
+
+### Alert.runNow
+
+```ts
+runNow(): Promise<void>
+```
+
+Checks once as soon as a worker is free, its later times as they were, as a schedule's runNow does.
+
+### Alert.stop
+
+```ts
+stop(): Promise<void>
+```
+
+Stops the alert's worker, as a worker's stop does; where the alert stands is kept.
+
+### Alert.cancel
+
+```ts
+cancel(): Promise<boolean>
+```
+
+Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more.
 
 ## Worker
 

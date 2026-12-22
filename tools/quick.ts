@@ -91,6 +91,8 @@ if (inLibrary.length > 0) {
 	const features = [...new Set(nested.flatMap(featuresOf))].map(own)
 	const wanted = everywhere ? new Set([...rootSets, widest]) : new Set([...features, widest])
 	add(builds, 'cargo', 'clippy', '-p', 'tinystore', '--all-features', '--all-targets', '--locked', '--', '-D', 'warnings')
+	// as a program builds it: the tests' own dependencies turn on features of the library's, serde's derive among them
+	add(builds, 'cargo', 'check', '-p', 'tinystore', '--locked')
 	for (const set of sets.filter((set) => wanted.has(set))) {
 		add(builds, 'cargo', 'clippy', '-p', 'tinystore', '--no-default-features', '--features', set, '--all-targets', '--locked', '--', '-D', 'warnings')
 	}

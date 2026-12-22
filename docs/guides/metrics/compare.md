@@ -164,121 +164,71 @@ for host in hosts.groups()?.all() {
   So `compareGroups({ name, op: 'p99', …, limit: 10 })` without `by`
   compares one name of 5000 series as a whole.
 
-## Alerting with what exists
+## Alert on a comparison
 
-The store doesn't evaluate alert rules or notify a queue by itself yet.
-You can do it now with a schedule. Every minute, the schedule calls
-`compare` and stores in a bucket the time when the call became slow. Once
-the condition has held for five minutes, it adds a job to your program's own
-queue. It adds one more job when the condition clears. After the alert is
-added, the bucket stores the time as a negative number, so a later minute
-doesn't add a second alert. The job's id makes sure that a run that stopped
-between the two writes doesn't add the alert twice.
+An [alert](../jobs/alerts.md) checks a condition on a repeat. Give it a check
+that calls `compare`. When the call has been more than twice as slow as usual
+for five minutes, a job goes to your queue, and one more goes there when the
+call is back to normal.
 
 ```ts
-const slowSince = store.bucket<number>('slow-since') // negative once its alert was added
-const alerts = store.queue<{ slow: boolean; since: number }>('alerts')
-store.schedule('slow-calls', { every: '1m' }, async run => {
-	const now = await store.metrics.compare({
-		name: 'moodle_call_ms', op: 'p50', window: '15m', against: '7d', sameHour: true,
-	})
-	const [since, at] = [await slowSince.get('moodle'), run.at.getTime()]
-	if ((now.ratio ?? 0) > 2) {
-		if (since === undefined) await slowSince.set('moodle', at)
-		else if (since > 0 && at - since >= 5 * 60_000) {
-			await alerts.add({ slow: true, since }, { id: `slow:${since}` })
-			await slowSince.set('moodle', -since)
-		}
-	} else if (since !== undefined) {
-		if (since < 0) await alerts.add({ slow: false, since: -since }, { id: `cleared:${-since}` })
-		await slowSince.delete('moodle')
-	}
+import type { Notice } from '@tinyshed/tinystore'
+
+const notices = store.queue<Notice>('notices')
+store.alert('moodle-slow', {
+	every: '1m',
+	for: '5m',
+	notify: notices,
+	check: async () => {
+		const now = await store.metrics.compare({
+			name: 'moodle_call_ms', op: 'p50', window: '15m', against: '7d', sameHour: true,
+		})
+		return (now.ratio ?? 0) > 2
+	},
 })
 ```
 
 ```python
-slow_since = store.bucket("slow-since", int)  # negative once its alert was added
-alerts = store.queue("alerts", Alert)
+notices = store.queue("notices", tinystore.Notice)
 
 
-async def check(run: tinystore.Run) -> None:
+async def slow(run: tinystore.Run) -> bool:
     now = await store.metrics.compare("moodle_call_ms", op="p50", window="15m", against="7d", same_hour=True)
-    since, at = await slow_since.get("moodle"), int(run.at.timestamp() * 1000)
-    if (now.ratio or 0) > 2:
-        if since is None:
-            await slow_since.set("moodle", at)
-        elif since > 0 and at - since >= 5 * 60_000:
-            await alerts.add(Alert(slow=True, since=since), id=f"slow:{since}")
-            await slow_since.set("moodle", -since)
-    elif since is not None:
-        if since < 0:
-            await alerts.add(Alert(slow=False, since=-since), id=f"cleared:{-since}")
-        await slow_since.delete("moodle")
+    return (now.ratio or 0) > 2
 
 
-store.schedule("slow-calls", check, every="1m")
+store.alert("moodle-slow", slow, every="1m", for_="5m", notify=notices)
 ```
 
 ```go
-slowSince, err := kv.OpenBucket[int64](store, "slow-since") // negative once its alert was added
-alerts, err := jobs.OpenQueue[Alert](store, "alerts")
-check, err := jobs.OpenSchedule(store, "slow-calls", jobs.Every(time.Minute))
-err = check.Work(ctx, func(ctx context.Context, run *jobs.Run) error {
+notices, err := jobs.OpenQueue[jobs.Notice](store, "notices")
+slow, err := jobs.OpenAlert(store, "moodle-slow", jobs.Every(time.Minute), jobs.For(5*time.Minute), jobs.Notify(notices))
+err = slow.Work(ctx, func(ctx context.Context, run *jobs.Run) (bool, error) {
 	now, err := metrics.Compare(ctx, store, metrics.Comparison{Name: "moodle_call_ms", Op: metrics.Percentile(50),
 		Window: 15 * time.Minute, Against: 7 * 24 * time.Hour, SameHour: true})
-	if err != nil {
-		return err
-	}
-	since, held, err := slowSince.Get(ctx, "moodle")
-	if err != nil {
-		return err
-	}
-	slow, at := now.Ratio != nil && *now.Ratio > 2, run.At.UnixMilli()
-	switch {
-	case slow && !held:
-		return slowSince.Set(ctx, "moodle", at)
-	case slow && since > 0 && at-since >= 5*60_000:
-		if _, err = alerts.Add(ctx, Alert{Slow: true, Since: since}, jobs.ID(fmt.Sprint("slow:", since))); err == nil {
-			err = slowSince.Set(ctx, "moodle", -since)
-		}
-	case !slow && held:
-		if since < 0 {
-			_, err = alerts.Add(ctx, Alert{Since: -since}, jobs.ID(fmt.Sprint("cleared:", -since)))
-		}
-		if err == nil {
-			_, err = slowSince.Delete(ctx, "moodle")
-		}
-	}
-	return err
+	return now.Ratio != nil && *now.Ratio > 2, err
 })
 ```
 
 ```rust
-let slow_since = store.bucket::<i64>("slow-since").open()?; // negative once its alert was added
-let alerts = store.queue::<Alert>("alerts").open()?;
+let notices = store.queue::<Notice>("notices").open()?;
 let stats = store.metrics()?;
-let checking = store.schedule("slow-calls").every(Duration::from_mins(1)).work(move |run| -> tinystore::Result<()> {
-    let now = stats.query().name("moodle_call_ms").compare(Op::Percentile(50.0), Duration::from_mins(15))
-        .against(Duration::from_hours(7 * 24)).same_hour().run()?;
-    let (since, at) = (slow_since.get("moodle")?, tinystore::unix_millis(run.at()));
-    match (now.ratio.is_some_and(|ratio| ratio > 2.0), since) {
-        (true, None) => slow_since.set("moodle", &at)?,
-        (true, Some(since)) if since > 0 && at - since >= 5 * 60_000 => {
-            alerts.id(&format!("slow:{since}")).add(&Alert { slow: true, since })?;
-            slow_since.set("moodle", &-since)?;
-        }
-        (false, Some(since)) => {
-            if since < 0 {
-                alerts.id(&format!("cleared:{}", -since)).add(&Alert { slow: false, since: -since })?;
-            }
-            slow_since.delete("moodle")?;
-        }
-        _ => {}
-    }
-    Ok(())
-})?;
+let slow = store
+    .alert("moodle-slow")
+    .every(Duration::from_mins(1))
+    .held_for(Duration::from_mins(5))
+    .notify(&notices)
+    .work(move |_run| -> tinystore::Result<bool> {
+        let now = stats.query().name("moodle_call_ms").compare(Op::Percentile(50.0), Duration::from_mins(15))
+            .against(Duration::from_hours(7 * 24)).same_hour().run()?;
+        Ok(now.ratio.is_some_and(|ratio| ratio > 2.0))
+    })?;
 ```
 
-`Alert` is your program's own job type, `{ slow, since }`. The queue's
-worker sends it on, for example to a chat or a pager, as any job handler
-does.
+This check treats a missing `ratio` as "not slow", so the alert clears when the
+newest window has no samples. If silence is a problem too, make the check fail
+or return `true` when `value` is absent.
+
+The queue's worker sends the notice on, for example to a chat or a pager.
+[Alerts](../jobs/alerts.md) shows one, and explains what a notice holds and
+what happens when a check fails.

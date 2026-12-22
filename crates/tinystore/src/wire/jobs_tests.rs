@@ -5,9 +5,9 @@ use crate::pipe::{Connect, Pipe};
 use crate::wire::codec::Message;
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
-    Empty, Handle, Hello, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts, JobsGather, JobsGathered,
-    JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen, JobsQuiet, JobsScheduleOpen,
-    JobsStep, JobsTx, JobsTxResults, JobsWork, method,
+    Empty, Handle, Hello, JobsAlert, JobsAlertOpen, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts,
+    JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen,
+    JobsQuiet, JobsScheduleOpen, JobsStep, JobsTx, JobsTxResults, JobsWork, method,
 };
 use crate::{Options, Store};
 
@@ -695,6 +695,59 @@ fn a_schedule_opened_over_the_wire_keeps_its_one_job() {
     let zoneless = JobsScheduleOpen { time_zone: None, ..open };
     let failed = client.call::<Handle>(method::JOBS_SCHEDULE_OPEN, &zoneless).unwrap_err();
     assert!(failed.message.contains("needs a time zone"), "{}", failed.message);
+}
+
+// contract: JOB-26, JOB-27
+#[test]
+fn a_client_checks_an_alert_and_says_with_each_done_whether_its_condition_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path());
+    let notify = queue(&mut client, "notices");
+    let open = JobsAlertOpen { name: "disk".to_owned(), notify, every: Some(3_600_000), ..JobsAlertOpen::default() };
+    let alert = client.call::<Handle>(method::JOBS_ALERT_OPEN, &open).unwrap().handle;
+    let stands =
+        |client: &mut Client| client.call::<JobsAlert>(method::JOBS_ALERT_GET, &Handle { handle: alert }).unwrap();
+    let clear = stands(&mut client);
+    assert_eq!((clear.found, clear.state.as_str(), clear.since, clear.checked_at), (true, "clear", None, None));
+
+    let checks = work(&mut client, alert, None);
+    let check = |client: &mut Client, holds: bool| {
+        client.call::<Empty>(method::JOBS_RUN_NOW, &Handle { handle: alert }).unwrap();
+        let run = held(client, checks).run;
+        answer(client, checks, &JobsAnswer { holds: Some(holds), ..how(run, "done") });
+    };
+    let notices = work(&mut client, notify, None);
+    let told = |client: &mut Client| -> serde_json::Value {
+        let notice = held(client, notices);
+        answer(client, notices, &how(notice.run, "done"));
+        serde_json::from_str(&notice.value.unwrap()).unwrap()
+    };
+    check(&mut client, true);
+    let fired = told(&mut client);
+    assert_eq!((fired["alert"].as_str(), fired["firing"].as_bool()), (Some("disk"), Some(true)));
+    let firing = stands(&mut client);
+    assert_eq!((firing.state.as_str(), firing.since.is_some(), firing.checked_at.is_some()), ("firing", true, true));
+    check(&mut client, false);
+    let cleared = told(&mut client);
+    assert_eq!((cleared["firing"].as_bool(), &cleared["since"]), (Some(false), &fired["since"]));
+
+    client.call::<Empty>(method::JOBS_RUN_NOW, &Handle { handle: alert }).unwrap();
+    let silent = held(&mut client, checks).run;
+    answer(&mut client, checks, &how(silent, "done"));
+    let refused = answered::<Empty>(&client.next_on(checks)).unwrap_err();
+    assert!(refused.message.contains("whether its condition holds"), "{}", refused.message);
+    assert_eq!(stands(&mut client).state, "clear");
+
+    add(&mut client, &job(notify, "other", "null"));
+    let other = held(&mut client, notices).run;
+    answer(&mut client, notices, &JobsAnswer { holds: Some(true), ..how(other, "done") });
+    let refused = answered::<Empty>(&client.next_on(notices)).unwrap_err();
+    assert!(refused.message.contains("an alert's check alone"), "{}", refused.message);
+
+    let wrong = client.call::<JobsAlert>(method::JOBS_ALERT_GET, &Handle { handle: notify }).unwrap_err();
+    assert_eq!(wrong.code, "invalid", "{}", wrong.message);
+    let untold = client.call::<Handle>(method::JOBS_ALERT_OPEN, &JobsAlertOpen { notify: 99, ..open }).unwrap_err();
+    assert_eq!(untold.code, "invalid", "{}", untold.message);
 }
 
 #[test]

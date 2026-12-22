@@ -30,6 +30,9 @@ import { type Directory, type DirectoryOptions, openDirectory } from './director
 import { ClosedError, InvalidError } from './errors.ts'
 import { Instruments } from './instruments.ts'
 import {
+	type Alert,
+	type AlertOptions,
+	openAlert,
 	openQueue,
 	openSchedule,
 	type Queue,
@@ -451,6 +454,22 @@ export class Store implements AsyncDisposable {
 		options?: ScheduleOptions,
 	): Schedule {
 		return openSchedule(this.#link, this.#workers, name, when, handler, options)
+	}
+
+	/**
+	 * A condition the program checks on a repeat, started at once as a
+	 * schedule is. Once every check has found it for as long as `for`, one
+	 * `Notice` goes to the `notify` queue, and one more once a check no
+	 * longer finds it. What the checks found is kept through a restart.
+	 *
+	 *     const notices = store.queue<Notice>('notices')
+	 *     store.alert('queue-long', {
+	 *       every: '1m', for: '5m', notify: notices,
+	 *       check: async () => (await emails.counts()).waiting > 1000,
+	 *     })
+	 */
+	alert(name: string, options: AlertOptions): Alert {
+		return openAlert(this.#link, this.#workers, name, options)
 	}
 
 	/**

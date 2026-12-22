@@ -30,10 +30,12 @@ from ._background import FailureLog, message_of
 from ._connection import check_name
 from ._handles import Home, Opener, Via, handle_on, via_link
 from ._session import ConnectionLostError, Stream
-from ._time import Calendar, Duration, moment, ms, unix_ms
+from ._time import Calendar, Duration, date_of, moment, ms, unix_ms
 from ._values import from_json, to_json
 from ._wire.protocol import (
     Handle,
+    JobsAlert,
+    JobsAlertOpen,
     JobsAnswer,
     JobsCall,
     JobsChanged,
@@ -64,6 +66,9 @@ if TYPE_CHECKING:
 
 JobState = Literal["scheduled", "waiting", "running", "done", "failed", "cancelled"]
 """done while dedupe keeps its id; cancelled only a watcher sees"""
+
+AlertState = Literal["clear", "pending", "firing"]
+"""clear when the last check found nothing; pending while the condition has not held for long enough"""
 
 _MOST_HANDLERS = 1024
 """The handlers a client's worker runs at once at most, as the store bounds them."""
@@ -333,7 +338,7 @@ class _Steps:
 
 @dataclass(slots=True)
 class Source[T]:
-    """What a queue's or a schedule's calls and workers need of it."""
+    """What the calls and workers of a queue, a schedule or an alert need of it."""
 
     link: Link
     describe: str
@@ -1171,6 +1176,96 @@ class Schedule:
         await self._source.call("jobs.runNow", lambda h: Handle.encode(handle=h), "write")
 
 
+@dataclass(frozen=True, slots=True)
+class Notice:
+    """What an alert's job says: that its condition has held long enough, or that it no longer holds."""
+
+    alert: str
+    """the alert's name"""
+    firing: bool
+    """True when it fires, False when it cleared"""
+    since: datetime
+    """when a check first found the condition: the notice that it cleared repeats it, which pairs the two"""
+    at: datetime
+    """when the check that decided it began"""
+
+    def _tinystore_json(self) -> dict[str, Any]:
+        """Its JSON as every language writes it, the times text that ends in Z."""
+        since, at = _utc_text(self.since), _utc_text(self.at)
+        return {"alert": self.alert, "firing": self.firing, "since": since, "at": at}
+
+
+def _utc_text(at: datetime) -> str:
+    """A time as a notice has it: in UTC, to the millisecond, a second's fraction without its trailing zeros."""
+    text = moment(unix_ms(at, "a notice's time")).replace(tzinfo=None).isoformat()
+    return (text.rstrip("0") if "." in text else text) + "Z"
+
+
+@dataclass(frozen=True, slots=True)
+class AlertStatus:
+    """Where an alert stands, as its last check left it."""
+
+    state: AlertState
+    since: datetime | None
+    """when a check first found the condition that holds now"""
+    checked_at: datetime | None
+    """when the last check began, one that failed among them"""
+    next: datetime
+    """when the next check is due"""
+    error: str | None
+    """why the last check failed, when it did: the state is of the check before it"""
+
+
+class Alert:
+    """A condition the program checks on a repeat, and the worker that checks it."""
+
+    def __init__(self, source: Source[None], name: str, check: Callable[[Run], Awaitable[bool]]) -> None:
+        self.name = name
+        self._source = source
+
+        async def checked(run: Run) -> Outcome:
+            found = cast("object", await check(run))
+            if isinstance(found, Outcome):
+                return found
+            if not isinstance(found, bool):
+                kind = type(found).__name__
+                raise InvalidError(f"the check answered {kind}, not a bool: it says whether the condition holds")
+            return run._make("done", {"holds": found})  # pyright: ignore[reportPrivateUsage]
+
+        # the checks are a schedule's runs: only what they answer, and what get reads, is an alert's own
+        self._checks = Schedule(source, name, checked)
+
+    async def get(self) -> AlertStatus | None:
+        """Where the alert stands; None once a cancel took it."""
+        body = await self._source.call("jobs.alert.get", lambda h: Handle.encode(handle=h), "read")
+        found = JobsAlert.decode(body)
+        if not found.get("found"):
+            return None
+        return AlertStatus(
+            state=found.get("state", "clear"),
+            since=date_of(found.get("since")),
+            checked_at=date_of(found.get("checked_at")),
+            next=moment(found.get("next", 0)),
+            error=found.get("error"),
+        )
+
+    async def run_due(self) -> int:
+        """Checks the condition when a check is due, as a queue's run_due runs what is due."""
+        return await self._checks.run_due()
+
+    async def run_now(self) -> None:
+        """Checks once as soon as a worker is free, its later times as they were, as a schedule's run_now does."""
+        await self._checks.run_now()
+
+    async def stop(self) -> None:
+        """Stops the alert's worker, as a worker's stop does; where the alert stands is kept."""
+        await self._checks.stop()
+
+    async def cancel(self) -> bool:
+        """Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more."""
+        return await self._checks.cancel()
+
+
 def _whole(n: int | None, describe: str, what: str) -> int | None:
     if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise InvalidError(f"{describe}: {what} of {n!r}, which is no whole number")
@@ -1277,24 +1372,82 @@ def open_schedule(
     """A schedule, its open checked before anything leaves, and its worker started."""
     check_name(name, "schedule")
     describe = f"jobs schedule {name}"
-    if (every is None) == (cron is None):
-        raise InvalidError(f"{describe}: a schedule runs every span or by a cron, one of them")
-    if cron is not None and not time_zone:
-        raise InvalidError(f"{describe}: a cron needs a time_zone, 'UTC' among them")
-    opener = JobsScheduleOpen.encode(
-        name=name,
-        every=None if every is None else ms(every, f"{describe}: every"),
-        cron=cron,
-        time_zone=time_zone,
-        attempts=_whole(attempts, describe, "attempts"),
-        backoff=_backoff(backoff),
-        timeout=None if timeout is None else ms(timeout, f"{describe}: timeout"),
-    )
-    seconds = 60.0 if timeout is None else ms(timeout) / 1000
-    source: Source[None] = Source(
-        link, describe, methods["jobs.schedule.open"], opener, via_link(link), None, seconds, workers
-    )
+    options = ScheduleOptions(every, cron, time_zone, attempts, backoff, timeout)
+    opener = JobsScheduleOpen.encode({"name": name, **_repeat_fields(describe, "a schedule runs", options)})
+    source = _repeating(link, workers, describe, methods["jobs.schedule.open"], opener, timeout)
     return Schedule(source, name, handler)
+
+
+def open_alert(
+    link: Link,
+    workers: set[Worker],
+    name: str,
+    check: Callable[[Run], Awaitable[bool]],
+    options: ScheduleOptions,
+    *,
+    for_: Duration | None,
+    notify: Queue[Notice],
+) -> Alert:
+    """An alert, its open checked before anything leaves, and its worker started.
+
+    The open names the queue it tells by that queue's handle, so it is made on
+    each connection.
+    """
+    check_name(name, "alert")
+    describe = f"jobs alert {name}"
+    if not isinstance(notify, Queue):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise InvalidError(f"{describe}: an alert needs notify, the queue it tells")
+    told = notify.source
+    if told.link is not link:
+        raise InvalidError(f"{describe}: it tells a queue of its own store, not another's")
+    fields = {
+        "name": name,
+        "for": None if for_ is None else ms(for_, f"{describe}: for_"),
+        **_repeat_fields(describe, "an alert is checked", options),
+    }
+
+    async def opener(connection: Connection) -> bytes:
+        return JobsAlertOpen.encode(fields, notify=await handle_on(connection, told.open_method, told.opener))
+
+    source = _repeating(link, workers, describe, methods["jobs.alert.open"], opener, options.timeout)
+    return Alert(source, name, check)
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleOptions:
+    """When a schedule runs or an alert is checked, and how a run of it is tried."""
+
+    every: Duration | None
+    cron: str | None
+    time_zone: str | None
+    attempts: int | None
+    backoff: Backoff | None
+    timeout: Duration | None
+
+
+def _repeat_fields(describe: str, runs: str, options: ScheduleOptions) -> dict[str, Any]:
+    """What a schedule's open and an alert's both send."""
+    every, cron, timeout = options.every, options.cron, options.timeout
+    if (every is None) == (cron is None):
+        raise InvalidError(f"{describe}: {runs} every span or by a cron, one of them")
+    if cron is not None and not options.time_zone:
+        raise InvalidError(f"{describe}: a cron needs a time_zone, 'UTC' among them")
+    return {
+        "every": None if every is None else ms(every, f"{describe}: every"),
+        "cron": cron,
+        "time_zone": options.time_zone,
+        "attempts": _whole(options.attempts, describe, "attempts"),
+        "backoff": _backoff(options.backoff),
+        "timeout": None if timeout is None else ms(timeout, f"{describe}: timeout"),
+    }
+
+
+def _repeating(
+    link: Link, workers: set[Worker], describe: str, open_method: int, opener: Opener, timeout: Duration | None
+) -> Source[None]:
+    """What the calls and the worker of a schedule or an alert need of it."""
+    seconds = 60.0 if timeout is None else ms(timeout) / 1000
+    return Source(link, describe, open_method, opener, via_link(link), None, seconds, workers)
 
 
 @dataclass

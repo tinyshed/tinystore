@@ -79,6 +79,10 @@ methods: dict[str, int] = {
     "jobs.runNow": 0x0210,
     # Gathers what arrives under one id into one job: see jobs.Gather.
     "jobs.gather": 0x0211,
+    # An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
+    # schedule's does.
+    "jobs.alert.open": 0x0212,
+    "jobs.alert.get": 0x0213,
     "kv.bucket.open": 0x0101,
     "kv.get": 0x0102,
     "kv.has": 0x0103,
@@ -3324,6 +3328,177 @@ JobsScheduleOpen = Message(
 )
 
 
+def _write_jobs_alert_open(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("name")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("notify")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("for")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("every")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("cron")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
+    if (x := v.get("time_zone")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("attempts")) is not None:
+        w.uint(7)
+        w.uint(x)
+        n += 1
+    if (x := v.get("backoff")) is not None:
+        w.uint(8)
+        JobsBackoff.write(w, x)
+        n += 1
+    if (x := v.get("timeout")) is not None:
+        w.uint(9)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_alert_open(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["name"] = r.str()
+            case 2:
+                read["notify"] = r.uint()
+            case 3:
+                read["for"] = r.uint()
+            case 4:
+                read["every"] = r.uint()
+            case 5:
+                read["cron"] = r.str()
+            case 6:
+                read["time_zone"] = r.str()
+            case 7:
+                read["attempts"] = r.uint()
+            case 8:
+                read["backoff"] = JobsBackoff.read(r)
+            case 9:
+                read["timeout"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Opens an alert: a schedule whose runs say whether a condition holds, each
+# by its answer's holds. Once it has held for `for`, one job goes to the queue
+# notify names, and one more once it no longer holds, each kept with the
+# answer that decided it. What the checks found stays through another open.
+JobsAlertOpen = Message(
+    "jobs.AlertOpen",
+    {
+        "name": (1, str_),
+        # a queue's handle, one kept in jobs.db
+        "notify": (2, uint),
+        # the first check that finds the condition fires when absent
+        "for": (3, uint),
+        "every": (4, uint),
+        # five fields, with timeZone
+        "cron": (5, str_),
+        # an IANA name, UTC among them
+        "time_zone": (6, str_),
+        "attempts": (7, uint),
+        "backoff": (8, JobsBackoff),
+        "timeout": (9, uint),
+    },
+    _write_jobs_alert_open,
+    _read_jobs_alert_open,
+)
+
+
+def _write_jobs_alert(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("found")) is not None:
+        w.uint(1)
+        w.bool(x)
+        n += 1
+    if (x := v.get("state")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("since")) is not None:
+        w.uint(3)
+        w.int(x)
+        n += 1
+    if (x := v.get("checked_at")) is not None:
+        w.uint(4)
+        w.int(x)
+        n += 1
+    if (x := v.get("next")) is not None:
+        w.uint(5)
+        w.int(x)
+        n += 1
+    if (x := v.get("error")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_alert(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["found"] = r.bool()
+            case 2:
+                read["state"] = r.str()
+            case 3:
+                read["since"] = r.int()
+            case 4:
+                read["checked_at"] = r.int()
+            case 5:
+                read["next"] = r.int()
+            case 6:
+                read["error"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Where an alert stands, as its last check left it.
+JobsAlert = Message(
+    "jobs.Alert",
+    {
+        # false once a cancel took it
+        "found": (1, bool_),
+        # clear, pending or firing
+        "state": (2, str_),
+        # when a check first found the condition that holds now
+        "since": (3, int_),
+        # when the last check began
+        "checked_at": (4, int_),
+        "next": (5, int_),
+        # why the last check failed; the state is of the check before it
+        "error": (6, str_),
+    },
+    _write_jobs_alert,
+    _read_jobs_alert,
+)
+
+
 def _write_jobs_call(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -4154,6 +4329,10 @@ def _write_jobs_answer(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(6)
         w.uint(x)
         n += 1
+    if (x := v.get("holds")) is not None:
+        w.uint(7)
+        w.bool(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4174,6 +4353,8 @@ def _read_jobs_answer(r: Reader) -> dict[str, Any]:
                 read["progress"] = r.str()
             case 6:
                 read["delay"] = r.uint()
+            case 7:
+                read["holds"] = r.bool()
             case _:
                 r.skip()
     r.leave()
@@ -4197,6 +4378,8 @@ JobsAnswer = Message(
         "progress": (5, str_),
         # from now on the server's clock; not beside at
         "delay": (6, uint),
+        # with done, an alert's: whether its condition holds, which an alert's done says and no other's
+        "holds": (7, bool_),
     },
     _write_jobs_answer,
     _read_jobs_answer,
@@ -14358,6 +14541,8 @@ messages: dict[str, Message] = {
     "jobs.Quiet": JobsQuiet,
     "jobs.QueueOpen": JobsQueueOpen,
     "jobs.ScheduleOpen": JobsScheduleOpen,
+    "jobs.AlertOpen": JobsAlertOpen,
+    "jobs.Alert": JobsAlert,
     "jobs.Call": JobsCall,
     "jobs.Id": JobsId,
     "jobs.Changed": JobsChanged,

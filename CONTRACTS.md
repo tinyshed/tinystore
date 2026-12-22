@@ -159,6 +159,9 @@ These contracts are what does not.
 - **JOB-23** A gathered job MUST run `settle` after the last gather under its id, and never later than `max` after the gather that started its list.
 - **JOB-24** A time the store gives a job inside its quiet hours MUST be their end, for its first run and every later one: a retry's, a snooze's, a repeat's and a gather's. A set, an update or an upsert that gives no hours MUST hold its time by the job's own. A job MUST NOT start inside the hours the claiming process holds it by: a claim inside them MUST move it to their end. A call's own hours MUST win over its queue's, and a call's none MUST leave its job held by none.
 - **JOB-25** A waiting job's `ahead` MUST count exactly the jobs that run before it up to 10,000; past them it MUST be 10,000 with `aheadAtLeast` true, never an estimate and never a count cut silently.
+- **JOB-26** An alert MUST add one job to its queue once its condition has held for its `for`, within a second, and one once a later check finds it false, each in the commit that keeps the alert's state: a crash, a restart, a lost lease or a second process with the alert open MUST add neither twice nor lose one.
+- **JOB-27** A check that fails, one that answers no boolean among them, runs again as a schedule's failed run does; it, and a check whose lease ended before its answer, MUST leave its alert's state as it was, and MUST NOT count as finding the condition false. A queue at its `maxWaiting` MUST delay an alert's job, never lose it.
+- **JOB-28** An alert opened again, with another repeat, `for` or queue too, MUST keep its state, and one firing MUST NOT fire again before it clears.
 
 ### SQL
 
@@ -410,6 +413,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **CLI-09** `events export` MUST write every event of its range once, oldest first, each as `events list --json` prints it, holding a page at a time; `events list` given a `--limit` past what a page holds MUST be refused, naming the bound.
 - **CLI-10** `events count` MUST answer the rows an SDK's `aggregate` of the same range, `by`, `every` and `stats` answers, and `events sessions` the sessions an SDK's `sessions` of the same `by`, `gap`, `max` and first sessions cuts, a session's events as `events list --json` prints each; `metrics aggregate` without `--op` MUST answer a counter's `increase` and refuse any other kind, naming the ops, and `metrics read` MUST say on stderr, and never on stdout, that a counter's samples are totals since a start.
 - **CLI-11** `metrics scrape` MUST answer `GET /metrics` on the address it was given with what `metrics export` writes at that moment, read beside whoever holds the directory, a program that holds its store in its own process among them; it MUST answer any other path or method with no series, and MUST write nothing to the store.
+- **CLI-12** `alerts` and `status` MUST say which alerts fire, whose last check failed, and which no program checks, one whose check is due for more than five minutes; one that no program checks MUST NOT count as firing in `status`.
 
 ### MCP
 

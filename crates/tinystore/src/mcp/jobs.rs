@@ -1,8 +1,10 @@
-//! The tool `jobs_list`, and a queue's jobs as `tinystore jobs list` reads
-//! them too, each as the JSON both answer with, and how many are in each
-//! state, as `tinystore jobs counts` reads them.
+//! The tools `jobs_list` and `alerts_list`, and a queue's jobs as `tinystore
+//! jobs list` reads them too, each as the JSON both answer with, how many are
+//! in each state, as `tinystore jobs counts` reads them, and where each alert
+//! stands, as `tinystore alerts` shows them.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -10,10 +12,10 @@ use super::given::none_kept;
 use super::store::{Arguments, MOST, Opener, count, opened, schema, text, with_database};
 use super::tool::Tool;
 use crate::Store;
-use crate::jobs::{Counts, Filter, Job, Page, Queue, State};
+use crate::jobs::{AlertState, Counts, Filter, Job, Page, Queue, Standing, State};
 
 pub(super) fn tools(open: &Opener) -> Vec<Tool> {
-    let open = Arc::clone(open);
+    let (open, alerting) = (Arc::clone(open), Arc::clone(open));
     let takes = with_database(json!({
         "queue": text("the queue"),
         "prefix": text("the jobs whose ids start with it"),
@@ -25,9 +27,60 @@ pub(super) fn tools(open: &Opener) -> Vec<Tool> {
                        order of their ids, then, with no prefix, those without as they run, then those without that \
                        failed; or, with state failed and no prefix, its failed jobs, the last failed first. When more \
                        jobs follow than one call answers, { jobs, next } instead: pass next as after to read them.";
-    vec![Tool::reads("jobs_list", description, schema(takes, &["queue"]), move |given, _| {
-        Ok(page(&open, &Arguments { tool: "jobs_list", given })?)
-    })]
+    let alerts_are = "The program's alerts by name: whether each is clear, pending or firing, since when, when it was \
+                      last checked, why that check failed when it did, and how long a check is overdue when no program \
+                      runs it.";
+    vec![
+        Tool::reads("jobs_list", description, schema(takes, &["queue"]), move |given, _| {
+            Ok(page(&open, &Arguments { tool: "jobs_list", given })?)
+        }),
+        Tool::reads("alerts_list", alerts_are, schema(json!({}), &[]), move |_, _| {
+            let standing = alerts(&opened(&alerting)?)?;
+            Ok(Value::Array(standing.iter().map(alert_json).collect()))
+        }),
+    ]
+}
+
+/// The alerts the store keeps, by name.
+pub fn alerts(store: &Store) -> Result<Vec<Standing>, String> {
+    crate::jobs::alerts(store).map_err(|error| error.to_string())
+}
+
+/// How long past its time a check waits before its alert counts as one no
+/// program checks: a program that restarts, or a check a few seconds late,
+/// is not that.
+const UNCHECKED: Duration = Duration::from_secs(5 * 60);
+
+/// Whether no program checks the alert: its check has been due for longer
+/// than a restart takes.
+pub fn unchecked(alert: &Standing) -> bool {
+    alert.overdue.is_some_and(|late| late > UNCHECKED)
+}
+
+/// Whether the alert fires now, as far as anyone checks it.
+pub fn fires(alert: &Standing) -> bool {
+    alert.status.state == AlertState::Firing && !unchecked(alert)
+}
+
+/// An alert as JSON: its times whole and UTC, its spans in milliseconds.
+pub fn alert_json(alert: &Standing) -> Value {
+    let status = &alert.status;
+    json!({
+        "name": alert.name,
+        "state": status.state.as_str(),
+        "since": status.since.map(utc),
+        "checkedAt": status.checked_at.map(utc),
+        "next": utc(status.next),
+        "overdue": alert.overdue.map(|late| late.as_millis() as u64),
+        "error": status.error,
+        "repeat": alert.repeat,
+        "for": alert.held_for.as_millis() as u64,
+        "notify": alert.notify,
+    })
+}
+
+fn utc(at: SystemTime) -> String {
+    jiff::Timestamp::try_from(at).map_or_else(|_| String::new(), |at| at.to_string())
 }
 
 fn page(open: &Opener, given: &Arguments) -> Result<Value, String> {
@@ -98,11 +151,10 @@ fn queue(store: &Store, name: &str, database: Option<&str>) -> Result<Queue<Valu
 
 /// A job as JSON: its time whole and UTC.
 pub fn json(job: &Job<Value>) -> Value {
-    let at = jiff::Timestamp::try_from(job.at).map_or_else(|_| String::new(), |at| at.to_string());
     json!({
         "id": job.id,
         "state": state_word(job.state),
-        "at": at,
+        "at": utc(job.at),
         "attempt": job.attempt,
         "error": job.error,
         "group": job.group,

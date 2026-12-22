@@ -228,6 +228,44 @@ the one kept each time the program opens it:
 
     cleanup = store.schedule("cleanup", cleanup_deleted, cron="10 3 * * *", time_zone="Europe/Berlin")
 
+### Store.alert
+
+```python
+def alert(
+    name: str,
+    check: Callable[[Run], Awaitable[bool]],
+    *,
+    every: Duration | None = None,
+    cron: str | None = None,
+    time_zone: str | None = None,
+    for_: Duration | None = None,
+    notify: Queue[Notice],
+    attempts: int | None = None,
+    backoff: Backoff | None = None,
+    timeout: Duration | None = None,
+) -> Alert: ...
+```
+
+A condition the program checks on a repeat, started at once as a schedule is.
+
+Once every check has found it for as long as ``for_``, one ``Notice``
+goes to the ``notify`` queue, and one more once a check no longer
+finds it. What the checks found is kept through a restart:
+
+    async def too_long(run: tinystore.Run) -> bool:
+        return (await emails.counts()).waiting > 1000
+
+    notices = store.queue("notices", tinystore.Notice)
+    store.alert("queue-long", too_long, every="1m", for_="5m", notify=notices)
+
+- ``check``: whether the condition holds now. One that raises, or
+  answers no bool, runs again after its backoff and leaves the alert
+  as it was.
+- ``for_``: how long the condition holds before the alert fires; the
+  first check that finds it fires without one.
+- ``notify``: one queue may take the notices of many alerts. One kept
+  in a database is ``InvalidError``.
+
 ### Store.channel
 
 ```python
@@ -434,6 +472,29 @@ lives in one folder: one whose file lies in the other is InvalidError,
 naming both:
 
     uploads = await store.database("uploads", backup=False)
+
+### Store.reader
+
+```python
+def reader(databases: Sequence[Database]) -> DatabaseReader: ...
+```
+
+Reads several of the store's databases in one statement, each by its name as SQL's schema.
+
+Up to ten. It only reads: a write goes through a database of its own,
+and no transaction is over two. Each is read as it stood when the
+statement first read it, which is no one moment of them all:
+
+    both = store.reader([lms, university])
+    enrolled = await both.all(
+        Enrolled,
+        "select e.user_id, c.title from lms.enrolments e "
+        "join university.courses c on c.id = e.course_id where e.user_id = ?",
+        user_id,
+    )
+
+A name SQL reads as something else is quoted, ``"my-app".notes``. Open
+it once, beside the databases.
 
 ### Store.index
 

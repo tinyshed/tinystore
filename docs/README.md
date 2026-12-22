@@ -122,6 +122,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Ids](guides/jobs/ids.md)
 - [Gather and quiet hours](guides/jobs/gather.md)
 - [Schedules and cron](guides/jobs/schedules.md)
+- [Alerts](guides/jobs/alerts.md)
 - [Concurrency and rate](guides/jobs/concurrency.md)
 - [Watching a job](guides/jobs/watching.md)
 - [Steps](guides/jobs/steps.md)

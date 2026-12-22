@@ -12,11 +12,13 @@ use super::rate::{GroupRates, RateLog};
 use super::watch::Watchers;
 use crate::sync::lock;
 
-/// What a name is: a queue of jobs, or a schedule's one repeating job.
+/// What a name is: a queue of jobs, or the one repeating job of a schedule or
+/// of an alert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Queue,
     Schedule,
+    Alert,
 }
 
 impl Kind {
@@ -24,8 +26,14 @@ impl Kind {
         match self {
             Kind::Queue => "queue",
             Kind::Schedule => "schedule",
+            Kind::Alert => "alert",
         }
     }
+}
+
+/// A kind as the file keeps it, in a sentence: `a queue`, `an alert`.
+pub(crate) fn a_kind(stored: &str) -> String {
+    format!("{} {stored}", if stored.starts_with('a') { "an" } else { "a" })
 }
 
 /// A repeated event is logged at most once in this long, with how many there
@@ -53,6 +61,8 @@ pub(crate) struct QueueState {
     pub(crate) panics: Quiet,
     pub(crate) lost: Quiet,
     pub(crate) writes: Quiet,
+    /// The queue an alert tells, as its last open here asked.
+    told: Mutex<Option<Arc<QueueState>>>,
 }
 
 impl QueueState {
@@ -79,7 +89,17 @@ impl QueueState {
             panics: Quiet::new("a handler panicked"),
             lost: Quiet::new("a worker lost the lease of a job it ran"),
             writes: Quiet::new("a worker's write failed, and it tries again"),
+            told: Mutex::default(),
         }
+    }
+
+    /// Has an alert tell `queue` from its next check on.
+    pub(crate) fn tell(&self, queue: &Arc<QueueState>) {
+        *lock(&self.told) = Some(Arc::clone(queue));
+    }
+
+    pub(crate) fn told(&self) -> Option<Arc<QueueState>> {
+        lock(&self.told).clone()
     }
 
     /// What an error about this queue says first: `jobs queue emails`.

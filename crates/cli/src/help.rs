@@ -403,6 +403,18 @@ pub(crate) const RESTORE: Command = Command {
     more: "Every byte is checked against the backup's manifest, or nothing is left behind.",
 };
 
+pub(crate) const ALERTS: Command = Command {
+    name: "alerts",
+    takes: "[dir]",
+    does: "what the program's alerts found: which fire, and since when",
+    flags: &[JSON],
+    examples: &["tinystore alerts ./data", "tinystore alerts ./data --json"],
+    more: "An alert is a condition the program checks on a repeat, store.alert, and it tells a queue once the \
+           condition held long enough and once it no longer holds. It fires, is pending while the condition has not \
+           held for long enough, or is clear. One whose check is more than 5 minutes late says that no program checks \
+           it: it stays until a program opens it and cancels it. It ends 0 whatever fires.",
+};
+
 pub(crate) const VERIFY: Command = Command {
     name: "verify",
     takes: "<zip|dir>",
@@ -430,7 +442,7 @@ pub(crate) const MCP: Command = Command {
         "claude mcp add tinystore -- tinystore mcp ./data --write kv_set,jobs_add",
     ],
     more: "The Model Context Protocol on stdin and stdout. Its tools that read: status, logs, kv_get, kv_list, \
-           jobs_list, sql_query and search_list. Those that write, a tool an operation, only as --write names them: \
+           jobs_list, alerts_list, sql_query and search_list. Those that write, a tool an operation, only as --write names them: \
            kv_set, kv_delete, jobs_add, jobs_cancel, files_put, files_delete, events_append, channels_publish, \
            config_update, config_reset and sql_exec. Each is marked as writing, and as destructive where it removes \
            or replaces something, so that the agent's host asks for each; they write through the server that holds \
@@ -841,6 +853,7 @@ pub(crate) const GROUPS: [(&str, &[&Command]); 5] = [
         &[
             &STATUS,
             &LOGS,
+            &ALERTS,
             &KV_GET,
             &KV_LIST,
             &JOBS_LIST,
