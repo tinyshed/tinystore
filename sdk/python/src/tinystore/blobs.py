@@ -37,6 +37,8 @@ from ._wire.protocol import (
     BlobsGot,
     BlobsHead,
     BlobsInfo,
+    BlobsLink,
+    BlobsLinked,
     BlobsList,
     BlobsMove,
     BlobsOpen,
@@ -149,6 +151,39 @@ type WhenFull = Literal["evict", "refuse"]
 """What a write past a set's max_size does: "evict", the default, or "refuse", a LimitError that removes nothing."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class S3:
+    """A bucket of S3, or of a service that speaks as it does: R2, Yandex Object Storage, MinIO.
+
+    A set of files opened with one keeps its bytes there, their rows in the
+    store as ever. The set remembers which bucket and never its keys, which
+    no repr shows::
+
+        tinystore.S3(
+            endpoint="https://storage.yandexcloud.net",
+            region="ru-central1",
+            bucket="app",
+            prefix="prod/",
+            access_key=os.environ["S3_ACCESS_KEY"],
+            secret_key=os.environ["S3_SECRET_KEY"],
+        )
+    """
+
+    endpoint: str
+    """the service's address, https://s3.eu-west-1.amazonaws.com"""
+    bucket: str
+    region: str = ""
+    """the region requests are signed for: us-east-1 when empty"""
+    prefix: str = ""
+    """what every object's key starts with, prod/, so that several stores share a bucket"""
+    access_key: str = field(repr=False)
+    secret_key: str = field(repr=False)
+    keep: Duration | None = None
+    """how long an object stays once no file names it, for the backups that do: 7 days when None"""
+    adopt: bool = False
+    """takes the prefix over from the store that wrote it first, for one restored in its place"""
+
+
 @dataclass(frozen=True, slots=True)
 class FilesOptions:
     """How a set of files opens: its files' terms and bounds, and the ceiling of them all."""
@@ -160,6 +195,8 @@ class FilesOptions:
     when_full: WhenFull | None = None
     max_folder_size: Size | None = None
     """the most each folder directly in the set may hold, its files and its slots together"""
+    s3: S3 | None = None
+    """the bucket the files' bytes lie in; the store's disk when None"""
 
 
 _BINARY = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
@@ -206,7 +243,15 @@ def segment_of(segment: str | int) -> str:
 
 def open_files(link: Link, name: str, options: FilesOptions) -> Files:
     """Files as ``store.files`` opens them."""
-    return Files(link, name, files_open(name, options), ())
+    body = files_open(name, options)
+    if options.s3 is None:
+        return Files(link, name, body, ())
+
+    async def make(_: Connection) -> bytes:
+        return body
+
+    # a function's repr shows none of the bucket's keys, which the open's bytes hold
+    return Files(link, name, make, ())
 
 
 def files_open(name: str, options: FilesOptions, database: int | None = None) -> bytes:
@@ -225,7 +270,22 @@ def files_open(name: str, options: FilesOptions, database: int | None = None) ->
         max_size=None if options.max_size is None else bytes_of(options.max_size),
         when_full=options.when_full,
         max_folder_size=None if options.max_folder_size is None else bytes_of(options.max_folder_size),
+        s3=None if options.s3 is None else _bucket_of(options.s3, name),
     )
+
+
+def _bucket_of(s3: S3, name: str) -> dict[str, Any]:
+    """A bucket as the open of the set ``name`` carries it."""
+    return {
+        "endpoint": s3.endpoint,
+        "bucket": s3.bucket,
+        "region": s3.region,
+        "prefix": s3.prefix,
+        "access_key": s3.access_key,
+        "secret_key": s3.secret_key,
+        "keep": None if s3.keep is None else ms(s3.keep, f"files {name}: a bucket's keep"),
+        "adopt": s3.adopt,
+    }
 
 
 class Files:
@@ -632,6 +692,23 @@ class Files:
         found = BlobsSlotFound.decode(answer).get("slot")
         return None if found is None else self._slot(found)
 
+    async def link(self, path: str, *, ttl: Duration, download: str | None = None) -> str | None:
+        """An address that reads the file straight from the set's bucket, whoever has it; None when there is no file.
+
+        It works until its ttl ends, 7 days at most. A browser shows the
+        file, or saves it under the name ``download`` gives. Files on the
+        store's disk have none: InvalidError::
+
+            url = await files.link("42/report.pdf", ttl="5m", download="Report.pdf")
+        """
+        lasts = ms(ttl, f"files {self.name}: a link's ttl")
+        folder = list(self._folder)
+        answer = await self._call(
+            "blobs.link",
+            lambda h: BlobsLink.encode(handle=h, folder=folder, path=path, ttl=lasts, download=download),
+        )
+        return BlobsLinked.decode(answer).get("url")
+
     def _slot(self, held: dict[str, Any]) -> Slot:
         """A slot of these files, as the wire carries it.
 
@@ -648,10 +725,21 @@ class Files:
             assert written is not None
             return written
 
-        def ends(via: Via) -> TxSlot:
-            return TxSlot(lambda method, body: via.call(methods["blobs.open"], self.opener, method, body, "write"), at)
+        def asking(via: Via) -> _AskSlot:
+            return lambda method: via.call(
+                methods["blobs.open"],
+                self.opener,
+                methods[method],
+                lambda h: BlobsSlotAt.encode(at, handle=h),
+                "write",
+            )
 
-        parts = SlotParts(self.name, self.opener, self.home, put, lambda: files._begin(fields), ends(files._via), ends)
+        def inside(via: Via) -> TxSlot:
+            return TxSlot(asking(via))
+
+        parts = SlotParts(
+            self.name, self.opener, self.home, put, lambda: files._begin(fields), asking(files._via), inside
+        )
         return Slot(held, parts)
 
     async def _handle(self, connection: Connection) -> int:
@@ -907,23 +995,23 @@ class Upload:
         return self._stream
 
 
+type _AskSlot = Callable[[str], Awaitable[bytes]]
+"""Makes a call, by its method, that names a slot and nothing more."""
+
+
 class TxSlot:
     """A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits with the rows."""
 
-    def __init__(self, call: Callable[[int, Callable[[int], bytes]], Awaitable[bytes]], at: Mapping[str, Any]) -> None:
-        self._call = call
-        self._at = at
+    def __init__(self, ask: _AskSlot) -> None:
+        self._ask = ask
 
     async def commit(self) -> FileInfo:
         """Makes the bytes put the file, once the transaction commits."""
-        return info_of(BlobsInfo.decode(await self._end("blobs.commit")))
+        return info_of(BlobsInfo.decode(await self._ask("blobs.commit")))
 
     async def cancel(self) -> None:
         """Gives the place back, once the transaction commits."""
-        await self._end("blobs.cancel")
-
-    async def _end(self, method: str) -> bytes:
-        return await self._call(methods[method], lambda h: BlobsSlotAt.encode(self._at, handle=h))
+        await self._ask("blobs.cancel")
 
 
 @dataclass(frozen=True, slots=True)
@@ -935,10 +1023,10 @@ class SlotParts:
     home: Home | None
     put: Callable[[Body], Awaitable[FileInfo]]
     upload: Callable[[], Upload]
-    ends: TxSlot
-    """its commit and cancel outside a transaction"""
+    ask: _AskSlot
+    """its other calls, outside a transaction"""
     inside: Callable[[Via], TxSlot]
-    """the same through a transaction"""
+    """its commit and cancel through a transaction"""
 
 
 class Slot:
@@ -982,11 +1070,29 @@ class Slot:
         It never fails for room, which was held; without bytes it is
         InvalidError and the slot stays.
         """
-        return await self.parts.ends.commit()
+        return info_of(BlobsInfo.decode(await self.parts.ask("blobs.commit")))
 
     async def cancel(self) -> None:
         """Gives the place back and lets the bytes put go; a slot that ended already is not an error."""
-        await self.parts.ends.cancel()
+        await self.parts.ask("blobs.cancel")
+
+    async def link(self) -> str:
+        """An address a browser puts the file's bytes to, straight into the set's bucket, until the hold ends.
+
+        ``fetch(url, { method: 'PUT', body })``, a body of the slot's size, 5
+        GiB at most. What it writes after the bytes landed changes nothing.
+        Files on the store's disk have none: InvalidError.
+        """
+        url: str = BlobsLinked.decode(await self.parts.ask("blobs.slotLink"))["url"]
+        return url
+
+    async def check(self) -> bool:
+        """Whether the slot's bytes are there: those sent to its link land in it here.
+
+        A commit outside a transaction does it by itself, and one inside
+        needs it before, since no transaction waits for a bucket.
+        """
+        return BlobsFound.decode(await self.parts.ask("blobs.check")).get("found", False)
 
 
 @dataclass(frozen=True)

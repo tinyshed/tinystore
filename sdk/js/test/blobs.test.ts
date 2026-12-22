@@ -390,6 +390,34 @@ for (const way of ways) {
 			expect((await space.usage()).reserved).toBe(0)
 		})
 
+		test("a write of files around their database's transaction from inside it is refused", async () => {
+			const app = await store.database('around')
+			const files = app.files('around')
+			const slot = await files.reserve('slot', { size: 1, hold: '15m' })
+			const around = [
+				() => files.head('a'),
+				() => files.put('a', 'a'),
+				() => files.create('a', 'a'),
+				() => files.upload('a'),
+				() => files.getOrCreate('a', () => ({ data: 'a' })),
+				() => slot.put('a'),
+				() => slot.upload(),
+				() => slot.commit(),
+			]
+			await app.tx(async tx => {
+				for (const call of around) {
+					const refused = await caught(call())
+					expect(refused).toBeInstanceOf(InvalidError)
+					expect((refused as Error).message).toContain('from inside it')
+				}
+				await tx.with(files).put('b', 'b')
+			})
+			expect(await files.head('a')).toBeUndefined()
+			await slot.put('s')
+			await slot.commit()
+			expect((await files.list()).files.map(file => file.path)).toEqual(['b', 'slot'])
+		})
+
 		test('a whole read of a changed byte fails CorruptError before its end', async () => {
 			const checked = store.files('checked')
 			const bytes = pattern((2 << 20) + 5, 3)

@@ -163,6 +163,7 @@ slot, and never removes a slot.
 
 ## See also
 
+- [Files in S3](s3.md): a browser that sends the bytes to the bucket itself.
 - [Uploads](uploads.md): writing a file in one call, or a piece at a time.
 - [Caching](caching.md): a ceiling of the whole set.
 - [Buckets, queues and files in a database](../sql/buckets-and-queues.md):

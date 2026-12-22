@@ -33,7 +33,7 @@ from ._connection import (
 from ._time import Duration, ms, spelled
 from ._values import json_values, values_of
 from .backup import Backup, backup
-from .blobs import Files, FilesOptions, Size, WhenFull, bytes_of, open_files
+from .blobs import S3, Files, FilesOptions, Size, WhenFull, bytes_of, open_files
 from .channels import Channel
 from .clock import Clock
 from .config import Config, LoadedConfig, loaded_on
@@ -422,6 +422,7 @@ class Store:
         max_size: Size | None = None,
         when_full: WhenFull | None = None,
         max_folder_size: Size | None = None,
+        s3: S3 | None = None,
     ) -> Files:
         """A named set of files by path, written whole and replaced whole::
 
@@ -433,9 +434,10 @@ class Store:
         which a write evicts the files used least recently, or with
         ``when_full="refuse"`` fails LimitError. ``max_folder_size`` is the
         most each folder directly in the set may hold, its files and its
-        slots together: a write past it fails LimitError.
+        slots together: a write past it fails LimitError. ``s3`` keeps the
+        files' bytes in a bucket, their rows in the store as ever.
         """
-        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size)
+        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size, s3)
         return open_files(self._link, name, options)
 
     def directory(

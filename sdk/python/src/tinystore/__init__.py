@@ -12,6 +12,7 @@ from ._console import colors
 from ._handles import BoundStatement
 from .backup import Backup
 from .blobs import (
+    S3,
     FileBytes,
     FileInfo,
     FilePage,
@@ -162,6 +163,7 @@ from .trace import trace
 from .tx import Tx, TxBucket, TxCounters
 
 __all__ = [
+    "S3",
     "Adding",
     "Aggregate",
     "AggregateBucket",

@@ -170,7 +170,7 @@ func (s *TxSlot) Commit(ctx context.Context) (FileInfo, error) {
 func (s *TxSlot) Cancel(ctx context.Context) error { return s.files.cancelSlot(ctx, s.held) }
 
 func (f *Files) commitSlot(ctx context.Context, held landing) (FileInfo, error) {
-	answer, err := f.endSlot(ctx, wire.MethodBlobsCommit, held)
+	answer, err := f.askSlot(ctx, wire.MethodBlobsCommit, held)
 	if err != nil {
 		return FileInfo{}, err
 	}
@@ -180,11 +180,12 @@ func (f *Files) commitSlot(ctx context.Context, held landing) (FileInfo, error) 
 }
 
 func (f *Files) cancelSlot(ctx context.Context, held landing) error {
-	_, err := f.endSlot(ctx, wire.MethodBlobsCancel, held)
+	_, err := f.askSlot(ctx, wire.MethodBlobsCancel, held)
 	return err
 }
 
-func (f *Files) endSlot(ctx context.Context, method uint16, held landing) ([]byte, error) {
+// askSlot makes a call that names a slot and nothing more.
+func (f *Files) askSlot(ctx context.Context, method uint16, held landing) ([]byte, error) {
 	return f.call(ctx, method, func(handle uint64) []byte {
 		return wire.Encode(&wire.BlobsSlotAt{Handle: handle, Folder: f.folder, Path: held.path, Id: held.id})
 	}, core.Writing)

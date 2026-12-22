@@ -93,6 +93,7 @@ type openOptions struct {
 	maxSize       *uint64
 	whenFull      *string
 	maxFolderSize *uint64
+	s3            *Bucket
 }
 
 // CeilingOption is a condition of SetMaxSize, or what the new ceiling does when full.
@@ -282,6 +283,13 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		}
 		message.Idle = &ms
 	}
+	if o.s3 != nil {
+		bucket, err := o.s3.message(name)
+		if err != nil {
+			return nil, err
+		}
+		message.S3 = bucket
+	}
 	of := home.CoreHome()
 	files := &Files{
 		store: of.Store, name: name,
@@ -290,7 +298,7 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 	}
 	if db := of.Database; db != nil {
 		files.home, files.via = db, db.Via("files "+name)
-		files.opener = db.Keep(wire.MethodBlobsOpen, wire.Encode(&message), func(ctx context.Context, c *core.Connection) ([]byte, error) {
+		files.opener = db.Keep(wire.MethodBlobsOpen, keptBy(message), func(ctx context.Context, c *core.Connection) ([]byte, error) {
 			handle, err := db.Handle(ctx, c)
 			if err != nil {
 				return nil, err

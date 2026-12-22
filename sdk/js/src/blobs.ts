@@ -22,6 +22,8 @@ import {
 	BlobsGot,
 	BlobsHead,
 	BlobsInfo,
+	BlobsLink,
+	BlobsLinked,
 	BlobsList,
 	BlobsMove,
 	BlobsOpen,
@@ -64,6 +66,29 @@ export interface FilesOptions {
 	 * LimitError and removes nothing
 	 */
 	maxFolderSize?: Size | undefined
+	/**
+	 * keeps the files' bytes in a bucket of S3, their rows here as ever: the
+	 * set remembers which bucket and never its keys. A set that holds files on
+	 * the store's disk takes no bucket, and one of another is ConflictError
+	 */
+	s3?: S3Options | undefined
+}
+
+/** A bucket of S3, or of a service that speaks as it does: R2, Yandex Object Storage, MinIO. */
+export interface S3Options {
+	/** the service's address, `https://s3.eu-west-1.amazonaws.com` */
+	endpoint: string
+	bucket: string
+	/** the region requests are signed for: us-east-1 when absent */
+	region?: string | undefined
+	/** what every object's key starts with, `prod/`, so that several stores share a bucket */
+	prefix?: string | undefined
+	accessKey: string
+	secretKey: string
+	/** how long an object stays once no file names it, for the backups that do: 7 days when absent */
+	keep?: Duration | undefined
+	/** takes the prefix over from the store that wrote it first, for one restored in its place */
+	adopt?: boolean | undefined
 }
 
 /** What a write past a set's maxSize does. */
@@ -122,6 +147,14 @@ export interface ReserveOptions {
 	meta?: Record<string, string> | undefined
 	/** the file's own term, from its commit */
 	ttl?: Duration | undefined
+	signal?: AbortSignal | undefined
+}
+
+export interface LinkOptions {
+	/** how long the address works: 7 days at most */
+	ttl: Duration
+	/** the name a browser saves the file under, rather than show it */
+	download?: string | undefined
 	signal?: AbortSignal | undefined
 }
 
@@ -200,6 +233,10 @@ export function filesOpen(name: string, options?: FilesOptions, database?: numbe
 		whenFull: options?.whenFull,
 		maxFolderSize:
 			options?.maxFolderSize === undefined ? undefined : bytesOf(options.maxFolderSize),
+		s3:
+			options?.s3 === undefined
+				? undefined
+				: { ...options.s3, keep: options.s3.keep === undefined ? undefined : ms(options.s3.keep) },
 	})
 }
 
@@ -496,9 +533,9 @@ export class Files {
 			meta: options.meta,
 			ttl: options.ttl === undefined ? undefined : ms(options.ttl),
 		}
-		const call = () =>
-			this.#call('blobs.reserve', handle => BlobsReserve.encode({ ...reserve, handle }), 'write')
-		const answer = await (options.signal === undefined ? call() : withSignal(options.signal, call))
+		const answer = await under(options.signal, () =>
+			this.#call('blobs.reserve', handle => BlobsReserve.encode({ ...reserve, handle }), 'write'),
+		)
 		return this.#slot(BlobsSlot.decode(answer))
 	}
 
@@ -514,6 +551,21 @@ export class Files {
 		)
 		const found = BlobsSlotFound.decode(answer).slot
 		return found === undefined ? undefined : this.#slot(found)
+	}
+
+	/**
+	 * An address that reads the file straight from the set's bucket until its
+	 * `ttl` ends, whoever has it; undefined when the path holds none. Files on
+	 * the store's disk have none: InvalidError.
+	 *
+	 *     const url = await files.link('42/report.pdf', { ttl: '5m', download: 'Report.pdf' })
+	 */
+	async link(path: string, options: LinkOptions): Promise<string | undefined> {
+		const link = { folder: this.#folder, path, ttl: ms(options.ttl), download: options.download }
+		const answer = await under(options.signal, () =>
+			this.#call('blobs.link', handle => BlobsLink.encode({ ...link, handle }), 'read'),
+		)
+		return BlobsLinked.decode(answer).url
 	}
 
 	/**
@@ -538,6 +590,7 @@ export class Files {
 		options?: GetOrCreateOptions,
 	): Promise<StoredFile> {
 		this.#outside('a getOrCreate')
+		this.#via.refuse?.()
 		for (;;) {
 			const asked = await this.#claim(path, options)
 			if (asked instanceof StoredFile) {
@@ -678,19 +731,19 @@ export class Files {
 			// a put that returned wrote: only a create writes nothing
 			put: async (body, signal) => (await files.#send(sourceOf(body), fields, signal)) as FileInfo,
 			upload: () => files.#begin(fields, undefined),
-			ends: files.#ends(at, files.#via),
+			ask: files.#asking(at, files.#via),
 			parts: {
 				name: this.name,
 				open: this.#open,
 				home: this.#home,
-				inside: via => files.#ends(at, via),
+				inside: via => endsOf(files.#asking(at, via)),
 			},
 		})
 	}
 
-	/** A slot's commit and cancel, their calls through `via`. */
-	#ends(at: { folder: string[]; path: string; id: number }, via: Via): TxSlot {
-		const end = (method: 'blobs.commit' | 'blobs.cancel') =>
+	/** The calls that name a slot and nothing more, through `via`. */
+	#asking(at: { folder: string[]; path: string; id: number }, via: Via): AskSlot {
+		return method =>
 			via.call(
 				methods['blobs.open'],
 				this.#open,
@@ -698,12 +751,6 @@ export class Files {
 				handle => BlobsSlotAt.encode({ ...at, handle }),
 				'write',
 			)
-		return {
-			commit: async () => infoOf(BlobsInfo.decode(await end('blobs.commit'))),
-			cancel: async () => {
-				await end('blobs.cancel')
-			},
-		}
 	}
 
 	#handle(connection: Connection): Promise<number> {
@@ -778,6 +825,7 @@ export class Files {
 
 	/** Opens an upload of what `fields` write. */
 	async #begin(fields: WriteFields, signal: AbortSignal | undefined): Promise<Upload> {
+		this.#via.refuse?.()
 		const connection = await this.#link.connection()
 		const write = BlobsWrite.encode({ ...fields, handle: await this.#handle(connection) })
 		const stream = await connection.session.open(methods['blobs.upload'], write, false)
@@ -802,6 +850,7 @@ export class Files {
 			)
 			return writtenOf(answer)
 		}
+		this.#via.refuse?.()
 		return this.#link.run(
 			'write',
 			async connection => {
@@ -922,10 +971,14 @@ type Held = ReturnType<typeof BlobsSlot.decode>
 interface SlotCalls {
 	put(body: Body, signal: AbortSignal | undefined): Promise<FileInfo>
 	upload(): Promise<Upload>
-	/** its commit and cancel outside a transaction */
-	ends: TxSlot
+	ask: AskSlot
 	parts: SlotParts
 }
+
+/** Makes a call that names a slot and nothing more. */
+type AskSlot = (
+	method: 'blobs.commit' | 'blobs.cancel' | 'blobs.slotLink' | 'blobs.check',
+) => Promise<Uint8Array>
 
 /** A slot inside a database's transaction, from `tx.with(slot)`: its end commits with the rows. */
 export interface TxSlot {
@@ -933,6 +986,15 @@ export interface TxSlot {
 	commit(): Promise<FileInfo>
 	/** Gives the place back, once the transaction commits. */
 	cancel(): Promise<void>
+}
+
+function endsOf(ask: AskSlot): TxSlot {
+	return {
+		commit: async () => infoOf(BlobsInfo.decode(await ask('blobs.commit'))),
+		cancel: async () => {
+			await ask('blobs.cancel')
+		},
+	}
 }
 
 /**
@@ -986,12 +1048,32 @@ export class Slot {
 	 * slot stays.
 	 */
 	commit(): Promise<FileInfo> {
-		return this.#calls.ends.commit()
+		return endsOf(this.#calls.ask).commit()
 	}
 
 	/** Gives the place back and lets the bytes put go; a slot that ended already is not an error. */
 	cancel(): Promise<void> {
-		return this.#calls.ends.cancel()
+		return endsOf(this.#calls.ask).cancel()
+	}
+
+	/**
+	 * An address a browser puts the file's bytes to, straight into the set's
+	 * bucket, until the hold ends: `fetch(url, { method: 'PUT', body })`, a body
+	 * of the slot's size, 5 GiB at most. What it writes after the bytes landed
+	 * changes nothing. Files on the store's disk have none: InvalidError.
+	 */
+	async link(): Promise<string> {
+		// a slot's address is always there
+		return BlobsLinked.decode(await this.#calls.ask('blobs.slotLink')).url as string
+	}
+
+	/**
+	 * Whether the slot's bytes are there: those sent to its `link` land in it
+	 * here. A `commit` outside a transaction does it by itself, and one inside
+	 * needs it before, since no transaction waits for a bucket.
+	 */
+	async check(): Promise<boolean> {
+		return BlobsFound.decode(await this.#calls.ask('blobs.check')).found === true
 	}
 }
 
@@ -1183,6 +1265,11 @@ function enqueue(controller: ReadableStreamDefaultController<Uint8Array>, body: 
 	if (bytes.length > 0) {
 		controller.enqueue(bytes)
 	}
+}
+
+/** Runs a call under a signal of its own, or the caller's when it gives none. */
+function under<T>(signal: AbortSignal | undefined, call: () => T): T {
+	return signal === undefined ? call() : withSignal(signal, call)
 }
 
 /** What a write says of its file, before the handle and the bytes. */

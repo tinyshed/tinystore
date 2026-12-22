@@ -47,7 +47,7 @@ from ._wire.protocol import (
     SqlTxOpen,
     methods,
 )
-from .blobs import Files, FilesOptions, Size, Slot, TxSlot, WhenFull, files_open
+from .blobs import S3, Files, FilesOptions, Size, Slot, TxSlot, WhenFull, files_open
 from .channels import Channel, TxChannel
 from .errors import InvalidError, OutcomeUnknownError, error_of
 from .jobs import Adding, Backoff, Concurrency, Dedupe, Gathered, Job, Queue, QueueOptions, Quiet, adding_in, open_queue
@@ -887,6 +887,7 @@ class Database:
         max_size: Size | None = None,
         when_full: WhenFull | None = None,
         max_folder_size: Size | None = None,
+        s3: S3 | None = None,
     ) -> Files:
         """A set of files kept in this database's file, as ``store.files`` keeps one in blobs.db.
 
@@ -899,9 +900,10 @@ class Database:
 
         ``max_folder_size`` is the most each folder directly in the set may
         hold, its files and its slots together, for writes through this
-        handle: past it a write is LimitError and removes nothing.
+        handle: past it a write is LimitError and removes nothing. ``s3``
+        keeps the files' bytes in a bucket, their rows here as ever.
         """
-        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size)
+        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size, s3)
         body = files_open(name, options)
 
         async def make(connection: Connection) -> bytes:

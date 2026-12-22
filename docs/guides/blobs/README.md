@@ -73,6 +73,7 @@ avatars.folder("users").folder(42).clear()?; // every file of user 42
 | [Integrity](integrity.md)                 | checked reads, the scrub, `ifMatch` and `create`           |
 | [Caching](caching.md)                     | `idle`, `maxSize`, `whenFull`, `setMaxSize`, `trim`        |
 | [Reservations](reservations.md)           | `reserve`, `slot`, `commit`, `maxFolderSize`               |
+| [Files in S3](s3.md)                      | `s3`, `link`, `check`, a browser's own uploads             |
 | [Directories](directories.md)             | a folder of the machine listed and read, `scan`, `changes` |
 
 New to Blobs? [Attachments](../../handbook/chat/attachments.md) in the
