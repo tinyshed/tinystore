@@ -138,7 +138,10 @@ http count by status every 6h   6 Dec 00:00–12:00 UTC
   numbers. Events where the field is no number are counted and left out of
   the sums.
 - `--where` and `--level` filter the same way as in `list`. Without
-  `--since`, `--from` or `--to`, `count` reads the last hour.
+  `--since`, `--from` or `--to`, `count` reads the last hour. When that hour
+  is empty and the stream isn't, `count` and `list` say on stderr when its
+  newest event was: `the newest event of activity is of 19 Dec 18:58:12; try
+  --since 4d`.
 - `--json` prints one object per row:
   `{"by":{"status":500},"count":33,"stats":{"ms":{"avg":432.84,"max":888,"min":75,"samples":33,"sum":14284}},"time":"2026-12-06T00:00:00Z"}`.
 

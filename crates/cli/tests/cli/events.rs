@@ -191,6 +191,9 @@ fn a_count_groups_by_a_field_and_a_span_and_sessions_cut_the_visits_an_sdk_cuts(
         shown.contains("activity count by userId") && shown.contains("  1  2") && shown.contains("  2  2"),
         "{shown}"
     );
+    let joined = run(&["count", "activity", "--by", "userId,name"]);
+    let why = String::from_utf8_lossy(&joined.stderr).into_owned();
+    assert!(why.contains("--by userId,name: no event here has the field: give --by once a field"), "{why}");
     let hours = json_lines(&run(&["count", "activity", "--every", "1h", "--json"]).stdout);
     assert_eq!(hours.iter().map(|row| row["count"].as_u64().unwrap()).sum::<u64>(), 4);
     assert!(hours.len() >= 2 && hours.iter().all(|row| row["time"].is_string()), "{hours:?}");
@@ -218,6 +221,32 @@ fn a_count_groups_by_a_field_and_a_span_and_sessions_cut_the_visits_an_sdk_cuts(
     }
     let missing = run(&["count", "nothing"]);
     assert!(missing.status.success() && said(&missing).contains("holds no stream nothing"), "{}", said(&missing));
+    held.close().unwrap();
+}
+
+#[test]
+fn a_stream_quiet_for_the_last_hour_says_where_its_newest_event_is() {
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    let held = Store::open(&data, Options::default()).unwrap();
+    let activity = held.events("activity").keep(Duration::from_secs(365 * 86_400)).open().unwrap();
+    let at = std::time::SystemTime::now() - Duration::from_secs(60 * 3600);
+    activity.append_all([tinystore::records::NewEvent::new("click").at(at)]).unwrap();
+    let run = |verb: &str, extra: &[&str]| {
+        let mut words: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"events", &data, &verb, &"activity"];
+        words.extend(extra.iter().map(|word| word as &dyn AsRef<std::ffi::OsStr>));
+        tinystore(&words, None)
+    };
+    for verb in ["count", "list"] {
+        let quiet = run(verb, &[]);
+        let why = String::from_utf8_lossy(&quiet.stderr).into_owned();
+        assert!(quiet.status.success() && why.contains("the newest event of activity is of "), "{why}");
+        assert!(why.contains("; try --since 3d"), "two days and a half ago: {why}");
+        let asked = run(verb, &["--since", "2h"]);
+        assert!(asked.stderr.is_empty(), "a range asked for is answered alone: {}", said(&asked));
+        let found = run(verb, &["--since", "3d"]);
+        assert!(!said(&found).contains("no events"), "{}", said(&found));
+    }
     held.close().unwrap();
 }
 

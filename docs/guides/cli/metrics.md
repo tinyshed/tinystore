@@ -97,7 +97,9 @@ ping_rtt_ms max every 10m   26 Oct 13:40–14:40 Europe/Moscow
   restart handled as an SDK handles it.
 - `--every 10m` makes a bucket every ten minutes. Without it, the range is
   one bucket.
-- `--by target` makes a group, a column, per value of the label.
+- `--by target` makes a group, a column, per value of the label. Give `--by`
+  again for another label. A label that no series of the metric has is an
+  error, which names the labels it does have.
 - A terminal gets a table. When the columns don't fit, each bucket gets a line
   of its own. `--json` gives one object per bucket.
 - A page holds 1000 buckets unless `--limit` says, and always ends between

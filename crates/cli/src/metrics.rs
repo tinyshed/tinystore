@@ -376,6 +376,9 @@ fn aggregate(asked: Asked) -> Done {
     let most = asked.count("--limit", SHOWN)?;
     let page = paged(query, &asked, most).aggregate(op)?;
     let groups = page.groups;
+    if !groups.is_empty() {
+        refuse_unknown_labels(&metrics, name, &by)?;
+    }
     if asked.has("--json") {
         json_buckets(&groups)?;
         return json_next(page.next.as_deref());
@@ -384,6 +387,24 @@ fn aggregate(asked: Asked) -> Done {
     outln!("{name} {word}{every}   {}", window.shown())?;
     shown_buckets(&groups, window)?;
     read_on("metrics aggregate", &format!("{most} buckets"), page.next.as_deref())
+}
+
+/// Refuses a `--by` label no series of the name has, which would answer one
+/// total as though the name were split by it: a typo, or two labels joined
+/// by a comma, as `--where` takes values.
+fn refuse_unknown_labels(metrics: &Metrics, name: &str, by: &[String]) -> Done {
+    if by.is_empty() {
+        return Ok(());
+    }
+    // a timer is a name of several: every one of its series counts under this
+    let mut has = metrics.label_names(name).limit(PAGE).page()?.labels;
+    if has.is_empty() {
+        has = metrics.label_names(format!("{name}_count")).limit(PAGE).page()?.labels;
+    }
+    let Some(unknown) = by.iter().find(|label| !has.contains(label)) else { return Ok(()) };
+    let which = if has.is_empty() { "it has none".to_owned() } else { format!("it has {}", has.join(", ")) };
+    let once = if unknown.contains(',') { "; give --by once a label" } else { "" };
+    Err(wrong(format!("--by {unknown}: no series of {name} has the label; {which}{once}")))
 }
 
 /// The buckets as a table, a row a bucket and a column a group, or a line a

@@ -193,6 +193,28 @@ fn a_metric_is_named_read_and_aggregated_from_a_shell() {
     assert!(said(&table).contains("finland") && said(&table).contains("45"), "{}", said(&table));
 }
 
+// contract: CLI-02
+#[test]
+fn a_label_no_series_has_is_refused_naming_those_the_metric_has() {
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    filled(&data);
+    let by =
+        |label: &str| tinystore(&[&"metrics", &data, &"aggregate", &"ping_rtt_ms", &"--op", &"max", &"--by", &label]);
+    for (label, why) in [
+        ("targt", "--by targt: no series of ping_rtt_ms has the label; it has target"),
+        (
+            "target,host",
+            "--by target,host: no series of ping_rtt_ms has the label; it has target; give --by once a label",
+        ),
+    ] {
+        let refused = by(label);
+        assert_eq!(refused.status.code(), Some(2), "{}", said(&refused));
+        assert!(said(&refused).contains(why) && refused.stdout.is_empty(), "{}", said(&refused));
+    }
+    assert!(by("target").status.success());
+}
+
 // contract: CLI-10
 #[test]
 fn a_counter_is_aggregated_by_what_it_grew_and_its_read_says_its_samples_are_totals() {

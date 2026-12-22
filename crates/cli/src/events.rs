@@ -17,7 +17,7 @@
 use std::io::{IsTerminal as _, Read};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use tinystore::client::Event;
@@ -161,7 +161,10 @@ fn list(asked: Asked) -> Done {
         None if page.events.is_empty() && (asked.has("--where") || asked.has("--level")) => {
             outln!("no events of {stream} match in {}", window.shown())?;
         }
-        None if page.events.is_empty() => outln!("no events of {stream} in {}", window.shown())?,
+        None if page.events.is_empty() => {
+            outln!("no events of {stream} in {}", window.shown())?;
+            say_newest(&asked, &all, stream, "list")?;
+        }
         None => {}
     }
     Ok(())
@@ -233,7 +236,13 @@ fn count(asked: Asked) -> Done {
     let spans = every.map_or_else(String::new, |every| format!(" every {}", window::span_text(every)));
     outln!("{stream} count{grouped}{spans}   {}", window.shown())?;
     if rows.is_empty() {
-        return outln!("  no events");
+        outln!("  no events")?;
+        say_newest(&asked, &all, stream, "count")?;
+        return Ok(());
+    }
+    for field in by.iter().filter(|field| rows.iter().all(|row| row.by.get(*field).is_none_or(Value::is_null))) {
+        let once = if field.contains(',') { ": give --by once a field" } else { "" };
+        asked::say("events count", format!("--by {field}: no event here has the field{once}"));
     }
     let dated = !window.one_day();
     let lines: Vec<Vec<String>> =
@@ -286,6 +295,19 @@ fn sessions(asked: Asked) -> Done {
         outln!("{}", line.join("  "))?;
         session.events.iter().try_for_each(|event| printer.print(event))?;
     }
+    Ok(())
+}
+
+/// Says on stderr where a stream's newest event is, when the last hour, a
+/// range nobody asked for, holds none: "no events" reads as an empty stream.
+fn say_newest(asked: &Asked, all: &AllEvents, stream: &str, verb: &str) -> Done {
+    let chosen = ["--since", "--from", "--to", "--where", "--level"].iter().any(|flag| asked.has(flag));
+    let held = all.streams()?.into_iter().find(|held| held.name == stream);
+    let (false, Some(held)) = (chosen, held) else { return Ok(()) };
+    let newest = window::clock(held.newest, true);
+    let ago = SystemTime::now().duration_since(held.newest).unwrap_or_default();
+    let since = window::whole_days(ago);
+    asked::say(&format!("events {verb}"), format!("the newest event of {stream} is of {newest}; try --since {since}"));
     Ok(())
 }
 

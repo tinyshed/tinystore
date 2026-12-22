@@ -135,6 +135,11 @@ pub(crate) fn span_text(span: Duration) -> String {
     }
 }
 
+/// A span that reaches past `span`, in whole days: `3d` for two and a half.
+pub(crate) fn whole_days(span: Duration) -> String {
+    format!("{}d", span.as_secs() / 86_400 + 1)
+}
+
 /// A time's date in the command's zone: `2026-10-31`.
 pub(crate) fn date(at: SystemTime) -> String {
     local(at, zone()).strftime("%Y-%m-%d").to_string()
