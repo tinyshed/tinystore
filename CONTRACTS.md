@@ -395,7 +395,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 
 - **CLI-01** A command that reads beside a running server MUST NOT write the store nor make one of a directory.
 - **CLI-02** A misspelt command, flag or setting MUST be told the nearest one.
-- **CLI-03** `stop` MUST return once `SERVE` is gone, and fail when no server runs.
+- **CLI-03** `stop` MUST return once `SERVE` is gone and the server's store is closed, so that its directory can be opened or removed at once, and MUST fail when no server runs.
 - **CLI-04** A command whose reader closes stdout, as `| head` does, MUST end quietly with exit 0, and MUST NOT panic.
 - **CLI-05** A command that writes MUST write through the server that holds the directory, a sidecar it starts, or the endpoint of a program that opened its store with `cli`, and MUST refuse a directory that a program holds inside its own process without it, or that holds no store, making nothing in it. `sql --write` MAY open a store that no program holds itself, and `migrate`, `search drop`, `node promote` and `node demote`, which open it themselves, MUST refuse a directory that a program or a server holds.
 - **CLI-06** `metrics ingest -f` MUST write a stream's lines while the stream is still open, a batch at most a second after its first line, and MUST skip a line it cannot read, or one the store refuses, saying its number, ending 1 once the stream ends.

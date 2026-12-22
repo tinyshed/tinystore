@@ -77,6 +77,21 @@ gives the path for a test that looks at its files.
   handle. In Rust, a drop says nothing; call `close()` for the error.
 - Rust needs the crate's `testing` feature, in `[dev-dependencies]`.
 
+## A test that starts your program
+
+A program that you start as a child process opens its own store, so
+`openTemp` can't remove it. Its sidecar stays for 30 seconds after the program
+ends, and on Windows it holds the store's files. Stop the sidecar, then remove
+the directory:
+
+```sh
+tinystore stop ./test-data && rm -r ./test-data
+```
+
+`stop` returns once the store is closed, so the directory can go at once
+(contract CLI-03). Run it after every program that uses the directory has
+ended, because a client that still works starts a new sidecar.
+
 ## How it behaves
 
 - `runDue` runs what is due when it starts and what falls due meanwhile, then

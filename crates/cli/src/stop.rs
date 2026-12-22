@@ -1,6 +1,7 @@
 //! `tinystore stop`: asks the server of a directory to stop, as a client's
 //! `server.stop` does, and waits until it has let go: its clients told to
-//! leave, the streams running finished, `SERVE` removed.
+//! leave, the streams running finished, `SERVE` removed and the store closed,
+//! so that the directory can be opened or removed.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -45,14 +46,41 @@ fn stop(asked: Asked) -> Done {
     Ok(())
 }
 
-/// Waits until `SERVE` is gone, which a server removes as it lets go.
+/// Waits until `SERVE` is gone, which a server removes before it closes its
+/// store, then until nothing holds the store's files.
 fn let_go(dir: &Path) -> bool {
     let deadline = Instant::now() + LETTING_GO;
-    while dir.join("server").join("SERVE").exists() {
+    while dir.join("server").join("SERVE").exists() || !files_free(dir) {
         if Instant::now() > deadline {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    true
+}
+
+/// Whether the store's `LOCK` is free and, on Windows, the log the server's
+/// process has open until it exits, since Windows removes no directory with a
+/// file open in it.
+fn files_free(dir: &Path) -> bool {
+    let free = |file: &str| match std::fs::OpenOptions::new().read(true).write(true).open(dir.join(file)) {
+        Ok(lock) => lock.try_lock().is_ok(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    free("LOCK") && log_closed(&dir.join("server").join("serve.log"))
+}
+
+#[cfg(windows)]
+fn log_closed(log: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    // opened to share with nobody: refused while any process has it open
+    match std::fs::OpenOptions::new().read(true).share_mode(0).open(log) {
+        Ok(_) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(not(windows))]
+fn log_closed(_log: &Path) -> bool {
     true
 }

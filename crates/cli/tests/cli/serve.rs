@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use tinystore::{Options, Store};
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, crypto};
 
@@ -472,6 +473,8 @@ fn status_finds_a_running_server_and_stop_stops_it_its_serve_gone() {
     let said = format!("{}{}", String::from_utf8_lossy(&stop.stdout), String::from_utf8_lossy(&stop.stderr));
     assert!(stop.status.success() && said.contains("stopped"), "{said}");
     assert!(!dir.path().join("server").join("SERVE").exists(), "SERVE is gone once stop returns");
+    std::fs::remove_dir_all(dir.path().join("server")).expect("nothing holds the server's files once stop returns");
+    Store::open(dir.path(), Options::default()).expect("nor the store's LOCK").close().unwrap();
     assert_eq!(wait(&mut server), 0);
     let status = Command::new(BINARY).arg("status").arg(dir.path()).output().unwrap();
     assert!(String::from_utf8_lossy(&status.stdout).contains("not served"));

@@ -129,7 +129,8 @@ tinystore stop ./data
 ```
 
 The clients are told to leave and the streams running finish, then the store
-closes. With no server it says so and exits 1.
+closes. `stop` returns after that, so you can open or remove the directory at
+once. With no server it says so and exits 1.
 
 ## See also
 
