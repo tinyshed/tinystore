@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix, relative } from 'node:path'
 import ts from 'typescript'
 
@@ -71,7 +71,13 @@ const sources: Record<string, Sources> = {
 	locks: { go: 'locks', bun: ['locks'], python: ['locks'] },
 	config: {
 		go: '',
-		goFiles: ['config.go', 'config_declare.go', 'config_layers.go', 'config_json.go'],
+		goFiles: [
+			'config.go',
+			'config_declare.go',
+			'config_layers.go',
+			'config_json.go',
+			'config_load.go',
+		],
 		bun: ['config'],
 		python: ['config'],
 	},
@@ -94,6 +100,7 @@ export interface ApiPage {
 
 /** Every engine's page in every language, then the index of them all. */
 export function apiPages(root = checkout()): ApiPage[] {
+	everyGoFileHasAPage(root)
 	const bun = bunReader(root)
 	const crate = rustdoc(root)
 	const pages = apiEngines.flatMap(engine => {
@@ -117,6 +124,20 @@ export function apiPages(root = checkout()): ApiPage[] {
 		})
 	})
 	return [...pages, { file: apiIndexFile, markdown: indexPage() }]
+}
+
+/** Fails on a file of the Go module's root package no page takes: its functions would be in no reference. */
+function everyGoFileHasAPage(root: string): void {
+	const taken = new Set(Object.values(sources).flatMap(source => source.goFiles ?? []))
+	const files = readdirSync(join(root, 'sdk/go')).filter(
+		file => file.endsWith('.go') && !file.endsWith('_test.go'),
+	)
+	const left = files.filter(file => !taken.has(file))
+	if (left.length > 0) {
+		throw new Error(
+			`reference.ts puts sdk/go's ${left.join(', ')} on no page: name it in an engine's goFiles`,
+		)
+	}
 }
 
 function sourcesOf(engine: ApiEngine): Sources {
