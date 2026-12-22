@@ -104,6 +104,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # where each platform's build puts the core's library and tinystore, for every SDK's step
+      - name: The library's and the binary's paths
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) library=tinystore_ffi.dll module=_core.pyd binary=tinystore.exe ;;
+            macOS) library=libtinystore_ffi.dylib module=_core.abi3.so binary=tinystore ;;
+            *) library=libtinystore_ffi.so module=_core.abi3.so binary=tinystore ;;
+          esac
+          {
+            echo "TINYSTORE_LIBRARY=$GITHUB_WORKSPACE/target/release/$library"
+            echo "TINYSTORE_BIN=$GITHUB_WORKSPACE/target/release/$binary"
+            echo "PYTHON_MODULE=$module"
+          } >> "$GITHUB_ENV"
+
       - name: Build the core's library and tinystore
         run: cargo build --release --locked -p tinystore-ffi -p tinystore-cli
 
@@ -116,14 +131,7 @@ jobs:
         shell: bash
         working-directory: sdk/js
         run: |
-          case "$RUNNER_OS" in
-            Windows) library=tinystore_ffi.dll binary=tinystore.exe ;;
-            macOS) library=libtinystore_ffi.dylib binary=tinystore ;;
-            *) library=libtinystore_ffi.so binary=tinystore ;;
-          esac
           bun install --frozen-lockfile
-          export TINYSTORE_LIBRARY="$GITHUB_WORKSPACE/target/release/$library"
-          export TINYSTORE_BIN="$GITHUB_WORKSPACE/target/release/$binary"
           bun test
 
       - uses: actions/setup-go@v7
@@ -135,13 +143,6 @@ jobs:
       - name: Go over the core and tinystore serve
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-            Windows) library=tinystore_ffi.dll binary=tinystore.exe ;;
-            macOS) library=libtinystore_ffi.dylib binary=tinystore ;;
-            *) library=libtinystore_ffi.so binary=tinystore ;;
-          esac
-          export TINYSTORE_LIBRARY="$GITHUB_WORKSPACE/target/release/$library"
-          export TINYSTORE_BIN="$GITHUB_WORKSPACE/target/release/$binary"
           cd sdk/go
           test -z "$(gofmt -l .)"
           go vet ./...
@@ -156,14 +157,8 @@ jobs:
         env:
           PYO3_BUILD_EXTENSION_MODULE: '1'
         run: |
-          case "$RUNNER_OS" in
-            Windows) library=tinystore_ffi.dll module=_core.pyd binary=tinystore.exe ;;
-            macOS) library=libtinystore_ffi.dylib module=_core.abi3.so binary=tinystore ;;
-            *) library=libtinystore_ffi.so module=_core.abi3.so binary=tinystore ;;
-          esac
           cargo build --release --locked -p tinystore-ffi --features python
-          cp "target/release/$library" "sdk/python/src/tinystore/$module"
-          export TINYSTORE_BIN="$GITHUB_WORKSPACE/target/release/$binary"
+          cp "$TINYSTORE_LIBRARY" "sdk/python/src/tinystore/$PYTHON_MODULE"
           cd sdk/python
           uv run --frozen pytest -q
 
@@ -177,15 +172,9 @@ jobs:
         shell: bash
         working-directory: sdk/js
         run: |
-          case "$RUNNER_OS" in
-            Windows) library=tinystore_ffi.dll binary=tinystore.exe ;;
-            macOS) library=libtinystore_ffi.dylib binary=tinystore ;;
-            *) library=libtinystore_ffi.so binary=tinystore ;;
-          esac
           cargo build --release --locked -p tinystore-ffi --features node
-          cp "$GITHUB_WORKSPACE/target/release/$library" "$GITHUB_WORKSPACE/target/release/tinystore.node"
           export TINYSTORE_ADDON="$GITHUB_WORKSPACE/target/release/tinystore.node"
-          export TINYSTORE_BIN="$GITHUB_WORKSPACE/target/release/$binary"
+          cp "$TINYSTORE_LIBRARY" "$TINYSTORE_ADDON"
           node --run test:node
 
   quality:
@@ -215,6 +204,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+
+      # every MUST of CONTRACTS.md is named by a test, and no test names an id it lacks
+      - name: Contracts
+        run: bun tools/contracts.ts
 
       - name: The Python SDK's lint and types
         working-directory: sdk/python

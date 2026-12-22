@@ -3,18 +3,18 @@
 // `just check` takes. CI runs every lint set on three platforms; quick lints
 // the few sets most likely to break, since each set builds the library again.
 //
-// | changed                          | runs                                                         |
-// |----------------------------------|--------------------------------------------------------------|
-// | any .rs                          | cargo fmt --check                                            |
-// | CONTRACTS.md, any test's source  | just contracts                                               |
-// | crates/tinystore/src/<area>/...  | clippy, the tests of <area>, its set alone and the widest    |
-// | crates/tinystore/src/<root>.rs   | clippy, every library test, the console, kv, wire and widest |
-// | sqlite/, engine/, compress/      | as a root file: every engine stands on them                  |
-// | crates/tinystore/src/wire/...    | as an area, and the Bun SDK; pipe.rs the Bun SDK too         |
-// | crates/cli, ffi, protocol        | that crate's clippy and tests; ffi the Bun SDK too           |
-// | protocol/*.wire                  | just protocol-check                                          |
-// | sdk/js, sdk/python, Go           | that SDK's check and suite                                   |
-// | .github/                         | just lint-actions                                            |
+// | changed                            | runs                                                         |
+// |------------------------------------|--------------------------------------------------------------|
+// | any .rs                            | cargo fmt --check                                            |
+// | CONTRACTS.md, any test's source    | just contracts                                               |
+// | crates/tinystore/src/<area>/...    | clippy, the tests of <area>, its set alone and the widest    |
+// | crates/tinystore/src/<root>.rs     | clippy, every library test, the console, kv, wire and widest |
+// | sqlite/, engine/, compress/, walk/ | as a root file: several engines stand on them                |
+// | crates/tinystore/src/wire/...      | as an area, and the Bun SDK; pipe.rs the Bun SDK too         |
+// | crates/cli, ffi, protocol          | that crate's clippy and tests; ffi the Bun SDK too           |
+// | protocol/*.wire                    | just protocol-check                                          |
+// | sdk/js, sdk/python, Go             | that SDK's check and suite                                   |
+// | .github/                           | just lint-actions                                            |
 //
 // The steps that build nothing run beside one another first; the builds
 // then run one at a time, since cargo holds target/ for each.
@@ -42,8 +42,8 @@ function lintSets(): string[] {
 	return [...justfile.matchAll(/\(lint-alone "([^"]+)"\)/g)].map((found) => found[1])
 }
 
-/** What every engine stands on: a change there reaches every feature set, as a root file's does. */
-const bases = new Set(['sqlite', 'engine', 'compress'])
+/** What several engines stand on: a change there reaches every feature set, as a root file's does. */
+const bases = new Set(['sqlite', 'engine', 'compress', 'walk'])
 /** The sets a change of a root file or a base is linted with: no store, the smallest store, the wire alone. */
 const rootSets = ['console', 'kv', 'wire']
 

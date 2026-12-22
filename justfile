@@ -165,6 +165,14 @@ web-dev:
     bun install
     bun run dev
 
+# lint, typecheck, test and build the docs site, as the Site workflow does; its tests hold the API pages, the READMEs and every table to their sources, and need Go, Python 3.12 and the Rust toolchain
+[working-directory: 'web']
+web:
+    bun install --frozen-lockfile
+    bun run check
+    bun test
+    bun run build
+
 # every MUST of CONTRACTS.md named by a test, and no test naming an id it lacks
 contracts:
     bun tools/contracts.ts
@@ -179,12 +187,12 @@ tables:
     bun install --frozen-lockfile
     bun run tables
 
-# everything CI gates on
 # a fuzz target of fuzz/ for `time` seconds, by hand, in a Linux container:
 # libFuzzer needs nightly, and on Windows Visual Studio's AddressSanitizer too
 fuzz target="records_rows" time="60":
     docker run --rm -v "{{justfile_directory()}}:/src" {{rust_caches}} -w /src/fuzz {{rust_image}} sh -c 'rustup toolchain install nightly --profile minimal >/dev/null && cargo +nightly install cargo-fuzz --locked --quiet && cargo +nightly fuzz run {{target}} -- -max_total_time={{time}}'
 
+# everything CI gates on
 check: fmt-check contracts lint test protocol-check codec-go codec-python sdk sdk-check sdk-go sdk-python sdk-python-check sdk-node lint-actions
 
 # remove build output
