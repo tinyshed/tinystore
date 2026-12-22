@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use super::tx::{BOUND, HELD};
 use crate::engine::{Claim, Engine, Host, SharedFile};
+use crate::limits::READER_DATABASES;
 use crate::sqlite::{Config, Drafts, File, Migration};
 use crate::sync::lock;
 use crate::{Clock, Durability, Error, Memory, Result, Store};
@@ -31,6 +32,8 @@ pub(crate) struct Databases {
     /// held them, each read through a file of its own that claims nothing and
     /// writes nothing: the program's own open still chooses its durability.
     read: Mutex<HashMap<String, Arc<Base>>>,
+    /// Those read beside each other, by their names in the order given.
+    joined: Mutex<HashMap<String, Arc<Base>>>,
 }
 
 /// What an open of a database asks: its name, whether backups take it, the
@@ -57,6 +60,9 @@ pub(crate) struct Base {
     /// writes when it compiles it, and a read call sends those to the writer.
     writes: Mutex<HashSet<String>>,
     durability: Durability,
+    /// The databases it reads beside each other, where it is no database of
+    /// its own: it keeps them open, and takes no write.
+    joins: Vec<Arc<Base>>,
     /// Held by the database that writes its file; one read through a file
     /// of its own holds none.
     _claim: Option<Claim>,
@@ -67,7 +73,8 @@ impl Databases {
     /// on the store's background thread.
     pub(crate) fn of(store: &Store) -> Result<Arc<Databases>> {
         store.engine(|store| {
-            let databases = Arc::new(Databases { open: Mutex::new(HashMap::new()), read: Mutex::new(HashMap::new()) });
+            let databases =
+                Arc::new(Databases { open: Mutex::default(), read: Mutex::default(), joined: Mutex::default() });
             let weak = Arc::downgrade(&databases);
             store.every("sql: idle readers", SWEEP, move || {
                 if let Some(databases) = weak.upgrade() {
@@ -83,6 +90,7 @@ impl Databases {
     fn sweep(&self) {
         let mut open: Vec<Arc<Base>> = lock(&self.open).values().cloned().collect();
         open.extend(lock(&self.read).values().cloned());
+        open.extend(lock(&self.joined).values().cloned());
         for base in open {
             base.file().sweep();
         }
@@ -152,13 +160,59 @@ impl Databases {
         read.insert(name.to_owned(), Arc::clone(&base));
         Ok(base)
     }
+
+    /// `databases` read beside each other, through connections of their own:
+    /// the same ones for the same databases in the same order, however often
+    /// a program asks.
+    pub(crate) fn join(&self, store: &Store, databases: Vec<Arc<Base>>) -> Result<Arc<Base>> {
+        let names: Vec<&str> = databases.iter().map(|base| base.name.as_str()).collect();
+        let name = names.join(", ");
+        check_joined(&names).map_err(|error| error.within(described(&name)))?;
+        let mut joined = lock(&self.joined);
+        let same = |held: &Arc<Base>| held.joins.iter().zip(&databases).all(|(held, asked)| Arc::ptr_eq(held, asked));
+        if let Some(base) = joined.get(&name).filter(|held| same(held)) {
+            return Ok(Arc::clone(base));
+        }
+        let files: Vec<(&str, &File)> = databases.iter().map(|base| (base.name.as_str(), base.file())).collect();
+        let config = config(store.durability());
+        let durability = config.durability;
+        let file = File::open_joined(&name, &files, config)?;
+        let base = Arc::new(Base { joins: databases, ..Base::opened(store, &name, file, durability) });
+        joined.insert(name, Arc::clone(&base));
+        Ok(base)
+    }
 }
+
+/// Refuses names a connection cannot attach together, or as a schema.
+fn check_joined(names: &[&str]) -> Result<()> {
+    if names.is_empty() {
+        return Err(Error::invalid("a reader reads one database at least, and none was given"));
+    }
+    if names.len() as u64 > READER_DATABASES.bound {
+        let refused = format!("a reader of {} databases, and it takes {}", names.len(), READER_DATABASES.bound);
+        return Err(READER_DATABASES.refuse(names.len() as u64, refused));
+    }
+    if let Some(twice) = names.iter().enumerate().find_map(|(at, name)| names[..at].contains(name).then_some(name)) {
+        return Err(Error::invalid(format!("{twice} is given twice")));
+    }
+    if names.contains(&TEMPORARY) {
+        return Err(Error::invalid(
+            "SQLite calls a connection's temporary tables `temp`, so no database beside others is",
+        ));
+    }
+    Ok(())
+}
+
+/// The schema of every connection's own temporary tables.
+const TEMPORARY: &str = "temp";
 
 impl Engine for Databases {
     /// Closes every database; the first that fails is the error, and the
     /// others close either way.
     fn close(&self) -> Result<()> {
-        let mut open: Vec<Arc<Base>> = lock(&self.open).drain().map(|(_, base)| base).collect();
+        // first, so that a database's last checkpoint finds no reader of its file
+        let mut open: Vec<Arc<Base>> = lock(&self.joined).drain().map(|(_, base)| base).collect();
+        open.extend(lock(&self.open).drain().map(|(_, base)| base));
         open.extend(lock(&self.read).drain().map(|(_, base)| base));
         let mut first_failure = None;
         for base in open {
@@ -193,8 +247,23 @@ impl Base {
             memory: Arc::clone(store.memory()),
             writes: Mutex::new(HashSet::new()),
             durability,
+            joins: Vec::new(),
             _claim: None,
         }
+    }
+
+    /// The databases it reads beside each other, by name; none for a
+    /// database of its own.
+    pub(crate) fn joins(&self) -> Vec<&str> {
+        self.joins.iter().map(|base| base.name.as_str()).collect()
+    }
+
+    /// Refuses a write of what reads several databases.
+    pub(crate) fn takes_writes(&self) -> Result<()> {
+        if self.joins.is_empty() {
+            return Ok(());
+        }
+        Err(Error::invalid("a reader of several databases only reads: write each through its own"))
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -221,7 +290,12 @@ impl Base {
         lock(&self.writes).contains(text)
     }
 
+    /// What reads several databases has no writer to send a write to, and
+    /// refuses each as it finds it.
     pub(crate) fn remember_write(&self, text: &str) {
+        if !self.joins.is_empty() {
+            return;
+        }
         let mut writes = lock(&self.writes);
         if writes.len() >= WRITES_KEPT {
             writes.clear();

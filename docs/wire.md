@@ -747,6 +747,7 @@ opens the file as it is, `not_found` when the store holds none.
 | `0x030a` | sql.add      | write | `sql.Add`       | `Empty`                                    |
 | `0x030b` | sql.commit   | write | `sql.Run`       | download `sql.Diff` until `sql.Diff`       |
 | `0x030c` | sql.drop     | write | `sql.Run`       | `Empty`                                    |
+| `0x030d` | sql.reader   | read  | `sql.Reader`    | `Handle`                                   |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/sql.wire`. A query's rows come in its

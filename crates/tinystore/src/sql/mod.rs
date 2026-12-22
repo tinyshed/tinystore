@@ -36,6 +36,7 @@ mod migrations;
 mod mirror;
 mod pieces;
 mod query;
+mod reader;
 mod rows;
 mod run;
 mod statement;
@@ -56,6 +57,7 @@ pub(crate) use mirror::{Found, Mode};
 pub(crate) use mirror::{listed_of, scope_of};
 pub use pieces::{and, eq, has, ident, is_in, json, list, or, value};
 pub use query::{AtVersion, Direction, Page, Query, Table, Upsert};
+pub use reader::Reader;
 pub use statement::{BoundStatement, Sql};
 pub use tx::Tx;
 

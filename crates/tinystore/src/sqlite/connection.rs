@@ -7,7 +7,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
-use super::given::{self, OWN};
+use super::given::{self, OWN, own};
 use super::{Config, Durability};
 use crate::{Error, ErrorKind, Result};
 
@@ -42,6 +42,43 @@ pub(crate) fn open(path: &Path, config: &Config, role: Role) -> Result<Connectio
     Ok(connection)
 }
 
+const ATTACH: &str = own!("attach database ?1 as ?2");
+
+/// Opens one connection that reads `config`'s files beside each other, each
+/// attached by its name, and nothing else: it is a reader's, `query_only`,
+/// and no engine's file has it among its own readers.
+///
+/// SQLite calls a connection's own file `main`: the file named so is opened
+/// as it, and where none is, a database in memory that holds nothing.
+pub(crate) fn open_joined(config: &Config) -> Result<Connection> {
+    let main = config.joins.iter().find(|join| join.name == MAIN);
+    let path = main.map_or(Path::new(":memory:"), |join| &join.path);
+    let mut names = Vec::new();
+    super::give_mutexes();
+    let mut open = || -> rusqlite::Result<Connection> {
+        let connection = Connection::open_with_flags(path, flags(Role::Reader))?;
+        connection.busy_timeout(config.busy_timeout)?;
+        connection.set_prepared_statement_cache_capacity(config.statements);
+        for join in config.joins.iter().filter(|join| join.name != MAIN) {
+            names.push(join.name.as_str());
+            let file = join.path.to_str().ok_or_else(|| rusqlite::Error::InvalidPath(join.path.clone()))?;
+            connection.execute(ATTACH, [file, &join.name])?;
+            // each attached file has a cache of its own, which starts at SQLite's size
+            connection.pragma_update(Some(join.name.as_str()), "cache_size", -i64::from(config.cache_kib))?;
+        }
+        configure_reader(&connection, config)?;
+        keep_to_its_file(&connection)?;
+        Ok(connection)
+    };
+    let opened = open();
+    opened.map_err(|error| {
+        sql_error(names.last().map_or(MAIN, |name| name).to_owned() + ": to read it beside others", error)
+    })
+}
+
+/// What SQLite calls the file a connection opened itself.
+const MAIN: &str = "main";
+
 thread_local! {
     /// This thread runs the adapter's own commit, [`commit`].
     static COMMITTING: Cell<bool> = const { Cell::new(false) };
@@ -67,8 +104,9 @@ pub(crate) fn commit(writer: &Connection) -> rusqlite::Result<()> {
     committed
 }
 
-/// Leaves the connection its one file and its settings: no statement
-/// attaches another, the store's own included, and a statement the store was
+/// Leaves the connection its file, or the files it was opened to read beside
+/// each other, and its settings: no statement attaches another, the store's
+/// own included, and a statement the store was
 /// given changes nothing the connection's next user would meet.
 fn keep_to_its_file(connection: &Connection) -> rusqlite::Result<()> {
     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;

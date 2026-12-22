@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::Connection;
 
+#[cfg(feature = "sql")]
+use super::Join;
 use super::capture::{Capture, Logged, Observe, logged, own_work};
 use super::checkpoint::Checkpoints;
 use super::connection::{self, Role, execute, sql_error};
@@ -74,6 +76,9 @@ pub(crate) struct File {
     vacuum_failed: AtomicBool,
     /// The free pages its writes did not need lately, which it may give back.
     unneeded: Mutex<vacuum::Unneeded>,
+    /// The files its readers read beside each other, by address, which their
+    /// owner keeps open for as long as this one.
+    joins: Vec<usize>,
 }
 
 /// What a node holds of an engine's file to change its mode as the file's
@@ -187,6 +192,42 @@ impl File {
             config,
             vacuum_failed: AtomicBool::new(false),
             unneeded: Mutex::default(),
+            joins: Vec::new(),
+        })
+    }
+
+    /// Opens readers of several files at once, each attached by the name
+    /// given with it, for a statement that reads them together. They are
+    /// connections of their own, used for nothing else, and it takes no
+    /// write. Each file is read in a snapshot of its own, begun as a
+    /// statement first reads it: one read sees no one moment of them all.
+    ///
+    /// `label` names it in errors.
+    #[cfg(feature = "sql")]
+    pub(crate) fn open_joined(label: &str, files: &[(&str, &File)], config: Config) -> Result<Self> {
+        let path = PathBuf::from(label);
+        let joins = files.iter().map(|(name, file)| Join { name: (*name).to_owned(), path: file.path.clone() });
+        let config = Arc::new(Config { keep_wal: true, joins: joins.collect(), ..config });
+        let readers = Arc::new(Readers::new(path.clone(), Arc::clone(&config)));
+        #[cfg(feature = "replication")]
+        files.iter().for_each(|(_, file)| file.readers.join(&readers));
+        let (settlers, capture, checkpoints) =
+            (Arc::default(), Logged::default(), Arc::new(Checkpoints::none(&path, &config)));
+        checkpoints.stop();
+        Ok(Self {
+            group: Arc::new(Group::new(&config, Arc::clone(&settlers), Arc::clone(&capture), Arc::clone(&checkpoints))),
+            readers,
+            writer: Arc::new(Mutex::new(no_writer(label)?)),
+            path,
+            closed: AtomicBool::new(false),
+            settlers,
+            capture,
+            checkpoints,
+            copy: Arc::new(AtomicBool::new(true)),
+            config,
+            vacuum_failed: AtomicBool::new(false),
+            unneeded: Mutex::default(),
+            joins: files.iter().map(|(_, file)| file.address()).collect(),
         })
     }
 
@@ -448,9 +489,10 @@ impl File {
         Ok(begun)
     }
 
-    /// Whether this thread holds the file's writer in a transaction.
+    /// Whether this thread holds the file's writer in a transaction, or that
+    /// of a file it reads beside others.
     pub(crate) fn held_here(&self) -> bool {
-        HELD.with(|held| held.borrow().contains(&self.address()))
+        HELD.with(|held| held.borrow().iter().any(|file| *file == self.address() || self.joins.contains(file)))
     }
 
     /// Runs `read` on a reader, in one snapshot of the file. A read from inside

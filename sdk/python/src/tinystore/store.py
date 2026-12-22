@@ -75,7 +75,7 @@ from .search import (
     list_indexes,
     search_many,
 )
-from .sql import Database, Migrations, open_database
+from .sql import Database, DatabaseReader, Migrations, open_database, open_reader
 from .tx import Tx, run_tx
 
 if TYPE_CHECKING:
@@ -529,6 +529,26 @@ class Store:
             uploads = await store.database("uploads", backup=False)
         """
         return await open_database(self._link, self._workers, name, migrations, durability, backup)
+
+    def reader(self, databases: Sequence[Database]) -> DatabaseReader:
+        """Reads several of the store's databases in one statement, each by its name as SQL's schema.
+
+        Up to ten. It only reads: a write goes through a database of its own,
+        and no transaction is over two. Each is read as it stood when the
+        statement first read it, which is no one moment of them all::
+
+            both = store.reader([lms, university])
+            enrolled = await both.all(
+                Enrolled,
+                "select e.user_id, c.title from lms.enrolments e "
+                "join university.courses c on c.id = e.course_id where e.user_id = ?",
+                user_id,
+            )
+
+        A name SQL reads as something else is quoted, ``"my-app".notes``. Open
+        it once, beside the databases.
+        """
+        return open_reader(self._link, self._workers, databases)
 
     @overload
     def index[T](

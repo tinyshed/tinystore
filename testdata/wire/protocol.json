@@ -8619,6 +8619,26 @@
     },
     {
       "fields": {
+        "databases": {
+          "list": [
+            {
+              "uint": "107"
+            }
+          ]
+        }
+      },
+      "hex": "8101916b",
+      "message": "sql.Reader",
+      "name": "sql.Reader with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Reader",
+      "name": "sql.Reader with no field"
+    },
+    {
+      "fields": {
         "column": {
           "str": "column"
         },
@@ -9446,6 +9466,7 @@
     "sql.mirror": 776,
     "sql.open": 769,
     "sql.query": 770,
+    "sql.reader": 781,
     "sql.tx": 773
   },
   "protocol": 1

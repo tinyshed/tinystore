@@ -180,6 +180,7 @@ const (
 	MethodSqlAdd      = 0x030a
 	MethodSqlCommit   = 0x030b
 	MethodSqlDrop     = 0x030c
+	MethodSqlReader   = 0x030d
 )
 
 // methodNames is every method by its name in the schema.
@@ -326,6 +327,7 @@ var methodNames = []struct {
 	{"sql.add", MethodSqlAdd},
 	{"sql.commit", MethodSqlCommit},
 	{"sql.drop", MethodSqlDrop},
+	{"sql.reader", MethodSqlReader},
 }
 
 // Methods is every method by its name in the schema.
@@ -771,6 +773,8 @@ func NewMessage(name string) Message {
 		return &SqlText{}
 	case "sql.Statement":
 		return &SqlStatement{}
+	case "sql.Reader":
+		return &SqlReader{}
 	case "sql.Order":
 		return &SqlOrder{}
 	case "sql.Query":
@@ -16421,6 +16425,55 @@ func (m SqlStatement) IsZero() bool {
 		m.Text == "" &&
 		len(m.Values) == 0 &&
 		m.Now == nil
+}
+
+// SqlReader is the schema's sql.Reader.
+//
+// Opens a reader of several databases, each named in a statement by its name
+// as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
+// as they take a database's, and every other call refuses. Ten at most.
+type SqlReader struct {
+	// their handles, in the order a table named without one is looked for
+	Databases []uint64 `wire:"1,databases"`
+}
+
+func (m SqlReader) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Databases) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Databases))
+		for _, item0 := range m.Databases {
+			w.Uint(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlReader) Read(r *Reader) {
+	*m = SqlReader{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []uint64{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Uint()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Databases = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlReader writes as no field at all.
+func (m SqlReader) IsZero() bool {
+	return len(m.Databases) == 0
 }
 
 // SqlOrder is the schema's sql.Order.

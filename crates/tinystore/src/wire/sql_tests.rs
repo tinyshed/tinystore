@@ -7,8 +7,8 @@ use crate::wire::codec::{Cell, Message};
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
     Empty, Handle, Hello, SqlAdd, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed,
-    SqlDescribedColumn, SqlDiff, SqlDone, SqlMigration, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlRows, SqlRun,
-    SqlStatement, SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
+    SqlDescribedColumn, SqlDiff, SqlDone, SqlMigration, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows,
+    SqlRun, SqlStatement, SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
 };
 
 const NOTES: &str =
@@ -992,6 +992,44 @@ fn describe_names_a_statements_columns_without_its_rows_and_a_read_connection_as
     let mistyped = reader.call::<SqlDescribed>(method::SQL_DESCRIBE, &asked("select titel from notes")).unwrap_err();
     assert_eq!((mistyped.code.as_str(), mistyped.message.contains("no such column: titel")), ("invalid", true));
     assert!(!copy.exists(), "nothing ran");
+}
+
+// contract: SQL-28
+#[test]
+fn a_reader_of_several_databases_answers_a_read_connections_queries_and_takes_no_other_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(dir.path(), crate::Options::default()).unwrap();
+    let lms = store.database("lms").open().unwrap();
+    lms.exec("create table enrolments (user_id integer, course_id integer) strict").unwrap();
+    lms.exec("insert into enrolments values (7, 2)").unwrap();
+    let university = store.database("university").open().unwrap();
+    university.exec("create table courses (id integer primary key, title text) strict").unwrap();
+    university.exec("insert into courses values (2, 'Physics')").unwrap();
+    for capability in [crate::pipe::Capability::Read, crate::pipe::Capability::Data] {
+        let mut client = Client::admitted(&store, capability);
+        let mut opened = |name: &str| {
+            let asked = SqlOpen { name: name.to_owned(), migrations: None, durability: None, backup: None };
+            client.call::<Handle>(method::SQL_OPEN, &asked).unwrap().handle
+        };
+        let databases = vec![opened("lms"), opened("university")];
+        let reader = client.call::<Handle>(method::SQL_READER, &SqlReader { databases }).unwrap().handle;
+        let text = "select title from lms.enrolments join university.courses on id = course_id where user_id = ?";
+        let asked = SqlStatement { handle: reader, text: text.to_owned(), values: vec![Cell::Int(7)], now: None };
+        let described: SqlDescribed = client.call(method::SQL_DESCRIBE, &asked).unwrap();
+        assert_eq!(described.columns[0].name, "title");
+        let columns: SqlColumns = client.call(method::SQL_COLUMNS, &asked).unwrap();
+        assert_eq!(
+            (columns.total, columns.columns[0].values.clone()),
+            (1, Some(vec![Cell::Str("Physics".to_owned())]))
+        );
+        if capability == crate::pipe::Capability::Data {
+            let write = SqlStatement { text: "delete from lms.enrolments".to_owned(), values: Vec::new(), ..asked };
+            let refused = client.call::<SqlDone>(method::SQL_EXEC, &write).unwrap_err();
+            assert_eq!(refused.code, "invalid", "{}", refused.message);
+            let nested = client.call::<Handle>(method::SQL_READER, &SqlReader { databases: vec![reader] }).unwrap_err();
+            assert_eq!(nested.code, "invalid", "{}", nested.message);
+        }
+    }
 }
 
 // contract: SQL-17

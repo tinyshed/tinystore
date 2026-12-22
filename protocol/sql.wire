@@ -40,6 +40,13 @@ message sql.Statement {
   4 now: str?             # s or ms: the store's time in this unit is the first ?'s value, before values: a table's delete marks with it
 }
 
+# Opens a reader of several databases, each named in a statement by its name
+# as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
+# as they take a database's, and every other call refuses. Ten at most.
+message sql.Reader {
+  1 databases: [uint]     # their handles, in the order a table named without one is looked for
+}
+
 # A column a statement's rows are ordered by, named as its rows name it.
 message sql.Order {
   1 column: str
@@ -236,3 +243,4 @@ write 0x0309 sql.begin(sql.Begin)        -> Handle
 write 0x030a sql.add(sql.Add)            -> Empty
 write 0x030b sql.commit(sql.Run)         -> download sql.Diff until sql.Diff
 write 0x030c sql.drop(sql.Run)           -> Empty
+read  0x030d sql.reader(sql.Reader)      -> Handle

@@ -82,6 +82,26 @@ impl super::Store {
     pub fn database(&self, name: &str) -> DatabaseBuilder {
         DatabaseBuilder { builder: self.blocking().database(name), pool: Arc::clone(self.pool()) }
     }
+
+    /// Reads several of the store's databases in one statement, each by its
+    /// name as SQL's schema, as [`crate::Store::reader`] does: a plain call,
+    /// made once beside the databases, whose reads are awaited.
+    ///
+    /// ```no_run
+    /// # async fn example() -> tinystore::Result<()> {
+    /// # let store = tinystore::aio::Store::open("data", Default::default())?;
+    /// # let (lms, university) = (store.database("lms").open()?, store.database("university").open()?);
+    /// let both = store.reader([&lms, &university])?;
+    /// let enrolled: i64 = both
+    ///     .scalar("select count(*) from lms.enrolments e join university.courses c on c.id = e.course_id")
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn reader<'a>(&self, databases: impl IntoIterator<Item = &'a Database>) -> Result<Reader> {
+        let reader = self.blocking().reader(databases.into_iter().map(Database::blocking))?;
+        Ok(Reader { db: Database { db: reader.database().clone(), pool: Arc::clone(self.pool()) } })
+    }
 }
 
 /// How a database opens; [`Store::database`](super::Store::database) makes
@@ -111,6 +131,63 @@ impl DatabaseBuilder {
     /// migrations.
     pub fn open(self) -> Result<Database> {
         self.builder.open().map(|db| Database { db, pool: self.pool })
+    }
+}
+
+/// Several databases read by one statement, its calls awaited, from
+/// [`Store::reader`](super::Store::reader). Clones share its connections.
+#[derive(Clone)]
+pub struct Reader {
+    db: Database,
+}
+
+impl Reader {
+    /// The rows a statement gives, as [`Database::all`] reads them.
+    pub fn all<T>(&self, statement: impl Into<Sql>) -> impl Future<Output = Result<Vec<T>>> + Send + 'static
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        self.db.all(statement)
+    }
+
+    /// The one row a statement gives, or none, as [`Database::one`] reads it.
+    pub fn one<T>(&self, statement: impl Into<Sql>) -> impl Future<Output = Result<Option<T>>> + Send + 'static
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        self.db.one(statement)
+    }
+
+    /// The one value of the one row a statement gives, as
+    /// [`Database::scalar`] reads it.
+    pub fn scalar<T>(&self, statement: impl Into<Sql>) -> impl Future<Output = Result<T>> + Send + 'static
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        self.db.scalar(statement)
+    }
+
+    /// The rows a statement gives, one at a time, as [`Database::each`]
+    /// walks them.
+    pub fn each<T>(&self, statement: impl Into<Sql>) -> Each<T>
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        self.db.each(statement)
+    }
+
+    /// The columns a statement answers, as [`Database::describe`] says them.
+    pub fn describe(
+        &self,
+        statement: impl Into<Sql>,
+    ) -> impl Future<Output = Result<Vec<sql::Column>>> + Send + 'static {
+        self.db.describe(statement)
+    }
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Reader({})", self.db.name())
     }
 }
 

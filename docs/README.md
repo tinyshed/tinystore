@@ -98,6 +98,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Tables and queries](guides/sql/tables.md)
 - [Deleted rows and versions](guides/sql/deleted-and-versions.md)
 - [Rows that include rows](guides/sql/include.md)
+- [One read over several databases](guides/sql/several-databases.md)
 - [Mirrors](guides/sql/mirror.md)
 - [Buckets and queues in a database](guides/sql/buckets-and-queues.md)
 - [FTS5 and R*Tree](guides/sql/fts5.md)

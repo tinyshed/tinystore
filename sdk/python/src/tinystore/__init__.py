@@ -140,7 +140,7 @@ from .search import (
     Total,
     Vectors,
 )
-from .sql import Column, Database, Done, Sql, SqlTx, TxQueue, sql
+from .sql import Column, Database, DatabaseReader, Done, Sql, SqlTx, TxQueue, sql
 from .store import SelfMetrics, Status, Store, connect, load_config, open
 from .trace import trace
 from .tx import Tx, TxBucket, TxCounters
@@ -177,6 +177,7 @@ __all__ = [
     "Counters",
     "Damage",
     "Database",
+    "DatabaseReader",
     "Dedupe",
     "Diff",
     "Directory",

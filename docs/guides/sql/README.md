@@ -150,6 +150,7 @@ the order matters, read it from `describe`.
 | [Tables and queries](tables.md)                           | the builder: conditions, joins, pages, updates, deletes |
 | [Deleted rows and versions](deleted-and-versions.md)      | deleted marks, restore, purge, edits from old versions  |
 | [Rows that include rows](include.md)                      | `include`: each row with the rows of a query            |
+| [One read over several databases](several-databases.md)   | `store.reader`: a join of two databases by their names  |
 | [Mirrors](mirror.md)                                      | a copy of another system's rows, and what changed       |
 | [Buckets and queues in a database](buckets-and-queues.md) | keys, jobs, files and events that commit with rows      |
 | [FTS5 and R*Tree](fts5.md)                                | SQLite's own full-text and spatial indexes              |

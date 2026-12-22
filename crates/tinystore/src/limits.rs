@@ -229,6 +229,10 @@ pub(crate) const MIRROR_IDLE_MILLIS: Limit = Limit::of("mirror run idle millis",
 /// The mirror's runs one connection holds open at once.
 #[cfg(all(feature = "sql", feature = "wire"))]
 pub(crate) const MIRROR_RUNS: Limit = Limit::of("mirror runs", 64, Kind::Alive);
+/// The databases one reader reads beside each other: what SQLite attaches to
+/// a connection as it is built.
+#[cfg(feature = "sql")]
+pub(crate) const READER_DATABASES: Limit = Limit::of("reader databases", 10, Kind::Item);
 /// One row a walk sends, its number what one message of its connection
 /// carries.
 #[cfg(all(feature = "sql", feature = "wire"))]
@@ -344,6 +348,7 @@ const INNER: &[Limit] = &[
     SNAPSHOT_MILLIS,
     MIRROR_IDLE_MILLIS,
     MIRROR_RUNS,
+    READER_DATABASES,
     ROW_BYTES,
     EVENTS_AT_ONE_TIME,
     HEAD_SAMPLES,

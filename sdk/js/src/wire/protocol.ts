@@ -231,6 +231,7 @@ export const methods = {
 	'sql.add': 0x030a,
 	'sql.commit': 0x030b,
 	'sql.drop': 0x030c,
+	'sql.reader': 0x030d,
 } as const
 
 export type Method = keyof typeof methods
@@ -14228,6 +14229,54 @@ export const SqlStatement = message(
 			}
 			r.leave()
 			return { handle: $handle, text: $text, values: $values, now: $now }
+		},
+	},
+)
+
+/**
+ * Opens a reader of several databases, each named in a statement by its name
+ * as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
+ * as they take a database's, and every other call refuses. Ten at most.
+ */
+export const SqlReader = message(
+	'sql.Reader',
+	{
+		/** their handles, in the order a table named without one is looked for */
+		databases: [1, list(uint)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.databases !== undefined) {
+				w.field(1)
+				w.array(v.databases.length)
+				for (const item0 of v.databases) {
+					w.uint(item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $databases: number[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: number[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.uint())
+						}
+						r.leave()
+						$databases = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { databases: $databases }
 		},
 	},
 )

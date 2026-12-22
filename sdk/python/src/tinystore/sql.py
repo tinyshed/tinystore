@@ -39,6 +39,7 @@ from ._wire.protocol import (
     SqlDone,
     SqlOpen,
     SqlQuery,
+    SqlReader,
     SqlRows,
     SqlStatement,
     SqlTxAnswer,
@@ -732,8 +733,11 @@ class Database:
     verb and runs on the writer, its rows given once it is durable.
     """
 
-    def __init__(self, link: Link, workers: set[Worker], name: str, opener: bytes) -> None:
+    def __init__(
+        self, link: Link, workers: set[Worker], name: str, opener: Opener, open_method: int | None = None
+    ) -> None:
         self.name = name
+        self._open_method = methods["sql.open"] if open_method is None else open_method
         self._label = f"sql {name}"
         self._link = link
         self._workers = workers
@@ -746,7 +750,11 @@ class Database:
         return self._label
 
     async def handle(self, connection: Connection) -> int:
-        return await handle_on(connection, methods["sql.open"], self._opener)
+        return await handle_on(connection, self._open_method, self._opener)
+
+    def reached_by(self, link: Link) -> bool:
+        """Whether the database is one of the store the link reaches."""
+        return self._link is link
 
     def statement(self, statement: Statement, /, *values: Any) -> BoundStatement:
         """A statement bound to this database, for a stream's where: it keeps a key to its one column's values.
@@ -1597,3 +1605,76 @@ class SqlTx:
         if failure is not None:
             raise error_of(failure.get("code", "internal"), failure.get("message", ""), failure.get("what"))
         return answer
+
+
+def open_reader(link: Link, workers: set[Worker], databases: Sequence[Database]) -> DatabaseReader:
+    """Opens a reader of databases, each a database of the store the link reaches."""
+    joined_name = ", ".join(database.name for database in databases)
+    for database in databases:
+        if not database.reached_by(link):
+            raise InvalidError(
+                f"sql {joined_name}: a reader reads its own store's databases, and {database.name} is another's"
+            )
+
+    async def opener(connection: Connection) -> bytes:
+        return SqlReader.encode(databases=[await database.handle(connection) for database in databases])
+
+    joined = Database(link, workers, joined_name, opener, methods["sql.reader"])
+    return DatabaseReader(joined, tuple(databases))
+
+
+class DatabaseReader:
+    """Several databases read by one statement, from ``store.reader``: each by its name as SQL's schema.
+
+    It only reads: a write goes through a database of its own.
+    """
+
+    def __init__(self, joined: Database, databases: tuple[Database, ...]) -> None:
+        self._joined = joined
+        self._databases = databases
+
+    def _reads(self) -> Database:
+        """What reads them, refused inside a transaction of one of them, whose writes it would not see."""
+        for database in self._databases:
+            database.refuse_around("a read of several databases")
+        return self._joined
+
+    @overload
+    async def all[T](self, of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
+    @overload
+    async def all(self, statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
+    async def all(self, first: Any, /, *rest: Any) -> list[Any]:
+        """Every row a statement gives, as a database's ``all`` reads them."""
+        return await self._reads().all(first, *rest)
+
+    @overload
+    async def one[T](self, of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
+    @overload
+    async def one(self, statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
+    async def one(self, first: Any, /, *rest: Any) -> Any:
+        """The one row a statement gives, or None, as a database's ``one`` reads it."""
+        return await self._reads().one(first, *rest)
+
+    @overload
+    async def scalar[T](self, of: type[T], statement: Statement, /, *values: Any) -> T: ...
+    @overload
+    async def scalar(self, statement: Statement, /, *values: Any) -> Any: ...
+    async def scalar(self, first: Any, /, *rest: Any) -> Any:
+        """The one value of the one row a statement gives, as a database's ``scalar`` reads it."""
+        return await self._reads().scalar(first, *rest)
+
+    async def columns(self, statement: Statement, /, *values: Any) -> dict[str, list[Any]]:
+        """What ``all`` gives, by its columns, as a database's ``columns`` reads them."""
+        return await self._reads().columns(statement, *values)
+
+    async def describe(self, statement: Statement, /, *values: Any) -> list[Column]:
+        """The columns a statement answers, its rows unread, as a database's ``describe`` says them."""
+        return await self._reads().describe(statement, *values)
+
+    @overload
+    def each[T](self, of: type[T], statement: Statement, /, *values: Any) -> AsyncIterator[T]: ...
+    @overload
+    def each(self, statement: Statement, /, *values: Any) -> AsyncIterator[dict[str, Any]]: ...
+    def each(self, first: Any, /, *rest: Any) -> AsyncIterator[Any]:
+        """The rows a statement gives, one at a time, as a database's ``each`` walks them: five seconds at most."""
+        return self._reads().each(first, *rest)

@@ -189,6 +189,7 @@ These contracts are what does not.
 - **SQL-25** A table's `delete` and a mirror's `gone` MUST mark a row with the store's clock, a test clock among them, in the unit the mark's column names: whole unix seconds, as `unixepoch()` gives them, or milliseconds, which a column named without a unit keeps; in every SDK, and a unit that is neither MUST be refused `invalid`.
 - **SQL-26** A mirror's run MUST write nothing before its commit, and its commit MUST write and answer what one `replace` of every part's rows would, in one write; a run never committed, closed, dropped, idle past five minutes, its connection gone or its store closed, MUST write nothing and leave nothing in the file; every SDK's `replace` MUST take a list or answer past one message, as a run.
 - **SQL-27** The pages of a query MUST together give every row it finds once, a page having a `next` only when a row follows it: by an order that ends in a unique column whatever is written between two pages, a row its cursor names gone among it; by an order whose last values rows share, at a page's edge too, while none of the rows that share them is written between the pages.
+- **SQL-28** A reader of several databases MUST answer a statement over them, each by its name, from what each had committed when the statement first read it, and MUST write to none of them however it is asked; it promises no one moment of them all. Inside a transaction of one of them it MUST be refused, as that database's own read is.
 
 ### Blobs
 

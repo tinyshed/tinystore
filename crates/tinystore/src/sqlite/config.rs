@@ -50,6 +50,17 @@ pub(crate) struct Config {
     /// The file is read beside the program that holds the store, which
     /// applies its migrations, rather than as a node's copy of its home.
     pub(crate) beside: bool,
+    /// The files its readers attach, each by its name, where the file is no
+    /// file of its own but several read as one: see `File::open_joined`.
+    pub(crate) joins: Vec<Join>,
+}
+
+/// A file read beside others: where it lies, and the schema a statement
+/// names it by, `app.notes`.
+#[derive(Clone, Debug)]
+pub(crate) struct Join {
+    pub(crate) name: String,
+    pub(crate) path: std::path::PathBuf,
 }
 
 /// Brings a copy to where its home stands now, or fails saying why not.
@@ -83,6 +94,7 @@ impl Default for Config {
             gate: None,
             catch_up: None,
             beside: false,
+            joins: Vec::new(),
         }
     }
 }

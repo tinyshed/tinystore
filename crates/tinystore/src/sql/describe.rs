@@ -9,7 +9,7 @@ use rusqlite::{Connection, Statement};
 
 use super::rows::{NOT_UTF8, failure};
 use super::statement::Sql;
-use crate::sqlite::given;
+use crate::sqlite::{given, quote_ident};
 use crate::{Error, Result};
 
 /// A column a statement answers: its name as its rows name it, and the type
@@ -27,8 +27,14 @@ pub struct Column {
 /// and reads none of the `?`s' values, which may be missing. One that writes
 /// is `invalid`: it would run on the writer, and its columns are its
 /// `returning`'s, which a read names as well.
-pub(crate) fn columns_on(connection: &Connection, statement: &Sql) -> Result<Vec<Column>> {
-    see_the_schema(connection)?;
+///
+/// `joins` names the databases the reader reads beside each other, none for
+/// a database's own reader.
+pub(crate) fn columns_on(connection: &Connection, joins: &[&str], statement: &Sql) -> Result<Vec<Column>> {
+    see_the_schema(connection, SCHEMA_VERSION)?;
+    for name in joins {
+        see_the_schema(connection, &format!("select count(*) from {}.sqlite_schema", quote_ident(name)))?;
+    }
     given(statement.text(), || {
         // Not kept: a kept statement compiled before a migration changed its
         // table names the old columns until it is stepped, and this is never
@@ -47,8 +53,8 @@ const WRITES: &str = "a statement is described as a read, and this one writes: d
 /// statement against the schema its connection read last, and notices that
 /// another connection changed it only when a statement steps: a reader
 /// another migration passed would describe the tables as they were.
-fn see_the_schema(connection: &Connection) -> Result<()> {
-    let mut version = connection.prepare_cached(SCHEMA_VERSION).map_err(|error| failure("its schema", error))?;
+fn see_the_schema(connection: &Connection, read: &str) -> Result<()> {
+    let mut version = connection.prepare_cached(read).map_err(|error| failure("its schema", error))?;
     version.query_row([], |_| Ok(())).map_err(|error| failure("its schema", error))
 }
 

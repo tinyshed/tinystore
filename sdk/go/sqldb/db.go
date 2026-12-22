@@ -509,13 +509,13 @@ func Each[T any](ctx context.Context, r Runner, text string, args ...any) iter.S
 // slices, one a column, by the column's name; a nil pointer where a row holds
 // NULL. For rows by the thousand, a chart's points: they come faster, and
 // nobody turns rows into columns after.
-func Columns[T any](ctx context.Context, db *DB, text string, args ...any) (T, error) {
+func Columns[T any](ctx context.Context, from Source, text string, args ...any) (T, error) {
 	var out T
 	statement := statementOf(text, args)
 	if statement.err != nil {
 		return out, statement.err
 	}
-	parts, err := db.download(ctx, statement, wire.MethodSqlColumns, func(handle uint64) []byte {
+	parts, err := from.source().download(ctx, statement, wire.MethodSqlColumns, func(handle uint64) []byte {
 		return wire.Encode(&wire.SqlStatement{Handle: handle, Text: statement.text, Values: statement.values})
 	})
 	if err != nil {
@@ -564,7 +564,8 @@ type Column struct {
 // invalid.
 //
 //	columns, err := sqldb.Describe(ctx, db, "select id, title from notes where author_id = ?")
-func Describe(ctx context.Context, db *DB, text string, args ...any) ([]Column, error) {
+func Describe(ctx context.Context, from Source, text string, args ...any) ([]Column, error) {
+	db := from.source()
 	statement := Piece{text: text}
 	if len(args) > 0 {
 		statement = statementOf(text, args)

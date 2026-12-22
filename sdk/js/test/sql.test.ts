@@ -461,6 +461,39 @@ for (const way of ways) {
 		})
 
 		// contract: SQL-16
+		// contract: SQL-28
+		test('a reader joins two databases by their names, and neither writes nor reads inside a transaction of one', async () => {
+			const lms = await store.database('lms')
+			const university = await store.database('university')
+			await lms.exec`create table enrolments (user_id integer, course_id integer) strict`
+			await university.exec`create table courses (id integer primary key, title text) strict`
+			await university.exec`insert into courses values (1, 'Algebra'), (2, 'Physics')`
+			await lms.exec`insert into enrolments values (7, 2), (7, 1), (8, 1)`
+			const both = store.reader([lms, university])
+			const of = (user: number) =>
+				sql`select c.title from lms.enrolments e join university.courses c on c.id = e.course_id
+					where e.user_id = ${user} order by c.title`
+			expect(await both.all<{ title: string }>(of(7))).toEqual([
+				{ title: 'Algebra' },
+				{ title: 'Physics' },
+			])
+			expect(await both.one<{ title: string }>(of(8))).toEqual({ title: 'Algebra' })
+			expect(await both.scalar<number>`select count(*) from university.courses`).toBe(2)
+			expect(await both.columns<{ title: string }>(of(7))).toEqual({
+				title: ['Algebra', 'Physics'],
+			})
+			expect(await both.describe(of(7))).toEqual([{ name: 'title', type: 'TEXT' }])
+			expect(await Array.fromAsync(both.each<{ title: string }>(of(7)))).toHaveLength(2)
+
+			const written = await caught(both.all`delete from lms.enrolments returning user_id`)
+			expect(written).toBeInstanceOf(InvalidError)
+			expect((written as Error).message).toContain('only reads')
+			await university.tx(async () => {
+				expect(await caught(both.all(of(7)))).toBeInstanceOf(InvalidError)
+			})
+			expect(await lms.scalar<number>`select count(*) from enrolments`).toBe(3)
+		})
+
 		test('describe names the columns of a statement that answers no row, in its order', async () => {
 			const columns =
 				await app.describe`select host, ts, cpu * 2 as twice from samples where ts = ${-1}`

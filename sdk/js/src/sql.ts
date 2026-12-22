@@ -68,6 +68,7 @@ import {
 	SqlDone,
 	SqlOpen,
 	SqlQuery,
+	SqlReader,
 	SqlRows,
 	SqlStatement,
 	SqlTxAnswer,
@@ -855,14 +856,22 @@ export class Database implements Runner, Home {
 	readonly name: string
 	readonly label: string
 	readonly #link: Link
-	readonly #open: Uint8Array
+	readonly #open: Open
+	readonly #openMethod: number
 	readonly #workers: Set<Worker>
 	/** the buckets and queues kept in the file, by their open: a transaction opens them first */
 	readonly #guests = new Map<string, { method: number; open: Open }>()
 
 	/** Databases come from `store.database`. */
-	constructor(link: Link, workers: Set<Worker>, name: string, open: Uint8Array) {
+	constructor(
+		link: Link,
+		workers: Set<Worker>,
+		name: string,
+		open: Open,
+		openMethod: number = methods['sql.open'],
+	) {
 		this.#link = link
+		this.#openMethod = openMethod
 		this.#workers = workers
 		this.name = name
 		this.label = `sql ${name}`
@@ -871,7 +880,7 @@ export class Database implements Runner, Home {
 	}
 
 	handle(connection: Connection): Promise<number> {
-		return handleOn(connection, methods['sql.open'], this.#open)
+		return handleOn(connection, this.#openMethod, this.#open)
 	}
 
 	keep(
@@ -1313,6 +1322,82 @@ export class Database implements Runner, Home {
 			return connection.session.call(methods['sql.exec'], body)
 		})
 		return doneOf(SqlDone.decode(answered))
+	}
+}
+
+/** Opens a reader of `databases`, each a database of the store `link` reaches. */
+export function openReader(
+	link: Link,
+	workers: Set<Worker>,
+	databases: readonly Database[],
+): DatabaseReader {
+	const name = databases.map(database => database.name).join(', ')
+	for (const database of databases) {
+		if (reachOf(database)?.link !== link) {
+			throw new InvalidError(
+				`sql ${name}: a reader reads its own store's databases, and ${database.name} is another's`,
+			)
+		}
+	}
+	const open: Open = async connection =>
+		SqlReader.encode({
+			databases: await Promise.all(databases.map(each => each.handle(connection))),
+		})
+	const joined = new Database(link, workers, name, open, methods['sql.reader'])
+	return new DatabaseReader(joined, databases)
+}
+
+/**
+ * Several databases read by one statement, from `store.reader`: each by its
+ * name as SQL's schema. It only reads: a write goes through a database of
+ * its own.
+ */
+export class DatabaseReader {
+	readonly #joined: Database
+	readonly #databases: readonly Database[]
+
+	/** Readers come from `store.reader`. */
+	constructor(joined: Database, databases: readonly Database[]) {
+		this.#joined = joined
+		this.#databases = databases
+	}
+
+	/** What reads them, refused inside a transaction of one of them, whose writes it would not see. */
+	#reads(): Database {
+		for (const database of this.#databases) {
+			reachOf(database)?.refuseAround('a read of several databases')
+		}
+		return this.#joined
+	}
+
+	/** Every row a statement gives, as a database's `all` reads them. */
+	async all<T = Row>(...statement: Statement): Promise<T[]> {
+		return this.#reads().all<T>(...statement)
+	}
+
+	/** The one row a statement gives, or undefined, as a database's `one` reads it. */
+	async one<T = Row>(...statement: Statement): Promise<T | undefined> {
+		return this.#reads().one<T>(...statement)
+	}
+
+	/** The one value of the one row a statement gives, as a database's `scalar` reads it. */
+	async scalar<T = SqlValue>(...statement: Statement): Promise<T> {
+		return this.#reads().scalar<T>(...statement)
+	}
+
+	/** What `all` gives, by its columns, as a database's `columns` reads them. */
+	async columns<T = Row>(...statement: Statement): Promise<Columns<T>> {
+		return this.#reads().columns<T>(...statement)
+	}
+
+	/** The columns a statement answers, its rows unread, as a database's `describe` says them. */
+	async describe(...statement: Statement): Promise<Column[]> {
+		return this.#reads().describe(...statement)
+	}
+
+	/** The rows a statement gives, one at a time, as a database's `each` walks them: five seconds at most. */
+	async *each<T = Row>(...statement: Statement): AsyncGenerator<T> {
+		yield* this.#reads().each<T>(...statement)
 	}
 }
 

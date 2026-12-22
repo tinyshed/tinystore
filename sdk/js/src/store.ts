@@ -87,7 +87,13 @@ import {
 	SearchIndex,
 	searchMany,
 } from './search.ts'
-import { type Database, type DatabaseOptions, openDatabase } from './sql.ts'
+import {
+	type Database,
+	type DatabaseOptions,
+	type DatabaseReader,
+	openDatabase,
+	openReader,
+} from './sql.ts'
 import { type Duration, ms, type Time, unixMs } from './time.ts'
 import { runTx, type Tx } from './tx.ts'
 
@@ -557,6 +563,25 @@ export class Store implements AsyncDisposable {
 	 */
 	database(name: string, options?: DatabaseOptions): Promise<Database> {
 		return openDatabase(this.#link, this.#workers, name, options)
+	}
+
+	/**
+	 * Reads several of the store's databases in one statement, each by its
+	 * name as SQL's schema, up to ten. It only reads: a write goes through a
+	 * database of its own, and no transaction is over two. Each is read as it
+	 * stood when the statement first read it, which is no one moment of them all.
+	 *
+	 *     const both = store.reader([lms, university])
+	 *     const enrolled = await both.all<{ title: string }>`
+	 *       select c.title from lms.enrolments e
+	 *       join university.courses c on c.id = e.course_id
+	 *       where e.user_id = ${userId}`
+	 *
+	 * A name SQL reads as something else is quoted, `"my-app".notes`. Open it
+	 * once, beside the databases.
+	 */
+	reader(databases: readonly Database[]): DatabaseReader {
+		return openReader(this.#link, this.#workers, databases)
 	}
 
 	/**

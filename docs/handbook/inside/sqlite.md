@@ -106,6 +106,10 @@ pages that a node uses to copy files. A page written there would break the
 tables of the file for every reader and every copy.
 Pragmas that only read, such as `pragma table_info(messages)`, still work.
 
+A [reader of several databases](../../guides/sql/several-databases.md) has
+connections of its own. Each attaches its databases as it opens, before it
+runs a statement, and only reads them.
+
 ## Statements prepared once
 
 The SQL of every engine is a named constant beside the function that runs

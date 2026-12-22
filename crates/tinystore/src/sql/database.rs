@@ -244,7 +244,8 @@ impl Database {
     /// ```
     pub fn describe(&self, statement: impl Into<Sql>) -> Result<Vec<Column>> {
         let statement = statement.into();
-        let described = self.base.file().read(|connection| describe::columns_on(connection, &statement));
+        let described =
+            self.base.file().read(|connection| describe::columns_on(connection, &self.base.joins(), &statement));
         described.map_err(|error| self.base.failed(&statement, error))
     }
 
@@ -466,6 +467,7 @@ impl Database {
         match self.base.file().read(|connection| run::read(connection, statement, wanted, held))? {
             Read::Rows(rows) => Ok(Some(rows)),
             Read::Writes => {
+                self.base.takes_writes()?;
                 self.base.remember_write(statement.text());
                 Ok(None)
             }
@@ -504,6 +506,22 @@ impl Database {
     /// The store the database is open in, while it is open.
     pub(crate) fn store(&self) -> Result<Store> {
         self.base.shared.store()
+    }
+
+    pub(super) fn base(&self) -> &Arc<Base> {
+        &self.base
+    }
+
+    /// What reads several databases, as a database that takes no write.
+    pub(super) fn over(base: Arc<Base>) -> Database {
+        Database { base }
+    }
+
+    /// Refuses a call that writes, or keeps something in the file, of what
+    /// reads several databases.
+    #[cfg(feature = "wire")]
+    pub(crate) fn takes_writes(&self) -> Result<()> {
+        self.base.takes_writes().map_err(|error| error.within(self.base.describe()))
     }
 
     /// The database's file, which a walk of its rows reads.

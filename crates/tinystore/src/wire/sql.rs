@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use super::codec::{Cell, Map, Message};
 use super::protocol::{
     Empty, Failure, Handle, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed, SqlDescribedColumn,
-    SqlDiff, SqlDone, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlRows, SqlRun, SqlStatement, SqlText, SqlTxAnswer,
-    SqlTxCall, SqlTxOpen, method,
+    SqlDiff, SqlDone, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows, SqlRun, SqlStatement, SqlText,
+    SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
 };
 use super::{Route, codec, msgpack};
 use crate::engine::SharedFile;
@@ -68,8 +68,17 @@ pub(crate) struct Handles {
 }
 
 impl Handles {
-    fn database(&self, handle: u64) -> Result<Database, Failure> {
+    /// The database `handle` names, or the reader of several, to read.
+    fn read(&self, handle: u64) -> Result<Database, Failure> {
         self.open.get(handle, || format!("handle {handle} names no database this connection opened"))
+    }
+
+    /// The database `handle` names, to write or to keep something in: a
+    /// reader of several is refused.
+    fn database(&self, handle: u64) -> Result<Database, Failure> {
+        let database = self.read(handle)?;
+        database.takes_writes()?;
+        Ok(database)
     }
 
     /// The file of the database `handle` names, for a bucket or a queue
@@ -126,6 +135,7 @@ pub(crate) fn call(store: &Store, handles: &Handles, called: u16, body: &[u8], r
     match called {
         method::SQL_OPEN => open(store, handles, SqlOpen::decode(body)?, read_only),
         method::SQL_DESCRIBE => describe(handles, SqlStatement::decode(body)?),
+        method::SQL_READER => reader(store, handles, &SqlReader::decode(body)?),
         method::SQL_BEGIN => run::begin(handles, SqlBegin::decode(body)?),
         method::SQL_DROP => run::drop(handles, SqlRun::decode(body)?),
         other => Err(Failure::unimplemented(format!("method {other:#06x}"))),
@@ -159,10 +169,18 @@ fn open(store: &Store, handles: &Handles, asked: SqlOpen, read_only: bool) -> An
     Ok(Handle { handle }.encode())
 }
 
+/// Opens a reader of several databases the connection opened, by a handle
+/// `sql.query`, `sql.columns` and `sql.describe` take as a database's.
+fn reader(store: &Store, handles: &Handles, asked: &SqlReader) -> Answered {
+    let databases = asked.databases.iter().map(|handle| handles.database(*handle)).collect::<Result<Vec<_>, _>>()?;
+    let reader = store.reader(&databases)?;
+    Ok(Handle { handle: handles.open.keep(reader.database().clone()) }.encode())
+}
+
 /// A statement's columns, compiled on a reader and run not at all: a read,
 /// which a read connection may ask too.
 fn describe(handles: &Handles, asked: SqlStatement) -> Answered {
-    let database = handles.database(asked.handle)?;
+    let database = handles.read(asked.handle)?;
     let values = stamped(asked.values, asked.now.as_deref(), || database.now())?;
     let columns = database.describe(statement(asked.text, values)?)?;
     let columns = columns.into_iter().map(|column| SqlDescribedColumn { name: column.name, declared: column.declared });
@@ -295,7 +313,7 @@ pub(crate) fn query(
     }
     if called == method::SQL_COLUMNS {
         let asked = SqlStatement::decode(body).and_then(|asked| {
-            let database = handles.database(asked.handle)?;
+            let database = handles.read(asked.handle)?;
             let values = stamped(asked.values, asked.now.as_deref(), || database.now())?;
             Ok((database, statement(asked.text, values)?, Wanted::All))
         });
@@ -307,7 +325,7 @@ pub(crate) fn query(
     {
         let walked = asked.and_then(|asked| {
             let key = asked.order.map(|order| order.into_iter().map(key_of).collect());
-            Ok((handles.database(asked.handle)?, statement(asked.text, asked.values)?, key))
+            Ok((handles.read(asked.handle)?, statement(asked.text, asked.values)?, key))
         });
         return walk(walked, link, read_only, done);
     }
@@ -315,7 +333,7 @@ pub(crate) fn query(
         let wanted = Wanted::named(&asked.want).ok_or_else(|| {
             Failure::invalid(format!("want {:?}: a query wants all, one, scalar or each", asked.want))
         })?;
-        Ok((handles.database(asked.handle)?, statement(asked.text, asked.values)?, wanted))
+        Ok((handles.read(asked.handle)?, statement(asked.text, asked.values)?, wanted))
     });
     read_into::<Kept<RowBytes>>(asked, link, read_only, done);
 }

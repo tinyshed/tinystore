@@ -273,6 +273,39 @@ async def test_a_statement_gives_by_its_columns_what_it_gives_by_its_rows(app: t
         assert await app.scalar("select ?", integer) == integer
 
 
+# contract: SQL-28
+async def test_a_reader_joins_two_databases_by_their_names_and_neither_writes_nor_reads_inside_a_transaction_of_one(
+    store: tinystore.Store,
+) -> None:
+    lms = await store.database("lms")
+    university = await store.database("university")
+    await lms.exec("create table enrolments (user_id integer, course_id integer) strict")
+    await university.exec("create table courses (id integer primary key, title text) strict")
+    await university.exec("insert into courses values (1, 'Algebra'), (2, 'Physics')")
+    await lms.exec("insert into enrolments values (7, 2), (7, 1), (8, 1)")
+    both = store.reader([lms, university])
+    statement = (
+        "select c.title from lms.enrolments e join university.courses c on c.id = e.course_id "
+        "where e.user_id = ? order by c.title"
+    )
+    assert await both.all(statement, 7) == [{"title": "Algebra"}, {"title": "Physics"}]
+    assert await both.one(statement, 8) == {"title": "Algebra"}
+    assert await both.scalar("select count(*) from university.courses") == 2
+    assert await both.columns(statement, 7) == {"title": ["Algebra", "Physics"]}
+    assert await both.describe(statement) == [tinystore.Column("title", "TEXT")]
+    assert [row["title"] async for row in both.each(statement, 7)] == ["Algebra", "Physics"]
+
+    with pytest.raises(tinystore.InvalidError, match="only reads"):
+        await both.all("delete from lms.enrolments returning user_id")
+
+    async def inside(_tx: tinystore.SqlTx) -> None:
+        with pytest.raises(tinystore.InvalidError):
+            await both.all(statement, 7)
+
+    await university.tx(inside)
+    assert await lms.scalar("select count(*) from enrolments") == 3
+
+
 # contract: SQL-16
 async def test_describe_names_the_columns_of_a_statement_that_answers_no_row_in_its_order(
     app: tinystore.Database,

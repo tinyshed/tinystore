@@ -177,7 +177,7 @@ connection for everyone after it (contract SQL-02):
 |-----------------------------------------|------------------------------------------------------------------------------------|
 | `pragma foreign_keys = on`, any setting | it would stay set on the writer every write shares                                 |
 | `begin`, `commit`, `savepoint`          | the migrations already run in one transaction                                      |
-| `attach database`                       | a database is one file; two engines never share a commit by accident               |
+| `attach database`                       | a database is one file; [a reader](several-databases.md) joins several             |
 | `create temp table`, a temporary object | it would stay on the writer, and later writes to its name would never reach a file |
 
 A pragma that only reads, `pragma table_info(orders)`, is allowed.

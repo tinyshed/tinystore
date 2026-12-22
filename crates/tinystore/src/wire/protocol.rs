@@ -14486,6 +14486,51 @@ impl Message for SqlStatement {
     }
 }
 
+/// Opens a reader of several databases, each named in a statement by its name
+/// as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
+/// as they take a database's, and every other call refuses. Ten at most.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlReader {
+    /// Their handles, in the order a table named without one is looked for.
+    pub(crate) databases: Vec<u64>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlReader {
+    const NAME: &'static str = "sql.Reader";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.databases = codec::list(r, "databases", codec::uint)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.databases.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.databases, codec::write_uint);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.databases, |_| 9)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.databases.is_empty()
+    }
+}
+
 /// A column a statement's rows are ordered by, named as its rows name it.
 #[cfg(feature = "sql")]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -16033,6 +16078,8 @@ pub(crate) mod method {
     pub(crate) const SQL_COMMIT: u16 = 0x030b;
     #[cfg(feature = "sql")]
     pub(crate) const SQL_DROP: u16 = 0x030c;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_READER: u16 = 0x030d;
 
     /// Who may call a method: the word its schema line starts with.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16321,6 +16368,8 @@ pub(crate) mod method {
             SQL_COMMIT => Some(Access::Write),
             #[cfg(feature = "sql")]
             SQL_DROP => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_READER => Some(Access::Read),
             _ => None,
         }
     }
@@ -16606,6 +16655,8 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("sql.commit", 0x030b, "download"),
     #[cfg(feature = "sql")]
     ("sql.drop", 0x030c, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.reader", 0x030d, "call"),
 ];
 
 /// A body of the message `name` read and written again, and the size the message
@@ -17036,6 +17087,8 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "sql.Text" => SqlText::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]
         "sql.Statement" => SqlStatement::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Reader" => SqlReader::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]
         "sql.Order" => SqlOrder::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]

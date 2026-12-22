@@ -876,6 +876,54 @@ fn a_copy_s_readers_paused_hold_its_file_open_nowhere_and_their_reads_wait_for_w
     assert_eq!(reading.join().unwrap(), 2, "the read that waited reads the file that took the copy's place");
 }
 
+#[cfg(all(feature = "replication", feature = "sql"))]
+#[test]
+fn readers_of_a_copy_beside_another_file_let_go_of_it_while_a_snapshot_takes_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let filled = |name: &str, row: &str| {
+        let file = File::open(dir.path().join(name), Config::default()).unwrap();
+        file.transaction(|tx| {
+            tx.execute_batch("create table t (id integer primary key, v text not null unique)")
+                .map_err(|error| sql_error("create t", error))
+        })
+        .unwrap();
+        insert(&file, row).unwrap();
+        file.close().unwrap();
+    };
+    filled("copy.db", "old");
+    filled("snapshot.db", "new");
+    filled("beside.db", "beside");
+    let copy = File::open_copy(dir.path().join("copy.db"), Config::default()).unwrap();
+    let beside = File::open(dir.path().join("beside.db"), Config::default()).unwrap();
+    let both = File::open_joined("both", &[("copy", &copy), ("beside", &beside)], Config::default()).unwrap();
+    let read = |both: &File| -> String {
+        both.read(|connection| {
+            connection
+                .query_row(
+                    "select group_concat(v) from (select v from copy.t union all select v from beside.t)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql_error("both", error))
+        })
+        .unwrap()
+    };
+    assert_eq!(read(&both), "old,beside");
+
+    let readers = copy.switch().readers().unwrap();
+    readers.pause(Duration::from_secs(1)).unwrap();
+    assert_eq!(both.readers_open(), 0);
+    let later = File::open_joined("later", &[("copy", &copy), ("beside", &beside)], Config::default()).unwrap();
+    for left in ["copy.db-wal", "copy.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(left));
+    }
+    // fails on Windows while any connection holds the copy open
+    std::fs::rename(dir.path().join("snapshot.db"), dir.path().join("copy.db")).unwrap();
+    readers.resume();
+    assert_eq!(read(&both), "new,beside");
+    assert_eq!(read(&later), "new,beside", "readers opened during the pause are let go with the others");
+}
+
 /// A settler that panics once, as an engine kept in the file might.
 struct PanicsOnce(std::sync::atomic::AtomicBool);
 

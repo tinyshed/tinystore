@@ -259,6 +259,7 @@ export {
 	type Columns,
 	type Database,
 	type DatabaseOptions,
+	type DatabaseReader,
 	type Done,
 	type Migrations,
 	type Row,

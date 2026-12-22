@@ -189,6 +189,7 @@ methods: dict[str, int] = {
     "sql.add": 0x030A,
     "sql.commit": 0x030B,
     "sql.drop": 0x030C,
+    "sql.reader": 0x030D,
 }
 
 
@@ -11690,6 +11691,47 @@ SqlStatement = Message(
 )
 
 
+def _write_sql_reader(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("databases")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            w.uint(item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_reader(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [r.uint() for _ in range(r.array())]
+                r.leave()
+                read["databases"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Opens a reader of several databases, each named in a statement by its name
+# as SQL's schema: a handle that sql.query, sql.columns and sql.describe take
+# as they take a database's, and every other call refuses. Ten at most.
+SqlReader = Message(
+    "sql.Reader",
+    {
+        # their handles, in the order a table named without one is looked for
+        "databases": (1, list_(uint)),
+    },
+    _write_sql_reader,
+    _read_sql_reader,
+)
+
+
 def _write_sql_order(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -14351,6 +14393,7 @@ messages: dict[str, Message] = {
     "sql.Open": SqlOpen,
     "sql.Text": SqlText,
     "sql.Statement": SqlStatement,
+    "sql.Reader": SqlReader,
     "sql.Order": SqlOrder,
     "sql.Query": SqlQuery,
     "sql.Rows": SqlRows,

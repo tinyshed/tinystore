@@ -460,6 +460,50 @@ func TestAStatementGivesByItsColumnsWhatItGivesByItsRows(t *testing.T) {
 	})
 }
 
+// contract: SQL-28
+func TestAReaderJoinsTwoDatabasesByTheirNamesAndWritesToNeither(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		lms := ways.Must(sqldb.Open(ctx, store, "lms"))
+		university := ways.Must(sqldb.Open(ctx, store, "university"))
+		ways.Must(lms.Exec(ctx, `create table enrolments (user_id integer, course_id integer) strict`))
+		ways.Must(university.Exec(ctx, `create table courses (id integer primary key, title text) strict`))
+		ways.Must(university.Exec(ctx, `insert into courses values (1, 'Algebra'), (2, 'Physics')`))
+		ways.Must(lms.Exec(ctx, `insert into enrolments values (7, 2), (7, 1), (8, 1)`))
+		both := ways.Must(sqldb.OpenReader(ctx, store, lms, university))
+		statement := `select c.title from lms.enrolments e join university.courses c on c.id = e.course_id
+			where e.user_id = ? order by c.title`
+		if titles := ways.Must(sqldb.All[string](ctx, both, statement, 7)); !slices.Equal(titles, []string{"Algebra", "Physics"}) {
+			t.Fatalf("titles %v", titles)
+		}
+		if columns := ways.Must(sqldb.Describe(ctx, both, statement)); !slices.Equal(columns, []sqldb.Column{{Name: "title", Type: "TEXT"}}) {
+			t.Fatalf("columns %+v", columns)
+		}
+		type titles struct{ Title []string }
+		if columns := ways.Must(sqldb.Columns[titles](ctx, both, statement, 8)); !slices.Equal(columns.Title, []string{"Algebra"}) {
+			t.Fatalf("columns %+v", columns)
+		}
+		walked := 0
+		for _, err := range sqldb.Each[string](ctx, both, statement, 7) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			walked++
+		}
+		if walked != 2 {
+			t.Fatalf("walked %d rows", walked)
+		}
+		_, err := sqldb.All[int64](ctx, both, `delete from lms.enrolments returning user_id`)
+		is(t, err, tinystore.ErrInvalid)
+		if !strings.Contains(err.Error(), "only reads") {
+			t.Fatalf("a write through a reader: %v", err)
+		}
+		if left := ways.Must(sqldb.Scalar[int64](ctx, lms, `select count(*) from enrolments`)); left != 3 {
+			t.Fatalf("%d enrolments left", left)
+		}
+	})
+}
+
 // contract: SQL-16
 func TestDescribeNamesTheColumnsOfAStatementThatAnswersNoRowInItsOrder(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {

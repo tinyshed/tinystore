@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
+#[cfg(feature = "replication")]
+use std::sync::Weak;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
@@ -10,6 +12,8 @@ use super::Config;
 use super::connection::{self, Role, execute, sql_error};
 use super::given::own;
 use crate::cancel::{self, Given};
+#[cfg(feature = "replication")]
+use crate::sync::lock;
 use crate::{Error, ErrorKind, Result};
 
 /// How often a reader that comes back goes to the read that has waited
@@ -27,6 +31,9 @@ pub(crate) struct Readers {
     path: PathBuf,
     config: Arc<Config>,
     pool: Mutex<Pool>,
+    /// The readers that read this file beside others, which pause with it.
+    #[cfg(feature = "replication")]
+    joined: Mutex<Vec<Weak<Readers>>>,
 }
 
 #[derive(Default)]
@@ -46,8 +53,9 @@ struct Pool {
     fair_from: Option<Instant>,
     closed: bool,
     /// The file is being replaced, a copy by a snapshot: no reader opens, one
-    /// that comes back closes, and reads wait.
-    paused: bool,
+    /// that comes back closes, and reads wait. Counted, since readers of
+    /// several files pause with each of them.
+    paused: usize,
 }
 
 struct Idle {
@@ -65,7 +73,13 @@ struct Waiter {
 
 impl Readers {
     pub(crate) fn new(path: PathBuf, config: Arc<Config>) -> Self {
-        Self { path, config, pool: Mutex::new(Pool::default()) }
+        Self {
+            path,
+            config,
+            pool: Mutex::new(Pool::default()),
+            #[cfg(feature = "replication")]
+            joined: Mutex::default(),
+        }
     }
 
     /// Runs `read` in one read transaction, so every statement it runs sees the
@@ -124,30 +138,20 @@ impl Readers {
 
     /// Closes every reader, the idle at once and those in use as they come
     /// back, and holds new reads waiting until `resume`: a copy's file is then
-    /// open nowhere, and a snapshot can take its place. A read still under way
+    /// open nowhere, and a snapshot can take its place. The readers that read
+    /// the file beside others are held with its own. A read still under way
     /// after `at_most` fails the pause, and the readers go on.
-    ///
-    /// A reader given to a read that has not woken to take it yet closes too,
-    /// and that read goes back to the front of the line, where `resume` wakes
-    /// it: out of the line, it would sleep out its whole patience.
     #[cfg(feature = "replication")]
     pub(crate) fn pause(&self, at_most: std::time::Duration) -> Result<()> {
-        let (idle, handed) = {
-            let mut pool = self.lock();
-            pool.paused = true;
-            let idle = std::mem::take(&mut pool.idle);
-            let handed = std::mem::take(&mut pool.handed);
-            pool.open -= idle.len() + handed.len();
-            let mut taken = Vec::with_capacity(handed.len());
-            for (waiter, connection) in handed.into_iter().rev() {
-                pool.waiting.push_front(waiter);
-                taken.push(connection);
-            }
-            (idle, taken)
+        let beside = {
+            let joined = lock(&self.joined);
+            self.hold(1);
+            let beside: Vec<Arc<Readers>> = joined.iter().filter_map(Weak::upgrade).collect();
+            beside.iter().for_each(|readers| readers.hold(1));
+            beside
         };
-        drop((idle, handed));
         let deadline = Instant::now() + at_most;
-        while self.lock().open > 0 {
+        while self.open() > 0 || beside.iter().any(|readers| readers.open() > 0) {
             if Instant::now() >= deadline {
                 self.resume();
                 return Err(Error::new(
@@ -163,9 +167,54 @@ impl Readers {
     /// Lets reads open readers again after a `pause`.
     #[cfg(feature = "replication")]
     pub(crate) fn resume(&self) {
+        let joined = lock(&self.joined);
+        self.let_go();
+        joined.iter().filter_map(Weak::upgrade).for_each(|readers| readers.let_go());
+    }
+
+    /// Has `readers`, new and open nowhere yet, which read this file beside
+    /// others, pause with it from now on, and at once where it is paused.
+    #[cfg(feature = "replication")]
+    pub(super) fn join(&self, readers: &Arc<Readers>) {
+        let mut joined = lock(&self.joined);
+        joined.retain(|readers| readers.strong_count() > 0);
+        joined.push(Arc::downgrade(readers));
+        let paused = self.lock().paused;
+        readers.hold(paused);
+    }
+
+    /// Holds new reads waiting until as many calls of `let_go`, and closes
+    /// the readers that no read uses.
+    ///
+    /// A reader given to a read that has not woken to take it yet closes too,
+    /// and that read goes back to the front of the line, where `let_go` wakes
+    /// it: out of the line, it would sleep out its whole patience.
+    #[cfg(feature = "replication")]
+    fn hold(&self, times: usize) {
+        if times == 0 {
+            return;
+        }
+        let (idle, handed) = {
+            let mut pool = self.lock();
+            pool.paused += times;
+            let idle = std::mem::take(&mut pool.idle);
+            let handed = std::mem::take(&mut pool.handed);
+            pool.open -= idle.len() + handed.len();
+            let mut taken = Vec::with_capacity(handed.len());
+            for (waiter, connection) in handed.into_iter().rev() {
+                pool.waiting.push_front(waiter);
+                taken.push(connection);
+            }
+            (idle, taken)
+        };
+        drop((idle, handed));
+    }
+
+    #[cfg(feature = "replication")]
+    fn let_go(&self) {
         let waiting: Vec<Thread> = {
             let mut pool = self.lock();
-            pool.paused = false;
+            pool.paused -= 1;
             pool.waiting.iter().map(|waiter| waiter.thread.clone()).collect()
         };
         waiting.iter().for_each(Thread::unpark);
@@ -202,7 +251,7 @@ impl Readers {
                 pool.leave(ticket);
                 return Ok(idle.connection);
             }
-            if pool.open < self.config.readers && !pool.paused {
+            if pool.open < self.config.readers && pool.paused == 0 {
                 pool.leave(ticket);
                 pool.open += 1;
                 drop(pool);
@@ -215,7 +264,7 @@ impl Readers {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 pool.leave(ticket);
-                let why = if pool.paused {
+                let why = if pool.paused > 0 {
                     "its readers are paused while a snapshot takes the file's place".to_owned()
                 } else {
                     format!("all {} readers are busy", self.config.readers)
@@ -244,7 +293,7 @@ impl Readers {
             return Err(Error::closed(format!("{}: a read", self.path.display())));
         }
         if pool.waiting.is_empty()
-            && !pool.paused
+            && pool.paused == 0
             && let Some(idle) = pool.idle.pop()
         {
             return Ok(idle.connection);
@@ -254,12 +303,16 @@ impl Readers {
     }
 
     fn open_one(&self) -> Result<Connection> {
-        connection::open(&self.path, &self.config, Role::Reader).inspect_err(|_| self.discard())
+        let opened = match self.config.joins.is_empty() {
+            true => connection::open(&self.path, &self.config, Role::Reader),
+            false => connection::open_joined(&self.config),
+        };
+        opened.inspect_err(|_| self.discard())
     }
 
     fn give_back(&self, connection: Connection) {
         let mut pool = self.lock();
-        if pool.closed || pool.paused {
+        if pool.closed || pool.paused > 0 {
             pool.open -= 1;
             drop(pool);
             drop(connection);
