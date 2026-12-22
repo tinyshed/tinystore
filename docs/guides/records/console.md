@@ -44,8 +44,41 @@ let log = store.logger("api").console(Format::Json).time(Time::Full).hide_stream
 | `to`         | where lines go                                            | standard error                      |
 | `level`      | the least level kept and printed, or `{ store, console }` | every level                         |
 
-`console: 'off'` prints nothing and keeps every line: a server that ships its
-console elsewhere, or a test.
+`console: 'off'` prints nothing and keeps every line. Use it when your program
+[prints its lines already](#your-program-already-has-a-console), when a server
+ships its console elsewhere, or in a test.
+
+## Your program already has a console
+
+If your program or framework already prints its log lines, a store's logger
+beside it prints each line a second time. Turn the logger's console off. The
+store keeps every line:
+
+```ts
+const kept = store.logger('game', { console: 'off' }) // prints nothing, keeps every line
+```
+
+```python
+logging.getLogger().addHandler(store.log_handler("game", console="off"))  # beside the handler that prints
+```
+
+```go
+kept := records.NewHandler(store, "game", console.Off) // a slog.Handler beside the one that prints
+```
+
+```rust
+let console = tracing_subscriber::fmt::layer(); // the console your program has already
+let kept = store.logger("game").console(Format::Off).layer()?; // prints nothing, keeps every line
+tracing_subscriber::registry().with(console).with(kept).init();
+```
+
+<div data-for="rust">
+
+In Rust, this is what you want with a framework that sets up `tracing` with a
+console layer of its own, as bevy does. Give the framework the store's layer
+as its extra layer, with `.console(Format::Off)`.
+
+</div>
 
 ## Control characters in what you log
 

@@ -117,6 +117,10 @@ docker run -v /srv/chat:/data -p 7443:7443 ghcr.io/tinyshed/tinystore:0.14 \
   serve /data --listen tls://0.0.0.0:7443 --tls-cert /data/cert.pem --tls-key /data/key.pem --tokens /data/tokens.txt
 ```
 
+This runs the server in a container of its own. When your app runs in
+containers and starts a sidecar itself, see [Rolling
+deploys](../../handbook/production/rolling-deploys.md).
+
 ## Nodes
 
 `--node-listen`, `--from` and `--node-config` each make the store a node:

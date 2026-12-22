@@ -78,6 +78,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [What TinyStore promises](handbook/production/promises.md)
 - [Limits and defaults](handbook/production/limits.md)
 - [Running it](handbook/production/running-it.md)
+- [Rolling deploys](handbook/production/rolling-deploys.md)
 - [Benchmarks](handbook/production/benchmarks.md)
 
 ## Guides
@@ -86,6 +87,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 
 - [All engines](guides/README.md)
 - [Connecting](guides/connecting.md)
+- [Single-file builds](guides/single-file.md)
 
 ### SQL
 
@@ -170,6 +172,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 
 - [Overview](guides/config/README.md)
 - [Layers and files](guides/config/layers.md)
+- [From process.env and dotenv](guides/config/from-process-env.md)
 - [Settings whose shape is known at run time](guides/config/runtime.md)
 - [Secrets and required settings](guides/config/secrets.md)
 - [Live settings](guides/config/live.md)

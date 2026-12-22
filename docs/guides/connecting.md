@@ -90,4 +90,6 @@ in production by changing one line.
 - [All engines](README.md).
 - [One core](../handbook/inside/one-core.md) in the Handbook: frames,
   credit, the pipe and the sidecar's proof.
+- [Rolling deploys](../handbook/production/rolling-deploys.md) in the
+  Handbook: two containers that share a sidecar through one volume.
 - [The server](../handbook/nodes/server.md) in the Handbook.

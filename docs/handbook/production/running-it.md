@@ -108,4 +108,5 @@ names. [AI agents](../../guides/cli/mcp.md) lists every tool.
 ## See also
 
 - [The server](../nodes/server.md): serving a store to other machines.
+- [Rolling deploys](rolling-deploys.md): two copies of your app on one volume.
 - [Limits and defaults](limits.md): every bound in one place.
