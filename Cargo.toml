@@ -27,10 +27,12 @@ undocumented_unsafe_blocks = "deny"
 dbg_macro = "deny"
 todo = "deny"
 
-# Line tables keep a backtrace's files and lines: the library's test build took
-# 1,210 MiB of target/ rather than 2,013 with full debug information, and a
-# one-line rebuild 14-20 s either way (three passes each beside other builds,
-# Ryzen 7 7700, Windows 11, Rust 1.99: `cargo test -p tinystore --all-features
-# --lib --no-run` with CARGO_PROFILE_DEV_DEBUG set and unset).
+# No debug information: a panic still names its file and line, and a backtrace
+# its functions, without their lines. The command line's tests took 1,595 MiB of
+# target/ rather than 2,150 with line tables, and a one-line rebuild 6-7 s
+# either way (three each beside other work, Ryzen 7 7700, Windows 11, Rust 1.99:
+# `cargo test -p tinystore-cli --no-run` with CARGO_PROFILE_DEV_DEBUG set and
+# unset). For a backtrace's lines or a debugger, one build with
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only or =full.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
