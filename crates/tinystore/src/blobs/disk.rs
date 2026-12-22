@@ -9,10 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
 
 use super::ids::Ids;
-use crate::durable::sync_directory;
+use crate::durable::{rename_patiently, sync_directory};
 use crate::sync::lock;
 use crate::{Error, Result};
 
@@ -21,9 +20,6 @@ pub(crate) const OBJECTS: &str = "objects";
 
 /// Bits of an id that name its file within its directory: 4,096 a directory.
 const IDS_PER_DIR: u32 = 12;
-
-/// Tries of a rename a scanner holds on Windows.
-const RENAME_TRIES: u32 = 5;
 
 #[cfg(test)]
 thread_local! {
@@ -110,16 +106,7 @@ impl Disk {
         let fan = Disk::fan(id);
         self.make_fan(fan)?;
         let (from, to) = (self.upload_path(id), self.object_path(id));
-        for attempt in 0.. {
-            match std::fs::rename(&from, &to) {
-                Ok(()) => break,
-                Err(error) if held_elsewhere(&error) && attempt + 1 < RENAME_TRIES => {
-                    std::thread::sleep(Duration::from_millis(1 << attempt));
-                }
-                Err(error) => return Err(Error::io(format!("blobs: publish {}", to.display()), error)),
-            }
-        }
-        Ok(())
+        rename_patiently(&from, &to).map_err(|error| Error::io(format!("blobs: publish {}", to.display()), error))
     }
 
     /// Syncs the directory a placed file went to, with the uploads that
@@ -310,19 +297,6 @@ impl DirSync {
             None => Ok(()),
         }
     }
-}
-
-/// Whether a rename or a read failed because another program, a scanner or a
-/// backup tool, opened the file without sharing it.
-#[cfg(windows)]
-pub(crate) fn held_elsewhere(error: &io::Error) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn held_elsewhere(_: &io::Error) -> bool {
-    false
 }
 
 /// Whether an open failed on a file whose removal has begun: until the handle

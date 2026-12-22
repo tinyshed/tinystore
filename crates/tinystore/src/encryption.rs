@@ -240,7 +240,7 @@ fn write_new(file: &Path, line: &str) -> io::Result<()> {
     made.write_all(format!("{line}\n").as_bytes())?;
     made.sync_all()?;
     drop(made);
-    fs::rename(&beside, file)?;
+    crate::durable::rename_patiently(&beside, file)?;
     file.parent().map_or(Ok(()), sync_directory)
 }
 

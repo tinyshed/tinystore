@@ -106,5 +106,5 @@ fn write(state: &State) -> Result<()> {
     let links = json!({ "written": written, "from": from, "followers": followers, "unheld": unheld });
     let (path, next) = (logs.join(FILE), logs.join(format!("{FILE}.next")));
     std::fs::write(&next, links.to_string()).map_err(|error| Error::io(next.display().to_string(), error))?;
-    std::fs::rename(&next, &path).map_err(|error| Error::io(path.display().to_string(), error))
+    crate::durable::rename_patiently(&next, &path).map_err(|error| Error::io(path.display().to_string(), error))
 }

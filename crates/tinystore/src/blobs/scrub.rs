@@ -8,9 +8,10 @@ use std::io;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use super::disk::{held_elsewhere, read_at};
+use super::disk::read_at;
 use super::engine::Blobs;
 use crate::Result;
+use crate::durable::held_elsewhere;
 use crate::sqlite::sql_error;
 use crate::sync::lock;
 

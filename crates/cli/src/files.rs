@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tinystore::blobs::{FileInfo, Files};
+use tinystore::durable::rename_patiently;
 use tinystore::{ErrorKind, Store};
 
 use crate::asked::{self, Asked, Done, Refused, Verb, failed, wrong};
@@ -141,7 +142,7 @@ fn get(asked: Asked) -> Done {
         io::copy(&mut stored, &mut file)?;
         file.sync_all()
     });
-    if let Err(error) = written.and_then(|()| std::fs::rename(&beside, &target)) {
+    if let Err(error) = written.and_then(|()| rename_patiently(&beside, &target)) {
         let _ = std::fs::remove_file(&beside);
         return Err(failed(format!("{}: {error}", target.display())));
     }

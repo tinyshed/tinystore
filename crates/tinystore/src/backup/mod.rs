@@ -112,7 +112,7 @@ impl BackupBuilder {
         let file = fs::File::create_new(&partial).map_err(|error| Error::io(shown(), error))?;
         let written = self.write_to(io::BufWriter::new(&file)).and_then(|backup| {
             file.sync_all().map_err(|error| Error::io(shown(), error))?;
-            fs::rename(&partial, path).map_err(|error| Error::io(shown(), error))?;
+            crate::durable::rename_patiently(&partial, path).map_err(|error| Error::io(shown(), error))?;
             Ok(backup)
         });
         if written.is_err() {

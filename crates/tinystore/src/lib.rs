@@ -25,8 +25,10 @@ mod condition;
 pub mod config;
 #[cfg(feature = "console")]
 pub mod console;
+// what the command line names a file it wrote whole with
 #[cfg(any(feature = "kv", feature = "blobs", feature = "backup", feature = "replication"))]
-mod durable;
+#[doc(hidden)]
+pub mod durable;
 #[cfg(feature = "kv")]
 mod encryption;
 #[cfg(feature = "store")]

@@ -518,7 +518,7 @@ impl Log {
             .and_then(|()| file.sync_all())
             .map_err(|error| io_error(&beside, error))?;
         drop(file);
-        fs::rename(&beside, &path).map_err(|error| io_error(&path, error))?;
+        crate::durable::rename_patiently(&beside, &path).map_err(|error| io_error(&path, error))?;
         crate::durable::sync_directory(dir).map_err(|error| io_error(dir, error))
     }
 

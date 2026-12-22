@@ -190,7 +190,7 @@ impl Witness {
         let mut written = std::fs::File::create(&beside).map_err(io)?;
         written.write_all(lines.as_bytes()).and_then(|()| written.sync_all()).map_err(io)?;
         drop(written);
-        std::fs::rename(&beside, &self.path).map_err(io)?;
+        crate::durable::rename_patiently(&beside, &self.path).map_err(io)?;
         crate::durable::sync_directory(parent).map_err(io)?;
         *lock(&self.kept) = kept;
         Ok(())

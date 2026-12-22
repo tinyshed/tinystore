@@ -128,7 +128,7 @@ impl Taking {
         if let Some(parent) = self.target.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         }
-        fs::rename(&self.temp, &self.target).map_err(|error| io_error(&self.target, error))?;
+        crate::durable::rename_patiently(&self.temp, &self.target).map_err(|error| io_error(&self.target, error))?;
         if let Some(parent) = self.target.parent() {
             crate::durable::sync_directory(parent).map_err(|error| io_error(parent, error))?;
         }

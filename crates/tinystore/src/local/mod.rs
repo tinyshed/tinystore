@@ -17,11 +17,11 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
+
+use crate::durable::patiently;
 
 pub(crate) use endpoint::Endpoint;
 
@@ -162,20 +162,6 @@ pub fn unpublish(server: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
     }
-}
-
-/// On Windows a client reading `SERVE` holds a rename or a removal off, and
-/// so may a scanner: it is tried again, eight times, 1 to 64 ms apart.
-fn patiently(change: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    let mut pause = Duration::from_millis(1);
-    for _ in 0..7 {
-        match change() {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => thread::sleep(pause),
-            done => return done,
-        }
-        pause = (pause * 2).min(Duration::from_millis(64));
-    }
-    change()
 }
 
 /// The first eight bytes of the SHA-256 of the store's absolute path, in hex:
