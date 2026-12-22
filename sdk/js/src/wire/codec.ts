@@ -1,7 +1,7 @@
 // A message is a map from small integer keys to values; each field's codec
 // says how its value is written and read. A message's fields are declared by
 // the names docs/wire.md gives them, in camelCase, so that the tests read
-// every vector of messages.json through them without a table.
+// every vector of protocol.json through them without a table.
 
 import { InvalidError } from '../errors.ts'
 import { Reader, Writer } from './msgpack.ts'
@@ -13,7 +13,7 @@ import { Reader, Writer } from './msgpack.ts'
 export interface Codec<Out, In = Out> {
 	/** what the value is, which the tests that read vectors go by */
 	readonly kind: string
-	/** a list's items, a map's values, or what a nullable holds when it holds something */
+	/** a list's items or a map's values */
 	readonly item?: Codec<unknown, never>
 	write(w: Writer, value: In): void
 	read(r: Reader): Out
@@ -76,15 +76,9 @@ export function textOf(bytes: Uint8Array): string | undefined {
 }
 
 /**
- * Text: a str, or a bin whose bytes are text that is not UTF-8, as another
- * program's output may be. Bytes that are UTF-8 travel as the str they spell.
+ * Writes text: a str, or a bin whose bytes are text that is not UTF-8, as
+ * another program's output may be. Bytes that are UTF-8 travel as the str they spell.
  */
-export const text: Codec<string | Uint8Array> = {
-	kind: 'text',
-	write: (w, v) => writeText(w, v),
-	read: r => (r.type() === 'bin' ? r.bytes() : r.str()),
-}
-
 function writeText(w: Writer, v: string | Uint8Array): void {
 	if (typeof v === 'string') {
 		w.str(v)
@@ -210,7 +204,7 @@ export function names<V, In = V>(
 	value: Codec<V, In>,
 ): Codec<Record<string, V>, Record<string, In>> {
 	return {
-		kind: value.kind === 'sql value' ? 'sql names' : 'names',
+		kind: 'names',
 		item: value,
 		write: (w, v) => writeNames(w, v, value.write),
 		read: r => readNames(r, value.read),
@@ -257,82 +251,6 @@ export function byCodePoint(a: string, b: string): number {
 	}
 }
 
-// a column's values are little-endian, as typed arrays hold them on every
-// platform this SDK runs on; one that holds them otherwise copies value by value
-const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
-
-/** A column of int64s as a bin, eight bytes little-endian each. */
-export const ints: Codec<BigInt64Array, BigInt64Array | readonly (number | bigint)[]> = {
-	kind: 'ints',
-	write: (w, v) => {
-		const column = v instanceof BigInt64Array ? v : BigInt64Array.from(v, n => BigInt(n))
-		w.bin(bytesOf(column))
-	},
-	read: r => {
-		const bytes = column(r)
-		const values = new BigInt64Array(bytes.length / 8)
-		if (littleEndian) {
-			new Uint8Array(values.buffer).set(bytes)
-		} else {
-			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
-			values.forEach((_, i) => {
-				values[i] = view.getBigInt64(8 * i, true)
-			})
-		}
-		return values
-	},
-}
-
-/**
- * A column of float64s as a bin, eight bytes of bits little-endian each: the
- * bytes are copied rather than the numbers, so a NaN's payload survives.
- */
-export const floats: Codec<Float64Array, Float64Array | readonly number[]> = {
-	kind: 'floats',
-	write: (w, v) => {
-		w.bin(bytesOf(v instanceof Float64Array ? v : Float64Array.from(v)))
-	},
-	read: r => {
-		const bytes = column(r)
-		const values = new Float64Array(bytes.length / 8)
-		if (littleEndian) {
-			new Uint8Array(values.buffer).set(bytes)
-		} else {
-			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
-			values.forEach((_, i) => {
-				values[i] = view.getFloat64(8 * i, true)
-			})
-		}
-		return values
-	},
-}
-
-function bytesOf(column: BigInt64Array | Float64Array): Uint8Array {
-	if (littleEndian) {
-		return new Uint8Array(column.buffer, column.byteOffset, column.byteLength)
-	}
-	const bytes = new Uint8Array(column.length * 8)
-	const view = new DataView(bytes.buffer)
-	column.forEach((n, i) => {
-		if (typeof n === 'bigint') {
-			view.setBigInt64(8 * i, n, true)
-		} else {
-			view.setFloat64(8 * i, n, true)
-		}
-	})
-	return bytes
-}
-
-function column(r: Reader): Uint8Array {
-	const bytes = r.bin()
-	if (bytes.length % 8 !== 0) {
-		throw new InvalidError(
-			`a column of ${bytes.length} bytes, which holds no whole number of values`,
-		)
-	}
-	return bytes
-}
-
 export function list<Out, In>(item: Codec<Out, In>): Codec<Out[], readonly In[]> {
 	return {
 		kind: `[]${item.kind}`,
@@ -350,16 +268,6 @@ export function list<Out, In>(item: Codec<Out, In>): Codec<Out[], readonly In[]>
 			})
 			return items
 		},
-	}
-}
-
-/** A value that may be nil in its place, as a settlement's error. */
-export function nullable<Out, In>(value: Codec<Out, In>): Codec<Out | null, In | null> {
-	return {
-		kind: `${value.kind}?`,
-		item: value,
-		write: (w, v) => (v === null ? w.nil() : value.write(w, v)),
-		read: r => (r.nil() ? null : value.read(r)),
 	}
 }
 

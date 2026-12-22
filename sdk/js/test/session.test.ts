@@ -19,8 +19,7 @@ import {
 import { ConnectionLostError, Session, type SessionOptions } from '../src/session.ts'
 import { connect } from '../src/store.ts'
 import { credit, Flag, frame, headerSize, Kind, parseHeader } from '../src/wire/frame.ts'
-import { Empty, Failure, GoAway, Hello, KvEntry, Welcome } from '../src/wire/messages.ts'
-import * as protocol from '../src/wire/protocol.ts'
+import { Empty, Failure, GoAway, Hello, KvEntry, methods, Welcome } from '../src/wire/protocol.ts'
 
 /**
  * What a promise rejected with. Bun's expect(...).rejects waits for a
@@ -313,7 +312,7 @@ describe('the event loop', () => {
 		peer.welcome()
 		expect(peer.held).toBe(false)
 
-		const calls = [1, 2].map(() => peer.session.call(protocol.methods['kv.get'], Empty.encode({})))
+		const calls = [1, 2].map(() => peer.session.call(methods['kv.get'], Empty.encode({})))
 		await peer.frames()
 		peer.answer(1, entry(true))
 		expect(peer.held).toBe(true)
@@ -321,7 +320,7 @@ describe('the event loop', () => {
 		expect(peer.held).toBe(false)
 		await Promise.all(calls)
 
-		const subscribed = protocol.methods['channels.subscribe']
+		const subscribed = methods['channels.subscribe']
 		const stream = await peer.session.open(subscribed, Empty.encode({}), true)
 		await peer.frames()
 		peer.answer(stream.id, Empty.encode({}), 0)
@@ -335,7 +334,7 @@ describe('the event loop', () => {
 	test('is held by a stream of the SDK’s own only while it is owed an answer', async () => {
 		const peer = new Peer()
 		peer.welcome()
-		const instruments = protocol.methods['metrics.instruments']
+		const instruments = methods['metrics.instruments']
 		const stream = await peer.session.open(instruments, Empty.encode({}), false)
 		await peer.frames()
 		expect(peer.held).toBe(true)
@@ -525,7 +524,7 @@ describe('messages in several frames', () => {
 				0,
 				0,
 				0,
-				protocol.Welcome.encode({
+				Welcome.encode({
 					protocol: 1,
 					server: 'test',
 					capability: 'admin',
@@ -542,7 +541,7 @@ describe('messages in several frames', () => {
 	test('a request past the body goes in pieces, and an answer in pieces is joined', async () => {
 		const peer = new Peer()
 		const [hello] = await peer.frames()
-		expect(protocol.Hello.decode(hello!.body).maxMessage).toBe(64 << 20)
+		expect(Hello.decode(hello!.body).maxMessage).toBe(64 << 20)
 		welcome(peer, { maxBody: 4, maxMessage: 64 })
 		const answered = peer.session.call(0x0104, Uint8Array.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))
 		const sent = (await peer.frames()).filter(f => f.kind === Kind.request)

@@ -362,7 +362,7 @@ const classes: Record<Code, new (message: string, what?: What) => TinystoreError
 	unauthenticated: UnauthenticatedError,
 }
 
-/** The codes this SDK knows, as `messages.json` lists the server's. */
+/** The codes this SDK knows, each a class of its own. */
 export const codes = Object.keys(classes) as Code[]
 
 /**

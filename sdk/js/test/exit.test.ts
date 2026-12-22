@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { connect, open, type Store } from '../src/index.ts'
 import { openTemp } from '../src/testing.ts'
 import { frame, Kind } from '../src/wire/frame.ts'
-import { Welcome } from '../src/wire/messages.ts'
+import { Welcome } from '../src/wire/protocol.ts'
 import { caught, removed, until } from './ways.ts'
 
 const library = process.env.TINYSTORE_LIBRARY
