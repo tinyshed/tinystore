@@ -130,33 +130,17 @@ fn list(asked: Asked) -> Done {
     let [stream] = &rest[..] else {
         return Err(wrong("list takes a stream: list audit"));
     };
-    let window = Window::asked(&asked, LAST_HOUR)?;
-    let most = asked.count("--limit", PAGE)?;
-    if most > MOST_PAGE {
-        return Err(wrong(format!(
-            "--limit {most}: a page holds {MOST_PAGE} events at most; events export writes every event of a range"
-        )));
-    }
-    let (_store, all) = match beside(&dir, stream)? {
-        Ok(held) => held,
+    let Listed { page, all, window, most, store: _store } = match listed(&dir, stream, &asked)? {
+        Ok(listed) => listed,
         Err(none) => return outln!("{none}"),
     };
-    let mut read = all.list().streams([stream.as_str()]).from(window.from).limit(most);
-    if let Some(to) = window.to {
-        read = read.to(to);
-    }
-    read = narrowed(&asked, read)?;
-    if let Some(after) = asked.value("--after") {
-        read = read.after(after);
-    }
-    let page = read.page()?;
     let json = asked.has("--json");
     let printer = Printer::new(json);
     for event in &page.events {
         printer.print(event)?;
     }
     match page.next {
-        Some(next) if json => outln!("{}", json!({ "next": next }))?,
+        Some(next) if json => outln!("{}", next_line(&next))?,
         Some(next) => asked::say("events list", format!("a page of {most} events at most; --after {next} reads on")),
         None if page.events.is_empty() && (asked.has("--where") || asked.has("--level")) => {
             outln!("no events of {stream} match in {}", window.shown())?;
@@ -168,6 +152,57 @@ fn list(asked: Asked) -> Done {
         None => {}
     }
     Ok(())
+}
+
+/// A page of a stream's events, and what it was read by.
+struct Listed {
+    page: tinystore::records::Page,
+    all: AllEvents,
+    window: Window,
+    most: usize,
+    /// Held while `all` reads: a handle never keeps its store open.
+    store: Store,
+}
+
+/// The page of `stream` that `list`'s flags ask for, or what says the store
+/// holds no such stream.
+fn listed(dir: &Path, stream: &str, asked: &Asked) -> Result<Result<Listed, String>, Refused> {
+    let window = Window::asked(asked, LAST_HOUR)?;
+    let most = asked.count("--limit", PAGE)?;
+    if most > MOST_PAGE {
+        return Err(wrong(format!(
+            "--limit {most}: a page holds {MOST_PAGE} events at most; events export writes every event of a range"
+        )));
+    }
+    let (store, all) = match beside(dir, stream)? {
+        Ok(held) => held,
+        Err(none) => return Ok(Err(none)),
+    };
+    let mut read = all.list().streams([stream]).from(window.from).limit(most);
+    if let Some(to) = window.to {
+        read = read.to(to);
+    }
+    read = narrowed(asked, read)?;
+    if let Some(after) = asked.value("--after") {
+        read = read.after(after);
+    }
+    Ok(Ok(Listed { page: read.page()?, all, window, most, store }))
+}
+
+/// What `list --json` prints for the same flags, the page's `next` last: what
+/// the console's `GET /events` answers. None for a stream the store has not.
+pub(crate) fn lines(dir: &Path, stream: &str, asked: &Asked) -> Result<Result<String, String>, Refused> {
+    let page = match listed(dir, stream, asked)? {
+        Ok(listed) => listed.page,
+        Err(none) => return Ok(Err(none)),
+    };
+    let events = page.events.iter().map(json);
+    Ok(Ok(events.chain(page.next.map(|next| next_line(&next))).map(|line| line + "\n").collect()))
+}
+
+/// The line after a page's events that says where the next page starts.
+fn next_line(next: &str) -> String {
+    json!({ "next": next }).to_string()
 }
 
 /// Every event of a stream's range, oldest first, as `list --json` prints

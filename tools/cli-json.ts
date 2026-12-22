@@ -44,6 +44,7 @@ const unrun: Record<string, string> = {
 		'  ready in 14 ms · Ctrl+C stops · tinystore logs ./data -f · tinystore status ./data',
 	].join('\n'),
 	mcp: '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"tinystore"}}}',
+	console: 'tinystore console: reading ./data on http://127.0.0.1:7070 · Ctrl+C stops',
 	alerts: 'lms-slow    firing  since 14:05:00  checked 12s ago  for 5m → notices\nqueue-long  clear                   checked 12s ago  for 5m → notices',
 	completion: "# tinystore's Tab completion for bash: eval \"$(tinystore completion bash)\"\n_tinystore() {\n    …",
 	witness: '● witness  listening on 0.0.0.0:7445 · 3 nodes',

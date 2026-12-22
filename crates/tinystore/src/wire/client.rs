@@ -49,6 +49,8 @@ const EXPOSITION_FIELDS: usize = 64;
 const LABEL_FIELDS: usize = 10;
 
 pub use crate::engine::Held;
+#[cfg(feature = "jobs")]
+pub use crate::jobs::standing::{Counted, QueueStanding, SHOWN, ScheduleStanding, Standings};
 #[cfg(feature = "metrics")]
 pub use crate::metrics::prometheus::PrometheusStream;
 #[cfg(feature = "channels")]
@@ -112,6 +114,26 @@ pub fn config_value(
 #[cfg(feature = "jobs")]
 pub fn queues(store: &crate::Store) -> Result<Vec<String>> {
     crate::jobs::queues(store)
+}
+
+/// How the queues and the schedules of a store's jobs.db stand now, read
+/// beside whoever holds it, for a page that reads them again and again.
+#[cfg(feature = "jobs")]
+pub fn jobs_standing(store: &crate::Store) -> Result<Standings> {
+    crate::jobs::standing::standings(store)
+}
+
+/// How the queues and the schedules kept in a database's file stand.
+#[cfg(all(feature = "jobs", feature = "sql"))]
+pub fn jobs_standing_in(database: &crate::sql::Database) -> Result<Standings> {
+    crate::jobs::standing::standings_in(database)
+}
+
+/// What the files of every set of a store weigh together, by the sets' own
+/// counters: no walk of the folder that holds them.
+#[cfg(feature = "blobs")]
+pub fn file_sets_weigh(store: &crate::Store) -> Result<u64> {
+    crate::blobs::weigh(store)
 }
 
 /// The sets of files a store holds, read as `buckets` is.

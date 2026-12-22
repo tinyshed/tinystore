@@ -42,7 +42,7 @@ pub use cache::{SetMaxSize, Trim, WhenFull};
 pub(crate) use engine::{FILE_IN_STORE, is_object, objects_after, objects_missing};
 // What the command line lists of a store's names, and what each holds.
 #[cfg(feature = "client")]
-pub(crate) use engine::{ceilings, held, miscounted, sets};
+pub(crate) use engine::{ceilings, held, miscounted, sets, weigh};
 // What the tests of the wire look at: the runs of getOrCreate under way.
 #[cfg(all(test, feature = "wire"))]
 pub(crate) use engine::Blobs;

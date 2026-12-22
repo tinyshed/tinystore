@@ -11,6 +11,7 @@ or the `ghcr.io/tinyshed/tinystore` image.
 ```sh
 tinystore status ./data                        # what the store holds, who serves it
 tinystore alerts ./data                        # which of the program's alerts fire
+tinystore console ./data                       # the same and more, in the browser
 tinystore logs ./data -f --level warn          # the application's warnings as they arrive
 tinystore kv ./data get sessions 42            # one value
 tinystore sql ./data chat "select count(*) from messages"
@@ -33,6 +34,7 @@ tinystore kv ./data set flags beta on --ttl 1h
 |---------|---------------------------------------|--------------------------------------------------------------------------|
 | Look    | `status [dir]`                        | what the store holds, who serves it; `--names` counts each bucket's keys |
 |         | `alerts [dir]`                        | the program's alerts: which fire, since when, whose check failed         |
+|         | `console [dir]`                       | a page in the browser that shows how the store stands                    |
 |         | `logs [dir]`                          | the application's logs; new ones as they arrive with `-f`                |
 |         | `kv [dir] get <bucket> <key>`         | one value; `list <bucket> [branch]` for a bucket's keys                  |
 |         | `jobs [dir] list <queue>`             | a queue's jobs, with their state                                         |
@@ -96,6 +98,7 @@ waits for no server (contract CLI-07).
 - **A terminal gets colour and words, a pipe gets plain lines, a script asks
   `--json`.** Colour follows the rule every logger keeps: on a terminal, or
   where `FORCE_COLOR` asks, never under `NO_COLOR` or `TERM=dumb`
+  ([colours](../records/console.md#colours)).
 - **Times are in one zone, and JSON is UTC.** A command prints times in one
   zone. It reads a `--from`, `--to` or `--at` time without an offset in the
   same zone. `--tz` sets the zone: an IANA name such as `Asia/Tokyo`, `utc`,
@@ -228,6 +231,7 @@ tinystore metrics ./data read ping_rtt_ms --since 30d --json --after "$next"
 |----------------------------------------|-------------------------------------------------------------|
 | [serve](serve.md)                      | local, remote with TLS and tokens, nodes, limits, logs      |
 | [status and logs](status-and-logs.md)  | what a store holds, following and filtering its logs        |
+| [The console](console.md)              | a page in the browser: alerts, queues, schedules, errors    |
 | [kv, sql and schema](kv-sql-schema.md) | values read and written, rows, `--write`, migrations        |
 | [jobs](jobs.md)                        | jobs added, listed and cancelled                            |
 | [files](files.md)                      | files put, got, listed and deleted                          |

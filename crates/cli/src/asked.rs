@@ -267,6 +267,25 @@ impl Asked {
     }
 }
 
+/// What a query's names and values ask of `command`, each name a flag of it
+/// without its dashes, `?since=1h&where=user:=42`: what the command would
+/// read of `--since 1h --where user:=42`. A flag that says how a terminal
+/// prints is no part of an answer over HTTP, and refused as unknown.
+pub(crate) fn of_query(command: &'static Command, query: &[(String, String)]) -> Result<Asked, Refused> {
+    let taken = |flag: &&crate::help::Flag| flag.name != "--json";
+    let mut asked = Asked::default();
+    for (name, value) in query {
+        let Some(known) = command.flags.iter().filter(taken).find(|flag| flag.name.trim_start_matches('-') == name)
+        else {
+            let names: Vec<&str> =
+                command.flags.iter().filter(taken).map(|flag| flag.name.trim_start_matches('-')).collect();
+            return Err(wrong(format!("no parameter {name}{}", crate::meant(name, &names))));
+        };
+        asked.flags.push((known.name, value.clone()));
+    }
+    Ok(asked)
+}
+
 /// JSON a command was given as a word, or on stdin for `-`, written again
 /// on one line; `what` names it in the refusal of anything else.
 pub(crate) fn json_given(given: &str, what: &str) -> Result<String, Refused> {

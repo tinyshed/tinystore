@@ -33,6 +33,10 @@ that asks for `full` or `os`. A directory no server holds says
 are copies and how far behind they are; `tinystore node status` shows the
 links. `--json` prints the same for scripts.
 
+`tinystore console ./data` shows the same and more [in the
+browser](../../guides/cli/console.md): the alerts that fire, the queues that
+fail or wait, each schedule's last run and the last errors.
+
 ## What is it doing?
 
 ```sh

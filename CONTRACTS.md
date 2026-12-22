@@ -390,6 +390,7 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **SEC-05** `status`, logs and errors MUST NOT print `SERVE`'s secret, a token or a config secret.
 - **SEC-06** On Linux, macOS and Windows alike, a local user other than the one a local server runs as, short of root or an administrator, MUST NOT read its `SERVE` nor connect to its socket or named pipe, whatever the store's directory lets other users do.
 - **SEC-07** On Linux, macOS and Windows alike, a store opened with `cli` MUST admit no local user other than the one its program runs as, short of root or an administrator, to its `SERVE` or its endpoint, as SEC-06 asks of a server.
+- **SEC-08** `console` MUST refuse an address other machines reach without `--tokens`; with them every route MUST refuse a request without one of them; without them a request whose `Host` does not name this machine to itself MUST be refused; a page of another site MUST read nothing.
 
 ## 8. Backup and recovery
 
@@ -414,6 +415,9 @@ These hold for a node, `Options::node`; a store alone keeps no log.
 - **CLI-10** `events count` MUST answer the rows an SDK's `aggregate` of the same range, `by`, `every` and `stats` answers, and `events sessions` the sessions an SDK's `sessions` of the same `by`, `gap`, `max` and first sessions cuts, a session's events as `events list --json` prints each; `metrics aggregate` without `--op` MUST answer a counter's `increase` and refuse any other kind, naming the ops, and `metrics read` MUST say on stderr, and never on stdout, that a counter's samples are totals since a start.
 - **CLI-11** `metrics scrape` MUST answer `GET /metrics` on the address it was given with what `metrics export` writes at that moment, read beside whoever holds the directory, a program that holds its store in its own process among them; it MUST answer any other path or method with no series, and MUST write nothing to the store.
 - **CLI-12** `alerts` and `status` MUST say which alerts fire, whose last check failed, and which no program checks, one whose check is due for more than five minutes; one that no program checks MUST NOT count as firing in `status`.
+- **CLI-13** `console` MUST read beside whoever holds the directory, MUST answer no method but GET and HEAD, and MUST write nothing to the store nor make a file; it MUST show no value of a bucket or of a job, and a part it cut or could not read MUST say so.
+- **CLI-14** The console's `GET /events` MUST answer the lines `events list --json` prints for the same stream and flags, and MUST refuse a parameter it does not know, naming the nearest.
+- **CLI-15** A client of `console` or `metrics scrape` that sends or reads slowly MUST NOT hold up another, and MUST be let go once its request takes 5 seconds, or its answer 30.
 
 ### MCP
 

@@ -1,6 +1,6 @@
 //! The tinystore command: the one command a person types. `serve` gives a
 //! store's directory to other processes and machines over the wire protocol;
-//! `status`, `logs`, `alerts`, `kv`, `sql`, `schema`, `search` and `mcp` read a store
+//! `status`, `logs`, `alerts`, `console`, `kv`, `sql`, `schema`, `search` and `mcp` read a store
 //! beside whoever holds it; `migrate` and `search drop` change one nothing
 //! holds, and `sql --write` one nothing holds or through its server; `kv`,
 //! `jobs`, `files`, `channels`, `config`, `metrics` and `events` write
@@ -39,12 +39,15 @@ mod client;
 mod complete;
 mod config;
 mod connection;
+mod console;
+mod console_reading;
 mod events;
 mod exported;
 mod files;
 mod following;
 mod frames_out;
 mod help;
+mod http;
 mod jobs;
 mod kv;
 mod lines;
@@ -84,6 +87,7 @@ fn main() -> ExitCode {
         Some("status") => status::run(rest),
         Some("logs") => logs::run(rest),
         Some("alerts") => alerts::run(rest),
+        Some("console") => console::run(rest),
         Some("kv") => kv::run(rest),
         Some("jobs") => jobs::run(rest),
         Some("files") => files::run(rest),

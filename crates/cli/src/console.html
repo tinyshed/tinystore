@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tinystore console</title>
+<link rel="icon" href="data:,">
+<style nonce="NONCE">
+:root{color-scheme:light dark;--bg:light-dark(#f7f6f3,#151617);--card:light-dark(#fff,#1d1f21);
+--ink:light-dark(#1d1e20,#e8e6e1);--dim:light-dark(#6a6c70,#9a9da2);--line:light-dark(#e4e2dc,#2f3235);
+--bad:light-dark(#b3261e,#ff8a80);--badbg:light-dark(#fdecea,#3a1f1d);--ok:light-dark(#1f7a4d,#6fcf97)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main,header{max-width:1080px;margin:auto;padding:0 16px}
+header{padding-top:24px}
+h1{font-size:20px;margin:0;overflow-wrap:anywhere}
+h2{font-size:15px;margin:0}
+p{margin:4px 0}
+.dim{color:var(--dim)}.bad{color:var(--bad);font-weight:600}.ok{color:var(--ok)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:16px 0;padding:14px 16px}
+.head{display:flex;gap:12px;justify-content:space-between;align-items:baseline;flex-wrap:wrap}
+.alarm{background:var(--badbg);border-color:var(--bad)}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}
+th{font-weight:500;color:var(--dim);font-size:13px}
+th,td{text-align:right;padding:6px 0 6px 14px;border-top:1px solid var(--line);vertical-align:top}
+thead th{border-top:0}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+.v{unicode-bidi:isolate;overflow-wrap:anywhere;white-space:pre-wrap}
+.small{font-size:13px}
+.line{border-top:1px solid var(--line);padding:8px 0}
+.line:first-of-type{margin-top:8px}
+#lost{position:sticky;top:0;background:var(--badbg);color:var(--bad);padding:8px 16px;text-align:center}
+@media(max-width:640px){
+thead{display:none}
+tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 14px;border-top:1px solid var(--line);padding:8px 0}
+td{border:0;padding:0;text-align:left}
+td:first-child{grid-column:1/-1}
+td:not(:first-child)::before{content:attr(data-is) " ";color:var(--dim);font-size:13px}}
+</style>
+</head>
+<body>
+<p id="lost" role="status" hidden></p>
+<header><h1 class="v" id="dir">tinystore</h1><p class="dim" id="holder">Reading the store…</p></header>
+<main id="parts"></main>
+<noscript><p>This page needs JavaScript. The same data is at /status.</p></noscript>
+<script nonce="NONCE">
+const EVERY = 5000
+const by = id => document.getElementById(id)
+// strings become text nodes, so a name or a log line that holds HTML stays text
+const el = (tag, cls, ...kids) => {
+  const made = document.createElement(tag)
+  if (cls) made.className = cls
+  made.append(...kids.filter(kid => kid != null && kid !== ''))
+  return made
+}
+const count = c => c.count.toLocaleString('en') + (c.atLeast ? '+' : '')
+const bytes = n => {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let at = 0
+  while (n >= 1024 && at < 4) { n /= 1024; at++ }
+  return (at && n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + units[at]
+}
+const span = ms => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return s + 's'
+  if (s < 3600) return Math.floor(s / 60) + 'm'
+  if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'
+  return Math.floor(s / 86400) + 'd ' + Math.floor(s % 86400 / 3600) + 'h'
+}
+// ages are counted from the store's clock, not the browser's
+let now = 0
+const ago = t => span(now - Date.parse(t)) + ' ago'
+const when = t => {
+  const time = el('time', '', new Date(t).toLocaleString())
+  time.dateTime = t
+  return time
+}
+
+function card(title, part, note, body) {
+  const made = el('section', 'card', el('div', 'head', el('h2', '', title), el('span', 'dim small', note)))
+  if (part.error) made.append(el('p', 'bad v', 'Could not be read: ' + part.error))
+  else made.append(...body())
+  if (part.cut) made.append(el('p', 'dim small', part.cut))
+  return made
+}
+function table(columns, rows) {
+  const cells = row => row.map((cell, i) => {
+    const made = el('td', '', cell)
+    made.dataset.is = columns[i]
+    return made
+  })
+  return el('table', '', el('thead', '', el('tr', '', ...columns.map(c => el('th', '', c)))),
+    el('tbody', '', ...rows.map(row => el('tr', '', ...cells(row)))))
+}
+const named = (item, ...under) => el('div', '', el('span', 'v', item.name),
+  item.database ? el('span', 'dim small', ' in database ' + item.database) : null, ...under)
+
+const fires = a => a.state === 'firing' && !a.unchecked
+function alerts(part) {
+  if (!part.error && !part.items.length) return null
+  const rank = a => fires(a) ? 0 : a.unchecked ? 3 : a.error || a.state === 'pending' ? 1 : 2
+  const items = part.error ? [] : [...part.items].sort((a, b) => rank(a) - rank(b))
+  const firing = items.filter(fires).length
+  const made = card('Alerts', part, part.error ? '' : firing + ' firing of ' + items.length, () => items.map(a =>
+    el('div', 'line', el('span', fires(a) ? 'bad v' : 'v', a.name), ' ',
+      el('span', fires(a) ? 'bad' : a.state === 'clear' ? 'ok' : 'dim', a.state),
+      a.since ? el('span', 'dim small', ' for ' + span(now - Date.parse(a.since))) : null,
+      a.unchecked ? el('p', 'small dim', 'No program checks it. Its check was due ' + ago(a.next) + '.')
+        : a.error ? el('p', 'small bad v', 'Its last check failed: ' + a.error) : null)))
+  if (part.error || firing) made.classList.add('alarm')
+  return made
+}
+function queues(part) {
+  return card('Queues', part, part.error ? '' : part.total + ' with jobs', () => part.items.length
+    ? [table(['Queue', 'Failed', 'Waiting', 'Longest wait', 'With a worker', 'Scheduled'], part.items.map(q => [
+      named(q, q.lastError ? el('p', 'small dim v', 'Last failed ' + ago(q.lastFailed) + ': ' + q.lastError) : null),
+      el('span', q.failed.count ? 'bad' : '', count(q.failed)), count(q.waiting),
+      q.oldest ? span(now - Date.parse(q.oldest)) : '–', q.taken.toLocaleString('en'), count(q.scheduled)]))]
+    : [el('p', 'dim', 'No queue holds a job.')])
+}
+function schedules(part) {
+  const next = s => s.taken ? 'running now' : !s.next ? 'none' : s.late
+    ? el('span', 'bad', 'late by ' + span(now - Date.parse(s.next))) : when(s.next)
+  return card('Schedules', part, part.error ? '' : part.total + ' in all', () => part.items.length
+    ? [table(['Schedule', 'Next run', 'Last run', 'Took', 'Result'], part.items.map(s => [
+      named(s, el('p', 'small dim v', s.repeat || ''), s.error ? el('p', 'small bad v', s.error) : null),
+      next(s), s.ran ? when(s.ran) : 'never', s.ran ? s.tookMs.toLocaleString('en') + ' ms' : '–',
+      s.error ? el('span', 'bad', 'failed') : s.ran ? el('span', 'ok', 'fine') : '–']))]
+    : [el('p', 'dim', 'No schedule is kept.')])
+}
+function errors(part) {
+  return card('Last errors', part, 'the last 24 hours, newest first', () => part.items.length
+    ? part.items.map(e => el('div', 'line', el('div', 'small dim', when(e.time), ' ', el('span', 'v', e.stream)),
+      el('div', 'v', e.text), el('div', 'small dim v', e.fields)))
+    : [el('p', 'ok', 'No error was logged.')])
+}
+function files(part) {
+  return card('On disk', part, part.error ? '' : bytes(part.bytes) + ' in all', () =>
+    [table(['Engine', 'Size'], part.items.map(f => [el('span', 'v', f.name), bytes(f.bytes)]))])
+}
+function holder(h) {
+  if (!h) return 'No server. A program may hold the store in its own process.'
+  if (h.gone) return 'server/SERVE names a server that did not answer: ' + h.gone
+  return (h.embedded ? 'Held by a program' : 'Served by tinystore ' + h.server) + ' · pid ' + h.pid +
+    ' · since ' + new Date(h.since).toLocaleString()
+}
+function draw(read) {
+  now = Date.parse(read.at)
+  const firing = (read.alerts.items ?? []).filter(fires).length
+  document.title = (firing ? '(' + firing + ') ' : '') + read.dir + ' · tinystore'
+  by('dir').textContent = read.dir
+  by('holder').textContent = holder(read.holder) + ' · read ' + new Date(read.at).toLocaleTimeString()
+  by('parts').replaceChildren(...[alerts(read.alerts), queues(read.queues),
+    schedules(read.schedules), errors(read.errors), files(read.files),
+    el('p', 'dim small', 'Locks are not shown: they live in the memory of the process that holds the store.'),
+  ].filter(Boolean))
+}
+async function refresh() {
+  try {
+    if (!document.hidden) {
+      const answer = await fetch('/status', { signal: AbortSignal.timeout(30000) })
+      if (!answer.ok) throw new Error(await answer.text())
+      const read = await answer.json()
+      // a redraw would drop the text a person is selecting
+      if (getSelection().isCollapsed) draw(read)
+      by('lost').hidden = true
+    }
+  } catch (why) {
+    by('lost').textContent = 'The console did not answer. What you see is old. ' + why.message
+    by('lost').hidden = false
+  }
+  setTimeout(refresh, EVERY)
+}
+refresh()
+</script>
+</body>
+</html>

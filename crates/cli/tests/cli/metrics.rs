@@ -296,7 +296,7 @@ fn a_scrape_is_answered_with_what_export_writes_beside_a_store_its_program_holds
 }
 
 /// A command that runs until it is stopped, stopped when the test lets go.
-struct Ended(std::process::Child);
+pub(crate) struct Ended(pub(crate) std::process::Child);
 
 impl Drop for Ended {
     fn drop(&mut self) {

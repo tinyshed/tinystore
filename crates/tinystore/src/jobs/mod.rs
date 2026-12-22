@@ -44,6 +44,8 @@ mod repeat;
 mod rows;
 mod run;
 mod schedule;
+#[cfg(feature = "client")]
+pub(crate) mod standing;
 mod state;
 mod steps;
 mod tx;

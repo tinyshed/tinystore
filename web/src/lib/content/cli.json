@@ -101,6 +101,29 @@
       "takes": "[dir]"
     },
     {
+      "does": "a page in the browser that shows how the store stands, until Ctrl+C",
+      "examples": [
+        "tinystore console ./data",
+        "tinystore console ./data --listen 0.0.0.0:7070 --tokens tokens.txt"
+      ],
+      "flags": [
+        {
+          "means": "where it answers; 127.0.0.1:7070 when absent",
+          "name": "--listen",
+          "value": "<host>:<port>"
+        },
+        {
+          "means": "who may read, as serve's file; needed past this machine",
+          "name": "--tokens",
+          "value": "<file>"
+        }
+      ],
+      "group": "Look",
+      "more": "The page shows alerts, queues, schedules, the last errors and sizes, and refreshes itself. GET /metrics answers Prometheus, and GET /events?stream=audit&since=1h a stream's events as JSON lines, by the flags of events list. It reads beside the program or server that holds the directory and writes nothing. A browser gives a token as the password, with any user name. It speaks no TLS: reach it from another machine through a tunnel or a proxy.",
+      "name": "console",
+      "takes": "[dir]"
+    },
+    {
       "does": "one value of a bucket",
       "examples": [
         "tinystore kv ./data get sessions 42",

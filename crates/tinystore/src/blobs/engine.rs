@@ -659,6 +659,21 @@ pub(crate) fn sets(store: &Store) -> Result<Vec<String>> {
     })
 }
 
+/// What the files of every set of blobs.db weigh together, as its sets count
+/// them.
+#[cfg(feature = "client")]
+pub(crate) fn weigh(store: &Store) -> Result<u64> {
+    const WEIGHT: &str = "select coalesce(sum(size), 0) from _tinystore_blobs_sets";
+    if !store.dir().join("blobs").join("blobs.db").exists() {
+        return Ok(0);
+    }
+    let weight = Blobs::of(store)?.file.read(|c| {
+        let mut select = c.prepare_cached(WEIGHT).map_err(|error| sql_error("blobs: its sets' weight", error))?;
+        select.query_row([], |row| row.get::<_, i64>(0)).map_err(|error| sql_error("blobs: its sets' weight", error))
+    })?;
+    Ok(weight.unsigned_abs())
+}
+
 /// A set's live files and their sizes, which a copy that shares its content
 /// with another counts again.
 #[cfg(feature = "client")]

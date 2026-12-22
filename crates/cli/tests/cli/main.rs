@@ -12,6 +12,7 @@ mod channels;
 mod closed_pipe;
 mod colours;
 mod config;
+mod console;
 mod events;
 mod files;
 mod held;

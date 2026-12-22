@@ -26,6 +26,12 @@ pub(crate) struct StoreFile {
 /// The engines' files in the order a person reads them: what the program
 /// keeps first, then its logs and metrics.
 pub(crate) fn of(store: &Path) -> Vec<StoreFile> {
+    with_blobs(store, |_| tree_size(&store.join("blobs")))
+}
+
+/// `of`, the bytes blobs hold said by `blobs`, which is given what the file
+/// of their rows weighs.
+pub(crate) fn with_blobs(store: &Path, blobs: impl FnOnce(Option<u64>) -> Option<u64>) -> Vec<StoreFile> {
     let mut files = Vec::new();
     let mut add = |name: &str, file: &str, bytes: Option<u64>| {
         if let Some(bytes) = bytes {
@@ -35,7 +41,7 @@ pub(crate) fn of(store: &Path) -> Vec<StoreFile> {
     for (name, file) in [("kv", "kv.db"), ("jobs", "jobs.db"), ("search", "search.db")] {
         add(name, file, size_of(&store.join(file)));
     }
-    add("blobs", "blobs/blobs.db", tree_size(&store.join("blobs")));
+    add("blobs", "blobs/blobs.db", blobs(size_of(&store.join("blobs/blobs.db"))));
     for folder in ["sql", "local"] {
         let mut databases = databases_in(store, folder);
         databases.sort();

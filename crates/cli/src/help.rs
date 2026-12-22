@@ -415,6 +415,22 @@ pub(crate) const ALERTS: Command = Command {
            it: it stays until a program opens it and cancels it. It ends 0 whatever fires.",
 };
 
+pub(crate) const CONSOLE: Command = Command {
+    name: "console",
+    takes: "[dir]",
+    does: "a page in the browser that shows how the store stands, until Ctrl+C",
+    flags: &[
+        flag("--listen", "<host>:<port>", "where it answers; 127.0.0.1:7070 when absent"),
+        flag("--tokens", "<file>", "who may read, as serve's file; needed past this machine"),
+    ],
+    examples: &["tinystore console ./data", "tinystore console ./data --listen 0.0.0.0:7070 --tokens tokens.txt"],
+    more: "The page shows alerts, queues, schedules, the last errors and sizes, and refreshes itself. GET /metrics \
+           answers Prometheus, and GET /events?stream=audit&since=1h a stream's events as JSON lines, by the flags \
+           of events list. It reads beside the program or server that holds the directory and writes nothing. A \
+           browser gives a token as the password, with any user name. It speaks no TLS: reach it from another \
+           machine through a tunnel or a proxy.",
+};
+
 pub(crate) const VERIFY: Command = Command {
     name: "verify",
     takes: "<zip|dir>",
@@ -854,6 +870,7 @@ pub(crate) const GROUPS: [(&str, &[&Command]); 5] = [
             &STATUS,
             &LOGS,
             &ALERTS,
+            &CONSOLE,
             &KV_GET,
             &KV_LIST,
             &JOBS_LIST,

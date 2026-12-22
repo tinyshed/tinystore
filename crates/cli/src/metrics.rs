@@ -16,8 +16,8 @@
 //! ```
 
 use std::collections::BTreeSet;
-use std::io::{IsTerminal as _, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{IsTerminal as _, Read as _};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -28,6 +28,7 @@ use tinystore::metrics::{Aggregate, Condition, Kind, Labels, Metrics, Not, Op, P
 use tinystore::{ErrorKind, Store};
 
 use crate::asked::{self, Asked, Done, Refused, Verb, failed, wrong};
+use crate::http::{self, Answer};
 use crate::reach;
 use crate::window::{self, Window};
 use crate::{exported, following, help};
@@ -178,15 +179,9 @@ fn export(asked: Asked) -> Done {
     Ok(())
 }
 
-/// What a scrape's request may send before its blank line, and how long the
-/// command waits for it and for its answer to be taken.
-const REQUEST_BYTES: usize = 8 << 10;
-const REQUEST_PATIENCE: Duration = Duration::from_secs(5);
-const ANSWER_PATIENCE: Duration = Duration::from_secs(30);
-
 /// Answers Prometheus' scrape until the command is stopped: `GET /metrics`
 /// on the address `--listen` names is what `export` writes at that moment,
-/// read beside whoever holds the directory, a request after another.
+/// read beside whoever holds the directory.
 fn scrape(asked: Asked) -> Done {
     let (dir, rest) = asked.placed("metrics", "scrape", true)?;
     if let Some(word) = rest.first() {
@@ -200,15 +195,21 @@ fn scrape(asked: Asked) -> Done {
     let listener = TcpListener::bind(address).map_err(|error| failed(format!("--listen {address}: {error}")))?;
     let bound = listener.local_addr().map_err(|error| failed(format!("--listen {address}: {error}")))?;
     asked::say("metrics scrape", format!("answering Prometheus on http://{bound}/metrics · Ctrl+C stops"));
-    for stream in listener.incoming() {
-        // a scraper that went away, or sent no request, is the next one's turn
-        let Ok(mut stream) = stream else { continue };
-        let text = |out: &mut Vec<u8>| exposed(&dir, &only, since, out);
-        if let Err(error) = answered(&mut stream, text) {
-            tracing::debug!(target: "tinystore", %error, "a scrape went unanswered");
-        }
-    }
+    http::serve(&listener, move |request| match request.path.as_str() {
+        "/metrics" if request.reads() => exposition(&dir, &only, since),
+        "/metrics" => Answer::text(405, "a scrape is a GET"),
+        _ => Answer::text(404, "the metrics are at /metrics"),
+    });
     Ok(())
+}
+
+/// The answer that carries the store's exposition.
+pub(crate) fn exposition(dir: &Path, only: &str, since: Option<Duration>) -> Answer {
+    let mut text = Vec::new();
+    match exposed(dir, only, since, &mut text) {
+        Ok(()) => Answer::of("text/plain; version=0.0.4; charset=utf-8", text),
+        Err(error) => Answer::text(503, &error.to_string()),
+    }
 }
 
 /// The store's exposition onto `out`, as `export` writes it; a store that
@@ -225,58 +226,6 @@ fn exposed(dir: &Path, only: &str, since: Option<Duration>, out: &mut Vec<u8>) -
         exposition = exposition.since(since);
     }
     exposition.write(out).map(drop)
-}
-
-/// Reads one request and answers it: the text for `GET /metrics`, and a
-/// refusal that says why for anything else.
-fn answered(stream: &mut TcpStream, text: impl FnOnce(&mut Vec<u8>) -> tinystore::Result<()>) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(REQUEST_PATIENCE))?;
-    stream.set_write_timeout(Some(ANSWER_PATIENCE))?;
-    let (status, body) = match asked_for(stream)? {
-        Some((method, path)) if path == "/metrics" && (method == "GET" || method == "HEAD") => {
-            let mut body = Vec::new();
-            match text(&mut body) {
-                Ok(()) if method == "GET" => ("200 OK", body),
-                Ok(()) => ("200 OK", Vec::new()),
-                Err(error) => ("503 Service Unavailable", format!("{error}\n").into_bytes()),
-            }
-        }
-        Some((_, path)) if path == "/metrics" => ("405 Method Not Allowed", b"a scrape is a GET\n".to_vec()),
-        Some(_) => ("404 Not Found", b"the metrics are at /metrics\n".to_vec()),
-        None => ("400 Bad Request", b"no request an HTTP client sends\n".to_vec()),
-    };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&body)?;
-    stream.flush()
-}
-
-/// The method and the path of a request, its query left out; none for what
-/// is no HTTP request, or one whose head passes [`REQUEST_BYTES`].
-fn asked_for(stream: &mut TcpStream) -> std::io::Result<Option<(String, String)>> {
-    let mut head = Vec::new();
-    let mut piece = [0_u8; 1024];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = stream.read(&mut piece)?;
-        head.extend_from_slice(&piece[..read]);
-        if read == 0 || head.len() > REQUEST_BYTES {
-            return Ok(None);
-        }
-    }
-    let line = String::from_utf8_lossy(head.split(|byte| *byte == b'\r').next().unwrap_or_default()).into_owned();
-    let mut words = line.split(' ');
-    let (Some(method), Some(target), Some(version)) = (words.next(), words.next(), words.next()) else {
-        return Ok(None);
-    };
-    if !version.starts_with("HTTP/1.") {
-        return Ok(None);
-    }
-    let path = target.split('?').next().unwrap_or_default();
-    Ok(Some((method.to_owned(), path.to_owned())))
 }
 
 /// The kind of the metric `name`, none when the store holds no such name.

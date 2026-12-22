@@ -184,6 +184,9 @@ scrape_configs:
 - With `--self-metrics` on the server, or `selfMetrics` in a program's
   `open`, the scrape also carries the store's own `tinystore_*` numbers.
 
+[The console](console.md) answers `GET /metrics` too, at the address of its
+page.
+
 ## Write a scrape or a file
 
 ```sh

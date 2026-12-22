@@ -218,6 +218,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Overview](guides/cli/README.md)
 - [serve](guides/cli/serve.md)
 - [status and logs](guides/cli/status-and-logs.md)
+- [The console](guides/cli/console.md)
 - [kv, sql and schema](guides/cli/kv-sql-schema.md)
 - [jobs](guides/cli/jobs.md)
 - [files](guides/cli/files.md)
