@@ -16,12 +16,18 @@
 	},
 	"exports": {
 		".": {
-			"bun": "./src/index.ts",
+			"bun": {
+				"types": "./dist/index.d.ts",
+				"default": "./src/index.ts"
+			},
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
 		},
 		"./testing": {
-			"bun": "./src/testing.ts",
+			"bun": {
+				"types": "./dist/testing.d.ts",
+				"default": "./src/testing.ts"
+			},
 			"types": "./dist/testing.d.ts",
 			"default": "./dist/testing.js"
 		}

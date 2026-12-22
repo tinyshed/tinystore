@@ -5,6 +5,8 @@
 		"moduleResolution": "Bundler",
 		"moduleDetection": "force",
 		"customConditions": ["bun"],
+		// the SDK's sources, whose dist a checkout may hold an old build of
+		"paths": { "@tinyshed/tinystore": ["../../sdk/js/src/index.ts"] },
 
 		"allowImportingTsExtensions": true,
 		"verbatimModuleSyntax": true,
