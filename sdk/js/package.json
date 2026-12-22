@@ -48,6 +48,7 @@
 		"format": "biome format --write .",
 		"lint": "biome lint .",
 		"test": "bun test",
+		"test:node": "node --test --test-timeout=60000 --import ./test/node/register.ts \"test/*.test.ts\" && node --test test/under-node.ts",
 		"coverage": "bun test --coverage"
 	},
 	"devDependencies": {

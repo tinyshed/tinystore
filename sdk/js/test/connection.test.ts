@@ -4,15 +4,19 @@
 
 import { expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 
 import { Link, olderRelease, olderServer, replacedSidecar, sidecar } from '../src/connection.ts'
 import { connect, InvalidError, LimitError, open } from '../src/index.ts'
 import { bunRuntime } from '../src/runtime/bun.ts'
+import { nodeRuntime } from '../src/runtime/node.ts'
 import { caught, removed, until } from './ways.ts'
+
+const runtime = typeof Bun === 'undefined' ? nodeRuntime : bunRuntime
+const binary = process.env.TINYSTORE_BIN
+const served = binary !== undefined && binary !== 'unused'
 
 test('a server of an older release than its SDK is told apart, and only one', () => {
 	const cases: [server: string, own: string, older: boolean][] = [
@@ -39,58 +43,51 @@ test('a server of an older release than its SDK is told apart, and only one', ()
 	)
 })
 
-test('a sidecar of an older release is stopped, and every client moves to the one started in its place', async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'tinystore-replace-'))
-	const serve = join(dir, 'server', 'SERVE')
-	const first = await open(dir, { idle: '1s' })
-	const notes = first.bucket<string>('notes')
-	await notes.set('a', 'kept across the replacement')
-	const old = JSON.parse(readFileSync(serve, 'utf8'))
-	expect(old.sidecar).toBe(true)
+test.skipIf(!served)(
+	'a sidecar of an older release is stopped, and every client moves to the one started in its place',
+	async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'tinystore-replace-'))
+		const serve = join(dir, 'server', 'SERVE')
+		const first = await open(dir, { idle: '1s' })
+		const notes = first.bucket<string>('notes')
+		await notes.set('a', 'kept across the replacement')
+		const old = JSON.parse(readFileSync(serve, 'utf8'))
+		expect(old.sidecar).toBe(true)
 
-	const told: string[] = []
-	const write = process.stderr.write
-	process.stderr.write = ((text: string) => told.push(text) > 0) as typeof process.stderr.write
-	let replaced: Awaited<ReturnType<Link['connection']>>
-	try {
-		const binary = process.env.TINYSTORE_BIN ?? ''
-		replaced = await new Link(
-			sidecar(
-				bunRuntime,
-				dir,
-				() => binary,
-				{ idle: 1000 },
-				() => true,
-			),
-		).connection()
-	} finally {
-		process.stderr.write = write
-	}
-	const now = JSON.parse(readFileSync(serve, 'utf8'))
-	expect(now.instance).not.toBe(old.instance)
-	expect(now.pid).not.toBe(old.pid)
-	expect(told.join('')).toContain(`the sidecar serving ${dir} was`)
-
-	// the first client was told GOAWAY, and reaches the new sidecar as it connects again
-	expect(await notes.get('a')).toBe('kept across the replacement')
-	await replaced.close()
-	await first.close()
-	for (let tried = 0; ; tried++) {
+		const told: string[] = []
+		const write = process.stderr.write
+		process.stderr.write = ((text: string) => told.push(text) > 0) as typeof process.stderr.write
+		let replaced: Awaited<ReturnType<Link['connection']>>
 		try {
-			rmSync(dir, { recursive: true, force: true })
-			break
-		} catch (err) {
-			if (tried === 100) {
-				throw err
-			}
-			await sleep(50)
+			replaced = await new Link(
+				sidecar(
+					runtime,
+					dir,
+					() => binary!,
+					{ idle: 1000 },
+					() => true,
+				),
+			).connection()
+		} finally {
+			process.stderr.write = write
 		}
-	}
-}, 30_000)
+		const now = JSON.parse(readFileSync(serve, 'utf8'))
+		expect(now.instance).not.toBe(old.instance)
+		expect(now.pid).not.toBe(old.pid)
+		expect(told.join('')).toContain(`the sidecar serving ${dir} was`)
 
-const binary = process.env.TINYSTORE_BIN
+		// the first client was told GOAWAY, and reaches the new sidecar as it connects again
+		expect(await notes.get('a')).toBe('kept across the replacement')
+		await replaced.close()
+		await first.close()
+		await until(() => !existsSync(serve))
+		await removed(dir)
+	},
+	30_000,
+)
+
 // contract: WIRE-12
-test.skipIf(binary === undefined || binary === 'unused')(
+test.skipIf(!served)(
 	"a connect past a server's bound on its connections fails limit, naming the bound",
 	async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'tinystore-bound-'))

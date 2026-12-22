@@ -1,16 +1,14 @@
-// The bytes every SDK is tested against: server/wire/testdata/vectors.json and
-// messages.json, read and written through this SDK's own codec and messages.
+// The bytes docs/wire.md spells out, testdata/wire/vectors.json, which the
+// server is tested against too: read and written through this SDK's own
+// codec. The messages' vectors are protocol.test.ts's.
 
 import { describe, expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
-import { codes } from '../src/errors.ts'
-import type { Codec, Message } from '../src/wire/codec.ts'
 import { checkHeader, frame, headerSize, parseHeader } from '../src/wire/frame.ts'
-import { messages, methods } from '../src/wire/messages.ts'
 import { Reader, Writer } from '../src/wire/msgpack.ts'
-
-const testdata = `${import.meta.dirname}/../../../server/wire/testdata`
 
 type Notation =
 	| null
@@ -22,9 +20,6 @@ type Notation =
 	| { bin: string }
 	| { array: Notation[] }
 	| { map: [Notation, Notation][] }
-	| { ints: string[] }
-	| { floats: string[] }
-	| { fields: Record<string, Notation> }
 
 interface Vectors {
 	values: { name: string; hex: string; value: Notation; canonical?: string }[]
@@ -40,14 +35,9 @@ interface Vectors {
 	proofs: { name: string; secret: string; challenge: string; proof: string }[]
 }
 
-interface MessageVectors {
-	methods: Record<string, number>
-	codes: string[]
-	messages: { name: string; message: string; hex: string; fields: Record<string, Notation> }[]
-}
-
-const vectors: Vectors = await Bun.file(`${testdata}/vectors.json`).json()
-const messageVectors: MessageVectors = await Bun.file(`${testdata}/messages.json`).json()
+const vectors: Vectors = JSON.parse(
+	readFileSync(resolve(import.meta.dirname, '../../../testdata/wire/vectors.json'), 'utf8'),
+)
 
 const unhex = (s: string) => new Uint8Array(Buffer.from(s, 'hex'))
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
@@ -270,218 +260,6 @@ describe('proofs', () => {
 			expect(hex(proof)).toBe(v.proof)
 		})
 	}
-})
-
-const camel = (name: string) => name.replace(/ (\w)/g, (_, c: string) => c.toUpperCase())
-
-type AnyCodec = Codec<unknown, unknown> & { item?: AnyCodec }
-
-/** A value a codec read, in the notation messages.json spells it in. */
-function noted(codec: AnyCodec, value: unknown): Notation {
-	if (codec instanceof Object && 'fields' in codec && codec.kind === 'message') {
-		const m = codec as unknown as Message<Record<string, [number, AnyCodec]>>
-		const fields: Record<string, Notation> = {}
-		for (const [name, [, c]] of Object.entries(m.fields)) {
-			const v = (value as Record<string, unknown>)[name]
-			if (v !== undefined) {
-				fields[name] = noted(c, v)
-			}
-		}
-		return { fields }
-	}
-	const kind = codec.kind
-	if (kind.startsWith('[]')) {
-		return { array: (value as unknown[]).map(v => noted(inner(codec), v)) }
-	}
-	if (kind.endsWith('?')) {
-		return value === null ? null : noted(inner(codec), value)
-	}
-	return notedPlain(kind, value)
-}
-
-function notedPlain(kind: string, value: unknown): Notation {
-	switch (kind) {
-		case 'uint':
-			return { uint: String(value) }
-		case 'int':
-			return { int: String(value) }
-		case 'float':
-			return { float: bitsOf(value as number) }
-		case 'bool':
-			return value as boolean
-		case 'str':
-			return { str: value as string }
-		case 'bin':
-			return { bin: hex(value as Uint8Array) }
-		case 'text':
-		case 'key':
-			return typeof value === 'string' ? { str: value } : { bin: hex(value as Uint8Array) }
-		case 'kv value':
-		case 'sql value':
-			return notedValue(value)
-		case 'names':
-		case 'sql names':
-			return {
-				map: Object.entries(value as Record<string, unknown>).map(([name, v]) => [
-					{ str: name },
-					kind === 'names' ? notedPlain('text', v) : notedValue(v),
-				]),
-			}
-		case 'ints':
-			return { ints: [...(value as BigInt64Array)].map(String) }
-		case 'floats': {
-			const column = value as Float64Array
-			const view = new DataView(column.buffer, column.byteOffset, column.byteLength)
-			return {
-				floats: Array.from({ length: column.length }, (_, i) =>
-					view
-						.getBigUint64(8 * i, true)
-						.toString(16)
-						.padStart(16, '0'),
-				),
-			}
-		}
-	}
-	throw new Error(`a field of kind ${kind}`)
-}
-
-function notedValue(value: unknown): Notation {
-	if (value === null || typeof value === 'boolean') {
-		return value
-	}
-	if (typeof value === 'bigint') {
-		return { int: String(value) }
-	}
-	if (typeof value === 'number') {
-		return Number.isInteger(value) ? { int: String(value) } : { float: bitsOf(value) }
-	}
-	if (typeof value === 'string') {
-		return { str: value }
-	}
-	return { bin: hex(value as Uint8Array) }
-}
-
-/** The codec of a list's items or a nullable's value, which list and nullable keep. */
-function inner(codec: AnyCodec): AnyCodec {
-	if (codec.item === undefined) {
-		throw new Error(`no item codec on ${codec.kind}`)
-	}
-	return codec.item
-}
-
-/** A value for a codec from the notation messages.json spells it in. */
-function unnoted(codec: AnyCodec, n: Notation): unknown {
-	if (codec.kind === 'message') {
-		const m = codec as unknown as Message<Record<string, [number, AnyCodec]>>
-		const value: Record<string, unknown> = {}
-		for (const [name, field] of Object.entries(
-			(n as { fields: Record<string, Notation> }).fields,
-		)) {
-			const spec = m.fields[camel(name)]
-			if (spec === undefined) {
-				throw new Error(`${m.name} has no field ${camel(name)}`)
-			}
-			value[camel(name)] = unnoted(spec[1], field)
-		}
-		return value
-	}
-	const kind = codec.kind
-	if (kind.startsWith('[]')) {
-		return (n as { array: Notation[] }).array.map(item => unnoted(inner(codec), item))
-	}
-	if (kind.endsWith('?')) {
-		return n === null ? null : unnoted(inner(codec), n)
-	}
-	return unnotedPlain(kind, n)
-}
-
-function unnotedPlain(kind: string, n: Notation): unknown {
-	if (n === null || typeof n === 'boolean') {
-		return n
-	}
-	if ('uint' in n) {
-		return kind === 'uint' ? Number(n.uint) : BigInt(n.uint)
-	}
-	if ('int' in n) {
-		return kind === 'int' || kind === 'kv value' || kind === 'sql value'
-			? BigInt(n.int)
-			: Number(n.int)
-	}
-	if ('float' in n) {
-		return floatOf(n.float)
-	}
-	if ('str' in n) {
-		return n.str
-	}
-	if ('bin' in n) {
-		return unhex(n.bin)
-	}
-	if ('map' in n) {
-		const named: Record<string, unknown> = {}
-		for (const [k, v] of n.map) {
-			named[(k as { str: string }).str] = unnotedPlain(
-				kind === 'sql names' ? 'sql value' : 'text',
-				v,
-			)
-		}
-		return named
-	}
-	if ('ints' in n) {
-		return BigInt64Array.from(n.ints, BigInt)
-	}
-	if ('floats' in n) {
-		const bytes = new Uint8Array(n.floats.length * 8)
-		const view = new DataView(bytes.buffer)
-		n.floats.forEach((bits, i) => {
-			view.setBigUint64(8 * i, BigInt(`0x${bits}`), true)
-		})
-		return new Float64Array(bytes.buffer)
-	}
-	throw new Error(`a field of ${JSON.stringify(n)}`)
-}
-
-/** A notation whose field names are camelCase, as this SDK names them. */
-function camelNoted(n: Notation): Notation {
-	if (n === null || typeof n !== 'object') {
-		return n
-	}
-	if ('fields' in n) {
-		return {
-			fields: Object.fromEntries(
-				Object.entries(n.fields).map(([name, v]) => [camel(name), camelNoted(v)]),
-			),
-		}
-	}
-	if ('array' in n) {
-		return { array: n.array.map(camelNoted) }
-	}
-	return n
-}
-
-describe('messages', () => {
-	for (const v of messageVectors.messages) {
-		test(`${v.message}: ${v.name}`, () => {
-			const codec = messages[v.message as keyof typeof messages] as unknown as AnyCodec &
-				Message<Record<string, [number, AnyCodec]>>
-			expect(codec).toBeDefined()
-			const r = new Reader(unhex(v.hex))
-			const decoded = codec.read(r)
-			r.end()
-			expect(noted(codec, decoded)).toEqual(camelNoted({ fields: v.fields }))
-
-			const w = new Writer()
-			codec.write(w, unnoted(codec, { fields: v.fields }))
-			expect(hex(w.bytes())).toBe(v.hex)
-		})
-	}
-})
-
-test('every method is the number the server gives it', () => {
-	expect(methods as Record<string, number>).toEqual(messageVectors.methods)
-})
-
-test('every code the server sends is a class of its own', () => {
-	expect([...codes].sort()).toEqual([...messageVectors.codes].sort() as typeof codes)
 })
 
 test('a byte written as the buffer grows is kept', () => {

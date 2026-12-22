@@ -2,31 +2,40 @@
 // and npx run it: under Bun, and under Node where Node is installed.
 
 import { expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
+const binary = process.env.TINYSTORE_BIN
+const served = binary !== undefined && binary !== 'unused'
+
 const command = join(import.meta.dirname, '..', 'bin', 'tinystore.js')
-const runtimes = [process.execPath, Bun.which('node')].filter(runtime => runtime !== null)
+const node = spawnSync('node', ['--version']).status === 0 ? ['node'] : []
+/** The runtime these tests run in, and Node beside it. */
+const runtimes = [process.execPath, ...node]
 
 function run(
 	runtime: string,
 	args: string[],
 	env: Record<string, string | undefined> = process.env,
 ) {
-	const ran = Bun.spawnSync([runtime, command, ...args], { env, stdout: 'pipe', stderr: 'pipe' })
-	return { code: ran.exitCode, stdout: ran.stdout.toString(), stderr: ran.stderr.toString() }
+	const ran = spawnSync(runtime, [command, ...args], { env, encoding: 'utf8' })
+	return { code: ran.status, stdout: ran.stdout, stderr: ran.stderr }
 }
 
-test('the tinystore command runs the binary, with its output and its exit code', () => {
-	for (const runtime of runtimes) {
-		const version = run(runtime, ['version'])
-		expect(version.code, `${runtime}: ${version.stderr}`).toBe(0)
-		expect(version.stdout).toStartWith('tinystore ')
+test.skipIf(!served)(
+	'the tinystore command runs the binary, with its output and its exit code',
+	() => {
+		for (const runtime of runtimes) {
+			const version = run(runtime, ['version'])
+			expect(version.code, `${runtime}: ${version.stderr}`).toBe(0)
+			expect(version.stdout).toStartWith('tinystore ')
 
-		const unknown = run(runtime, ['nothing'])
-		expect(unknown.code).toBe(1)
-		expect(unknown.stderr).toContain('no command "nothing"')
-	}
-})
+			const unknown = run(runtime, ['nothing'])
+			expect(unknown.code).toBe(2)
+			expect(unknown.stderr).toContain('no command nothing')
+		}
+	},
+)
 
 test('the tinystore command without its platform package says so', () => {
 	const none = run(process.execPath, ['version'], { ...process.env, TINYSTORE_BIN: '' })
