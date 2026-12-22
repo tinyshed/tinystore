@@ -102,7 +102,7 @@ files reports: "huge.bin": a file of 2097152 bytes, past the files' bound of 104
 ```
 
 Either way nothing is written. `maxFileSize` bounds one file and is not a
-quota: nothing already stored is removed to make room, and there is no bound
+quota, which is [`maxFolderSize`](reservations.md#a-quota-for-each-folder): nothing already stored is removed to make room, and there is no bound
 unless set. A size is a number of bytes or text in `KiB`, `MiB`, `GiB` or
 `TiB`; `'2GB'` is `invalid`, since it is 10⁹ bytes to some and 2³⁰ to others.
 
@@ -200,5 +200,6 @@ other (contract BLOB-08).
 ## See also
 
 - [Blobs](README.md): the engine's overview.
+- [Reservations](reservations.md): a place held before the bytes come.
 - [Serving files](serving.md): handing a file to a browser.
 - [Attachments](../../handbook/chat/attachments.md) in the Handbook.

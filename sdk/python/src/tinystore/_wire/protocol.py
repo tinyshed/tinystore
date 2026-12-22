@@ -37,6 +37,11 @@ methods: dict[str, int] = {
     "blobs.getOrCreate": 0x0412,
     "blobs.setMaxSize": 0x0413,
     "blobs.trim": 0x0414,
+    # reserve, commit and cancel join a transaction of the database that keeps the files
+    "blobs.reserve": 0x0415,
+    "blobs.slot": 0x0416,
+    "blobs.commit": 0x0417,
+    "blobs.cancel": 0x0418,
     # Answers once the store has the message, not once anyone handled it; in a
     # database's transaction, it is handed over once the transaction commits.
     "channels.publish": 0x0A01,
@@ -370,6 +375,10 @@ def _write_blobs_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(7)
         w.str(x)
         n += 1
+    if (x := v.get("max_folder_size")) is not None:
+        w.uint(8)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -392,6 +401,8 @@ def _read_blobs_open(r: Reader) -> dict[str, Any]:
                 read["max_size"] = r.uint()
             case 7:
                 read["when_full"] = r.str()
+            case 8:
+                read["max_folder_size"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -417,6 +428,9 @@ BlobsOpen = Message(
         "max_size": (6, uint),
         # evict or refuse, what a write past the ceiling does; kept with it
         "when_full": (7, str_),
+        # the most a write through this handle may grow a folder directly in the set to, its files and its reservations
+        # together
+        "max_folder_size": (8, uint),
     },
     _write_blobs_open,
     _read_blobs_open,
@@ -614,6 +628,10 @@ def _write_blobs_write(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(11)
         w.uint(x)
         n += 1
+    if (x := v.get("slot")) is not None:
+        w.uint(12)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -652,6 +670,8 @@ def _read_blobs_write(r: Reader) -> dict[str, Any]:
                 read["bytes"] = r.bin()
             case 11:
                 read["fill"] = r.uint()
+            case 12:
+                read["slot"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -681,6 +701,9 @@ BlobsWrite = Message(
         # a getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path
         # and only where no file is, and info is none when it did not
         "fill": (11, uint),
+        # the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never
+        # contentType, meta, ttl, ifMatch, create or fill
+        "slot": (12, uint),
     },
     _write_blobs_write,
     _read_blobs_write,
@@ -1318,6 +1341,10 @@ def _write_blobs_usage(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(4)
         w.uint(x)
         n += 1
+    if (x := v.get("reserved")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -1334,6 +1361,8 @@ def _read_blobs_usage(r: Reader) -> dict[str, Any]:
                 read["max_size"] = r.uint()
             case 4:
                 read["evictions"] = r.uint()
+            case 5:
+                read["reserved"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -1349,9 +1378,285 @@ BlobsUsage = Message(
         "max_size": (3, uint),
         # the files the ceiling removed since the store opened
         "evictions": (4, uint),
+        # the bytes held for files to come, which count toward the ceilings beside size
+        "reserved": (5, uint),
     },
     _write_blobs_usage,
     _read_blobs_usage,
+)
+
+
+def _write_blobs_reserve(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("folder")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("path")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("size")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("hold")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
+    if (x := v.get("content_type")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("meta")) is not None:
+        w.uint(7)
+        w.map(len(x))
+        for name0 in sorted(x):
+            w.str(name0)
+            w.str(x[name0])
+        n += 1
+    if (x := v.get("ttl")) is not None:
+        w.uint(8)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_reserve(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["folder"] = items0
+            case 3:
+                read["path"] = r.str()
+            case 4:
+                read["size"] = r.uint()
+            case 5:
+                read["hold"] = r.uint()
+            case 6:
+                read["content_type"] = r.str()
+            case 7:
+                named0: dict[str, Any] = {}
+                names0: set[str] = set()
+                for _ in range(r.map()):
+                    name0 = r.name(names0)
+                    named0[name0] = r.str()
+                r.leave()
+                read["meta"] = named0
+            case 8:
+                read["ttl"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Holds the place of a file before its bytes come: its size counts toward the
+# set's ceiling and the folder's bound from the answer on, until a commit, a
+# cancel or a clear ends it or its hold runs out.
+BlobsReserve = Message(
+    "blobs.Reserve",
+    {
+        "handle": (1, uint),
+        "folder": (2, list_(str_)),
+        # one that holds a live reservation is a conflict
+        "path": (3, str_),
+        # what its body is exactly
+        "size": (4, uint),
+        # how long the place is held
+        "hold": (5, uint),
+        "content_type": (6, str_),
+        "meta": (7, names(str_)),
+        # the file's own term, from its commit
+        "ttl": (8, uint),
+    },
+    _write_blobs_reserve,
+    _read_blobs_reserve,
+)
+
+
+def _write_blobs_slot(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("path")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("id")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("size")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("content_type")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    if (x := v.get("meta")) is not None:
+        w.uint(5)
+        w.map(len(x))
+        for name0 in sorted(x):
+            w.str(name0)
+            w.str(x[name0])
+        n += 1
+    if (x := v.get("expires")) is not None:
+        w.uint(6)
+        w.int(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_slot(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["path"] = r.str()
+            case 2:
+                read["id"] = r.uint()
+            case 3:
+                read["size"] = r.uint()
+            case 4:
+                read["content_type"] = r.str()
+            case 5:
+                named0: dict[str, Any] = {}
+                names0: set[str] = set()
+                for _ in range(r.map()):
+                    name0 = r.name(names0)
+                    named0[name0] = r.str()
+                r.leave()
+                read["meta"] = named0
+            case 6:
+                read["expires"] = r.int()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A place held: what its commit publishes once its bytes landed, by a
+# blobs.put or a blobs.upload whose slot names its id.
+BlobsSlot = Message(
+    "blobs.Slot",
+    {
+        # within the folder the call stood in
+        "path": (1, str_),
+        "id": (2, uint),
+        "size": (3, uint),
+        "content_type": (4, str_),
+        "meta": (5, names(str_)),
+        # when its hold runs out
+        "expires": (6, int_),
+    },
+    _write_blobs_slot,
+    _read_blobs_slot,
+)
+
+
+def _write_blobs_slot_found(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("slot")) is not None:
+        w.uint(1)
+        BlobsSlot.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_slot_found(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["slot"] = BlobsSlot.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+BlobsSlotFound = Message(
+    "blobs.SlotFound",
+    {
+        "slot": (1, BlobsSlot),
+    },
+    _write_blobs_slot_found,
+    _read_blobs_slot_found,
+)
+
+
+def _write_blobs_slot_at(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("folder")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("path")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("id")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_slot_at(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["folder"] = items0
+            case 3:
+                read["path"] = r.str()
+            case 4:
+                read["id"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+BlobsSlotAt = Message(
+    "blobs.SlotAt",
+    {
+        "handle": (1, uint),
+        "folder": (2, list_(str_)),
+        "path": (3, str_),
+        "id": (4, uint),
+    },
+    _write_blobs_slot_at,
+    _read_blobs_slot_at,
 )
 
 
@@ -14509,6 +14814,10 @@ messages: dict[str, Message] = {
     "blobs.Page": BlobsPage,
     "blobs.Folder": BlobsFolder,
     "blobs.Usage": BlobsUsage,
+    "blobs.Reserve": BlobsReserve,
+    "blobs.Slot": BlobsSlot,
+    "blobs.SlotFound": BlobsSlotFound,
+    "blobs.SlotAt": BlobsSlotAt,
     "blobs.SetMaxSize": BlobsSetMaxSize,
     "blobs.Trim": BlobsTrim,
     "blobs.Trimmed": BlobsTrimmed,

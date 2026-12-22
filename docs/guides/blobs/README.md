@@ -59,6 +59,9 @@ avatars.folder("users").folder(42).clear()?; // every file of user 42
   recently, or with `whenFull: 'refuse'` fails and removes nothing; the set
   keeps its ceiling (contracts BLOB-17 to BLOB-20, BLOB-23, BLOB-24). See
   [Caching](caching.md).
+- A place reserved for a file counts toward its set's and its folder's
+  bounds from that moment, and its commit never fails for room (contracts
+  BLOB-26 to BLOB-30). See [Reservations](reservations.md).
 
 ## In these guides
 
@@ -69,6 +72,7 @@ avatars.folder("users").folder(42).clear()?; // every file of user 42
 | [Copies and expiry](copies-and-expiry.md) | `copy`, `rename`, `ttl`, `expire`                          |
 | [Integrity](integrity.md)                 | checked reads, the scrub, `ifMatch` and `create`           |
 | [Caching](caching.md)                     | `idle`, `maxSize`, `whenFull`, `setMaxSize`, `trim`        |
+| [Reservations](reservations.md)           | `reserve`, `slot`, `commit`, `maxFolderSize`               |
 | [Directories](directories.md)             | a folder of the machine listed and read, `scan`, `changes` |
 
 New to Blobs? [Attachments](../../handbook/chat/attachments.md) in the

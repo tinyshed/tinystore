@@ -7,9 +7,15 @@
 //! row. A write past the ceiling removes the lowest ranks in its own
 //! savepoint, at most [`EVICT_AT_ONCE`] files, and fails `limit` with its
 //! evictions rolled back when that leaves the set over `max(ceiling, its
-//! size before)`. A file's rank is written by the use a read records
-//! (`uses.rs`): eviction walks `(set_id, coalesce(rank, modified))` from its
-//! start.
+//! size before)`. What reservations hold the place of counts beside the files
+//! (`slot.rs`), and nothing evicts it: a hold that ran out ends first.
+//!
+//! A handle may bound each folder directly in the set too. The set's file
+//! keeps what each holds once the first such write asks for it, by triggers
+//! as well, and past the bound a write is refused and nothing goes.
+//!
+//! A file's rank is written by the use a read records (`uses.rs`): eviction
+//! walks `(set_id, coalesce(rank, modified))` from its start.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,7 +25,7 @@ use rusqlite::{OptionalExtension, params};
 use super::change::Change;
 use super::engine::{Blobs, rows_of};
 use super::files::{Files, Writing};
-use crate::limits::SET_BYTES;
+use crate::limits::{FOLDER_BYTES, SET_BYTES};
 use crate::sqlite::{Tx, own_work, sql_error};
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Result};
@@ -85,25 +91,48 @@ pub(crate) const EVICT_AT_ONCE: usize = 10_000;
 /// Rows one look at the lowest ranks reads.
 const LOWEST_AT_ONCE: usize = 1000;
 
-const SELECT_TOTAL: &str = "select size, max_size, when_full from _tinystore_blobs_sets where id = ?1";
+const SELECT_TOTAL: &str =
+    "select size, reserved, by_folder, max_size, when_full from _tinystore_blobs_sets where id = ?1";
+const SELECT_FOLDER: &str = "select size from _tinystore_blobs_folders where set_id = ?1 and folder = ?2";
+const COUNT_BY_FOLDER: &str = "update _tinystore_blobs_sets set by_folder = 1 where id = ?1";
+/// What each folder of a set holds as its first bound asks: the triggers keep
+/// it from then on.
+const SUM_FOLDERS: &str = "insert into _tinystore_blobs_folders (set_id, folder, size)
+    select ?1, substr(path, 1, instr(path, '/') - 1) as folder, sum(size) from (
+        select path, size from _tinystore_blobs_files where set_id = ?1
+        union all select path, size from _tinystore_blobs_holds where set_id = ?1
+    ) where instr(path, '/') > 0 group by folder having sum(size) > 0";
 const SELECT_LOWEST: &str = "select path, size from _tinystore_blobs_files where set_id = ?1 and path <> ?2
     order by coalesce(rank, modified), path limit cast(?3 as integer)";
 const SET_CEILING: &str = "update _tinystore_blobs_sets set max_size = ?2, when_full = ?3 where id = ?1";
 const SELECT_OVER: &str = "select id, name, max_size from _tinystore_blobs_sets
-    where max_size is not null and when_full = 'evict' and size > max_size";
+    where max_size is not null and when_full = 'evict' and size + reserved > max_size";
 
-/// A set's size, its files' sizes together, and its ceiling.
+/// A set's size, its files' sizes together, what its reservations hold the
+/// place of, and its ceiling, which bounds the two together.
 pub(crate) struct Total {
     pub(crate) size: i64,
+    pub(crate) reserved: i64,
+    /// Whether the file keeps what each of its folders holds.
+    by_folder: bool,
     pub(crate) ceiling: Option<Ceiling>,
 }
 
+/// A set's total as its row keeps it: size, reserved, by_folder, max_size and
+/// when_full.
+type TotalRow = (i64, i64, bool, Option<i64>, Option<String>);
+
 impl Total {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Option<i64>, Option<String>)> {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<TotalRow> {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
     }
 
-    fn of((size, max_size, when_full): (i64, Option<i64>, Option<String>)) -> Result<Total> {
+    /// What a ceiling bounds: the files and the places held.
+    fn held(&self) -> i64 {
+        self.size.saturating_add(self.reserved)
+    }
+
+    fn of((size, reserved, by_folder, max_size, when_full): TotalRow) -> Result<Total> {
         let ceiling = match max_size {
             None => None,
             Some(max_size) => Some(Ceiling {
@@ -112,7 +141,7 @@ impl Total {
                     .map_err(|error| Error::corrupt(format!("a set's ceiling: {error}")))?,
             }),
         };
-        Ok(Total { size, ceiling })
+        Ok(Total { size, reserved, by_folder, ceiling })
     }
 }
 
@@ -147,39 +176,120 @@ pub(crate) struct Counted {
     pub(crate) name: Arc<str>,
 }
 
+/// What a write adds to its set: a file, or the place held for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    File,
+    Hold,
+}
+
+/// What a set and the folder a write goes to held before it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Before {
+    set: i64,
+    folder: i64,
+}
+
+impl Before {
+    /// Refuses a place whose size its set's total could not count.
+    pub(super) fn takes(self, size: i64) -> Result<()> {
+        self.set.checked_add(size).map(drop).ok_or_else(|| {
+            let refused = format!("a place of {size} bytes in a set that holds {}", self.set);
+            SET_BYTES.at(i64::MAX as u64).refuse(self.set.unsigned_abs().saturating_add(size.unsigned_abs()), refused)
+        })
+    }
+}
+
+/// The folder directly in the set that a whole path lies in.
+fn top_folder(whole: &str) -> Option<&str> {
+    whole.split_once('/').map(|(folder, _)| folder)
+}
+
 impl Change<'_, '_> {
+    /// What the set of `files`, and the folder of `path` when the handle
+    /// bounds folders, hold before a write to it, the reservations that ran
+    /// out ended first, so that their place is this write's.
+    pub(super) fn before(&mut self, files: &Files, path: &str) -> Result<Before> {
+        let mut total = self.total(files.set)?;
+        if total.reserved > 0 && self.end_holds_over(files.set)? {
+            total = self.total(files.set)?;
+        }
+        if files.max_folder_size.is_some() && !total.by_folder {
+            self.execute(COUNT_BY_FOLDER, [files.set])?;
+            self.execute(SUM_FOLDERS, [files.set])?;
+        }
+        let folder = files.max_folder_size.and(top_folder(path));
+        let folder = folder.map_or(Ok(0), |folder| self.folder_size(files.set, folder))?;
+        Ok(Before { set: total.held(), folder })
+    }
+
+    /// What a folder directly in the set holds, its files and its holds, in a
+    /// set that keeps it.
+    fn folder_size(&self, set: i64, folder: &str) -> Result<i64> {
+        self.tx
+            .prepare_cached(SELECT_FOLDER)
+            .and_then(|mut statement| statement.query_row(params![set, folder], |row| row.get(0)).optional())
+            .map(Option::unwrap_or_default)
+            .map_err(|error| sql_error("blobs: a folder's size", error))
+    }
+
+    /// Refuses a write that grew the folder it went to past the bound its
+    /// handle keeps folders within.
+    fn fit_folder(&self, files: &Files, path: &str, before: Before) -> Result<()> {
+        let (Some(most), Some(folder)) = (files.max_folder_size, top_folder(path)) else { return Ok(()) };
+        let after = self.folder_size(files.set, folder)?;
+        if after <= before.folder || after.unsigned_abs() <= most {
+            return Ok(());
+        }
+        let refused = format!("the folder {folder:?} of {after} bytes, past its bound of {most}");
+        Err(FOLDER_BYTES.at(most).refuse(after.unsigned_abs(), refused))
+    }
+
     pub(crate) fn total(&self, set: i64) -> Result<Total> {
         total_on(self.tx, set)
     }
 
-    /// Leaves the set within its ceiling once a write wrote `written`, a file
-    /// of its bytes at its path, into a set `before` bytes large. A refusing
-    /// set fails a write that grows it past its ceiling; an evicting one
-    /// removes its lowest ranks, never the file written, and fails a write
-    /// that still leaves it past `max(ceiling, before)`.
-    pub(crate) fn fit(&mut self, counted: &Counted, written: (&str, i64), before: i64) -> Result<()> {
+    /// Leaves the set within its ceiling and the folder within its handle's
+    /// bound once a write wrote `written`, a file of its bytes at its path or
+    /// the place of one, into what they held `before`.
+    pub(super) fn fit(&mut self, files: &Files, written: (&str, i64), kind: Kind, before: Before) -> Result<()> {
+        self.fit_set(&files.counted(), written, kind, before.set)?;
+        self.fit_folder(files, written.0, before)
+    }
+
+    /// Leaves the set within its ceiling. A refusing set fails a write that
+    /// grows it past its ceiling; an evicting one removes its lowest ranks,
+    /// never the file written nor a reservation, and fails a write that still
+    /// leaves it past `max(ceiling, before)`.
+    fn fit_set(&mut self, counted: &Counted, written: (&str, i64), kind: Kind, before: i64) -> Result<()> {
         let total = self.total(counted.set)?;
         let Some(ceiling) = total.ceiling else { return Ok(()) };
         let most = i64::try_from(ceiling.max_size).unwrap_or(i64::MAX);
-        if total.size <= most {
+        if total.held() <= most {
             return Ok(());
         }
         match ceiling.when_full {
-            WhenFull::Refuse if total.size > before => Err(past_the_ceiling(total.size, ceiling.max_size)
+            WhenFull::Refuse if total.held() > before => Err(past_the_ceiling(total.held(), ceiling.max_size)
                 .within(format!("the set holds {before} bytes, and refuses a write past its ceiling"))),
             WhenFull::Refuse => Ok(()),
             WhenFull::Evict => {
                 let (path, size) = written;
+                // a place may evict the file its own commit replaces
+                let spared = if kind == Kind::File { path } else { "" };
                 if size > most {
                     let refused = format!("a file of {size} bytes, past the set's ceiling of {most}");
                     return Err(SET_BYTES.at(ceiling.max_size).refuse(size as u64, refused));
                 }
-                let (evicted, freed) = self.evict(counted.set, path, total.size - most)?;
-                let after = total.size - freed;
+                let (evicted, freed) = self.evict(counted.set, spared, total.held() - most)?;
+                let after = total.held() - freed;
                 if after > most.max(before) {
-                    return Err(past_the_ceiling(after, ceiling.max_size).within(format!(
-                        "{EVICT_AT_ONCE} evictions leave the set past its ceiling; maintenance trims it"
-                    )));
+                    let why = if evicted < EVICT_AT_ONCE {
+                        let own = if kind == Kind::Hold { size } else { 0 };
+                        format!("{} bytes of the set are reserved, which nothing evicts", total.reserved - own)
+                    } else {
+                        format!("{EVICT_AT_ONCE} evictions leave the set past its ceiling; maintenance trims it")
+                    };
+                    return Err(past_the_ceiling(after, ceiling.max_size).within(why));
                 }
                 self.count_evictions(counted, evicted);
                 Ok(())
@@ -316,8 +426,8 @@ impl Files {
         SetMaxSize { files: self, max_size: None, when_full: None, expect: Expect::Any }
     }
 
-    /// Removes files in the eviction's order until the set holds at most `to`
-    /// bytes, and leaves its ceiling where it was: a batch of 10,000 files a
+    /// Removes files in the eviction's order until they hold at most `to`
+    /// bytes, its reservations apart, and leaves its ceiling where it was: a batch of 10,000 files a
     /// commit, so that no trim holds the writer long.
     pub fn trim(&self, to: u64) -> Result<Trim> {
         self.usable()?;
@@ -360,10 +470,12 @@ impl Files {
             if total.ceiling.is_some_and(|ceiling| ceiling.when_full == WhenFull::Refuse) {
                 return Err(Error::invalid("a trim of a set whose ceiling refuses: its files are a user's"));
             }
-            if total.size <= to {
+            // a ceiling bounds what is reserved too, where a trim's `to` is the files'
+            let held = if counted.is_some() { total.held() } else { total.size };
+            if held <= to {
                 return Ok(((0, 0), Vec::new()));
             }
-            let (evicted, freed) = change.evict(set, "", total.size - to)?;
+            let (evicted, freed) = change.evict(set, "", held - to)?;
             if let Some(counted) = &counted {
                 change.count_evictions(counted, evicted);
             }
@@ -403,7 +515,7 @@ impl Files {
 #[cfg(feature = "replication")]
 impl Files {
     fn forwarded_set(&self) -> super::forward::Set<'_> {
-        super::forward::Set { name: &self.name, ttl: None, max_file_size: None }
+        super::forward::Set { name: &self.name, ttl: None, max_file_size: None, max_folder_size: None }
     }
 
     fn pass_trim(&self, to: u64) -> Result<Trim> {
@@ -498,10 +610,10 @@ impl Blobs {
                     let mut change = Change::new(tx, &blobs);
                     let total = change.total(set)?;
                     let to = i64::try_from(to).unwrap_or(i64::MAX);
-                    if total.size <= to {
+                    if total.held() <= to {
                         return Ok((0, Vec::new()));
                     }
-                    let (evicted, _) = change.evict(set, "", total.size - to)?;
+                    let (evicted, _) = change.evict(set, "", total.held() - to)?;
                     change.count_evictions(&counted, evicted);
                     Ok((evicted, change.freed))
                 })?;

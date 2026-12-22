@@ -5,9 +5,10 @@ use crate::pipe::fixture::{Client, answered};
 use crate::wire::codec::Message;
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
-    BlobsAt, BlobsChanges, BlobsDelete, BlobsDirectory, BlobsFolder, BlobsGot, BlobsHead, BlobsOpen, BlobsPiece,
-    BlobsRead, BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsTrim, BlobsTrimmed, BlobsUsage, BlobsWrite,
-    BlobsWritten, Empty, Failure, Handle, Hello, method,
+    BlobsAt, BlobsChanges, BlobsDelete, BlobsDirectory, BlobsFolder, BlobsGot, BlobsHead, BlobsInfo, BlobsOpen,
+    BlobsPiece, BlobsRead, BlobsReserve, BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsSlot, BlobsSlotAt,
+    BlobsSlotFound, BlobsTrim, BlobsTrimmed, BlobsUsage, BlobsWrite, BlobsWritten, Empty, Failure, Handle, Hello,
+    method,
 };
 
 fn open(client: &mut Client, name: &str) -> u64 {
@@ -636,6 +637,50 @@ fn a_refusing_ceiling_over_the_wire_fails_limit_and_refuses_a_trim() {
     assert_eq!(refused.code, "invalid", "{refused:?}");
     let unknown = BlobsOpen { name: "other".to_owned(), when_full: Some("drop".to_owned()), ..BlobsOpen::default() };
     assert_eq!(client.call::<Handle>(method::BLOBS_OPEN, &unknown).unwrap_err().code, "invalid");
+    drop(client);
+    store.close().unwrap();
+}
+
+// contract: BLOB-26, BLOB-29
+#[test]
+fn a_reservation_over_the_wire_takes_its_bytes_whole_or_in_pieces_and_its_commit_publishes_them() {
+    let (mut client, store, _dir, _folder) = beside_a_folder(None);
+    let open = BlobsOpen { name: "spaces".to_owned(), max_folder_size: Some(1000), ..BlobsOpen::default() };
+    let handle = client.call::<Handle>(method::BLOBS_OPEN, &open).unwrap().handle;
+    let (folder, path) = (vec!["42".to_owned()], "report.pdf".to_owned());
+    let content_type = Some("application/pdf".to_owned());
+    let reserve = BlobsReserve { handle, folder, path, size: 600, hold: 60_000, content_type, meta: None, ttl: None };
+    let slot: BlobsSlot = client.call(method::BLOBS_RESERVE, &reserve).unwrap();
+    assert_eq!((slot.path.as_str(), slot.size, slot.content_type.as_str()), ("report.pdf", 600, "application/pdf"));
+    assert_eq!(usage_of(&mut client, handle).reserved, 600);
+    let more = BlobsReserve { path: "more".to_owned(), size: 401, ..reserve.clone() };
+    assert_eq!(client.call::<BlobsSlot>(method::BLOBS_RESERVE, &more).unwrap_err().code, "limit");
+    let at = BlobsAt { handle, folder: reserve.folder.clone(), path: reserve.path.clone() };
+    let found: BlobsSlotFound = client.call(method::BLOBS_SLOT, &at).unwrap();
+    assert_eq!(found.slot.unwrap(), slot);
+    let write = BlobsWrite {
+        handle,
+        folder: reserve.folder.clone(),
+        path: reserve.path.clone(),
+        size: Some(600),
+        slot: Some(slot.id),
+        ..BlobsWrite::default()
+    };
+    let named = BlobsWrite { content_type: Some("text/plain".to_owned()), bytes: bytes(600), ..write.clone() };
+    assert_eq!(client.call::<BlobsWritten>(method::BLOBS_PUT, &named).unwrap_err().code, "invalid");
+    let ended = BlobsSlotAt { handle, folder: at.folder.clone(), path: at.path.clone(), id: slot.id };
+    assert_eq!(client.call::<BlobsInfo>(method::BLOBS_COMMIT, &ended).unwrap_err().code, "invalid");
+    let whole = BlobsWrite { bytes: vec![1; 600], ..write.clone() };
+    client.call::<BlobsWritten>(method::BLOBS_PUT, &whole).unwrap();
+    let landed = upload(&mut client, &write, &bytes(600), 100, 1 << 20);
+    let landed = answered::<BlobsWritten>(&landed).unwrap().info.unwrap();
+    assert!(client.call::<BlobsHead>(method::BLOBS_HEAD, &at).unwrap().info.is_none(), "no reader sees it yet");
+    let other = BlobsSlotAt { id: slot.id + 1, ..ended.clone() };
+    assert_eq!(client.call::<BlobsInfo>(method::BLOBS_COMMIT, &other).unwrap_err().code, "lost");
+    let published: BlobsInfo = client.call(method::BLOBS_COMMIT, &ended).unwrap();
+    assert_eq!((published.etag, published.size), (landed.etag, 600));
+    client.call::<Empty>(method::BLOBS_CANCEL, &ended).unwrap();
+    assert_eq!(client.call::<BlobsGot>(method::BLOBS_GET, &at).unwrap().bytes, bytes(600));
     drop(client);
     store.close().unwrap();
 }

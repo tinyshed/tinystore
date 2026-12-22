@@ -857,6 +857,59 @@ async def test_files_opened_from_the_database_commit_with_its_rows(app: tinystor
     assert await app.scalar(int, "select count(*) from notes where id = 'p1'") == 1
 
 
+# contract: BLOB-30
+async def test_a_slots_commit_and_a_reserve_inside_a_transaction_commit_with_its_rows_or_roll_back(
+    store: tinystore.Store, app: tinystore.Database
+) -> None:
+    spaces = app.files("spaces")
+    pdf = bytes([7]) * (40 << 10)
+    slot = await spaces.folder(42).reserve("report.pdf", size=len(pdf), hold="15m")
+    await slot.put(pdf)
+
+    async def publish(tx: tinystore.SqlTx) -> None:
+        assert (await tx.with_(slot).commit()).size == len(pdf)
+        await tx.exec("insert into notes (id, author_id, title) values ('r1', 5, 'report.pdf')")
+
+    async def declined(tx: tinystore.SqlTx) -> None:
+        await publish(tx)
+        await tx.with_(spaces).reserve("next.pdf", size=len(pdf), hold="15m")
+        raise RuntimeError("declined")
+
+    with pytest.raises(RuntimeError, match="declined"):
+        await app.tx(declined)
+    assert await spaces.head("42/report.pdf") is None
+    assert await spaces.folder(42).slot("report.pdf") is not None
+    assert await spaces.slot("next.pdf") is None
+    assert await app.scalar(int, "select count(*) from notes where id = 'r1'") == 0
+
+    await app.tx(publish)
+    published = await spaces.head("42/report.pdf")
+    assert published is not None and published.size == len(pdf)
+    assert await spaces.folder(42).slot("report.pdf") is None
+    assert await app.scalar(int, "select count(*) from notes where id = 'r1'") == 1
+
+    async def reserved(tx: tinystore.SqlTx) -> tinystore.Slot:
+        return await tx.with_(spaces).reserve("next.pdf", size=len(pdf), hold="15m")
+
+    # reserved inside a transaction, a slot takes its bytes after it
+    after = await app.tx(reserved)
+    await after.put(pdf)
+
+    async def given_back(tx: tinystore.SqlTx) -> None:
+        await tx.with_(after).cancel()
+
+    await app.tx(given_back)
+    assert await spaces.slot("next.pdf") is None
+
+    elsewhere = await store.files("spaces").reserve("a.pdf", size=1, hold="15m")
+
+    async def refused(tx: tinystore.SqlTx) -> None:
+        await tx.with_(elsewhere).commit()
+
+    with pytest.raises(tinystore.InvalidError, match="kept in the store"):
+        await app.tx(refused)
+
+
 # contract: BLOB-25
 async def test_a_folder_is_listed_and_cleared_inside_a_transaction_as_the_transaction_left_it(
     app: tinystore.Database,

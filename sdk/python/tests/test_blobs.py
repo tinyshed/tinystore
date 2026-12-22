@@ -225,6 +225,97 @@ async def test_a_file_past_max_file_size_is_refused_and_leaves_nothing(store: ti
         store.files("wrong", max_file_size="2GB")
 
 
+# contract: BLOB-29
+async def test_a_slot_takes_exactly_its_size_and_its_commit_makes_the_bytes_put_the_file(
+    store: tinystore.Store,
+) -> None:
+    spaces = store.files("slots").folder("42")
+    data = pattern(70_000)
+    slot = await spaces.reserve(
+        "report.pdf",
+        size=len(data),
+        hold="15m",
+        content_type="application/pdf",
+        meta={"name": "Report.pdf"},
+        ttl="24h",
+    )
+    assert (slot.path, slot.size, slot.content_type) == ("report.pdf", len(data), "application/pdf")
+    assert slot.meta == {"name": "Report.pdf"}
+    assert about(slot.expires, timedelta(minutes=15))
+    with pytest.raises(tinystore.InvalidError):
+        await slot.commit()
+    with pytest.raises(tinystore.InvalidError):
+        await slot.put(pattern(10))
+    await slot.put(pattern(len(data), 3))
+    put = await slot.put(data)
+    assert await spaces.head("report.pdf") is None
+
+    info = await slot.commit()
+    assert info.etag == put.etag and about(info.expires, timedelta(hours=24))
+    file = await spaces.get("report.pdf")
+    assert file is not None and await file.read() == data
+    assert (file.content_type, file.meta) == ("application/pdf", {"name": "Report.pdf"})
+    with pytest.raises(tinystore.LostError):
+        await slot.commit()
+    with pytest.raises(tinystore.LostError):
+        await slot.put(data)
+    await slot.cancel()
+    assert await spaces.head("report.pdf") is not None
+
+
+# contract: BLOB-29
+async def test_a_slot_is_found_again_by_its_path_takes_its_bytes_in_pieces_and_a_path_holds_one(
+    store: tinystore.Store,
+) -> None:
+    films = store.files("found-slots")
+    film = pattern((3 << 20) + 17)
+    assert await films.slot("film.mp4") is None
+    await films.reserve("film.mp4", size=len(film), hold="1h")
+    with pytest.raises(tinystore.ConflictError):
+        await films.reserve("film.mp4", size=1, hold="1h")
+
+    slot = await films.slot("film.mp4")
+    assert slot is not None and slot.size == len(film)
+    async with slot.upload() as upload:
+        await upload.write(film[: 2 << 20])
+        await upload.write(film[2 << 20 :])
+        await upload.commit()
+    assert await films.head("film.mp4") is None
+    await slot.commit()
+    file = await films.get("film.mp4")
+    assert file is not None and await file.read() == film
+    assert await films.slot("film.mp4") is None
+
+    async def pieces() -> AsyncIterator[bytes]:
+        yield film[:100_000]
+        yield film[100_000:]
+
+    left = await films.reserve("left.mp4", size=len(film), hold="1h")
+    assert (await left.put(pieces())).size == len(film)
+    await left.cancel()
+    await left.cancel()
+    assert await films.slot("left.mp4") is None
+    assert await films.head("left.mp4") is None
+
+
+# contract: BLOB-26, BLOB-27
+async def test_max_folder_size_bounds_each_folder_its_files_and_its_slots_together(store: tinystore.Store) -> None:
+    app = await store.database("app")
+    spaces = app.files("spaces", max_folder_size="1KiB")
+    space = spaces.folder(42)
+    await space.put("a.bin", pattern(400))
+    slot = await space.reserve("2026/b.bin", size=600, hold="15m")
+    assert await space.usage() == tinystore.Usage(1, 400, reserved=600)
+    with pytest.raises(tinystore.LimitError):
+        await space.reserve("c.bin", size=25, hold="15m")
+    with pytest.raises(tinystore.LimitError):
+        await space.put("c.bin", pattern(25))
+    await spaces.folder(420).put("c.bin", pattern(1024))
+    await slot.cancel()
+    await space.put("c.bin", pattern(25))
+    assert await space.usage() == tinystore.Usage(2, 425)
+
+
 async def test_a_whole_read_of_a_changed_byte_fails_corrupt_before_its_end(
     store: tinystore.Store, way: Way, directory: Path
 ) -> None:

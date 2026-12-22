@@ -80,6 +80,9 @@
         "maxFileSize": {
           "uint": "307"
         },
+        "maxFolderSize": {
+          "uint": "807"
+        },
         "maxSize": {
           "uint": "607"
         },
@@ -93,7 +96,7 @@
           "str": "whenFull"
         }
       },
-      "hex": "8701a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c",
+      "hex": "8801a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c08cd0327",
       "message": "blobs.Open",
       "name": "blobs.Open with every field"
     },
@@ -207,11 +210,14 @@
         "size": {
           "uint": "807"
         },
+        "slot": {
+          "uint": "1207"
+        },
         "ttl": {
           "uint": "1500"
         }
       },
-      "hex": "8b016b0291a6666f6c64657203a47061746804ab636f6e74656e74547970650581a161a46d65746106cd05dc07a769664d6174636808cd032709c30ac40201ff0bcd0453",
+      "hex": "8c016b0291a6666f6c64657203a47061746804ab636f6e74656e74547970650581a161a46d65746106cd05dc07a769664d6174636808cd032709c30ac40201ff0bcd04530ccd04b7",
       "message": "blobs.Write",
       "name": "blobs.Write with every field"
     },
@@ -628,11 +634,14 @@
         "maxSize": {
           "uint": "307"
         },
+        "reserved": {
+          "uint": "507"
+        },
         "size": {
           "uint": "207"
         }
       },
-      "hex": "84016b02cccf03cd013304cd0197",
+      "hex": "85016b02cccf03cd013304cd019705cd01fb",
       "message": "blobs.Usage",
       "name": "blobs.Usage with every field"
     },
@@ -641,6 +650,154 @@
       "hex": "80",
       "message": "blobs.Usage",
       "name": "blobs.Usage with no field"
+    },
+    {
+      "fields": {
+        "contentType": {
+          "str": "contentType"
+        },
+        "folder": {
+          "list": [
+            {
+              "str": "folder"
+            }
+          ]
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "hold": {
+          "uint": "1500"
+        },
+        "meta": {
+          "names": {
+            "a": {
+              "str": "meta"
+            }
+          }
+        },
+        "path": {
+          "str": "path"
+        },
+        "size": {
+          "uint": "407"
+        },
+        "ttl": {
+          "uint": "1500"
+        }
+      },
+      "hex": "88016b0291a6666f6c64657203a47061746804cd019705cd05dc06ab636f6e74656e74547970650781a161a46d65746108cd05dc",
+      "message": "blobs.Reserve",
+      "name": "blobs.Reserve with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.Reserve",
+      "name": "blobs.Reserve with no field"
+    },
+    {
+      "fields": {
+        "contentType": {
+          "str": "contentType"
+        },
+        "expires": {
+          "int": "1790000000000"
+        },
+        "id": {
+          "uint": "207"
+        },
+        "meta": {
+          "names": {
+            "a": {
+              "str": "meta"
+            }
+          }
+        },
+        "path": {
+          "str": "path"
+        },
+        "size": {
+          "uint": "307"
+        }
+      },
+      "hex": "8601a47061746802cccf03cd013304ab636f6e74656e74547970650581a161a46d65746106cf000001a0c4506c00",
+      "message": "blobs.Slot",
+      "name": "blobs.Slot with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.Slot",
+      "name": "blobs.Slot with no field"
+    },
+    {
+      "fields": {
+        "slot": {
+          "fields": {
+            "contentType": {
+              "str": "contentType"
+            },
+            "expires": {
+              "int": "1790000000000"
+            },
+            "id": {
+              "uint": "207"
+            },
+            "meta": {
+              "names": {
+                "a": {
+                  "str": "meta"
+                }
+              }
+            },
+            "path": {
+              "str": "path"
+            },
+            "size": {
+              "uint": "307"
+            }
+          }
+        }
+      },
+      "hex": "81018601a47061746802cccf03cd013304ab636f6e74656e74547970650581a161a46d65746106cf000001a0c4506c00",
+      "message": "blobs.SlotFound",
+      "name": "blobs.SlotFound with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.SlotFound",
+      "name": "blobs.SlotFound with no field"
+    },
+    {
+      "fields": {
+        "folder": {
+          "list": [
+            {
+              "str": "folder"
+            }
+          ]
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "id": {
+          "uint": "407"
+        },
+        "path": {
+          "str": "path"
+        }
+      },
+      "hex": "84016b0291a6666f6c64657203a47061746804cd0197",
+      "message": "blobs.SlotAt",
+      "name": "blobs.SlotAt with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.SlotAt",
+      "name": "blobs.SlotAt with no field"
     },
     {
       "fields": {
@@ -9519,8 +9676,10 @@
   ],
   "methods": {
     "backup.write": 2049,
+    "blobs.cancel": 1048,
     "blobs.changes": 1040,
     "blobs.clear": 1036,
+    "blobs.commit": 1047,
     "blobs.copy": 1031,
     "blobs.delete": 1030,
     "blobs.directory": 1038,
@@ -9534,8 +9693,10 @@
     "blobs.put": 1026,
     "blobs.read": 1037,
     "blobs.rename": 1032,
+    "blobs.reserve": 1045,
     "blobs.scan": 1039,
     "blobs.setMaxSize": 1043,
+    "blobs.slot": 1046,
     "blobs.trim": 1044,
     "blobs.upload": 1027,
     "blobs.usage": 1035,

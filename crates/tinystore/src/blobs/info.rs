@@ -22,12 +22,16 @@ pub struct FileInfo {
     pub meta: BTreeMap<String, String>,
 }
 
-/// What a folder holds now: its files and their bytes, and the set's
+/// What a folder holds now: its files and their bytes, what is reserved in
+/// it, and the set's
 /// ceiling and what it evicted since the store opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub count: u64,
     pub size: u64,
+    /// The bytes held for files to come, its live reservations' together,
+    /// which count toward the set's ceiling beside `size`.
+    pub reserved: u64,
     /// The set's ceiling, none when it keeps none.
     pub max_size: Option<u64>,
     /// The files the ceiling removed since the store opened, in this process.

@@ -28,6 +28,11 @@ const (
 	MethodBlobsGetOrCreate = 0x0412
 	MethodBlobsSetMaxSize  = 0x0413
 	MethodBlobsTrim        = 0x0414
+	// reserve, commit and cancel join a transaction of the database that keeps the files
+	MethodBlobsReserve = 0x0415
+	MethodBlobsSlot    = 0x0416
+	MethodBlobsCommit  = 0x0417
+	MethodBlobsCancel  = 0x0418
 	// Answers once the store has the message, not once anyone handled it; in a
 	// database's transaction, it is handed over once the transaction commits.
 	MethodChannelsPublish = 0x0a01
@@ -213,6 +218,10 @@ var methodNames = []struct {
 	{"blobs.getOrCreate", MethodBlobsGetOrCreate},
 	{"blobs.setMaxSize", MethodBlobsSetMaxSize},
 	{"blobs.trim", MethodBlobsTrim},
+	{"blobs.reserve", MethodBlobsReserve},
+	{"blobs.slot", MethodBlobsSlot},
+	{"blobs.commit", MethodBlobsCommit},
+	{"blobs.cancel", MethodBlobsCancel},
 	{"channels.publish", MethodChannelsPublish},
 	{"channels.subscribe", MethodChannelsSubscribe},
 	{"channels.subscribers", MethodChannelsSubscribers},
@@ -389,6 +398,14 @@ func NewMessage(name string) Message {
 		return &BlobsFolder{}
 	case "blobs.Usage":
 		return &BlobsUsage{}
+	case "blobs.Reserve":
+		return &BlobsReserve{}
+	case "blobs.Slot":
+		return &BlobsSlot{}
+	case "blobs.SlotFound":
+		return &BlobsSlotFound{}
+	case "blobs.SlotAt":
+		return &BlobsSlotAt{}
 	case "blobs.SetMaxSize":
 		return &BlobsSetMaxSize{}
 	case "blobs.Trim":
@@ -1014,6 +1031,8 @@ type BlobsOpen struct {
 	MaxSize *uint64 `wire:"6,maxSize"`
 	// evict or refuse, what a write past the ceiling does; kept with it
 	WhenFull *string `wire:"7,whenFull"`
+	// the most a write through this handle may grow a folder directly in the set to, its files and its reservations together
+	MaxFolderSize *uint64 `wire:"8,maxFolderSize"`
 }
 
 func (m BlobsOpen) Write(w *Writer) {
@@ -1054,6 +1073,11 @@ func (m BlobsOpen) Write(w *Writer) {
 		w.Str(*m.WhenFull)
 		n++
 	}
+	if m.MaxFolderSize != nil {
+		w.Uint(8)
+		w.Uint(*m.MaxFolderSize)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1082,6 +1106,9 @@ func (m *BlobsOpen) Read(r *Reader) {
 		case 7:
 			v := r.Str()
 			m.WhenFull = &v
+		case 8:
+			v := r.Uint()
+			m.MaxFolderSize = &v
 		default:
 			r.Skip()
 		}
@@ -1097,7 +1124,8 @@ func (m BlobsOpen) IsZero() bool {
 		m.Database == nil &&
 		m.Idle == nil &&
 		m.MaxSize == nil &&
-		m.WhenFull == nil
+		m.WhenFull == nil &&
+		m.MaxFolderSize == nil
 }
 
 // BlobsAt is the schema's blobs.At.
@@ -1292,6 +1320,8 @@ type BlobsWrite struct {
 	Bytes []byte `wire:"10,bytes"`
 	// a getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path and only where no file is, and info is none when it did not
 	Fill *uint64 `wire:"11,fill"`
+	// the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill
+	Slot *uint64 `wire:"12,slot"`
 }
 
 func (m BlobsWrite) Write(w *Writer) {
@@ -1359,6 +1389,11 @@ func (m BlobsWrite) Write(w *Writer) {
 		w.Uint(*m.Fill)
 		n++
 	}
+	if m.Slot != nil {
+		w.Uint(12)
+		w.Uint(*m.Slot)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1408,6 +1443,9 @@ func (m *BlobsWrite) Read(r *Reader) {
 		case 11:
 			v := r.Uint()
 			m.Fill = &v
+		case 12:
+			v := r.Uint()
+			m.Slot = &v
 		default:
 			r.Skip()
 		}
@@ -1427,7 +1465,8 @@ func (m BlobsWrite) IsZero() bool {
 		m.Size == nil &&
 		!m.Create &&
 		len(m.Bytes) == 0 &&
-		m.Fill == nil
+		m.Fill == nil &&
+		m.Slot == nil
 }
 
 // BlobsWritten is the schema's blobs.Written.
@@ -2180,6 +2219,8 @@ type BlobsUsage struct {
 	MaxSize *uint64 `wire:"3,maxSize"`
 	// the files the ceiling removed since the store opened
 	Evictions uint64 `wire:"4,evictions"`
+	// the bytes held for files to come, which count toward the ceilings beside size
+	Reserved uint64 `wire:"5,reserved"`
 }
 
 func (m BlobsUsage) Write(w *Writer) {
@@ -2205,6 +2246,11 @@ func (m BlobsUsage) Write(w *Writer) {
 		w.Uint(m.Evictions)
 		n++
 	}
+	if m.Reserved != 0 {
+		w.Uint(5)
+		w.Uint(m.Reserved)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -2222,6 +2268,8 @@ func (m *BlobsUsage) Read(r *Reader) {
 			m.MaxSize = &v
 		case 4:
 			m.Evictions = r.Uint()
+		case 5:
+			m.Reserved = r.Uint()
 		default:
 			r.Skip()
 		}
@@ -2234,7 +2282,342 @@ func (m BlobsUsage) IsZero() bool {
 	return m.Count == 0 &&
 		m.Size == 0 &&
 		m.MaxSize == nil &&
-		m.Evictions == 0
+		m.Evictions == 0 &&
+		m.Reserved == 0
+}
+
+// BlobsReserve is the schema's blobs.Reserve.
+//
+// Holds the place of a file before its bytes come: its size counts toward the
+// set's ceiling and the folder's bound from the answer on, until a commit, a
+// cancel or a clear ends it or its hold runs out.
+type BlobsReserve struct {
+	Handle uint64   `wire:"1,handle"`
+	Folder []string `wire:"2,folder"`
+	// one that holds a live reservation is a conflict
+	Path string `wire:"3,path"`
+	// what its body is exactly
+	Size uint64 `wire:"4,size"`
+	// how long the place is held
+	Hold        uint64             `wire:"5,hold"`
+	ContentType *string            `wire:"6,contentType"`
+	Meta        *map[string]string `wire:"7,meta"`
+	// the file's own term, from its commit
+	Ttl *uint64 `wire:"8,ttl"`
+}
+
+func (m BlobsReserve) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if len(m.Folder) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Folder))
+		for _, item0 := range m.Folder {
+			w.Str(item0)
+		}
+		n++
+	}
+	if m.Path != "" {
+		w.Uint(3)
+		w.Str(m.Path)
+		n++
+	}
+	if m.Size != 0 {
+		w.Uint(4)
+		w.Uint(m.Size)
+		n++
+	}
+	if m.Hold != 0 {
+		w.Uint(5)
+		w.Uint(m.Hold)
+		n++
+	}
+	if m.ContentType != nil {
+		w.Uint(6)
+		w.Str(*m.ContentType)
+		n++
+	}
+	if m.Meta != nil {
+		w.Uint(7)
+		w.Map(len(*m.Meta))
+		for _, name0 := range SortedNames(*m.Meta) {
+			w.Str(name0)
+			w.Str((*m.Meta)[name0])
+		}
+		n++
+	}
+	if m.Ttl != nil {
+		w.Uint(8)
+		w.Uint(*m.Ttl)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsReserve) Read(r *Reader) {
+	*m = BlobsReserve{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Folder = v
+		case 3:
+			m.Path = r.Str()
+		case 4:
+			m.Size = r.Uint()
+		case 5:
+			m.Hold = r.Uint()
+		case 6:
+			v := r.Str()
+			m.ContentType = &v
+		case 7:
+			v := map[string]string{}
+			seen0 := map[string]struct{}{}
+			for k0 := r.Map(); k0 > 0; k0-- {
+				name0 := r.Name(seen0)
+				item0 := r.Str()
+				v[name0] = item0
+			}
+			r.Leave()
+			m.Meta = &v
+		case 8:
+			v := r.Uint()
+			m.Ttl = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsReserve writes as no field at all.
+func (m BlobsReserve) IsZero() bool {
+	return m.Handle == 0 &&
+		len(m.Folder) == 0 &&
+		m.Path == "" &&
+		m.Size == 0 &&
+		m.Hold == 0 &&
+		m.ContentType == nil &&
+		m.Meta == nil &&
+		m.Ttl == nil
+}
+
+// BlobsSlot is the schema's blobs.Slot.
+//
+// A place held: what its commit publishes once its bytes landed, by a
+// blobs.put or a blobs.upload whose slot names its id.
+type BlobsSlot struct {
+	// within the folder the call stood in
+	Path        string             `wire:"1,path"`
+	Id          uint64             `wire:"2,id"`
+	Size        uint64             `wire:"3,size"`
+	ContentType string             `wire:"4,contentType"`
+	Meta        *map[string]string `wire:"5,meta"`
+	// when its hold runs out
+	Expires int64 `wire:"6,expires"`
+}
+
+func (m BlobsSlot) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Path != "" {
+		w.Uint(1)
+		w.Str(m.Path)
+		n++
+	}
+	if m.Id != 0 {
+		w.Uint(2)
+		w.Uint(m.Id)
+		n++
+	}
+	if m.Size != 0 {
+		w.Uint(3)
+		w.Uint(m.Size)
+		n++
+	}
+	if m.ContentType != "" {
+		w.Uint(4)
+		w.Str(m.ContentType)
+		n++
+	}
+	if m.Meta != nil {
+		w.Uint(5)
+		w.Map(len(*m.Meta))
+		for _, name0 := range SortedNames(*m.Meta) {
+			w.Str(name0)
+			w.Str((*m.Meta)[name0])
+		}
+		n++
+	}
+	if m.Expires != 0 {
+		w.Uint(6)
+		w.Int(m.Expires)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsSlot) Read(r *Reader) {
+	*m = BlobsSlot{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Path = r.Str()
+		case 2:
+			m.Id = r.Uint()
+		case 3:
+			m.Size = r.Uint()
+		case 4:
+			m.ContentType = r.Str()
+		case 5:
+			v := map[string]string{}
+			seen0 := map[string]struct{}{}
+			for k0 := r.Map(); k0 > 0; k0-- {
+				name0 := r.Name(seen0)
+				item0 := r.Str()
+				v[name0] = item0
+			}
+			r.Leave()
+			m.Meta = &v
+		case 6:
+			m.Expires = r.Int()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsSlot writes as no field at all.
+func (m BlobsSlot) IsZero() bool {
+	return m.Path == "" &&
+		m.Id == 0 &&
+		m.Size == 0 &&
+		m.ContentType == "" &&
+		m.Meta == nil &&
+		m.Expires == 0
+}
+
+// BlobsSlotFound is the schema's blobs.SlotFound.
+type BlobsSlotFound struct {
+	Slot *BlobsSlot `wire:"1,slot"`
+}
+
+func (m BlobsSlotFound) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Slot != nil {
+		w.Uint(1)
+		m.Slot.Write(w)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsSlotFound) Read(r *Reader) {
+	*m = BlobsSlotFound{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			var v BlobsSlot
+			v.Read(r)
+			m.Slot = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsSlotFound writes as no field at all.
+func (m BlobsSlotFound) IsZero() bool {
+	return m.Slot == nil
+}
+
+// BlobsSlotAt is the schema's blobs.SlotAt.
+type BlobsSlotAt struct {
+	Handle uint64   `wire:"1,handle"`
+	Folder []string `wire:"2,folder"`
+	Path   string   `wire:"3,path"`
+	Id     uint64   `wire:"4,id"`
+}
+
+func (m BlobsSlotAt) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if len(m.Folder) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Folder))
+		for _, item0 := range m.Folder {
+			w.Str(item0)
+		}
+		n++
+	}
+	if m.Path != "" {
+		w.Uint(3)
+		w.Str(m.Path)
+		n++
+	}
+	if m.Id != 0 {
+		w.Uint(4)
+		w.Uint(m.Id)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsSlotAt) Read(r *Reader) {
+	*m = BlobsSlotAt{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Folder = v
+		case 3:
+			m.Path = r.Str()
+		case 4:
+			m.Id = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsSlotAt writes as no field at all.
+func (m BlobsSlotAt) IsZero() bool {
+	return m.Handle == 0 &&
+		len(m.Folder) == 0 &&
+		m.Path == "" &&
+		m.Id == 0
 }
 
 // BlobsSetMaxSize is the schema's blobs.SetMaxSize.

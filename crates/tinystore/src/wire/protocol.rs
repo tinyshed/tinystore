@@ -187,6 +187,8 @@ pub(crate) struct BlobsOpen {
     pub(crate) max_size: Option<u64>,
     /// Evict or refuse, what a write past the ceiling does; kept with it.
     pub(crate) when_full: Option<String>,
+    /// The most a write through this handle may grow a folder directly in the set to, its files and its reservations together.
+    pub(crate) max_folder_size: Option<u64>,
 }
 
 #[cfg(feature = "blobs")]
@@ -205,6 +207,7 @@ impl Message for BlobsOpen {
                 5 => message.idle = Some(codec::uint(r, "idle")?),
                 6 => message.max_size = Some(codec::uint(r, "maxSize")?),
                 7 => message.when_full = Some(codec::str(r, "whenFull")?),
+                8 => message.max_folder_size = Some(codec::uint(r, "maxFolderSize")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -241,6 +244,10 @@ impl Message for BlobsOpen {
             map.field(out, 7);
             codec::write_str(out, when_full);
         }
+        if let Some(max_folder_size) = &self.max_folder_size {
+            map.field(out, 8);
+            codec::write_uint(out, max_folder_size);
+        }
         map.close(out);
     }
 
@@ -253,6 +260,7 @@ impl Message for BlobsOpen {
             + self.idle.map_or(0, |_| 10)
             + self.max_size.map_or(0, |_| 10)
             + self.when_full.as_ref().map_or(0, |when_full| 1 + 5 + when_full.len())
+            + self.max_folder_size.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -263,6 +271,7 @@ impl Message for BlobsOpen {
             && self.idle.is_none()
             && self.max_size.is_none()
             && self.when_full.is_none()
+            && self.max_folder_size.is_none()
     }
 }
 
@@ -440,6 +449,8 @@ pub(crate) struct BlobsWrite {
     pub(crate) bytes: Vec<u8>,
     /// A getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path and only where no file is, and info is none when it did not.
     pub(crate) fill: Option<u64>,
+    /// The id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill.
+    pub(crate) slot: Option<u64>,
 }
 
 #[cfg(feature = "blobs")]
@@ -462,6 +473,7 @@ impl Message for BlobsWrite {
                 9 => message.create = codec::bool(r, "create")?,
                 10 => message.bytes = codec::bin(r, "bytes")?,
                 11 => message.fill = Some(codec::uint(r, "fill")?),
+                12 => message.slot = Some(codec::uint(r, "slot")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -514,6 +526,10 @@ impl Message for BlobsWrite {
             map.field(out, 11);
             codec::write_uint(out, fill);
         }
+        if let Some(slot) = &self.slot {
+            map.field(out, 12);
+            codec::write_uint(out, slot);
+        }
         map.close(out);
     }
 
@@ -530,6 +546,7 @@ impl Message for BlobsWrite {
             + 2
             + 1 + 5 + self.bytes.len()
             + self.fill.map_or(0, |_| 10)
+            + self.slot.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -544,6 +561,7 @@ impl Message for BlobsWrite {
             && !self.create
             && self.bytes.is_empty()
             && self.fill.is_none()
+            && self.slot.is_none()
     }
 }
 
@@ -1262,6 +1280,8 @@ pub(crate) struct BlobsUsage {
     pub(crate) max_size: Option<u64>,
     /// The files the ceiling removed since the store opened.
     pub(crate) evictions: u64,
+    /// The bytes held for files to come, which count toward the ceilings beside size.
+    pub(crate) reserved: u64,
 }
 
 #[cfg(feature = "blobs")]
@@ -1277,6 +1297,7 @@ impl Message for BlobsUsage {
                 2 => message.size = codec::uint(r, "size")?,
                 3 => message.max_size = Some(codec::uint(r, "maxSize")?),
                 4 => message.evictions = codec::uint(r, "evictions")?,
+                5 => message.reserved = codec::uint(r, "reserved")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -1301,6 +1322,10 @@ impl Message for BlobsUsage {
             map.field(out, 4);
             codec::write_uint(out, &self.evictions);
         }
+        if self.reserved != 0 {
+            map.field(out, 5);
+            codec::write_uint(out, &self.reserved);
+        }
         map.close(out);
     }
 
@@ -1310,6 +1335,7 @@ impl Message for BlobsUsage {
             + 10
             + self.max_size.map_or(0, |_| 10)
             + 10
+            + 10
     }
 
     fn is_zero(&self) -> bool {
@@ -1317,6 +1343,302 @@ impl Message for BlobsUsage {
             && self.size == 0
             && self.max_size.is_none()
             && self.evictions == 0
+            && self.reserved == 0
+    }
+}
+
+/// Holds the place of a file before its bytes come: its size counts toward the
+/// set's ceiling and the folder's bound from the answer on, until a commit, a
+/// cancel or a clear ends it or its hold runs out.
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsReserve {
+    pub(crate) handle: u64,
+    pub(crate) folder: Vec<String>,
+    /// One that holds a live reservation is a conflict.
+    pub(crate) path: String,
+    /// What its body is exactly.
+    pub(crate) size: u64,
+    /// How long the place is held. Milliseconds.
+    pub(crate) hold: u64,
+    pub(crate) content_type: Option<String>,
+    pub(crate) meta: Option<BTreeMap<String, String>>,
+    /// The file's own term, from its commit. Milliseconds.
+    pub(crate) ttl: Option<u64>,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsReserve {
+    const NAME: &'static str = "blobs.Reserve";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.folder = codec::list(r, "folder", codec::str)?,
+                3 => message.path = codec::str(r, "path")?,
+                4 => message.size = codec::uint(r, "size")?,
+                5 => message.hold = codec::uint(r, "hold")?,
+                6 => message.content_type = Some(codec::str(r, "contentType")?),
+                7 => message.meta = Some(codec::names(r, "meta", codec::str)?),
+                8 => message.ttl = Some(codec::uint(r, "ttl")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.folder.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.folder, codec::write_str);
+        }
+        if !self.path.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.path);
+        }
+        if self.size != 0 {
+            map.field(out, 4);
+            codec::write_uint(out, &self.size);
+        }
+        if self.hold != 0 {
+            map.field(out, 5);
+            codec::write_uint(out, &self.hold);
+        }
+        if let Some(content_type) = &self.content_type {
+            map.field(out, 6);
+            codec::write_str(out, content_type);
+        }
+        if let Some(meta) = &self.meta {
+            map.field(out, 7);
+            codec::write_names(out, meta, codec::write_str);
+        }
+        if let Some(ttl) = &self.ttl {
+            map.field(out, 8);
+            codec::write_uint(out, ttl);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.folder, |item| 5 + item.len())
+            + 1 + 5 + self.path.len()
+            + 10
+            + 10
+            + self.content_type.as_ref().map_or(0, |content_type| 1 + 5 + content_type.len())
+            + self.meta.as_ref().map_or(0, |meta| 1 + codec::names_size(meta, |item| 5 + item.len()))
+            + self.ttl.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.folder.is_empty()
+            && self.path.is_empty()
+            && self.size == 0
+            && self.hold == 0
+            && self.content_type.is_none()
+            && self.meta.is_none()
+            && self.ttl.is_none()
+    }
+}
+
+/// A place held: what its commit publishes once its bytes landed, by a
+/// blobs.put or a blobs.upload whose slot names its id.
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsSlot {
+    /// Within the folder the call stood in.
+    pub(crate) path: String,
+    pub(crate) id: u64,
+    pub(crate) size: u64,
+    pub(crate) content_type: String,
+    pub(crate) meta: Option<BTreeMap<String, String>>,
+    /// When its hold runs out. Unix milliseconds.
+    pub(crate) expires: i64,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsSlot {
+    const NAME: &'static str = "blobs.Slot";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.path = codec::str(r, "path")?,
+                2 => message.id = codec::uint(r, "id")?,
+                3 => message.size = codec::uint(r, "size")?,
+                4 => message.content_type = codec::str(r, "contentType")?,
+                5 => message.meta = Some(codec::names(r, "meta", codec::str)?),
+                6 => message.expires = codec::int(r, "expires")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.path.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.path);
+        }
+        if self.id != 0 {
+            map.field(out, 2);
+            codec::write_uint(out, &self.id);
+        }
+        if self.size != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.size);
+        }
+        if !self.content_type.is_empty() {
+            map.field(out, 4);
+            codec::write_str(out, &self.content_type);
+        }
+        if let Some(meta) = &self.meta {
+            map.field(out, 5);
+            codec::write_names(out, meta, codec::write_str);
+        }
+        if self.expires != 0 {
+            map.field(out, 6);
+            codec::write_int(out, &self.expires);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.path.len()
+            + 10
+            + 10
+            + 1 + 5 + self.content_type.len()
+            + self.meta.as_ref().map_or(0, |meta| 1 + codec::names_size(meta, |item| 5 + item.len()))
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.path.is_empty()
+            && self.id == 0
+            && self.size == 0
+            && self.content_type.is_empty()
+            && self.meta.is_none()
+            && self.expires == 0
+    }
+}
+
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsSlotFound {
+    pub(crate) slot: Option<BlobsSlot>,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsSlotFound {
+    const NAME: &'static str = "blobs.SlotFound";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.slot = Some(BlobsSlot::read(r)?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if let Some(slot) = &self.slot {
+            map.field(out, 1);
+            codec::write_message(out, slot);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + self.slot.as_ref().map_or(0, |slot| 1 + slot.size())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.slot.is_none()
+    }
+}
+
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsSlotAt {
+    pub(crate) handle: u64,
+    pub(crate) folder: Vec<String>,
+    pub(crate) path: String,
+    pub(crate) id: u64,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsSlotAt {
+    const NAME: &'static str = "blobs.SlotAt";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.folder = codec::list(r, "folder", codec::str)?,
+                3 => message.path = codec::str(r, "path")?,
+                4 => message.id = codec::uint(r, "id")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.folder.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.folder, codec::write_str);
+        }
+        if !self.path.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.path);
+        }
+        if self.id != 0 {
+            map.field(out, 4);
+            codec::write_uint(out, &self.id);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.folder, |item| 5 + item.len())
+            + 1 + 5 + self.path.len()
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.folder.is_empty()
+            && self.path.is_empty()
+            && self.id == 0
     }
 }
 
@@ -16150,6 +16472,15 @@ pub(crate) mod method {
     pub(crate) const BLOBS_SET_MAX_SIZE: u16 = 0x0413;
     #[cfg(feature = "blobs")]
     pub(crate) const BLOBS_TRIM: u16 = 0x0414;
+    /// reserve, commit and cancel join a transaction of the database that keeps the files
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_RESERVE: u16 = 0x0415;
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_SLOT: u16 = 0x0416;
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_COMMIT: u16 = 0x0417;
+    #[cfg(feature = "blobs")]
+    pub(crate) const BLOBS_CANCEL: u16 = 0x0418;
     /// Answers once the store has the message, not once anyone handled it; in a
     /// database's transaction, it is handed over once the transaction commits.
     #[cfg(feature = "channels")]
@@ -16480,6 +16811,14 @@ pub(crate) mod method {
             BLOBS_SET_MAX_SIZE => Some(Access::Write),
             #[cfg(feature = "blobs")]
             BLOBS_TRIM => Some(Access::Write),
+            #[cfg(feature = "blobs")]
+            BLOBS_RESERVE => Some(Access::Write),
+            #[cfg(feature = "blobs")]
+            BLOBS_SLOT => Some(Access::Read),
+            #[cfg(feature = "blobs")]
+            BLOBS_COMMIT => Some(Access::Write),
+            #[cfg(feature = "blobs")]
+            BLOBS_CANCEL => Some(Access::Write),
             #[cfg(feature = "channels")]
             CHANNELS_PUBLISH => Some(Access::Write),
             #[cfg(feature = "channels")]
@@ -16771,6 +17110,14 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("blobs.setMaxSize", 0x0413, "call"),
     #[cfg(feature = "blobs")]
     ("blobs.trim", 0x0414, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.reserve", 0x0415, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.slot", 0x0416, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.commit", 0x0417, "call"),
+    #[cfg(feature = "blobs")]
+    ("blobs.cancel", 0x0418, "call"),
     #[cfg(feature = "channels")]
     ("channels.publish", 0x0a01, "call"),
     #[cfg(feature = "channels")]
@@ -17059,6 +17406,14 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "blobs.Folder" => BlobsFolder::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.Usage" => BlobsUsage::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.Reserve" => BlobsReserve::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.Slot" => BlobsSlot::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.SlotFound" => BlobsSlotFound::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.SlotAt" => BlobsSlotAt::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.SetMaxSize" => BlobsSetMaxSize::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]

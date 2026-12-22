@@ -1,4 +1,5 @@
 //! What the store runs every minute: the uses reads asked for; expired files,
+//! reservations that ran out,
 //! the files marked clears hid and those of a set past its ceiling, removed a
 //! batch at a time; the files of contents no row names any more; the lines of
 //! directories' files removed 30 days ago; what uploads left; the settled
@@ -35,6 +36,8 @@ const FORGET: &str = "delete from _tinystore_blobs_contents where id = ?1 and na
 pub struct Maintenance {
     /// Files past their term, removed.
     pub expired: usize,
+    /// Reservations whose hold ran out, ended.
+    pub reservations: usize,
     /// Files a marked clear hid, removed.
     pub cleared: usize,
     /// Files of sets past their ceiling, evicted.
@@ -69,6 +72,7 @@ impl Blobs {
         };
         keep(self.flush_uses().map(drop));
         keep(self.expire().map(|expired| done.expired = expired));
+        keep(self.end_reservations().map(|ended| done.reservations = ended));
         keep(self.drop_cleared().map(|cleared| done.cleared = cleared));
         keep(self.trim_over().map(|evicted| done.evicted = evicted));
         keep(self.remove_unnamed().map(|removed| done.removed = removed));

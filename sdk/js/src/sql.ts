@@ -8,7 +8,15 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { Files, type FilesOptions, filesOpen, filesParts } from './blobs.ts'
+import {
+	Files,
+	type FilesOptions,
+	filesOpen,
+	filesParts,
+	type Slot,
+	slotParts,
+	type TxSlot,
+} from './blobs.ts'
 import { type Channel, channelParts, type TxChannel, txChannel } from './channels.ts'
 import type { Connection, Durability, Idempotence, Link } from './connection.ts'
 import { checkDurability, download, ofThisRelease } from './connection.ts'
@@ -1472,10 +1480,11 @@ export class SqlTx implements Runner {
 	with<T>(queue: Queue<T>): TxQueue<T>
 	with<T>(channel: Channel<T>): TxChannel<T>
 	with(files: Files): Files
+	with(slot: Slot): TxSlot
 	with(events: Events): TxEvents
 	with(
-		handle: Bucket<unknown> | Queue<unknown> | Channel<unknown> | Files | Events,
-	): Bucket<unknown> | TxQueue<unknown> | TxChannel<unknown> | Files | TxEvents {
+		handle: Bucket<unknown> | Queue<unknown> | Channel<unknown> | Files | Slot | Events,
+	): Bucket<unknown> | TxQueue<unknown> | TxChannel<unknown> | Files | TxSlot | TxEvents {
 		const channel = channelParts(handle)
 		if (channel !== undefined) {
 			// a message published here is handed over once the transaction commits, at the writer
@@ -1499,13 +1508,18 @@ export class SqlTx implements Runner {
 			this.#takes(files.home, files.open, `files ${files.name}`)
 			return files.inside(this.#via)
 		}
+		const slot = slotParts(handle)
+		if (slot !== undefined) {
+			this.#takes(slot.home, slot.open, `files ${slot.name}`)
+			return slot.inside(this.#via)
+		}
 		const events = eventsParts(handle)
 		if (events !== undefined) {
 			this.#takes(events.home, events.open, `events ${events.stream}`)
 			return new TxEvents(events, this.#via)
 		}
 		throw new InvalidError(
-			`${this.label}: a transaction takes in a bucket, a queue, files or events opened from its database`,
+			`${this.label}: a transaction takes in a bucket, a queue, files, a slot or events opened from its database`,
 		)
 	}
 

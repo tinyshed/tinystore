@@ -339,6 +339,7 @@ def files(
     max_file_size: Size | None = None,
     max_size: Size | None = None,
     when_full: WhenFull | None = None,
+    max_folder_size: Size | None = None,
 ) -> Files: ...
 ```
 
@@ -350,7 +351,9 @@ reports = store.files("reports", ttl="24h", max_file_size="2GiB")
 ``idle`` counts a file's term from its last get or head; ``max_size``
 is the ceiling of the set's files together, kept in the set, past
 which a write evicts the files used least recently, or with
-``when_full="refuse"`` fails LimitError.
+``when_full="refuse"`` fails LimitError. ``max_folder_size`` is the
+most each folder directly in the set may hold, its files and its
+slots together: a write past it fails LimitError.
 
 ### Store.directory
 

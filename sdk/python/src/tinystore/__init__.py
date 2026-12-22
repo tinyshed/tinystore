@@ -11,7 +11,20 @@ from . import bounds
 from ._console import colors
 from ._handles import BoundStatement
 from .backup import Backup
-from .blobs import FileBytes, FileInfo, FilePage, Files, Fill, StoredFile, Trim, Upload, Usage, WhenFull
+from .blobs import (
+    FileBytes,
+    FileInfo,
+    FilePage,
+    Files,
+    Fill,
+    Slot,
+    StoredFile,
+    Trim,
+    TxSlot,
+    Upload,
+    Usage,
+    WhenFull,
+)
 from .channels import Channel, Message, Missed, Subscription, TxChannel
 from .clock import Clock
 from .config import (
@@ -277,6 +290,7 @@ __all__ = [
     "Semaphore",
     "Series",
     "Session",
+    "Slot",
     "Snippet",
     "Sql",
     "SqlTx",
@@ -306,6 +320,7 @@ __all__ = [
     "TxCounters",
     "TxEvents",
     "TxQueue",
+    "TxSlot",
     "UnauthenticatedError",
     "UnavailableError",
     "UnimplementedError",

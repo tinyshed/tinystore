@@ -30,6 +30,7 @@
 //! | `get`                                         | as `head`, a file on disk opened on the pool                           | answered in that poll, or stops like any read    |
 //! | `usage`, a list's `page`, `all`'s pages       | on the store's pool                                                    | stops; its reader goes back                      |
 //! | `delete`, `copy`, `rename`, `expire`, `clear` | submitted in the first poll, committed on the pool                     | commits; its answer is let go                    |
+//! | `reserve`, a slot's `commit` and `cancel`     | as `delete` is                                                         | commits; its answer is let go                    |
 //! | `put`, `create` up to 16 KiB                  | memory waited for on no thread, then submitted as `delete` is          | commits, its wait for memory included            |
 //! | `put`, `create` past 16 KiB                   | memory waited for on no thread, then written and committed on the pool | commits, its wait for memory included            |
 //! | `upload`                                      | memory waited for on no thread                                         | leaves the line, holds nothing                   |
@@ -70,11 +71,13 @@ mod cache;
 mod filling;
 mod list;
 mod read;
+mod slot;
 mod upload;
 
 pub use cache::SetMaxSize;
 pub use list::{All, List};
 pub use read::StoredFile;
+pub use slot::Slot;
 pub use upload::Upload;
 
 impl Store {
@@ -117,6 +120,13 @@ impl<'s> FilesBuilder<'s> {
     /// nothing, and nothing stored is ever removed to make room.
     pub fn max_file_size(mut self, bytes: u64) -> Self {
         self.builder = self.builder.max_file_size(bytes);
+        self
+    }
+
+    /// The most each folder directly in the set may hold, as
+    /// [`crate::blobs::FilesBuilder::max_folder_size`] bounds it.
+    pub fn max_folder_size(mut self, bytes: u64) -> Self {
+        self.builder = self.builder.max_folder_size(bytes);
         self
     }
 
@@ -222,6 +232,14 @@ impl Files {
     pub fn head(&self, path: &str) -> impl Future<Output = Result<Option<FileInfo>>> + Send + 'static {
         let (files, path) = (self.blocking.clone(), path.to_owned());
         run::point(&self.pool, describe(&files, &path, "a head"), move || files.head(&path))
+    }
+
+    /// The place held at `path`, as [`crate::blobs::Files::slot`] finds it
+    /// again after a restart; none when none is held or its hold ran out.
+    pub fn slot(&self, path: &str) -> impl Future<Output = Result<Option<Slot>>> + Send + 'static {
+        let (files, path, pool) = (self.blocking.clone(), path.to_owned(), Arc::clone(&self.pool));
+        let found = run::point(&self.pool, describe(&files, &path, "a slot"), move || files.slot(&path));
+        async move { Ok(found.await?.map(|slot| Slot::new(slot, pool))) }
     }
 
     /// Removes the file at the path; nothing to remove is not an error.
@@ -354,8 +372,7 @@ impl FileCall<'_> {
         self,
         bytes: impl AsRef<[u8]> + Send + 'static,
     ) -> impl Future<Output = Result<FileInfo>> + Send + 'static {
-        let written = self.written(bytes, false);
-        async move { written.await?.ok_or_else(|| Error::internal("a put that wrote nothing")) }
+        self.owned().put(bytes)
     }
 
     /// Writes the file only when the path holds no file; says whether it did.
@@ -363,7 +380,7 @@ impl FileCall<'_> {
         self,
         bytes: impl AsRef<[u8]> + Send + 'static,
     ) -> impl Future<Output = Result<bool>> + Send + 'static {
-        let written = self.written(bytes, true);
+        let written = self.owned().written(bytes, true);
         async move { written.await.map(|info| info.is_some()) }
     }
 
@@ -371,14 +388,20 @@ impl FileCall<'_> {
     /// waits on no thread for the memory an upload holds, and dropped while
     /// it waits it leaves the line and holds nothing.
     pub fn upload(self) -> impl Future<Output = Result<Upload>> + Send + 'static {
-        let owned = self.owned();
-        async move {
-            let Owned { files, path, options, pool } = owned;
-            let (answer, started) = pending(describe(&files, &path, "an upload"));
-            let _waiting = files.call(&path, options).upload_then(move |upload| answer.send(upload));
-            let upload = started.await?;
-            Ok(Upload::new(upload, files, path, pool))
-        }
+        self.owned().upload()
+    }
+
+    /// Holds the place of a file of `size` bytes for `hold`, before a byte of
+    /// it is here, as [`crate::blobs::FileCall::reserve`] does.
+    pub fn reserve(self, size: u64, hold: Duration) -> impl Future<Output = Result<Slot>> + Send + 'static {
+        let pool = Arc::clone(self.pool);
+        let reserved = write(
+            self.owned(),
+            "a reservation",
+            move |owned, done| owned.call().reserve_then(size, hold, done),
+            move |owned| owned.call().reserve(size, hold),
+        );
+        async move { Ok(Slot::new(reserved.await?, pool)) }
     }
 
     pub fn delete(self) -> impl Future<Output = Result<()>> + Send + 'static {
@@ -405,29 +428,6 @@ impl FileCall<'_> {
         )
     }
 
-    /// Writes the whole file, or with `create` only where no file is: the
-    /// upload's memory waited for on no thread, then the bytes taken and
-    /// submitted where they stay inline, or written to disk and committed on
-    /// the store's pool. Once polled it commits whether or not its future is
-    /// still awaited, its wait for memory included (DUR-11).
-    fn written(
-        self,
-        bytes: impl AsRef<[u8]> + Send + 'static,
-        create: bool,
-    ) -> impl Future<Output = Result<Option<FileInfo>>> + Send + 'static {
-        let owned = self.owned();
-        let lead = run::lead_on(&owned.pool);
-        async move {
-            let what = owned.what(if create { "a create" } else { "a put" });
-            if passed_home(&owned.files) {
-                return run::passed_on(what, move || owned.call().written(bytes.as_ref(), create)).await;
-            }
-            let (answer, answered) = pending(what);
-            polled::leading_on(&lead.clone(), || Putting { owned, lead, create, answer }.start(bytes));
-            answered.await
-        }
-    }
-
     fn owned(self) -> Owned {
         let (files, path, options) = self.call.into_parts();
         Owned { files: files.clone(), path, options, pool: Arc::clone(self.pool) }
@@ -447,6 +447,44 @@ impl Owned {
     /// The blocking call, made again where the awaited one runs.
     fn call(&self) -> crate::blobs::FileCall<'_> {
         self.files.call(&self.path, self.options.clone())
+    }
+
+    /// Writes the whole file, over what the path holds or into its slot.
+    fn put(self, bytes: impl AsRef<[u8]> + Send + 'static) -> impl Future<Output = Result<FileInfo>> + Send + 'static {
+        let written = self.written(bytes, false);
+        async move { written.await?.ok_or_else(|| Error::internal("a put that wrote nothing")) }
+    }
+
+    /// Writes the whole file, or with `create` only where no file is: the
+    /// upload's memory waited for on no thread, then the bytes taken and
+    /// submitted where they stay inline, or written to disk and committed on
+    /// the store's pool. Once polled it commits whether or not its future is
+    /// still awaited, its wait for memory included (DUR-11).
+    fn written(
+        self,
+        bytes: impl AsRef<[u8]> + Send + 'static,
+        create: bool,
+    ) -> impl Future<Output = Result<Option<FileInfo>>> + Send + 'static {
+        let owned = self;
+        let lead = run::lead_on(&owned.pool);
+        async move {
+            let what = owned.what(if create { "a create" } else { "a put" });
+            if passed_home(&owned.files) {
+                return run::passed_on(what, move || owned.call().written(bytes.as_ref(), create)).await;
+            }
+            let (answer, answered) = pending(what);
+            polled::leading_on(&lead.clone(), || Putting { owned, lead, create, answer }.start(bytes));
+            answered.await
+        }
+    }
+
+    /// An upload once the memory it holds is here, waited for on no thread.
+    async fn upload(self) -> Result<Upload> {
+        let Owned { files, path, options, pool } = self;
+        let (answer, started) = pending(describe(&files, &path, "an upload"));
+        let _waiting = files.call(&path, options).upload_then(move |upload| answer.send(upload));
+        let upload = started.await?;
+        Ok(Upload::new(upload, files, path, pool))
     }
 
     /// What its errors call it: `files avatars: "users/42/1.png": a put`.

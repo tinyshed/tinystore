@@ -11,9 +11,12 @@ export type {
 	FilesUsage,
 	Fill,
 	GetOrCreateOptions,
+	ReserveOptions,
 	Size,
+	Slot,
 	StoredFile,
 	Trim,
+	TxSlot,
 	Upload,
 	WhenFull,
 } from './blobs.ts'

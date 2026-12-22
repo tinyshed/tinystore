@@ -27,6 +27,12 @@ interface FilesOptions {
     maxSize?: Size | undefined
     /** what a write past maxSize does: 'evict', the default, or 'refuse', a LimitError that removes nothing */
     whenFull?: WhenFull | undefined
+    /**
+     * the most each folder directly in the set may hold, its files and its
+     * slots together, for writes through this handle: past it a write is
+     * LimitError and removes nothing
+     */
+    maxFolderSize?: Size | undefined
 }
 ```
 
@@ -48,6 +54,8 @@ interface FilesUsage {
     maxSize: number | undefined
     /** the files the ceiling removed since the store opened */
     evictions: number
+    /** the bytes slots hold for files to come, which count toward the ceilings beside size */
+    reserved: number
 }
 ```
 
@@ -95,6 +103,22 @@ interface FileOptions {
     ifMatch?: string | undefined
     /** the body's length: one longer or shorter is refused and leaves nothing */
     size?: number | undefined
+    signal?: AbortSignal | undefined
+}
+```
+
+## ReserveOptions
+
+```ts
+interface ReserveOptions {
+    /** what the file's body is exactly: one longer or shorter is refused */
+    size: Size
+    /** how long the place is held: a little longer than the slowest upload to accept */
+    hold: Duration
+    contentType?: string | undefined
+    meta?: Record<string, string> | undefined
+    /** the file's own term, from its commit */
+    ttl?: Duration | undefined
     signal?: AbortSignal | undefined
 }
 ```
@@ -317,7 +341,7 @@ and leaves its ceiling where it was; a set whose ceiling refuses is InvalidError
 clear(): Promise<void>
 ```
 
-Removes the folder's every file and every folder in it, at once for every reader.
+Removes the folder's every file, slot and folder in it, at once for every reader.
 
 ### Files.upload
 
@@ -328,6 +352,30 @@ upload(path: string, options?: FileOptions): Promise<Upload>
 Begins a file written a piece at a time, which appears at `commit` and
 never before: `await using upload = await files.upload(path)`, and
 leaving the block without commit aborts it.
+
+### Files.reserve
+
+```ts
+reserve(path: string, options: ReserveOptions): Promise<Slot>
+```
+
+Holds the place of a file before a byte of it comes: its size counts
+toward maxSize and maxFolderSize at once, its bytes land in the slot, and
+the slot's `commit` makes them the file. One past a ceiling is
+LimitError, and a path that holds a slot already ConflictError.
+
+    const slot = await files.reserve('report.pdf', { size, hold: '15m', contentType: 'application/pdf' })
+    await slot.put(request.body!) // no reader sees it yet
+    await slot.commit()
+
+### Files.slot
+
+```ts
+slot(path: string): Promise<Slot | undefined>
+```
+
+The slot that holds the path, found again after a restart too; undefined
+when none does or its hold ran out.
 
 ### Files.getOrCreate
 
@@ -390,6 +438,75 @@ Ends the upload, which leaves nothing; after `commit` it does nothing.
 ```ts
 [Symbol.asyncDispose](): Promise<void>
 ```
+
+## TxSlot
+
+```ts
+interface TxSlot {
+    /** Makes the bytes put the file, once the transaction commits. */
+    commit(): Promise<FileInfo>
+    /** Gives the place back, once the transaction commits. */
+    cancel(): Promise<void>
+}
+```
+
+A slot inside a database's transaction, from `tx.with(slot)`: its end commits with the rows.
+
+## Slot
+
+```ts
+class Slot {
+    readonly path: string
+    readonly size: number
+    readonly contentType: string
+    readonly meta: Record<string, string>
+    readonly expires: Date
+}
+```
+
+A place held for a file, as `files.reserve` takes it and `files.slot` finds
+it again: its bytes go in with `put` or `upload`, and `commit` makes them
+the file. Once its hold ran out its place is anyone's, and its `put` and
+`commit` are LostError.
+
+### Slot.put
+
+```ts
+put(body: Body, options?: {
+        signal?: AbortSignal | undefined
+    }): Promise<FileInfo>
+```
+
+Lands the file's bytes in the place held, over any put before, and says
+what the commit publishes; no reader sees them until then. A body that is
+not the slot's size is InvalidError and leaves the slot as it was.
+
+### Slot.upload
+
+```ts
+upload(): Promise<Upload>
+```
+
+Begins the file's bytes a piece at a time: they land in the slot at the
+upload's `commit`, and the slot's own `commit` makes them the file.
+
+### Slot.commit
+
+```ts
+commit(): Promise<FileInfo>
+```
+
+Makes the bytes put the file, replacing what the path held. It never
+fails for room, which was held; without bytes it is InvalidError and the
+slot stays.
+
+### Slot.cancel
+
+```ts
+cancel(): Promise<void>
+```
+
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ## FileBytes
 

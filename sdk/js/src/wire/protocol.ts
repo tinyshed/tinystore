@@ -44,6 +44,13 @@ export const methods = {
 	'blobs.setMaxSize': 0x0413,
 	'blobs.trim': 0x0414,
 	/**
+	 * reserve, commit and cancel join a transaction of the database that keeps the files
+	 */
+	'blobs.reserve': 0x0415,
+	'blobs.slot': 0x0416,
+	'blobs.commit': 0x0417,
+	'blobs.cancel': 0x0418,
+	/**
 	 * Answers once the store has the message, not once anyone handled it; in a
 	 * database's transaction, it is handed over once the transaction commits.
 	 */
@@ -432,6 +439,8 @@ export const BlobsOpen = message(
 		maxSize: [6, uint],
 		/** evict or refuse, what a write past the ceiling does; kept with it */
 		whenFull: [7, str],
+		/** the most a write through this handle may grow a folder directly in the set to, its files and its reservations together */
+		maxFolderSize: [8, uint],
 	},
 	{
 		write(w, v) {
@@ -472,6 +481,11 @@ export const BlobsOpen = message(
 				w.str(v.whenFull)
 				n++
 			}
+			if (v.maxFolderSize !== undefined) {
+				w.field(8)
+				w.uint(v.maxFolderSize)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -482,6 +496,7 @@ export const BlobsOpen = message(
 			let $idle: number | undefined
 			let $maxSize: number | undefined
 			let $whenFull: string | undefined
+			let $maxFolderSize: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -505,6 +520,9 @@ export const BlobsOpen = message(
 					case 7:
 						$whenFull = r.str()
 						break
+					case 8:
+						$maxFolderSize = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -518,6 +536,7 @@ export const BlobsOpen = message(
 				idle: $idle,
 				maxSize: $maxSize,
 				whenFull: $whenFull,
+				maxFolderSize: $maxFolderSize,
 			}
 		},
 	},
@@ -718,6 +737,8 @@ export const BlobsWrite = message(
 		bytes: [10, bin],
 		/** a getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path and only where no file is, and info is none when it did not */
 		fill: [11, uint],
+		/** the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill */
+		slot: [12, uint],
 	},
 	{
 		write(w, v) {
@@ -781,6 +802,11 @@ export const BlobsWrite = message(
 				w.uint(v.fill)
 				n++
 			}
+			if (v.slot !== undefined) {
+				w.field(12)
+				w.uint(v.slot)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -795,6 +821,7 @@ export const BlobsWrite = message(
 			let $create: boolean | undefined
 			let $bytes: Uint8Array | undefined
 			let $fill: number | undefined
+			let $slot: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -836,6 +863,9 @@ export const BlobsWrite = message(
 					case 11:
 						$fill = r.uint()
 						break
+					case 12:
+						$slot = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -853,6 +883,7 @@ export const BlobsWrite = message(
 				create: $create,
 				bytes: $bytes,
 				fill: $fill,
+				slot: $slot,
 			}
 		},
 	},
@@ -1605,6 +1636,8 @@ export const BlobsUsage = message(
 		maxSize: [3, uint],
 		/** the files the ceiling removed since the store opened */
 		evictions: [4, uint],
+		/** the bytes held for files to come, which count toward the ceilings beside size */
+		reserved: [5, uint],
 	},
 	{
 		write(w, v) {
@@ -1630,6 +1663,11 @@ export const BlobsUsage = message(
 				w.uint(v.evictions)
 				n++
 			}
+			if (v.reserved !== undefined) {
+				w.field(5)
+				w.uint(v.reserved)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -1637,6 +1675,7 @@ export const BlobsUsage = message(
 			let $size: number | undefined
 			let $maxSize: number | undefined
 			let $evictions: number | undefined
+			let $reserved: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -1651,12 +1690,352 @@ export const BlobsUsage = message(
 					case 4:
 						$evictions = r.uint()
 						break
+					case 5:
+						$reserved = r.uint()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { count: $count, size: $size, maxSize: $maxSize, evictions: $evictions }
+			return {
+				count: $count,
+				size: $size,
+				maxSize: $maxSize,
+				evictions: $evictions,
+				reserved: $reserved,
+			}
+		},
+	},
+)
+
+/**
+ * Holds the place of a file before its bytes come: its size counts toward the
+ * set's ceiling and the folder's bound from the answer on, until a commit, a
+ * cancel or a clear ends it or its hold runs out.
+ */
+export const BlobsReserve = message(
+	'blobs.Reserve',
+	{
+		handle: [1, uint],
+		folder: [2, list(str)],
+		/** one that holds a live reservation is a conflict */
+		path: [3, str],
+		/** what its body is exactly */
+		size: [4, uint],
+		/** how long the place is held */
+		hold: [5, uint],
+		contentType: [6, str],
+		meta: [7, names(str)],
+		/** the file's own term, from its commit */
+		ttl: [8, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.folder !== undefined) {
+				w.field(2)
+				w.array(v.folder.length)
+				for (const item0 of v.folder) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.path !== undefined) {
+				w.field(3)
+				w.str(v.path)
+				n++
+			}
+			if (v.size !== undefined) {
+				w.field(4)
+				w.uint(v.size)
+				n++
+			}
+			if (v.hold !== undefined) {
+				w.field(5)
+				w.uint(v.hold)
+				n++
+			}
+			if (v.contentType !== undefined) {
+				w.field(6)
+				w.str(v.contentType)
+				n++
+			}
+			if (v.meta !== undefined) {
+				w.field(7)
+				writeNames(w, v.meta, str.write)
+				n++
+			}
+			if (v.ttl !== undefined) {
+				w.field(8)
+				w.uint(v.ttl)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $folder: string[] | undefined
+			let $path: string | undefined
+			let $size: number | undefined
+			let $hold: number | undefined
+			let $contentType: string | undefined
+			let $meta: Record<string, string> | undefined
+			let $ttl: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$folder = items0
+						break
+					}
+					case 3:
+						$path = r.str()
+						break
+					case 4:
+						$size = r.uint()
+						break
+					case 5:
+						$hold = r.uint()
+						break
+					case 6:
+						$contentType = r.str()
+						break
+					case 7:
+						$meta = readNames(r, str.read)
+						break
+					case 8:
+						$ttl = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				handle: $handle,
+				folder: $folder,
+				path: $path,
+				size: $size,
+				hold: $hold,
+				contentType: $contentType,
+				meta: $meta,
+				ttl: $ttl,
+			}
+		},
+	},
+)
+
+/**
+ * A place held: what its commit publishes once its bytes landed, by a
+ * blobs.put or a blobs.upload whose slot names its id.
+ */
+export const BlobsSlot = message(
+	'blobs.Slot',
+	{
+		/** within the folder the call stood in */
+		path: [1, str],
+		id: [2, uint],
+		size: [3, uint],
+		contentType: [4, str],
+		meta: [5, names(str)],
+		/** when its hold runs out */
+		expires: [6, int],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.path !== undefined) {
+				w.field(1)
+				w.str(v.path)
+				n++
+			}
+			if (v.id !== undefined) {
+				w.field(2)
+				w.uint(v.id)
+				n++
+			}
+			if (v.size !== undefined) {
+				w.field(3)
+				w.uint(v.size)
+				n++
+			}
+			if (v.contentType !== undefined) {
+				w.field(4)
+				w.str(v.contentType)
+				n++
+			}
+			if (v.meta !== undefined) {
+				w.field(5)
+				writeNames(w, v.meta, str.write)
+				n++
+			}
+			if (v.expires !== undefined) {
+				w.field(6)
+				w.int(v.expires)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $path: string | undefined
+			let $id: number | undefined
+			let $size: number | undefined
+			let $contentType: string | undefined
+			let $meta: Record<string, string> | undefined
+			let $expires: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$path = r.str()
+						break
+					case 2:
+						$id = r.uint()
+						break
+					case 3:
+						$size = r.uint()
+						break
+					case 4:
+						$contentType = r.str()
+						break
+					case 5:
+						$meta = readNames(r, str.read)
+						break
+					case 6:
+						$expires = r.int()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				path: $path,
+				id: $id,
+				size: $size,
+				contentType: $contentType,
+				meta: $meta,
+				expires: $expires,
+			}
+		},
+	},
+)
+
+export const BlobsSlotFound = message(
+	'blobs.SlotFound',
+	{
+		slot: [1, BlobsSlot],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.slot !== undefined) {
+				w.field(1)
+				BlobsSlot.write(w, v.slot)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $slot: Read<typeof BlobsSlot.fields> | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$slot = BlobsSlot.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { slot: $slot }
+		},
+	},
+)
+
+export const BlobsSlotAt = message(
+	'blobs.SlotAt',
+	{
+		handle: [1, uint],
+		folder: [2, list(str)],
+		path: [3, str],
+		id: [4, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.folder !== undefined) {
+				w.field(2)
+				w.array(v.folder.length)
+				for (const item0 of v.folder) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.path !== undefined) {
+				w.field(3)
+				w.str(v.path)
+				n++
+			}
+			if (v.id !== undefined) {
+				w.field(4)
+				w.uint(v.id)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $folder: string[] | undefined
+			let $path: string | undefined
+			let $id: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$folder = items0
+						break
+					}
+					case 3:
+						$path = r.str()
+						break
+					case 4:
+						$id = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, folder: $folder, path: $path, id: $id }
 		},
 	},
 )

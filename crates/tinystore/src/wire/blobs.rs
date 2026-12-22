@@ -29,12 +29,13 @@ use super::codec::{self, Map, Message};
 use super::protocol::{
     BlobsAt, BlobsChange, BlobsChanges, BlobsClaim, BlobsDelete, BlobsDirectory, BlobsExpire, BlobsFilled, BlobsFolder,
     BlobsFound, BlobsGot, BlobsHead, BlobsInfo, BlobsList, BlobsMove, BlobsOpen, BlobsPage, BlobsPiece, BlobsRead,
-    BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsTrim, BlobsTrimmed, BlobsUsage, BlobsWrite, BlobsWritten, Empty,
-    Failure, Handle, method,
+    BlobsReserve, BlobsScanned, BlobsSetMaxSize, BlobsSince, BlobsSlot, BlobsSlotAt, BlobsSlotFound, BlobsTrim,
+    BlobsTrimmed, BlobsUsage, BlobsWrite, BlobsWritten, Empty, Failure, Handle, method,
 };
 use super::{Lent, Link, Route};
 use crate::blobs::{
-    Change, Directory, FileCall, FileInfo, Files, Filling, Hand, Outcome, StoredFile, TIMEOUT, Upload, WhenFull,
+    Change, Directory, FileCall, FileInfo, Files, Filling, Hand, HoldAt, Outcome, Slot, StoredFile, TIMEOUT, Upload,
+    WhenFull,
 };
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Store, unix_millis};
@@ -359,6 +360,13 @@ pub(crate) fn call(
         method::BLOBS_FORGET => forget(handles, &BlobsFolder::decode(body)?),
         method::BLOBS_SET_MAX_SIZE => set_max_size(handles, &BlobsSetMaxSize::decode(body)?),
         method::BLOBS_TRIM => trim(handles, &BlobsTrim::decode(body)?),
+        method::BLOBS_RESERVE => reserve(handles, &BlobsReserve::decode(body)?),
+        method::BLOBS_SLOT => slot(handles, &BlobsAt::decode(body)?),
+        method::BLOBS_COMMIT => Ok(info_of(hold_at(handles, &BlobsSlotAt::decode(body)?)?.commit()?).encode()),
+        method::BLOBS_CANCEL => {
+            hold_at(handles, &BlobsSlotAt::decode(body)?)?.cancel()?;
+            Ok(Empty {}.encode())
+        }
         other => Err(Failure::unimplemented(format!("method {other:#06x}"))),
     }
 }
@@ -373,6 +381,11 @@ pub(crate) fn call_in(handles: &Handles, tx: &crate::Transaction<'_>, called: u1
             let mut asked = BlobsWrite::decode(body)?;
             if asked.fill.is_some() {
                 return Err(Failure::invalid("a getOrCreate's write inside a transaction: write it outside"));
+            }
+            if asked.slot.is_some() {
+                return Err(Failure::invalid(
+                    "a slot's bytes inside a transaction: put them before it, and commit in it",
+                ));
             }
             let files = handles.at(asked.handle, &asked.folder)?;
             let bytes = std::mem::take(&mut asked.bytes);
@@ -431,9 +444,20 @@ pub(crate) fn call_in(handles: &Handles, tx: &crate::Transaction<'_>, called: u1
             handles.at(asked.handle, &asked.folder)?.in_tx(tx).clear()?;
             Ok(Empty {}.encode())
         }
+        method::BLOBS_RESERVE => {
+            let asked = BlobsReserve::decode(body)?;
+            let files = handles.at(asked.handle, &asked.folder)?;
+            let call = reserving(files.in_tx(tx).key(&asked.path), &asked);
+            Ok(slot_of(&call.reserve(asked.size, Duration::from_millis(asked.hold))?).encode())
+        }
+        method::BLOBS_COMMIT => Ok(info_of(hold_at(handles, &BlobsSlotAt::decode(body)?)?.commit_in(tx)?).encode()),
+        method::BLOBS_CANCEL => {
+            hold_at(handles, &BlobsSlotAt::decode(body)?)?.cancel_in(tx)?;
+            Ok(Empty {}.encode())
+        }
         other => Err(Failure::invalid(format!(
             "method {other:#06x} does not run inside a transaction: files join one with put, head, delete, copy, \
-             rename, list and clear"
+             rename, list, clear and reserve, and a slot with commit and cancel"
         ))),
     }
 }
@@ -473,6 +497,9 @@ fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read
     }
     if let Some(most) = asked.max_file_size {
         files = files.max_file_size(most);
+    }
+    if let Some(most) = asked.max_folder_size {
+        files = files.max_folder_size(most);
     }
     if let Some(idle) = asked.idle {
         files = files.idle(Duration::from_millis(idle));
@@ -601,8 +628,54 @@ fn put(handles: &Handles, mut asked: BlobsWrite) -> Answered {
     Ok(BlobsWritten { info: info.map(info_of) }.encode())
 }
 
-/// A write's call, which lands the run of the getOrCreate its `fill` names.
+fn reserve(handles: &Handles, asked: &BlobsReserve) -> Answered {
+    let files = handles.at(asked.handle, &asked.folder)?;
+    let call = reserving(files.key(&asked.path), asked);
+    Ok(slot_of(&call.reserve(asked.size, Duration::from_millis(asked.hold))?).encode())
+}
+
+/// A reservation's options from its message.
+fn reserving<'f>(call: FileCall<'f>, asked: &BlobsReserve) -> FileCall<'f> {
+    given(call, asked.content_type.as_ref(), asked.meta.as_ref(), asked.ttl)
+}
+
+fn slot(handles: &Handles, asked: &BlobsAt) -> Answered {
+    let slot = handles.at(asked.handle, &asked.folder)?.slot(&asked.path)?;
+    Ok(BlobsSlotFound { slot: slot.as_ref().map(slot_of) }.encode())
+}
+
+/// The hold a client's commit or cancel names.
+fn hold_at(handles: &Handles, asked: &BlobsSlotAt) -> Result<HoldAt, Failure> {
+    let files = handles.at(asked.handle, &asked.folder)?;
+    Ok(HoldAt::new(&files, &asked.path, id_of(asked.id))?)
+}
+
+/// A slot's id as its row keeps it; one past an `i64` names no hold.
+fn id_of(id: u64) -> i64 {
+    i64::try_from(id).unwrap_or(-1)
+}
+
+fn slot_of(slot: &Slot) -> BlobsSlot {
+    BlobsSlot {
+        path: slot.path().to_owned(),
+        id: slot.at().id.unsigned_abs(),
+        size: slot.size(),
+        content_type: slot.content_type().to_owned(),
+        meta: (!slot.meta().is_empty()).then(|| slot.meta().clone()),
+        expires: unix_millis(slot.expires()),
+    }
+}
+
+/// A write's call, which lands the run of the getOrCreate its `fill` names,
+/// or lands in the hold its `slot` does.
 fn filling<'f>(handles: &Handles, files: &'f Files, asked: &BlobsWrite) -> Result<FileCall<'f>, Failure> {
+    if let Some(slot) = asked.slot {
+        let its_own = asked.content_type.is_some() || asked.meta.is_some() || asked.ttl.is_some();
+        if its_own || asked.if_match.is_some() || asked.create || asked.fill.is_some() {
+            return Err(Failure::invalid("a slot's bytes come with their size alone: reserve took the rest"));
+        }
+        return Ok(options(files.key(&asked.path), asked).landing_in(id_of(slot)));
+    }
     let call = options(files.key(&asked.path), asked);
     let Some(stream) = asked.fill else { return Ok(call) };
     let whole = files.whole(&asked.path)?;
@@ -704,8 +777,14 @@ fn usage(handles: &Handles, asked: &BlobsFolder) -> Answered {
         Held::Files(files) => files.usage()?,
         Held::Directory(directory) => directory.usage()?,
     };
-    Ok(BlobsUsage { count: usage.count, size: usage.size, max_size: usage.max_size, evictions: usage.evictions }
-        .encode())
+    let usage = BlobsUsage {
+        count: usage.count,
+        size: usage.size,
+        max_size: usage.max_size,
+        evictions: usage.evictions,
+        reserved: usage.reserved,
+    };
+    Ok(usage.encode())
 }
 
 fn clear(handles: &Handles, asked: &BlobsFolder) -> Answered {
@@ -714,21 +793,32 @@ fn clear(handles: &Handles, asked: &BlobsFolder) -> Answered {
 }
 
 /// A write's options from its message.
-fn options<'f>(mut call: FileCall<'f>, asked: &BlobsWrite) -> FileCall<'f> {
-    if let Some(content_type) = &asked.content_type {
-        call = call.content_type(content_type.clone());
-    }
-    for (name, value) in asked.meta.iter().flatten() {
-        call = call.meta(name.clone(), value.clone());
-    }
-    if let Some(ttl) = asked.ttl {
-        call = call.ttl(Duration::from_millis(ttl));
-    }
+fn options<'f>(call: FileCall<'f>, asked: &BlobsWrite) -> FileCall<'f> {
+    let mut call = given(call, asked.content_type.as_ref(), asked.meta.as_ref(), asked.ttl);
     if let Some(etag) = &asked.if_match {
         call = call.if_match(etag.clone());
     }
     if let Some(size) = asked.size {
         call = call.size(size);
+    }
+    call
+}
+
+/// A call with what its file carries.
+fn given<'f>(
+    mut call: FileCall<'f>,
+    content_type: Option<&String>,
+    meta: Option<&BTreeMap<String, String>>,
+    ttl: Option<u64>,
+) -> FileCall<'f> {
+    if let Some(content_type) = content_type {
+        call = call.content_type(content_type.clone());
+    }
+    for (name, value) in meta.into_iter().flatten() {
+        call = call.meta(name.clone(), value.clone());
+    }
+    if let Some(ttl) = ttl {
+        call = call.ttl(Duration::from_millis(ttl));
     }
     call
 }

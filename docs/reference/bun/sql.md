@@ -503,6 +503,7 @@ with<T>(bucket: Bucket<T>): Bucket<T>
 with<T>(queue: Queue<T>): TxQueue<T>
 with<T>(channel: Channel<T>): TxChannel<T>
 with(files: Files): Files
+with(slot: Slot): TxSlot
 with(events: Events): TxEvents
 ```
 

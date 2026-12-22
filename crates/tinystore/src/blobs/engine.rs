@@ -35,6 +35,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::of(3, "0003_directories.sql", include_str!("migrations/0003_directories.sql")),
     Migration::of(4, "0004_cache.sql", include_str!("migrations/0004_cache.sql")),
     Migration::of(5, "0005_claims.sql", include_str!("migrations/0005_claims.sql")),
+    Migration::of(6, "0006_holds.sql", include_str!("migrations/0006_holds.sql")),
 ];
 /// A database's files, whose tables are made with blobs.db's names of its
 /// step 2: a step after it goes to both histories, the next of each, but for
@@ -44,6 +45,7 @@ const IN_A_DATABASE: &[Migration] = &[
     Migration::of(1, "0001_in_a_database.sql", include_str!("migrations/0001_in_a_database.sql")),
     Migration::of(2, "0002_cache.sql", include_str!("migrations/0002_cache.sql")),
     Migration::of(3, "0003_claims.sql", include_str!("migrations/0003_claims.sql")),
+    Migration::of(4, "0004_holds.sql", include_str!("migrations/0004_holds.sql")),
 ];
 /// A content id taken in a database's transaction, which a rollback gives
 /// back with every row the transaction wrote.
@@ -732,6 +734,28 @@ const SELECT_MISCOUNTED: &str = "select s.name, s.count, s.size, coalesce(f.coun
     ) as f on f.set_id = s.id
     where s.count <> coalesce(f.count, 0) or s.size <> coalesce(f.size, 0) order by s.name";
 
+/// The sets whose holds are not what their row counts: its name, what it
+/// counts and what they hold.
+#[cfg(feature = "client")]
+const SELECT_MISRESERVED: &str = "select s.name, s.reserved, coalesce(h.size, 0)
+    from _tinystore_blobs_sets as s left join (
+        select set_id, sum(size) as size from _tinystore_blobs_holds group by set_id
+    ) as h on h.set_id = s.id
+    where s.reserved <> coalesce(h.size, 0) order by s.name";
+
+/// The folders whose size is not what their files and holds sum to, of the
+/// sets that keep one: the set's name, the folder, what its row counts and
+/// what they hold.
+#[cfg(feature = "client")]
+const SELECT_MISCOUNTED_FOLDERS: &str = "select s.name, t.folder, sum(t.counted), sum(t.held) from (
+        select set_id, folder, size as counted, 0 as held from _tinystore_blobs_folders
+        union all select set_id, substr(path, 1, instr(path, '/') - 1), 0, size from _tinystore_blobs_files
+            where instr(path, '/') > 0
+        union all select set_id, substr(path, 1, instr(path, '/') - 1), 0, size from _tinystore_blobs_holds
+            where instr(path, '/') > 0
+    ) as t join _tinystore_blobs_sets as s on s.id = t.set_id and s.by_folder
+    group by t.set_id, t.folder having sum(t.counted) <> sum(t.held) order by s.name, t.folder";
+
 /// Each set whose counters differ from its rows, in blobs.db and in every
 /// database's file of the store at `dir`, a line each: what `tinystore
 /// verify` reports. A file read in one snapshot, beside whoever holds it,
@@ -753,9 +777,9 @@ pub(crate) fn miscounted(dir: &std::path::Path) -> Result<Vec<String>> {
     let mut found = Vec::new();
     for file in files.into_iter().filter(|file| dir.join(file).is_file()) {
         let lines = crate::sqlite::read_file(&dir.join(&file), |c| {
-            const COUNTED: &str =
-                "select count(*) from pragma_table_info('_tinystore_blobs_sets') where name = 'count'";
-            if c.query_row(COUNTED, [], |row| row.get::<_, i64>(0))? == 0 {
+            const COUNTED: &str = "select count(*) from pragma_table_info('_tinystore_blobs_sets') where name = ?1";
+            let counted = |column: &str| c.query_row(COUNTED, [column], |row| row.get::<_, i64>(0)).map(|n| n > 0);
+            if !counted("count")? {
                 return Ok(Vec::new());
             }
             let mut select = c.prepare(SELECT_MISCOUNTED)?;
@@ -767,11 +791,38 @@ pub(crate) fn miscounted(dir: &std::path::Path) -> Result<Vec<String>> {
                      {bytes} bytes"
                 ))
             })?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()
+            let mut lines = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+            if counted("reserved")? {
+                lines.extend(misreserved(c, &file)?);
+            }
+            Ok(lines)
         })?;
         found.extend(lines);
     }
     Ok(found)
+}
+
+/// A line for each set and folder whose reservations or folder's size differ
+/// from the rows of `file`, which keeps both.
+#[cfg(feature = "client")]
+fn misreserved(connection: &rusqlite::Connection, file: &str) -> rusqlite::Result<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut select = connection.prepare(SELECT_MISRESERVED)?;
+    let mut rows = select.query([])?;
+    while let Some(row) = rows.next()? {
+        let (name, counted, held): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        lines.push(format!("{file}: files {name} counts {counted} bytes reserved, and its reservations hold {held}"));
+    }
+    let mut select = connection.prepare(SELECT_MISCOUNTED_FOLDERS)?;
+    let mut rows = select.query([])?;
+    while let Some(row) = rows.next()? {
+        let (name, folder): (String, String) = (row.get(0)?, row.get(1)?);
+        let (counted, held): (i64, i64) = (row.get(2)?, row.get(3)?);
+        lines.push(format!(
+            "{file}: files {name} counts {counted} bytes in its folder {folder}, and its rows hold {held}"
+        ));
+    }
+    Ok(lines)
 }
 
 #[cfg(all(test, feature = "replication"))]

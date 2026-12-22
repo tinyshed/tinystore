@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! name, ttl and max_file_size     the set's, each a u8 saying it is there
+//! u8 10, max_folder_size          before the call, when the set was opened with one
 //! u8 call    0 put, 1 create, 2 delete, 3 copy, 4 rename, 5 expire, 6 clear,
 //!            7 use, 8 ceiling, 9 trim
 //! put, create      path, options, bytes
@@ -44,7 +45,12 @@ pub(crate) struct Set<'a> {
     pub(crate) name: &'a str,
     pub(crate) ttl: Option<Duration>,
     pub(crate) max_file_size: Option<u64>,
+    pub(crate) max_folder_size: Option<u64>,
 }
+
+/// What says a folder's bound comes before the call: a home of a release
+/// before it refuses the call rather than write past the bound.
+const FOLDER_BOUND: u8 = 10;
 
 /// Passes `call` to the home of the copy blobs.db is, and says whether it
 /// wrote or found a file.
@@ -62,6 +68,9 @@ fn pass_on_answered(store: &Store, set: &Set<'_>, call: &Call<'_>) -> Result<Vec
 fn request(set: &Set<'_>, call: &Call<'_>) -> Vec<u8> {
     let mut out = Out(vec![crate::replication::BLOBS]);
     out.text(set.name).maybe_long(set.ttl.map(millis)).maybe_long(set.max_file_size);
+    if let Some(most) = set.max_folder_size {
+        out.byte(FOLDER_BOUND).long(most);
+    }
     match call {
         Call::Put { path, options, bytes, create } => {
             options_out(out.byte(u8::from(*create)).text(path), options).bytes(bytes)
@@ -111,7 +120,7 @@ pub(crate) fn pass_uses(store: &Store, uses: Vec<((i64, String), Use)>) -> Resul
     let requests: Vec<Vec<u8>> = uses
         .iter()
         .map(|((_, path), used)| {
-            let set = Set { name: &used.name, ttl: None, max_file_size: None };
+            let set = Set { name: &used.name, ttl: None, max_file_size: None, max_folder_size: None };
             request(&set, &Call::Use { path, used })
         })
         .collect();
@@ -123,16 +132,17 @@ pub(crate) fn pass_uses(store: &Store, uses: Vec<((i64, String), Use)>) -> Resul
 /// or found a file.
 pub(crate) fn run(store: &Store, bytes: &[u8]) -> Result<Vec<u8>> {
     let mut at = In { bytes, at: 0 };
-    let files = open_set(store, &mut at)?;
-    let answer = run_call(files, &mut at)?;
+    let (files, call) = open_set(store, &mut at)?;
+    let answer = run_call(files, call, &mut at)?;
     if !at.done() {
         return Err(corrupt("a call that holds more than its fields"));
     }
     Ok(answer)
 }
 
-/// Opens the set a call names, with the bounds it was opened with.
-fn open_set(store: &Store, at: &mut In<'_>) -> Result<Files> {
+/// Opens the set a call names, with the bounds it was opened with, and reads
+/// which call it is.
+fn open_set(store: &Store, at: &mut In<'_>) -> Result<(Files, u8)> {
     let name = at.text()?;
     let ttl = at.maybe_long()?.map(Duration::from_millis);
     let max_file_size = at.maybe_long()?;
@@ -143,11 +153,16 @@ fn open_set(store: &Store, at: &mut In<'_>) -> Result<Files> {
     if let Some(most) = max_file_size {
         builder = builder.max_file_size(most);
     }
-    builder.open()
+    let mut call = at.byte()?;
+    if call == FOLDER_BOUND {
+        builder = builder.max_folder_size(at.long()?);
+        call = at.byte()?;
+    }
+    Ok((builder.open()?, call))
 }
 
-fn run_call(files: Files, at: &mut In<'_>) -> Result<Vec<u8>> {
-    let did = match at.byte()? {
+fn run_call(files: Files, call: u8, at: &mut In<'_>) -> Result<Vec<u8>> {
+    let did = match call {
         call @ (0 | 1) => {
             let path = at.text()?;
             let options = options_in(at)?;

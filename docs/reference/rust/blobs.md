@@ -460,6 +460,31 @@ pub fn upload(self) -> Result<Upload>
 
 A file written a piece at a time, which appears at its `commit`.
 
+### FileCall.reserve
+
+```rust
+pub fn reserve(self, size: u64, hold: Duration) -> Result<Slot>
+```
+
+Holds the place of a file of `size` bytes for `hold`, before a byte of
+it is here: it counts toward the set's `max_size` and the folder's
+`max_folder_size` from this commit on, so that of the files reserved
+at once those that succeed fit together.
+
+```rust
+let files = store.files("spaces").max_folder_size(5 << 30).open()?;
+let hold = Duration::from_secs(15 * 60);
+let slot = files.folder(space).key("report.pdf").content_type("application/pdf").reserve(512, hold)?;
+slot.put(&body)?; // no reader sees it yet
+let report = slot.commit()?;
+```
+
+The call's type, meta and ttl are the file's, its ttl counted from the
+commit. A path holds one reservation at a time, a second is a
+`conflict`; a file at the path stays until the commit replaces it, and
+both count until then. Inside a database's transaction the place is
+held once it commits.
+
 ### FileCall.delete
 
 ```rust
@@ -515,8 +540,8 @@ Removes the set's ceiling: it grows as its writes take it.
 pub fn trim(&self, to: u64) -> Result<Trim>
 ```
 
-Removes files in the eviction's order until the set holds at most `to`
-bytes, and leaves its ceiling where it was: a batch of 10,000 files a
+Removes files in the eviction's order until they hold at most `to`
+bytes, its reservations apart, and leaves its ceiling where it was: a batch of 10,000 files a
 commit, so that no trim holds the writer long.
 
 ### Files.folder
@@ -644,7 +669,7 @@ pub fn usage(&self) -> Result<Usage>
 ```
 
 The files of this folder and of the folders in it, and their bytes, as
-they are now, with the set's ceiling and what it evicted since the
+they are now, what is reserved in them, with the set's ceiling and what it evicted since the
 store opened. It renews nothing.
 
 ### Files.clear
@@ -654,7 +679,16 @@ pub fn clear(&self) -> Result<()>
 ```
 
 Removes this folder and every folder in it, at once for every reader,
-however many files it holds. On the files themselves it empties them.
+however many files it holds, and ends the reservations in it. On the files themselves it empties them.
+
+### Files.slot
+
+```rust
+pub fn slot(&self, path: &str) -> Result<Option<Slot>>
+```
+
+The place held at `path`, as the program finds it again after a
+restart; none when none is held or its hold ran out.
 
 ## FilesBuilder
 
@@ -663,7 +697,7 @@ pub struct FilesBuilder<'s> { /* private fields */ }
 ```
 
 What opens a set of files: its name, the term and the bound of the files
-written in it, and the ceiling of them all.
+written in it, the bound of its folders, and the ceiling of them all.
 
 ### FilesBuilder.ttl
 
@@ -692,6 +726,20 @@ pub fn max_file_size(self, bytes: u64) -> Self
 
 The largest file a write may leave: one past it is refused and leaves
 nothing, and nothing stored is ever removed to make room.
+
+### FilesBuilder.max_folder_size
+
+```rust
+pub fn max_folder_size(self, bytes: u64) -> Self
+```
+
+The most each folder directly in the set may hold, its files and its
+reservations together: a write through this handle that grows one past
+it fails `limit` and removes nothing. `42/2026/a.pdf` counts toward
+`42`; a file of no folder counts toward none.
+
+It is the handle's, as `max_file_size` is, so that two plans' folders
+are bounded by two handles, and one opened without it bounds none.
 
 ### FilesBuilder.max_size
 
@@ -813,12 +861,14 @@ the next page starts when one follows.
 pub struct Usage {
     pub count: u64,
     pub size: u64,
+    pub reserved: u64,
     pub max_size: Option<u64>,
     pub evictions: u64,
 }
 ```
 
-What a folder holds now: its files and their bytes, and the set's
+What a folder holds now: its files and their bytes, what is reserved in
+it, and the set's
 ceiling and what it evicted since the store opened.
 
 ## All
@@ -879,6 +929,7 @@ Files a page holds at most, and when a list does not say.
 ```rust
 pub struct Maintenance {
     pub expired: usize,
+    pub reservations: usize,
     pub cleared: usize,
     pub evicted: usize,
     pub removed: usize,
@@ -939,6 +990,117 @@ pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Result<usize>
 
 Reads at `offset` without moving where the next read begins, from
 several threads at once; like any range it is not checked.
+
+## Slot
+
+```rust
+pub struct Slot { /* private fields */ }
+```
+
+A place held for a file, as `FileCall::reserve`
+takes it: its bytes go in with `put` or `upload`, again at will, and
+`commit` makes them the file. Another handle finds it by its path with
+`Files::slot`, after a restart too, until its hold runs out.
+
+### Slot.path
+
+```rust
+pub fn path(&self) -> &str
+```
+
+The file's path, relative to the folder it was reserved in.
+
+### Slot.size
+
+```rust
+pub fn size(&self) -> u64
+```
+
+The bytes it holds the place of, which its body is exactly.
+
+### Slot.content_type
+
+```rust
+pub fn content_type(&self) -> &str
+```
+
+### Slot.meta
+
+```rust
+pub fn meta(&self) -> &BTreeMap<String, String>
+```
+
+### Slot.expires
+
+```rust
+pub fn expires(&self) -> SystemTime
+```
+
+When its hold runs out: from then on its place is anyone's, and its
+`put` and `commit` fail `lost`.
+
+### Slot.put
+
+```rust
+pub fn put(&self, bytes: impl AsRef<[u8]>) -> Result<FileInfo>
+```
+
+Lands the file's bytes in the place held, over any put before; no
+reader sees them until the commit. Says what the commit publishes.
+
+### Slot.upload
+
+```rust
+pub fn upload(&self) -> Result<Upload>
+```
+
+The file's bytes a piece at a time: they land in the place held at the
+upload's `commit`, and the slot's own `commit` publishes them.
+
+### Slot.commit
+
+```rust
+pub fn commit(&self) -> Result<FileInfo>
+```
+
+Makes the bytes put the file, replacing what the path holds, in rows
+alone. It never fails for room, since its place was held; without
+bytes it is `invalid` and keeps the hold.
+
+### Slot.cancel
+
+```rust
+pub fn cancel(&self) -> Result<()>
+```
+
+Gives the place back and lets the bytes put go; a hold that ended
+already is not an error.
+
+## TxSlot
+
+```rust
+pub struct TxSlot<'a> { /* private fields */ }
+```
+
+A slot's calls inside a transaction of the database its files were opened
+from: `tx.with(&slot).commit()` publishes the file with the transaction's
+rows, or neither.
+
+### TxSlot.commit
+
+```rust
+pub fn commit(&self) -> Result<FileInfo>
+```
+
+Makes the bytes put the file once the transaction commits.
+
+### TxSlot.cancel
+
+```rust
+pub fn cancel(&self) -> Result<()>
+```
+
+Gives the place back once the transaction commits.
 
 ## TxFiles
 
@@ -1181,6 +1343,100 @@ pub fn seek(&mut self, to: SeekFrom) -> Result<u64>
 Moves where the stream reads next, as `std::io::Seek` does: a plain
 call, which lets go of a piece read for the place it left.
 
+## aio::blobs::Slot
+
+```rust
+pub struct Slot { /* private fields */ }
+```
+
+A place held for a file, as `FileCall::reserve`
+takes it and `Files::slot` finds it again: the same
+slot as `crate::blobs::Slot`, its bytes and its end awaited.
+
+### aio::blobs::Slot.blocking
+
+```rust
+pub fn blocking(&self) -> &Slot
+```
+
+The same slot, for its blocking calls.
+
+### aio::blobs::Slot.path
+
+```rust
+pub fn path(&self) -> &str
+```
+
+The file's path, relative to the folder it was reserved in.
+
+### aio::blobs::Slot.size
+
+```rust
+pub fn size(&self) -> u64
+```
+
+The bytes it holds the place of, which its body is exactly.
+
+### aio::blobs::Slot.content_type
+
+```rust
+pub fn content_type(&self) -> &str
+```
+
+### aio::blobs::Slot.meta
+
+```rust
+pub fn meta(&self) -> &BTreeMap<String, String>
+```
+
+### aio::blobs::Slot.expires
+
+```rust
+pub fn expires(&self) -> SystemTime
+```
+
+When its hold runs out.
+
+### aio::blobs::Slot.put
+
+```rust
+pub fn put(
+    &self,
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> impl Future<Output = Result<FileInfo>> + Send + 'static
+```
+
+Lands the file's bytes in the place held, over any put before, as
+`FileCall::put` writes them; no reader sees
+them until the commit.
+
+### aio::blobs::Slot.upload
+
+```rust
+pub fn upload(&self) -> impl Future<Output = Result<Upload>> + Send + 'static
+```
+
+The file's bytes a piece at a time: they land in the place held at the
+upload's `commit`, and the slot's own `commit` publishes them.
+
+### aio::blobs::Slot.commit
+
+```rust
+pub fn commit(&self) -> impl Future<Output = Result<FileInfo>> + Send + 'static
+```
+
+Makes the bytes put the file, replacing what the path holds, as
+`crate::blobs::Slot::commit` does.
+
+### aio::blobs::Slot.cancel
+
+```rust
+pub fn cancel(&self) -> impl Future<Output = Result<()>> + Send + 'static
+```
+
+Gives the place back and lets the bytes put go; a hold that ended
+already is not an error.
+
 ## aio::blobs::Upload
 
 ```rust
@@ -1260,6 +1516,15 @@ pub fn max_file_size(self, bytes: u64) -> Self
 
 The largest file a write may leave: one past it is refused and leaves
 nothing, and nothing stored is ever removed to make room.
+
+### aio::blobs::FilesBuilder.max_folder_size
+
+```rust
+pub fn max_folder_size(self, bytes: u64) -> Self
+```
+
+The most each folder directly in the set may hold, as
+`crate::blobs::FilesBuilder::max_folder_size` bounds it.
 
 ### aio::blobs::FilesBuilder.max_size
 
@@ -1441,6 +1706,15 @@ pub fn head(&self, path: &str) -> impl Future<Output = Result<Option<FileInfo>>>
 
 What the file at the path carries, none of its bytes.
 
+### aio::blobs::Files.slot
+
+```rust
+pub fn slot(&self, path: &str) -> impl Future<Output = Result<Option<Slot>>> + Send + 'static
+```
+
+The place held at `path`, as `crate::blobs::Files::slot` finds it
+again after a restart; none when none is held or its hold ran out.
+
 ### aio::blobs::Files.delete
 
 ```rust
@@ -1606,6 +1880,19 @@ pub fn upload(self) -> impl Future<Output = Result<Upload>> + Send + 'static
 A file written a piece at a time, which appears at its `commit`. It
 waits on no thread for the memory an upload holds, and dropped while
 it waits it leaves the line and holds nothing.
+
+### aio::blobs::FileCall.reserve
+
+```rust
+pub fn reserve(
+    self,
+    size: u64,
+    hold: Duration,
+) -> impl Future<Output = Result<Slot>> + Send + 'static
+```
+
+Holds the place of a file of `size` bytes for `hold`, before a byte of
+it is here, as `crate::blobs::FileCall::reserve` does.
 
 ### aio::blobs::FileCall.delete
 

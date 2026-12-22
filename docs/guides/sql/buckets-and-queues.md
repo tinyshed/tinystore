@@ -75,13 +75,14 @@ db.tx(|tx| -> tinystore::Result<()> {
 
 ## What joins a transaction
 
-| Handle                   | Inside `tx.with(…)`                                     | Outside, as usual      |
-|--------------------------|---------------------------------------------------------|------------------------|
-| a bucket of the database | `get`, `set`, `delete` and the rest of a bucket's calls | every call             |
-| a queue of the database  | `add`, `set`, `update`, `cancel`, `get`                 | `work`, `watch`, pages |
-| a channel                | `publish`, handed over at the commit                    | subscriptions          |
-| files of the database    | `put`, `create`, `delete`, `copy`, `rename`, `head`     | reads, uploads, lists  |
-| events of the database   | `append`, written to the stream at the commit           | every call             |
+| Handle                   | Inside `tx.with(…)`                                                             | Outside, as usual      |
+|--------------------------|---------------------------------------------------------------------------------|------------------------|
+| a bucket of the database | `get`, `set`, `delete` and the rest of a bucket's calls                         | every call             |
+| a queue of the database  | `add`, `set`, `update`, `cancel`, `get`                                         | `work`, `watch`, pages |
+| a channel                | `publish`, handed over at the commit                                            | subscriptions          |
+| files of the database    | `put`, `create`, `delete`, `copy`, `rename`, `head`, `list`, `clear`, `reserve` | reads, uploads         |
+| a slot of its files      | `commit`, `cancel`                                                              | `put`, `upload`        |
+| events of the database   | `append`, written to the stream at the commit                                   | every call             |
 
 What the transaction writes through them commits with the rows, or not at
 all, and what it reads sees what the transaction wrote. A worker never sees a

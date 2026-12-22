@@ -56,6 +56,7 @@ class Usage:
     size: int
     max_size: int | None = None  # the set's ceiling, None when it keeps none
     evictions: int = 0  # the files the ceiling removed since the store opened
+    reserved: int = 0  # the bytes slots hold for files to come, which count toward the ceilings beside size
 ```
 
 The files of a folder and their bytes, as it is now, and the set's ceiling and what it evicted.
@@ -293,7 +294,7 @@ A set whose ceiling refuses is InvalidError:
 async def clear() -> None: ...
 ```
 
-Removes the folder's every file and every folder in it, at once for every reader.
+Removes the folder's every file, slot and folder in it, at once for every reader.
 
 ### Files.upload
 
@@ -313,6 +314,40 @@ A file written a piece at a time, which appears at commit and never before.
 
 ``async with files.upload(path) as upload``, and leaving the block
 without commit aborts it.
+
+### Files.reserve
+
+```python
+async def reserve(
+    path: str,
+    *,
+    size: Size,
+    hold: Duration,
+    content_type: str | None = None,
+    meta: dict[str, str] | None = None,
+    ttl: Duration | None = None,
+) -> Slot: ...
+```
+
+Holds the place of a file before a byte of it comes.
+
+Its size counts toward max_size and max_folder_size at once, its
+bytes land in the slot, and the slot's commit makes them the file.
+``hold`` is how long the place is held, and ``ttl`` the file's own
+term, from its commit. One past a ceiling is LimitError, and a path
+that holds a slot already ConflictError:
+
+    slot = await files.reserve("report.pdf", size=size, hold="15m", content_type="application/pdf")
+    await slot.put(request.stream())  # no reader sees it yet
+    await slot.commit()
+
+### Files.slot
+
+```python
+async def slot(path: str) -> Slot | None: ...
+```
+
+The slot that holds the path, found again after a restart too; None when none does or its hold ran out.
 
 ## Upload
 
@@ -349,6 +384,86 @@ async def abort() -> None: ...
 ```
 
 Ends the upload, which leaves nothing; after commit it does nothing.
+
+## TxSlot
+
+```python
+class TxSlot:
+    ...
+```
+
+A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits with the rows.
+
+### TxSlot.commit
+
+```python
+async def commit() -> FileInfo: ...
+```
+
+Makes the bytes put the file, once the transaction commits.
+
+### TxSlot.cancel
+
+```python
+async def cancel() -> None: ...
+```
+
+Gives the place back, once the transaction commits.
+
+## Slot
+
+```python
+class Slot:
+    expires: moment  # when its hold runs out
+    parts: SlotParts
+```
+
+A place held for a file, as ``files.reserve`` takes it and ``files.slot`` finds it again.
+
+Its bytes go in with put or upload, and commit makes them the file. Once
+its hold ran out its place is anyone's, and its put and commit are
+LostError.
+
+### Slot.put
+
+```python
+async def put(body: Body) -> FileInfo: ...
+```
+
+Lands the file's bytes in the place held, over any put before, and says what the commit publishes.
+
+No reader sees them until then. A body that is not the slot's size
+is InvalidError and leaves the slot as it was.
+
+### Slot.upload
+
+```python
+def upload() -> Upload: ...
+```
+
+The file's bytes a piece at a time, as files.upload takes them: ``async with slot.upload() as upload``.
+
+They land in the slot at the upload's commit, and the slot's own
+commit makes them the file.
+
+### Slot.commit
+
+```python
+async def commit() -> FileInfo: ...
+```
+
+Makes the bytes put the file, replacing what the path held.
+
+It never fails for room, which was held; without bytes it is
+InvalidError and the slot stays.
+
+### Slot.cancel
+
+```python
+async def cancel() -> None: ...
+```
+
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ## FileBytes
 

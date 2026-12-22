@@ -65,17 +65,18 @@ of repeating them.
 
 ## Blobs
 
-| What                    | Limit or default                                 |
-|-------------------------|--------------------------------------------------|
-| a file                  | none, unless `maxFileSize`                       |
-| a path with its folders | 1 KiB and 16 segments                            |
-| a content type          | 256 bytes                                        |
-| `meta`                  | 2 KiB in all                                     |
-| a page                  | 1,000 files                                      |
-| a file kept as a row    | up to 16 KiB; larger ones are files of their own |
-| a set's files together  | none, unless `maxSize`, which the set keeps      |
-| files one write evicts  | 10,000                                           |
-| a use a read records    | once an hour, or a thirtieth of `idle`           |
+| What                    | Limit or default                                     |
+|-------------------------|------------------------------------------------------|
+| a file                  | none, unless `maxFileSize`                           |
+| a path with its folders | 1 KiB and 16 segments                                |
+| a content type          | 256 bytes                                            |
+| `meta`                  | 2 KiB in all                                         |
+| a page                  | 1,000 files                                          |
+| a file kept as a row    | up to 16 KiB; larger ones are files of their own     |
+| a set's files together  | none, unless `maxSize`, which the set keeps          |
+| a folder of a set       | none, unless `maxFolderSize`, which the handle keeps |
+| files one write evicts  | 10,000                                               |
+| a use a read records    | once an hour, or a thirtieth of `idle`               |
 
 ## Search
 
@@ -258,7 +259,8 @@ Each constant has the name below in its language's case:
 A bound that the store's options set is named the same way, but it has no
 constant: `store memory` and `store memory, now` for the memory budget,
 `series in a store` for `maxSeries`, `waiting jobs` for a queue's
-`maxWaiting`, `file bytes` for a set of files' `maxFileSize`, and `set bytes`
+`maxWaiting`, `file bytes` for a set of files' `maxFileSize`, `folder bytes` for its
+`maxFolderSize`, and `set bytes`
 for its `maxSize`. The error's `bound` gives the number that this store uses.
 
 `testdata/wire/limits.json` holds the table, and each SDK's tests check

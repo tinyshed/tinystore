@@ -34,6 +34,8 @@ const SELECT_USAGE: &str = concat!(
         and f.path < ?3 and (f.expires is null or f.expires > ?4) and not ",
     hidden!()
 );
+const SELECT_RESERVED: &str = "select coalesce(sum(size), 0) from _tinystore_blobs_holds
+    where set_id = ?1 and path >= ?2 and path < ?3 and until > ?4";
 const COUNT_UNDER: &str = "select count(*) from (
     select 1 from _tinystore_blobs_files where set_id = ?1 and path >= ?2 and path < ?3 limit cast(?4 as integer))";
 const DELETE_UNDER: &str =
@@ -85,13 +87,13 @@ impl Files {
     }
 
     /// The files of this folder and of the folders in it, and their bytes, as
-    /// they are now, with the set's ceiling and what it evicted since the
+    /// they are now, what is reserved in them, with the set's ceiling and what it evicted since the
     /// store opened. It renews nothing.
     pub fn usage(&self) -> Result<Usage> {
         let folder = self.whole_folder()?;
         let (from, to) = self.bounds("").map_err(|error| self.fail(&folder, error))?;
         let now = self.blobs.now();
-        let ((count, size), ceiling): ((i64, i64), _) = self
+        let ((count, size), reserved, ceiling): ((i64, i64), i64, _) = self
             .blobs
             .file
             .read(|connection| {
@@ -101,19 +103,24 @@ impl Files {
                         statement.query_row(params![self.set, from, to, now], |row| Ok((row.get(0)?, row.get(1)?)))
                     })
                     .map_err(|error| sql_error("blobs: a folder's usage", error))?;
-                Ok((held, super::cache::kept_on(connection, self.set)?))
+                let reserved = connection
+                    .prepare_cached(SELECT_RESERVED)
+                    .and_then(|mut statement| statement.query_row(params![self.set, from, to, now], |row| row.get(0)))
+                    .map_err(|error| sql_error("blobs: what a folder reserves", error))?;
+                Ok((held, reserved, super::cache::kept_on(connection, self.set)?))
             })
             .map_err(|error| self.fail(&folder, error))?;
         Ok(Usage {
             count: u64::try_from(count).unwrap_or(0),
             size: u64::try_from(size).unwrap_or(0),
+            reserved: u64::try_from(reserved).unwrap_or(0),
             max_size: ceiling.map(|ceiling| ceiling.max_size),
             evictions: self.blobs.evictions.of(self.set),
         })
     }
 
     /// Removes this folder and every folder in it, at once for every reader,
-    /// however many files it holds. On the files themselves it empties them.
+    /// however many files it holds, and ends the reservations in it. On the files themselves it empties them.
     pub fn clear(&self) -> Result<()> {
         #[cfg(feature = "replication")]
         if self.is_copy() {
@@ -151,6 +158,7 @@ impl Files {
         let clearing = move |tx: &Tx<'_>| {
             let mut change = Change::new(tx, &blobs);
             change.end_claims_under(set, &from, &to)?;
+            change.end_holds_under(set, &from, &to)?;
             let count: i64 = tx
                 .prepare_cached(COUNT_UNDER)
                 .and_then(|mut statement| statement.query_row(params![set, from, to, bound + 1], |row| row.get(0)))

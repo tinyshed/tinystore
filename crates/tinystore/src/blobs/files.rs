@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::cache::{Asked, Counted, WhenFull};
+use super::cache::{Asked, Counted, Kind, WhenFull};
 use super::change::{Change, Condition, Content, Place, Version, WhenThere, hidden};
 use super::engine::Blobs;
 use super::info::{FileInfo, FileRow, OCTETS, file_columns, meta_text};
 use super::paths::Folder;
 use super::read::StoredFile;
+use super::slot::Slot;
 use super::upload::Upload;
 use super::uses::{Seen, ceiled};
 #[cfg(feature = "async")]
@@ -28,7 +29,7 @@ const MAX_TYPE: usize = 256;
 const MAX_META: usize = 2 << 10;
 
 /// What opens a set of files: its name, the term and the bound of the files
-/// written in it, and the ceiling of them all.
+/// written in it, the bound of its folders, and the ceiling of them all.
 #[derive(Debug)]
 pub struct FilesBuilder<'s> {
     home: Home<'s>,
@@ -36,6 +37,7 @@ pub struct FilesBuilder<'s> {
     ttl: Option<Duration>,
     idle: Option<Duration>,
     max_file_size: Option<u64>,
+    max_folder_size: Option<u64>,
     ceiling: Asked,
     /// Its reads record no use and its open writes no ceiling: a connection
     /// that only reads, and the command line's look from outside.
@@ -69,6 +71,7 @@ impl<'s> FilesBuilder<'s> {
             ttl: None,
             idle: None,
             max_file_size: None,
+            max_folder_size: None,
             ceiling: Asked::default(),
             observing: false,
         }
@@ -93,6 +96,18 @@ impl<'s> FilesBuilder<'s> {
     /// nothing, and nothing stored is ever removed to make room.
     pub fn max_file_size(mut self, bytes: u64) -> Self {
         self.max_file_size = Some(bytes);
+        self
+    }
+
+    /// The most each folder directly in the set may hold, its files and its
+    /// reservations together: a write through this handle that grows one past
+    /// it fails `limit` and removes nothing. `42/2026/a.pdf` counts toward
+    /// `42`; a file of no folder counts toward none.
+    ///
+    /// It is the handle's, as `max_file_size` is, so that two plans' folders
+    /// are bounded by two handles, and one opened without it bounds none.
+    pub fn max_folder_size(mut self, bytes: u64) -> Self {
+        self.max_folder_size = Some(bytes);
         self
     }
 
@@ -142,6 +157,7 @@ impl<'s> FilesBuilder<'s> {
             refused: None,
             ttl: self.ttl,
             max_file_size: self.max_file_size,
+            max_folder_size: self.max_folder_size,
             policy: Arc::new(Policy { idle: self.idle, observing }),
         };
         self.ceiling.settle(&files, !observing).map_err(|error| error.within(files.describe()))?;
@@ -162,6 +178,7 @@ pub struct Files {
     refused: Option<Arc<Error>>,
     ttl: Option<Duration>,
     pub(crate) max_file_size: Option<u64>,
+    pub(super) max_folder_size: Option<u64>,
     policy: Arc<Policy>,
 }
 
@@ -296,7 +313,12 @@ impl Files {
     pub(crate) fn pass_on(&self, call: &super::forward::Call<'_>) -> Result<bool> {
         // an idle set's write gives its file the term a ttl would; its reads renew it here
         let ttl = self.ttl.or(self.policy.idle);
-        let set = super::forward::Set { name: &self.name, ttl, max_file_size: self.max_file_size };
+        let set = super::forward::Set {
+            name: &self.name,
+            ttl,
+            max_file_size: self.max_file_size,
+            max_folder_size: self.max_folder_size,
+        };
         super::forward::pass_on(&self.blobs.store()?, &set, call)
     }
 
@@ -427,23 +449,26 @@ impl Files {
         content: Content,
         condition: Condition,
     ) -> (usize, Writing<Option<FileInfo>>) {
+        let bytes = match &content.place {
+            Place::Inline(body) => body.len(),
+            Place::File | Place::Shared | Place::Held => 0,
+        };
+        if let Some(slot) = options.slot {
+            return (bytes, self.landing(whole, slot, content));
+        }
         let blobs = Arc::clone(&self.blobs);
         let files = self.clone();
         let (path, content_type, meta, ttl) =
             (whole.to_owned(), options.content_type(), meta_text(&options.meta), options.ttl);
-        let bytes = match &content.place {
-            Place::Inline(body) => body.len(),
-            Place::File | Place::Shared => 0,
-        };
         let publication = move |tx: &Tx<'_>| {
             let mut change = Change::new(tx, &blobs);
-            let before = change.total(files.set)?.size;
+            let before = change.before(&files, &path)?;
             let version =
                 Version { content, content_type, meta, modified: change.now, expires: files.expiry(ttl, change.now) };
             if !change.write(files.set, &path, &version, &condition)? {
                 return Ok((None, Vec::new()));
             }
-            change.fit(&files.counted(), (&path, version.content.size), before)?;
+            change.fit(&files, (&path, version.content.size), Kind::File, before)?;
             Ok((Some(version.info(&files.folder, &path)?), change.freed))
         };
         (bytes, Box::new(publication))
@@ -483,7 +508,7 @@ impl Files {
         let condition = Condition { if_match: options.if_match.clone(), when_there: WhenThere::Conflict, fill: None };
         Box::new(move |tx| {
             let mut change = Change::new(tx, &blobs);
-            let before = change.total(files.set)?.size;
+            let before = change.before(&files, &to)?;
             let source =
                 change.current(files.set, &from)?.filter(|current| current.live(change.now)).ok_or_else(|| {
                     Error::not_found(format!("no file at {from:?} to {}", if rename { "rename" } else { "copy" }))
@@ -499,7 +524,7 @@ impl Files {
             if rename {
                 change.remove(files.set, &from)?;
             }
-            change.fit(&files.counted(), (&to, version.content.size), before)?;
+            change.fit(&files, (&to, version.content.size), Kind::File, before)?;
             Ok((version.info(&files.folder, &to)?, change.freed))
         })
     }
@@ -606,6 +631,8 @@ pub(crate) struct Options {
     pub(crate) timeout: Option<Duration>,
     /// The run of a getOrCreate a write lands, by its owner.
     pub(crate) fill: Option<i64>,
+    /// The hold a write's bytes land in, by its id, rather than the path.
+    pub(crate) slot: Option<i64>,
 }
 
 impl Options {
@@ -616,7 +643,7 @@ impl Options {
         Condition { if_match: self.if_match.clone(), when_there, fill: self.fill }
     }
 
-    fn content_type(&self) -> String {
+    pub(super) fn content_type(&self) -> String {
         self.content_type.clone().unwrap_or_else(|| OCTETS.to_owned())
     }
 
@@ -766,6 +793,13 @@ impl<'f> FileCall<'f> {
         self
     }
 
+    /// The bytes land in the hold `id` of the path, as a client names it.
+    #[cfg(feature = "wire")]
+    pub(crate) fn landing_in(mut self, id: i64) -> Self {
+        self.options.slot = Some(id);
+        self
+    }
+
     pub fn put(self, bytes: impl AsRef<[u8]>) -> Result<FileInfo> {
         let condition = self.options.condition(WhenThere::Replace);
         self.write_all(bytes.as_ref(), condition)?.ok_or_else(|| Error::internal("a put that wrote nothing"))
@@ -786,6 +820,60 @@ impl<'f> FileCall<'f> {
             return Err(self.files.fail(&whole, refused));
         }
         Upload::start(self.files.clone(), whole, self.options)
+    }
+
+    /// Holds the place of a file of `size` bytes for `hold`, before a byte of
+    /// it is here: it counts toward the set's `max_size` and the folder's
+    /// `max_folder_size` from this commit on, so that of the files reserved
+    /// at once those that succeed fit together.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let (space, body) = ("42", vec![0; 512]);
+    /// let files = store.files("spaces").max_folder_size(5 << 30).open()?;
+    /// let hold = Duration::from_secs(15 * 60);
+    /// let slot = files.folder(space).key("report.pdf").content_type("application/pdf").reserve(512, hold)?;
+    /// slot.put(&body)?; // no reader sees it yet
+    /// let report = slot.commit()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The call's type, meta and ttl are the file's, its ttl counted from the
+    /// commit. A path holds one reservation at a time, a second is a
+    /// `conflict`; a file at the path stays until the commit replaces it, and
+    /// both count until then. Inside a database's transaction the place is
+    /// held once it commits.
+    pub fn reserve(self, size: u64, hold: Duration) -> Result<Slot> {
+        let whole = self.checked()?;
+        #[cfg(feature = "sql")]
+        if let Some(tx) = self.tx {
+            let reserved = self
+                .files
+                .reserving(&whole, &self.options, size, hold)
+                .and_then(|reserving| super::tx::on_file(tx, self.files, |sql| reserving(sql).map(|(slot, _)| slot)));
+            return reserved.map_err(|error| self.files.fail(&whole, error));
+        }
+        self.files.reserve(&whole, &self.options, size, hold).map_err(|error| self.files.fail(&whole, error))
+    }
+
+    /// [`FileCall::reserve`] for an awaited write, submitted as
+    /// [`FileCall::delete_then`] is.
+    #[cfg(feature = "async")]
+    pub(crate) fn reserve_then(self, size: u64, hold: Duration, done: impl Done<Slot>) {
+        let whole = match self.checked() {
+            Ok(whole) => whole,
+            Err(error) => return done(Err(error)),
+        };
+        let files = self.files.clone();
+        match self.files.reserving(&whole, &self.options, size, hold) {
+            Ok(reserving) => self.files.blobs.file.submit(0, reserving, move |reserved| {
+                done(reserved.map_err(|error| files.fail(&whole, error)));
+            }),
+            Err(error) => done(Err(files.fail(&whole, error))),
+        }
     }
 
     pub fn delete(self) -> Result<()> {

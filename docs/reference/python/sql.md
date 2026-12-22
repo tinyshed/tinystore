@@ -200,6 +200,7 @@ def files(
     max_file_size: Size | None = None,
     max_size: Size | None = None,
     when_full: WhenFull | None = None,
+    max_folder_size: Size | None = None,
 ) -> Files: ...
 ```
 
@@ -211,6 +212,10 @@ folder beside the database's file:
 
     packages = db.files("packages", max_file_size="10MiB")
     pages = cache.files("pages", idle="30d", max_size="512MiB")
+
+``max_folder_size`` is the most each folder directly in the set may
+hold, its files and its slots together, for writes through this
+handle: past it a write is LimitError and removes nothing.
 
 ### Database.events
 
@@ -661,13 +666,15 @@ def with_[T](handle: Channel[T]) -> TxChannel[T]: ...
 @overload
 def with_(handle: Files) -> Files: ...
 @overload
+def with_(handle: Slot) -> TxSlot: ...
+@overload
 def with_(handle: Events) -> TxEvents: ...
 def with_(
-    handle: Bucket[Any] | Queue[Any] | Channel[Any] | Files | Events,
-) -> Bucket[Any] | TxQueue[Any] | TxChannel[Any] | Files | TxEvents: ...
+    handle: Bucket[Any] | Queue[Any] | Channel[Any] | Files | Slot | Events,
+) -> Bucket[Any] | TxQueue[Any] | TxChannel[Any] | Files | TxSlot | TxEvents: ...
 ```
 
-A bucket, a queue, files or events opened from this database, or a channel, inside the transaction.
+A bucket, a queue, files, a slot or events opened from this database, or a channel, inside the transaction.
 
 What it writes commits with the rows or not at all, and what it reads
 sees what the transaction wrote; a message is handed over at the

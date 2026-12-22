@@ -21,6 +21,7 @@ import {
 	CorruptError,
 	InvalidError,
 	LimitError,
+	LostError,
 	NotFoundError,
 	type Size,
 	type Store,
@@ -204,9 +205,10 @@ for (const way of ways) {
 				'users/420/photos/1.jpg',
 			])
 
-			expect(await user.usage()).toEqual({ count: 2, size: 6, maxSize: undefined, evictions: 0 })
+			const none = { maxSize: undefined, evictions: 0, reserved: 0 }
+			expect(await user.usage()).toEqual({ count: 2, size: 6, ...none })
 			await user.clear()
-			expect(await user.usage()).toEqual({ count: 0, size: 0, maxSize: undefined, evictions: 0 })
+			expect(await user.usage()).toEqual({ count: 0, size: 0, ...none })
 			expect(await media.head('users/420/photos/1.jpg')).toBeDefined()
 			expect(await caught(media.folder('users', '').put('a', 'x'))).toBeInstanceOf(InvalidError)
 			expect(await caught(media.folder('users/42').put('a', 'x'))).toBeInstanceOf(InvalidError)
@@ -290,6 +292,102 @@ for (const way of ways) {
 			expect(await caught(small.put('big', growing()))).toBeInstanceOf(LimitError)
 			expect(await small.head('big')).toBeUndefined()
 			expect(() => store.files('wrong', { maxFileSize: '2GB' as Size })).toThrow(InvalidError)
+		})
+
+		// contract: BLOB-29
+		test('a slot takes exactly its size, and its commit makes the bytes put the file', async () => {
+			const spaces = store.files('slots').folder('42')
+			const bytes = pattern(70_000)
+			const now = Date.now()
+			const slot = await spaces.reserve('report.pdf', {
+				size: bytes.length,
+				hold: '15m',
+				contentType: 'application/pdf',
+				meta: { name: 'Report.pdf' },
+				ttl: '24h',
+			})
+			expect([slot.path, slot.size, slot.contentType]).toEqual([
+				'report.pdf',
+				bytes.length,
+				'application/pdf',
+			])
+			expect(slot.meta).toEqual({ name: 'Report.pdf' })
+			expect(about(slot.expires, now, hour / 4)).toBe(true)
+			expect(await caught(slot.commit())).toBeInstanceOf(InvalidError)
+			expect(await caught(slot.put(pattern(10)))).toBeInstanceOf(InvalidError)
+			// a Blob's own type stays out of the write: the file's was given to reserve
+			await slot.put(new Blob([pattern(bytes.length, 3)], { type: 'text/plain' }))
+			const put = await slot.put(bytes)
+			expect(await spaces.head('report.pdf')).toBeUndefined()
+
+			const info = await slot.commit()
+			expect(info.etag).toBe(put.etag)
+			expect(about(info.expires, now, 24 * hour)).toBe(true)
+			const file = await spaces.get('report.pdf')
+			expect(await file?.bytes()).toEqual(bytes)
+			expect([file?.contentType, file?.meta]).toEqual(['application/pdf', { name: 'Report.pdf' }])
+			expect(await caught(slot.commit())).toBeInstanceOf(LostError)
+			expect(await caught(slot.put(bytes))).toBeInstanceOf(LostError)
+			await slot.cancel()
+			expect(await spaces.head('report.pdf')).toBeDefined()
+		})
+
+		// contract: BLOB-29
+		test('a slot is found again by its path, takes its bytes in pieces, and a path holds one', async () => {
+			const films = store.files('found-slots')
+			const film = pattern((3 << 20) + 17)
+			expect(await films.slot('film.mp4')).toBeUndefined()
+			await films.reserve('film.mp4', { size: film.length, hold: '1h' })
+			expect(await caught(films.reserve('film.mp4', { size: 1, hold: '1h' }))).toBeInstanceOf(
+				ConflictError,
+			)
+
+			const slot = (await films.slot('film.mp4'))!
+			expect(slot.size).toBe(film.length)
+			{
+				await using upload = await slot.upload()
+				await upload.write(film.subarray(0, 2 << 20))
+				await upload.write(film.subarray(2 << 20))
+				await upload.commit()
+			}
+			expect(await films.head('film.mp4')).toBeUndefined()
+			await slot.commit()
+			expect(await (await films.get('film.mp4'))?.bytes()).toEqual(film)
+			expect(await films.slot('film.mp4')).toBeUndefined()
+
+			const left = await films.reserve('left.mp4', { size: film.length, hold: '1h' })
+			async function* pieces() {
+				yield film.subarray(0, 100_000)
+				yield film.subarray(100_000)
+			}
+			expect((await left.put(pieces())).size).toBe(film.length)
+			await left.cancel()
+			await left.cancel()
+			expect(await films.slot('left.mp4')).toBeUndefined()
+			expect(await films.head('left.mp4')).toBeUndefined()
+		})
+
+		// contract: BLOB-26, BLOB-27
+		test('maxFolderSize bounds each folder, its files and its slots together', async () => {
+			const spaces = store.files('folder-bound', { maxFolderSize: '1KiB' })
+			const space = spaces.folder('42')
+			await space.put('a.bin', pattern(400))
+			const slot = await space.reserve('2026/b.bin', { size: 600, hold: '15m' })
+			expect(await space.usage()).toEqual({
+				count: 1,
+				size: 400,
+				maxSize: undefined,
+				evictions: 0,
+				reserved: 600,
+			})
+			expect(await caught(space.reserve('c.bin', { size: 25, hold: '15m' }))).toBeInstanceOf(
+				LimitError,
+			)
+			expect(await caught(space.put('c.bin', pattern(25)))).toBeInstanceOf(LimitError)
+			await spaces.folder('420').put('c.bin', pattern(1024))
+			await slot.cancel()
+			await space.put('c.bin', pattern(25))
+			expect((await space.usage()).reserved).toBe(0)
 		})
 
 		test('a whole read of a changed byte fails CorruptError before its end', async () => {

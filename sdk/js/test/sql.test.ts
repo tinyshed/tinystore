@@ -1416,6 +1416,51 @@ for (const way of ways) {
 			expect(streamed).toBeInstanceOf(InvalidError)
 		})
 
+		// contract: BLOB-30
+		test("a slot's commit and a reserve inside a transaction commit with its rows, or roll back", async () => {
+			const spaces = app.files('spaces')
+			const pdf = new Uint8Array(40 << 10).fill(7)
+			const slot = await spaces.folder(42).reserve('report.pdf', { size: pdf.length, hold: '15m' })
+			await slot.put(pdf)
+			const publish = async (tx: SqlTx) => {
+				expect((await tx.with(slot).commit()).size).toBe(pdf.length)
+				await tx.exec`insert into notes (id, author_id, title) values ('r1', 5, 'report.pdf')`
+			}
+			const rows = () => app.scalar<number>`select count(*) from notes where id = 'r1'`
+			const declined = (fn: (tx: SqlTx) => Promise<unknown>) =>
+				caught(
+					app.tx(async tx => {
+						await fn(tx)
+						throw new Error('declined')
+					}),
+				)
+			expect(((await declined(publish)) as Error).message).toBe('declined')
+			expect(await spaces.head('42/report.pdf')).toBeUndefined()
+			expect(await spaces.folder(42).slot('report.pdf')).toBeDefined()
+			expect(await rows()).toBe(0)
+
+			await app.tx(publish)
+			expect((await spaces.head('42/report.pdf'))?.size).toBe(pdf.length)
+			expect(await spaces.folder(42).slot('report.pdf')).toBeUndefined()
+			expect(await rows()).toBe(1)
+
+			const hold = { size: pdf.length, hold: '15m' } as const
+			await declined(tx => tx.with(spaces).reserve('next.pdf', hold))
+			expect(await spaces.slot('next.pdf')).toBeUndefined()
+			// reserved inside a transaction, a slot takes its bytes after it
+			const next = await app.tx(tx => tx.with(spaces).reserve('next.pdf', hold))
+			await next.put(pdf)
+			await declined(tx => tx.with(next).cancel())
+			expect(await spaces.slot('next.pdf')).toBeDefined()
+			await app.tx(tx => tx.with(next).cancel())
+			expect(await spaces.slot('next.pdf')).toBeUndefined()
+
+			const elsewhere = await store.files('spaces').reserve('a.pdf', hold)
+			const refused = await caught(app.tx(tx => tx.with(elsewhere).commit()))
+			expect(refused).toBeInstanceOf(InvalidError)
+			expect((refused as Error).message).toContain('kept in the store')
+		})
+
 		// contract: BLOB-25
 		test('a folder is listed and cleared inside a transaction, as the transaction left it', async () => {
 			const packs = app.files('packs')

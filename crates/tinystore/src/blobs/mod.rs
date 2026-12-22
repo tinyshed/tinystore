@@ -32,6 +32,7 @@ mod maintain;
 mod paths;
 mod read;
 mod scrub;
+mod slot;
 #[cfg(feature = "sql")]
 mod tx;
 mod upload;
@@ -68,6 +69,11 @@ pub use maintain::{Maintenance, maintain};
 pub use read::StoredFile;
 #[cfg(feature = "async")]
 pub(crate) use read::{PIECE, position_after};
+#[cfg(feature = "wire")]
+pub(crate) use slot::HoldAt;
+pub use slot::Slot;
+#[cfg(feature = "sql")]
+pub use slot::TxSlot;
 #[cfg(feature = "sql")]
 pub use tx::TxFiles;
 pub use upload::Upload;

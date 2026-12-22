@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"tinyshed.org/tinystore"
 	"tinyshed.org/tinystore/blobs"
@@ -114,5 +115,75 @@ func TestAFolderIsListedAndClearedInsideATransactionAsTheTransactionLeftIt(t *te
 		if left := paths(packs); !slices.Equal(left, []string{"brands/icons/youtube.svg"}) {
 			t.Fatalf("a clear rolls back: %v", left)
 		}
+	})
+}
+
+// contract: BLOB-30
+func TestASlotsCommitAndAReserveInsideATransactionCommitWithItsRowsOrRollBack(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		app := ways.Must(sqldb.Open(ctx, store, "app", sqldb.Migrations(fstest.MapFS{
+			"0001_uploads.sql": {Data: []byte("create table uploads (path text primary key) strict")},
+		})))
+		spaces := ways.Must(blobs.OpenFiles(app, "spaces"))
+		space := spaces.Folder(42)
+		pdf := bytes.Repeat([]byte{7}, 40<<10)
+		slot := ways.Must(space.Reserve(ctx, "report.pdf", int64(len(pdf)), 15*time.Minute))
+		ways.Must(slot.Put(ctx, bytes.NewReader(pdf)))
+		publish := func(tx *sqldb.Tx) error {
+			if _, err := slot.In(tx).Commit(ctx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "insert into uploads (path) values (?)", slot.Path)
+			return err
+		}
+		rows := func() int64 { return ways.Must(sqldb.Scalar[int64](ctx, app, "select count(*) from uploads")) }
+		declined := errors.New("declined")
+		err := app.Tx(ctx, func(tx *sqldb.Tx) error {
+			if err := publish(tx); err != nil {
+				return err
+			}
+			if _, err := spaces.In(tx).Reserve(ctx, "next.pdf", int64(len(pdf)), 15*time.Minute); err != nil {
+				return err
+			}
+			return declined
+		})
+		if !errors.Is(err, declined) {
+			t.Fatalf("tx %v", err)
+		}
+		if _, found := ways.Must2(space.Head(ctx, "report.pdf")); found || rows() != 0 {
+			t.Fatal("a rolled back commit leaves no file and no row")
+		}
+		if _, found := ways.Must2(space.Slot(ctx, "report.pdf")); !found {
+			t.Fatal("a rolled back commit leaves the slot")
+		}
+		if _, found := ways.Must2(spaces.Slot(ctx, "next.pdf")); found {
+			t.Fatal("a rolled back reserve leaves no slot")
+		}
+
+		ways.Must(0, app.Tx(ctx, publish))
+		if info, found := ways.Must2(space.Head(ctx, "report.pdf")); !found || info.Size != int64(len(pdf)) || rows() != 1 {
+			t.Fatalf("committed with its row: %v %v", info, found)
+		}
+
+		// reserved inside a transaction, a slot takes its bytes after it
+		var next *blobs.Slot
+		ways.Must(0, app.Tx(ctx, func(tx *sqldb.Tx) error {
+			var err error
+			next, err = spaces.In(tx).Reserve(ctx, "next.pdf", int64(len(pdf)), 15*time.Minute)
+			return err
+		}))
+		ways.Must(next.Put(ctx, bytes.NewReader(pdf)))
+		ways.Must(0, app.Tx(ctx, func(tx *sqldb.Tx) error { return next.In(tx).Cancel(ctx) }))
+		if _, found := ways.Must2(spaces.Slot(ctx, "next.pdf")); found {
+			t.Fatal("a cancel commits with the transaction")
+		}
+
+		elsewhere := ways.Must(ways.Must(blobs.OpenFiles(store, "spaces")).Reserve(ctx, "a.pdf", 1, 15*time.Minute))
+		err = app.Tx(ctx, func(tx *sqldb.Tx) error {
+			_, err := elsewhere.In(tx).Commit(ctx)
+			return err
+		})
+		is(t, err, tinystore.ErrInvalid)
 	})
 }

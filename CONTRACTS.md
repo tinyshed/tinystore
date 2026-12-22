@@ -217,13 +217,18 @@ These contracts are what does not.
 - **BLOB-16** A scan's memory MUST NOT follow the number of files.
 - **BLOB-17** A file of a set with `idle` MUST live its term from its last `get` or `head`, and `list` and `usage` MUST renew nothing.
 - **BLOB-18** A write past `max_size` MUST remove the lowest rank first, the rank a file's last use, a day later for a file read since its write, and never the file it writes.
-- **BLOB-19** A write MUST commit only leaving its set at most `max(max_size, its size before)`, or fail `limit` with nothing it evicted removed.
+- **BLOB-19** A write MUST commit only leaving its set, its files and reservations together, at most `max(max_size, its size before)`, or fail `limit` with nothing it evicted removed.
 - **BLOB-20** `max_size` and `when_full` MUST be the set's, kept in its file: an open with another MUST fail `conflict`, and only `set_max_size` MUST change them.
 - **BLOB-21** Concurrent `getOrCreate`s of one path, in the store's process and through its server, MUST run the function once while its claim holds, and each MUST get the file that run wrote or the error it failed with.
 - **BLOB-22** A `getOrCreate`'s result MUST land only while its claim holds the path, and only on an empty path: a `put` of the path meanwhile wins, a `delete` ends the claim, and a run whose claim ran out writes nothing.
 - **BLOB-23** With `when_full` refuse, a write that grows its set past `max_size` MUST fail `limit` and remove nothing.
-- **BLOB-24** `trim` MUST leave its set at most `to` in the eviction's order and keep its ceiling, and MUST be refused on a set whose ceiling refuses.
-- **BLOB-25** A `list` and a `clear` of files kept in a database, inside that database's transaction, MUST see what the transaction wrote and deleted; the `clear` MUST commit with the transaction's rows or not at all, and leave what the transaction writes to the folder after it.
+- **BLOB-24** `trim` MUST leave its set's files at most `to` in the eviction's order and keep its ceiling, and MUST be refused on a set whose ceiling refuses.
+- **BLOB-25** A `list` and a `clear` of files kept in a database, inside that database's transaction, MUST see what the transaction wrote and deleted; a `clear` MUST end the reservations in its folder; the `clear` MUST commit with the transaction's rows or not at all, and leave what the transaction writes to the folder after it.
+- **BLOB-26** A reservation MUST count its size toward its set's `max_size` and its folder's `max_folder_size` from its commit until it is committed, cancelled or runs out; of reservations and writes made at once, those that succeed MUST fit together.
+- **BLOB-27** A write through a handle with `max_folder_size` that grows a folder directly in the set past it MUST fail `limit` and remove nothing.
+- **BLOB-28** A reservation whose hold ran out MUST give its place to the next write that needs it, without waiting for maintenance, and its `put` and `commit` MUST fail `lost`.
+- **BLOB-29** A slot's `commit` MUST publish exactly the bytes put, whole, and MUST NOT fail for room; without bytes it MUST fail `invalid` and keep the hold.
+- **BLOB-30** A `reserve`, a `commit` and a `cancel` inside a database's transaction MUST commit with its rows or not at all; a slot whose bytes landed MUST survive a restart until its hold runs out.
 
 ### Records
 

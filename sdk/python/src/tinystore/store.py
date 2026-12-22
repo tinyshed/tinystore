@@ -421,6 +421,7 @@ class Store:
         max_file_size: Size | None = None,
         max_size: Size | None = None,
         when_full: WhenFull | None = None,
+        max_folder_size: Size | None = None,
     ) -> Files:
         """A named set of files by path, written whole and replaced whole::
 
@@ -430,9 +431,11 @@ class Store:
         ``idle`` counts a file's term from its last get or head; ``max_size``
         is the ceiling of the set's files together, kept in the set, past
         which a write evicts the files used least recently, or with
-        ``when_full="refuse"`` fails LimitError.
+        ``when_full="refuse"`` fails LimitError. ``max_folder_size`` is the
+        most each folder directly in the set may hold, its files and its
+        slots together: a write past it fails LimitError.
         """
-        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full)
+        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size)
         return open_files(self._link, name, options)
 
     def directory(

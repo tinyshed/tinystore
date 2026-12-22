@@ -49,6 +49,9 @@ type Usage struct {
 	MaxSize int64
 	// Evictions is the files the ceiling removed since the store opened.
 	Evictions int64
+	// Reserved is the bytes slots hold for files to come, which count toward
+	// the ceilings beside Size.
+	Reserved int64
 }
 
 // Trim is what a trim removed: its files, and their sizes as Usage counts them.
@@ -84,11 +87,12 @@ func infoOf(info wire.BlobsInfo) FileInfo {
 type Option interface{ open(*openOptions) }
 
 type openOptions struct {
-	ttl         *time.Duration
-	idle        *time.Duration
-	maxFileSize *uint64
-	maxSize     *uint64
-	whenFull    *string
+	ttl           *time.Duration
+	idle          *time.Duration
+	maxFileSize   *uint64
+	maxSize       *uint64
+	whenFull      *string
+	maxFolderSize *uint64
 }
 
 // CeilingOption is a condition of SetMaxSize, or what the new ceiling does when full.
@@ -122,6 +126,15 @@ type maxFileSize int64
 func MaxFileSize(bytes int64) maxFileSize { return maxFileSize(bytes) }
 
 func (m maxFileSize) open(o *openOptions) { n := uint64(max(int64(m), 0)); o.maxFileSize = &n }
+
+type maxFolderSize int64
+
+// MaxFolderSize is the most each folder directly in the set may hold, in
+// bytes, its files and its slots together, for writes through this handle: a
+// write past it is tinystore.ErrLimit and removes nothing.
+func MaxFolderSize(bytes int64) maxFolderSize { return maxFolderSize(bytes) }
+
+func (m maxFolderSize) open(o *openOptions) { n := uint64(max(int64(m), 0)); o.maxFolderSize = &n }
 
 type idle time.Duration
 
@@ -246,7 +259,9 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 	if err := core.CheckName(name, "files"); err != nil {
 		return nil, err
 	}
-	message := wire.BlobsOpen{Name: name, MaxFileSize: o.maxFileSize, MaxSize: o.maxSize, WhenFull: o.whenFull}
+	message := wire.BlobsOpen{
+		Name: name, MaxFileSize: o.maxFileSize, MaxSize: o.maxSize, WhenFull: o.whenFull, MaxFolderSize: o.maxFolderSize,
+	}
 	if o.ttl != nil && o.idle != nil {
 		return nil, core.Errorf(core.Invalid, "files %s: TTL and Idle are one or the other", name)
 	}
@@ -289,8 +304,8 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 }
 
 // In is the files inside a database's transaction: their writes, Put,
-// Create, Delete, Copy, Rename and Clear, commit with its rows, and Head
-// and List see what it wrote. Files kept elsewhere are refused at their
+// Create, Delete, Copy, Rename, Clear and Reserve, commit with its rows, and
+// Head and List see what it wrote. Files kept elsewhere are refused at their
 // first call.
 func (f *Files) In(tx tinystore.InTx) *Files {
 	in := *f
@@ -546,7 +561,7 @@ func (f *Files) Usage(ctx context.Context) (Usage, error) {
 	}
 	var usage wire.BlobsUsage
 	err = decode(answer, &usage)
-	out := Usage{Count: int64(usage.Count), Size: int64(usage.Size), Evictions: int64(usage.Evictions)}
+	out := Usage{Count: int64(usage.Count), Size: int64(usage.Size), Evictions: int64(usage.Evictions), Reserved: int64(usage.Reserved)}
 	if usage.MaxSize != nil {
 		out.MaxSize = int64(*usage.MaxSize)
 	}
@@ -589,7 +604,7 @@ func (f *Files) Trim(ctx context.Context, to int64) (Trim, error) {
 	return Trim{Evictions: int64(trimmed.Evictions), Freed: int64(trimmed.Freed)}, err
 }
 
-// Clear removes the folder's every file and every folder in it, at once for every reader.
+// Clear removes the folder's every file, slot and folder in it, at once for every reader.
 func (f *Files) Clear(ctx context.Context) error {
 	_, err := f.call(ctx, wire.MethodBlobsClear, func(handle uint64) []byte {
 		return wire.Encode(&wire.BlobsFolder{Handle: handle, Folder: f.folder})

@@ -35,7 +35,13 @@ for (const way of ways) {
 			for (const path of ['a', 'b', 'c', 'd']) {
 				await pages.put(path, bytes(100))
 			}
-			expect(await pages.usage()).toEqual({ count: 3, size: 300, maxSize: 300, evictions: 1 })
+			expect(await pages.usage()).toEqual({
+				count: 3,
+				size: 300,
+				maxSize: 300,
+				evictions: 1,
+				reserved: 0,
+			})
 			expect((await pages.list()).files.map(file => file.path)).toEqual(['b', 'c', 'd'])
 			expect(await caught(store.files('pages', { maxSize: '1KiB' }).head('b'))).toBeInstanceOf(
 				ConflictError,
@@ -54,7 +60,13 @@ for (const way of ways) {
 				ConflictError,
 			)
 			await thumbs.setMaxSize(200, { ifCurrent: '1KiB' })
-			expect(await thumbs.usage()).toEqual({ count: 2, size: 200, maxSize: 200, evictions: 1 })
+			expect(await thumbs.usage()).toEqual({
+				count: 2,
+				size: 200,
+				maxSize: 200,
+				evictions: 1,
+				reserved: 0,
+			})
 			await thumbs.setMaxSize(200, { ifCurrent: 200 })
 			expect(await thumbs.trim({ to: 100 })).toEqual({ evictions: 1, freed: 100 })
 			expect((await thumbs.usage()).maxSize).toBe(200)
@@ -68,7 +80,13 @@ for (const way of ways) {
 			await uploads.put('a', bytes(100))
 			expect(await caught(uploads.put('b', bytes(100)))).toBeInstanceOf(LimitError)
 			await uploads.put('a', bytes(120))
-			expect(await uploads.usage()).toEqual({ count: 1, size: 120, maxSize: 150, evictions: 0 })
+			expect(await uploads.usage()).toEqual({
+				count: 1,
+				size: 120,
+				maxSize: 150,
+				evictions: 0,
+				reserved: 0,
+			})
 			expect(await caught(uploads.trim({ to: 0 }))).toBeInstanceOf(InvalidError)
 			expect(await caught(store.files('uploads', { whenFull: 'evict' }).head('a'))).toBeInstanceOf(
 				ConflictError,

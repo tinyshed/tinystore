@@ -795,6 +795,10 @@ carries.
 | `0x0412` | blobs.getOrCreate | write | `blobs.Claim`      | handover `blobs.Filled`                    |
 | `0x0413` | blobs.setMaxSize  | write | `blobs.SetMaxSize` | `Empty`                                    |
 | `0x0414` | blobs.trim        | write | `blobs.Trim`       | `blobs.Trimmed`                            |
+| `0x0415` | blobs.reserve     | write | `blobs.Reserve`    | `blobs.Slot`                               |
+| `0x0416` | blobs.slot        | read  | `blobs.At`         | `blobs.SlotFound`                          |
+| `0x0417` | blobs.commit      | write | `blobs.SlotAt`     | `blobs.Info`                               |
+| `0x0418` | blobs.cancel      | write | `blobs.SlotAt`     | `Empty`                                    |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/blobs.wire`. `blobs.upload` takes a file's

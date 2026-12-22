@@ -107,6 +107,28 @@ async fn a_ceiling_changes_and_a_trim_frees_room_awaited_as_the_blocking_calls_d
 
 // contract: BLOB-08
 #[tokio::test]
+async fn a_place_is_held_filled_and_committed_awaited_as_the_blocking_calls_do() {
+    let f = fixture();
+    let (_store, docs) = awaited(&f, "docs");
+    for size in [10, 100 << 10] {
+        let slot = docs.key("a").content_type("text/plain").reserve(size as u64, HOUR).await.unwrap();
+        assert_eq!((slot.path(), slot.size(), slot.content_type()), ("a", size as u64, "text/plain"));
+        slot.put(vec![1; size]).await.unwrap();
+        let found = docs.slot("a").await.unwrap().unwrap();
+        let mut upload = found.upload().await.unwrap();
+        upload.write(&bytes(size)).await.unwrap();
+        let landed = upload.commit().await.unwrap();
+        assert_eq!(slot.commit().await.unwrap().etag, landed.etag);
+        assert_eq!(slot.commit().await.unwrap_err().kind(), ErrorKind::Lost);
+        slot.cancel().await.unwrap();
+        assert_eq!(docs.get("a").await.unwrap().unwrap().read_all().await.unwrap(), bytes(size));
+    }
+    let slot = docs.key("b").reserve(5, HOUR).await.unwrap();
+    slot.cancel().await.unwrap();
+    assert!(docs.slot("b").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn a_path_that_is_not_one_is_refused_as_the_blocking_call_refuses_it() {
     let f = fixture();
     let (_store, docs) = awaited(&f, "docs");

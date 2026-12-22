@@ -238,6 +238,13 @@ impl Upload {
         }
         #[cfg(feature = "replication")]
         if self.files.is_copy() {
+            // passed on, the bytes of a slot would be the file before its commit
+            if self.options.slot.is_some()
+                && let Err(refused) = self.files.refuse_a_slot_on_a_copy()
+            {
+                self.end();
+                return Err(self.fail(refused));
+            }
             let passed = self.check_size().and_then(|()| self.pass_on(condition));
             self.ended = true;
             self.buffer = Vec::new();

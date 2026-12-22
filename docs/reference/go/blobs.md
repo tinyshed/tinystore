@@ -90,6 +90,14 @@ func MaxFileSize(bytes int64) maxFileSize
 
 MaxFileSize is the largest file the set takes, in bytes: a larger one is a Limit error.
 
+## MaxFolderSize
+
+```go
+func MaxFolderSize(bytes int64) maxFolderSize
+```
+
+MaxFolderSize is the most each folder directly in the set may hold, in bytes, its files and its slots together, for writes through this handle: a write past it is tinystore.ErrLimit and removes nothing.
+
 ## MaxSize
 
 ```go
@@ -364,7 +372,7 @@ All is every file of the folder, a page at a time, holding nothing between pages
 func (f *Files) Clear(ctx context.Context) error
 ```
 
-Clear removes the folder's every file and every folder in it, at once for every reader.
+Clear removes the folder's every file, slot and folder in it, at once for every reader.
 
 ### Files.Copy
 
@@ -451,7 +459,7 @@ Head is what the file at path carries and none of its bytes, and whether there i
 func (f *Files) In(tx tinystore.InTx) *Files
 ```
 
-In is the files inside a database's transaction: their writes, Put, Create, Delete, Copy, Rename and Clear, commit with its rows, and Head and List see what it wrote. Files kept elsewhere are refused at their first call.
+In is the files inside a database's transaction: their writes, Put, Create, Delete, Copy, Rename, Clear and Reserve, commit with its rows, and Head and List see what it wrote. Files kept elsewhere are refused at their first call.
 
 ### Files.List
 
@@ -485,6 +493,18 @@ func (f *Files) Rename(ctx context.Context, from, to string, opts ...MatchOption
 
 Rename is the file moved to to in one write. A file there is a conflict unless IfMatch names the version to replace, and none at from NotFound.
 
+### Files.Reserve
+
+```go
+func (f *Files) Reserve(ctx context.Context, path string, size int64, hold time.Duration, opts ...WriteOption) (*Slot, error)
+```
+
+Reserve holds the place of a file of size bytes, for as long as hold, before a byte of it comes: its size counts toward MaxSize and MaxFolderSize at once, its bytes land in the slot, and the slot's Commit makes them the file, with the ContentType, the Meta and the TTL given here, the TTL counted from the commit. One past a ceiling is tinystore.ErrLimit, and a path that holds a slot already tinystore.ErrConflict.
+
+	slot, err := files.Reserve(ctx, "report.pdf", size, 15*time.Minute, blobs.ContentType("application/pdf"))
+	_, err = slot.Put(ctx, r.Body) // no reader sees it yet
+	info, err := slot.Commit(ctx)
+
 ### Files.SetMaxSize
 
 ```go
@@ -494,6 +514,14 @@ func (f *Files) SetMaxSize(ctx context.Context, bytes int64, opts ...CeilingOpti
 SetMaxSize changes the set's ceiling for every handle, NoMaxSize removing it; a lower one evicts at once. One the set keeps already writes nothing.
 
 	err := pages.SetMaxSize(ctx, 1<<30, blobs.IfCurrent(512<<20))
+
+### Files.Slot
+
+```go
+func (f *Files) Slot(ctx context.Context, path string) (*Slot, bool, error)
+```
+
+Slot is the slot that holds the path, found again after a restart too, and whether there is one: a slot whose hold ran out is none.
 
 ### Files.Trim
 
@@ -615,6 +643,72 @@ type Scan struct {
 
 Scan is what a scan found, and what the list holds once it ended.
 
+## Slot
+
+```go
+type Slot struct {
+	// Path is the file's path within the folder it was reserved in.
+	Path string
+	// Size is what its body is exactly.
+	Size        int64
+	ContentType string
+	Meta        map[string]string
+	// Expires is when its hold runs out.
+	Expires time.Time
+	// contains filtered or unexported fields
+}
+```
+
+Slot is a place held for a file, as Reserve takes it and Files.Slot finds it again: its bytes go in with Put or Upload, and Commit makes them the file. Once its hold ran out its place is anyone's, and its Put and Commit are tinystore.ErrLost.
+
+### Slot.Cancel
+
+```go
+func (s *Slot) Cancel(ctx context.Context) error
+```
+
+Cancel gives the place back and lets the bytes put go; a slot that ended already is not an error.
+
+### Slot.Commit
+
+```go
+func (s *Slot) Commit(ctx context.Context) (FileInfo, error)
+```
+
+Commit makes the bytes put the file, replacing what the path held. It never fails for room, which was held; without bytes it is tinystore.ErrInvalid and the slot stays.
+
+### Slot.In
+
+```go
+func (s *Slot) In(tx tinystore.InTx) *TxSlot
+```
+
+In is the slot inside a transaction of the database that keeps its files: its Commit makes the file with the transaction's rows, or not at all. One kept elsewhere is refused at its first call.
+
+	err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+		if _, err := slot.In(tx).Commit(ctx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "insert into uploads (path) values (?)", slot.Path)
+		return err
+	})
+
+### Slot.Put
+
+```go
+func (s *Slot) Put(ctx context.Context, body io.Reader) (FileInfo, error)
+```
+
+Put lands the file's bytes in the place held, over any put before, and says what the commit publishes; no reader sees them until then. A body that is not the slot's size is tinystore.ErrInvalid and leaves the slot as it was.
+
+### Slot.Upload
+
+```go
+func (s *Slot) Upload(ctx context.Context) (*Upload, error)
+```
+
+Upload begins the file's bytes a piece at a time: they land in the slot at the upload's Commit, and the slot's own Commit makes them the file.
+
 ## StoredFile
 
 ```go
@@ -676,6 +770,32 @@ type Trim struct {
 
 Trim is what a trim removed: its files, and their sizes as Usage counts them.
 
+## TxSlot
+
+```go
+type TxSlot struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxSlot is a slot inside a database's transaction, from In.
+
+### TxSlot.Cancel
+
+```go
+func (s *TxSlot) Cancel(ctx context.Context) error
+```
+
+Cancel gives the place back, once the transaction commits.
+
+### TxSlot.Commit
+
+```go
+func (s *TxSlot) Commit(ctx context.Context) (FileInfo, error)
+```
+
+Commit makes the bytes put the file, once the transaction commits.
+
 ## Upload
 
 ```go
@@ -719,6 +839,9 @@ type Usage struct {
 	MaxSize int64
 	// Evictions is the files the ceiling removed since the store opened.
 	Evictions int64
+	// Reserved is the bytes slots hold for files to come, which count toward
+	// the ceilings beside Size.
+	Reserved int64
 }
 ```
 

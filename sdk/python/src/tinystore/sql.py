@@ -47,7 +47,7 @@ from ._wire.protocol import (
     SqlTxOpen,
     methods,
 )
-from .blobs import Files, FilesOptions, Size, WhenFull, files_open
+from .blobs import Files, FilesOptions, Size, Slot, TxSlot, WhenFull, files_open
 from .channels import Channel, TxChannel
 from .errors import InvalidError, OutcomeUnknownError, error_of
 from .jobs import Adding, Backoff, Concurrency, Dedupe, Gathered, Job, Queue, QueueOptions, Quiet, adding_in, open_queue
@@ -886,6 +886,7 @@ class Database:
         max_file_size: Size | None = None,
         max_size: Size | None = None,
         when_full: WhenFull | None = None,
+        max_folder_size: Size | None = None,
     ) -> Files:
         """A set of files kept in this database's file, as ``store.files`` keeps one in blobs.db.
 
@@ -895,8 +896,12 @@ class Database:
 
             packages = db.files("packages", max_file_size="10MiB")
             pages = cache.files("pages", idle="30d", max_size="512MiB")
+
+        ``max_folder_size`` is the most each folder directly in the set may
+        hold, its files and its slots together, for writes through this
+        handle: past it a write is LimitError and removes nothing.
         """
-        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full)
+        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size)
         body = files_open(name, options)
 
         async def make(connection: Connection) -> bytes:
@@ -1514,11 +1519,13 @@ class SqlTx:
     @overload
     def with_(self, handle: Files) -> Files: ...
     @overload
+    def with_(self, handle: Slot) -> TxSlot: ...
+    @overload
     def with_(self, handle: Events) -> TxEvents: ...
     def with_(
-        self, handle: Bucket[Any] | Queue[Any] | Channel[Any] | Files | Events
-    ) -> Bucket[Any] | TxQueue[Any] | TxChannel[Any] | Files | TxEvents:
-        """A bucket, a queue, files or events opened from this database, or a channel, inside the transaction.
+        self, handle: Bucket[Any] | Queue[Any] | Channel[Any] | Files | Slot | Events
+    ) -> Bucket[Any] | TxQueue[Any] | TxChannel[Any] | Files | TxSlot | TxEvents:
+        """A bucket, a queue, files, a slot or events opened from this database, or a channel, inside the transaction.
 
         What it writes commits with the rows or not at all, and what it reads
         sees what the transaction wrote; a message is handed over at the
@@ -1541,11 +1548,15 @@ class SqlTx:
             source = handle.source
             self._takes(source.home, source.opener, f"jobs queue {handle.name}")
             return TxQueue(Queue(replace(source, via=self._via), handle.name))
+        if isinstance(handle, Slot):
+            parts = handle.parts
+            self._takes(parts.home, parts.opener, f"files {parts.name}")
+            return parts.inside(self._via)
         if isinstance(handle, Files):  # pyright: ignore[reportUnnecessaryIsInstance]
             self._takes(handle.home, handle.opener, f"files {handle.name}")
             return handle.through(self._via)
         raise InvalidError(
-            f"{self.label}: a transaction takes in a bucket, a queue, files or events opened from its database"
+            f"{self.label}: a transaction takes in a bucket, a queue, files, a slot or events opened from its database"
         )
 
     @overload

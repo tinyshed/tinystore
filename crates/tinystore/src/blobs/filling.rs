@@ -573,7 +573,7 @@ pub(crate) fn failure_of<E: fmt::Display + 'static>(error: &E) -> Error {
 
 /// 63 bits for a run's owner that no earlier call gave, as records' event
 /// ids draw theirs: SipHash of a count under keys std draws from the system.
-fn drawn() -> i64 {
+pub(super) fn drawn() -> i64 {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u64(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));

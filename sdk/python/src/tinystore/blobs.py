@@ -43,7 +43,11 @@ from ._wire.protocol import (
     BlobsPage,
     BlobsPiece,
     BlobsRead,
+    BlobsReserve,
     BlobsSetMaxSize,
+    BlobsSlot,
+    BlobsSlotAt,
+    BlobsSlotFound,
     BlobsTrim,
     BlobsTrimmed,
     BlobsUsage,
@@ -129,6 +133,8 @@ class Usage:
     """the set's ceiling, None when it keeps none"""
     evictions: int = 0
     """the files the ceiling removed since the store opened"""
+    reserved: int = 0
+    """the bytes slots hold for files to come, which count toward the ceilings beside size"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +158,8 @@ class FilesOptions:
     max_file_size: Size | None = None
     max_size: Size | None = None
     when_full: WhenFull | None = None
+    max_folder_size: Size | None = None
+    """the most each folder directly in the set may hold, its files and its slots together"""
 
 
 _BINARY = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
@@ -216,6 +224,7 @@ def files_open(name: str, options: FilesOptions, database: int | None = None) ->
         idle=None if options.idle is None else ms(options.idle, f"files {name}: idle"),
         max_size=None if options.max_size is None else bytes_of(options.max_size),
         when_full=options.when_full,
+        max_folder_size=None if options.max_folder_size is None else bytes_of(options.max_folder_size),
     )
 
 
@@ -513,7 +522,13 @@ class Files:
         """
         answer = await self._call("blobs.usage", lambda h: BlobsFolder.encode(handle=h, folder=list(self._folder)))
         usage = BlobsUsage.decode(answer)
-        return Usage(usage.get("count", 0), usage.get("size", 0), usage.get("max_size"), usage.get("evictions", 0))
+        return Usage(
+            usage.get("count", 0),
+            usage.get("size", 0),
+            usage.get("max_size"),
+            usage.get("evictions", 0),
+            usage.get("reserved", 0),
+        )
 
     async def set_max_size(
         self, size: Size, *, if_current: Size | None = None, when_full: WhenFull | None = None
@@ -548,7 +563,7 @@ class Files:
         return Trim(trimmed.get("evictions", 0), trimmed.get("freed", 0))
 
     async def clear(self) -> None:
-        """Removes the folder's every file and every folder in it, at once for every reader."""
+        """Removes the folder's every file, slot and folder in it, at once for every reader."""
         await self._call("blobs.clear", lambda h: BlobsFolder.encode(handle=h, folder=list(self._folder)), "write")
 
     def upload(
@@ -567,7 +582,10 @@ class Files:
         without commit aborts it.
         """
         self._outside("an upload")
-        fields = self._fields(path, content_type, meta, ttl, if_match, size)
+        return self._begin(self._fields(path, content_type, meta, ttl, if_match, size))
+
+    def _begin(self, fields: dict[str, Any]) -> Upload:
+        """An upload of what the fields write, opened as its block is entered."""
 
         async def begin() -> tuple[Stream, int]:
             connection = await self._link.connection()
@@ -576,6 +594,65 @@ class Files:
             return stream, piece_of(connection)
 
         return Upload(begin)
+
+    async def reserve(
+        self,
+        path: str,
+        *,
+        size: Size,
+        hold: Duration,
+        content_type: str | None = None,
+        meta: dict[str, str] | None = None,
+        ttl: Duration | None = None,
+    ) -> Slot:
+        """Holds the place of a file before a byte of it comes.
+
+        Its size counts toward max_size and max_folder_size at once, its
+        bytes land in the slot, and the slot's commit makes them the file.
+        ``hold`` is how long the place is held, and ``ttl`` the file's own
+        term, from its commit. One past a ceiling is LimitError, and a path
+        that holds a slot already ConflictError::
+
+            slot = await files.reserve("report.pdf", size=size, hold="15m", content_type="application/pdf")
+            await slot.put(request.stream())  # no reader sees it yet
+            await slot.commit()
+        """
+        fields = self._fields(path, content_type, meta, ttl, None, bytes_of(size))
+        held_for = ms(hold, f"files {self.name}: a reservation's hold")
+        answer = await self._call(
+            "blobs.reserve", lambda h: BlobsReserve.encode(fields, handle=h, hold=held_for), "write"
+        )
+        return self._slot(BlobsSlot.decode(answer))
+
+    async def slot(self, path: str) -> Slot | None:
+        """The slot that holds the path, found again after a restart too; None when none does or its hold ran out."""
+        answer = await self._call(
+            "blobs.slot", lambda h: BlobsAt.encode(handle=h, folder=list(self._folder), path=path)
+        )
+        found = BlobsSlotFound.decode(answer).get("slot")
+        return None if found is None else self._slot(found)
+
+    def _slot(self, held: dict[str, Any]) -> Slot:
+        """A slot of these files, as the wire carries it.
+
+        One reserved inside a transaction takes its bytes after it, so its
+        calls go outside, and ``tx.with_(slot)`` takes it in again.
+        """
+        files = Files(self._link, self.name, self.opener, self._folder, self.home) if self._inside else self
+        path: str = held.get("path", "")
+        at: dict[str, Any] = {"folder": list(self._folder), "path": path, "id": held.get("id", 0)}
+        fields = {"folder": at["folder"], "path": path, "size": held.get("size", 0), "slot": at["id"]}
+
+        async def put(body: Body) -> FileInfo:
+            written = await files._write(path, body, fields, False)
+            assert written is not None
+            return written
+
+        def ends(via: Via) -> TxSlot:
+            return TxSlot(lambda method, body: via.call(methods["blobs.open"], self.opener, method, body, "write"), at)
+
+        parts = SlotParts(self.name, self.opener, self.home, put, lambda: files._begin(fields), ends(files._via), ends)
+        return Slot(held, parts)
 
     async def _handle(self, connection: Connection) -> int:
         return await handle_on(connection, methods["blobs.open"], self.opener)
@@ -828,6 +905,88 @@ class Upload:
         if self._stream is None:
             raise InvalidError("an upload is written inside its async with")
         return self._stream
+
+
+class TxSlot:
+    """A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits with the rows."""
+
+    def __init__(self, call: Callable[[int, Callable[[int], bytes]], Awaitable[bytes]], at: Mapping[str, Any]) -> None:
+        self._call = call
+        self._at = at
+
+    async def commit(self) -> FileInfo:
+        """Makes the bytes put the file, once the transaction commits."""
+        return info_of(BlobsInfo.decode(await self._end("blobs.commit")))
+
+    async def cancel(self) -> None:
+        """Gives the place back, once the transaction commits."""
+        await self._end("blobs.cancel")
+
+    async def _end(self, method: str) -> bytes:
+        return await self._call(methods[method], lambda h: BlobsSlotAt.encode(self._at, handle=h))
+
+
+@dataclass(frozen=True, slots=True)
+class SlotParts:
+    """What a slot's calls send through the files it was reserved from, and what a transaction needs of it."""
+
+    name: str
+    opener: Opener
+    home: Home | None
+    put: Callable[[Body], Awaitable[FileInfo]]
+    upload: Callable[[], Upload]
+    ends: TxSlot
+    """its commit and cancel outside a transaction"""
+    inside: Callable[[Via], TxSlot]
+    """the same through a transaction"""
+
+
+class Slot:
+    """A place held for a file, as ``files.reserve`` takes it and ``files.slot`` finds it again.
+
+    Its bytes go in with put or upload, and commit makes them the file. Once
+    its hold ran out its place is anyone's, and its put and commit are
+    LostError.
+    """
+
+    def __init__(self, held: Mapping[str, Any], parts: SlotParts) -> None:
+        self.path: str = held.get("path", "")
+        """the file's path within the folder it was reserved in"""
+        self.size: int = held.get("size", 0)
+        """what its body is exactly"""
+        self.content_type: str = held.get("content_type", "")
+        self.meta: dict[str, str] = dict(held.get("meta", {}))
+        self.expires = moment(held.get("expires", 0))
+        """when its hold runs out"""
+        self.parts = parts
+
+    async def put(self, body: Body) -> FileInfo:
+        """Lands the file's bytes in the place held, over any put before, and says what the commit publishes.
+
+        No reader sees them until then. A body that is not the slot's size
+        is InvalidError and leaves the slot as it was.
+        """
+        return await self.parts.put(body)
+
+    def upload(self) -> Upload:
+        """The file's bytes a piece at a time, as files.upload takes them: ``async with slot.upload() as upload``.
+
+        They land in the slot at the upload's commit, and the slot's own
+        commit makes them the file.
+        """
+        return self.parts.upload()
+
+    async def commit(self) -> FileInfo:
+        """Makes the bytes put the file, replacing what the path held.
+
+        It never fails for room, which was held; without bytes it is
+        InvalidError and the slot stays.
+        """
+        return await self.parts.ends.commit()
+
+    async def cancel(self) -> None:
+        """Gives the place back and lets the bytes put go; a slot that ended already is not an error."""
+        await self.parts.ends.cancel()
 
 
 @dataclass(frozen=True)

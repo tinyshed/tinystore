@@ -5,7 +5,7 @@
 
 import { createReadStream } from 'node:fs'
 
-import { currentSignal } from './cancel.ts'
+import { currentSignal, withSignal } from './cancel.ts'
 import { type Connection, type Idempotence, type Link, pieceOf } from './connection.ts'
 import { ClosedError, InvalidError, OutcomeUnknownError, TinystoreError } from './errors.ts'
 import { checkName, type Home, handleOn, type Open, type Via, viaLink } from './handles.ts'
@@ -28,7 +28,11 @@ import {
 	BlobsPage,
 	BlobsPiece,
 	BlobsRead,
+	BlobsReserve,
 	BlobsSetMaxSize,
+	BlobsSlot,
+	BlobsSlotAt,
+	BlobsSlotFound,
 	BlobsTrim,
 	BlobsTrimmed,
 	BlobsUsage,
@@ -54,6 +58,12 @@ export interface FilesOptions {
 	maxSize?: Size | undefined
 	/** what a write past maxSize does: 'evict', the default, or 'refuse', a LimitError that removes nothing */
 	whenFull?: WhenFull | undefined
+	/**
+	 * the most each folder directly in the set may hold, its files and its
+	 * slots together, for writes through this handle: past it a write is
+	 * LimitError and removes nothing
+	 */
+	maxFolderSize?: Size | undefined
 }
 
 /** What a write past a set's maxSize does. */
@@ -67,6 +77,8 @@ export interface FilesUsage {
 	maxSize: number | undefined
 	/** the files the ceiling removed since the store opened */
 	evictions: number
+	/** the bytes slots hold for files to come, which count toward the ceilings beside size */
+	reserved: number
 }
 
 /** What a trim removed: its files, and their sizes as usage counts them. */
@@ -98,6 +110,18 @@ export interface FileOptions {
 	ifMatch?: string | undefined
 	/** the body's length: one longer or shorter is refused and leaves nothing */
 	size?: number | undefined
+	signal?: AbortSignal | undefined
+}
+
+export interface ReserveOptions {
+	/** what the file's body is exactly: one longer or shorter is refused */
+	size: Size
+	/** how long the place is held: a little longer than the slowest upload to accept */
+	hold: Duration
+	contentType?: string | undefined
+	meta?: Record<string, string> | undefined
+	/** the file's own term, from its commit */
+	ttl?: Duration | undefined
 	signal?: AbortSignal | undefined
 }
 
@@ -174,6 +198,8 @@ export function filesOpen(name: string, options?: FilesOptions, database?: numbe
 		idle: options?.idle === undefined ? undefined : ms(options.idle),
 		maxSize: options?.maxSize === undefined ? undefined : bytesOf(options.maxSize),
 		whenFull: options?.whenFull,
+		maxFolderSize:
+			options?.maxFolderSize === undefined ? undefined : bytesOf(options.maxFolderSize),
 	})
 }
 
@@ -192,6 +218,18 @@ const parts = new WeakMap<object, FilesParts>()
 
 export function filesParts(handle: object): FilesParts | undefined {
 	return parts.get(handle)
+}
+
+/** What a transaction needs of a slot it takes in: its files, and its ends through the transaction. */
+export interface SlotParts extends Omit<FilesParts, 'inside'> {
+	inside(via: Via): TxSlot
+}
+
+// a slot's parts, kept out of its public shape, for db.tx
+const slots = new WeakMap<object, SlotParts>()
+
+export function slotParts(handle: object): SlotParts | undefined {
+	return slots.get(handle)
 }
 
 /**
@@ -381,6 +419,7 @@ export class Files {
 			size: usage.size ?? 0,
 			maxSize: usage.maxSize,
 			evictions: usage.evictions ?? 0,
+			reserved: usage.reserved ?? 0,
 		}
 	}
 
@@ -418,7 +457,7 @@ export class Files {
 		return { evictions: trimmed.evictions ?? 0, freed: trimmed.freed ?? 0 }
 	}
 
-	/** Removes the folder's every file and every folder in it, at once for every reader. */
+	/** Removes the folder's every file, slot and folder in it, at once for every reader. */
 	async clear(): Promise<void> {
 		await this.#call(
 			'blobs.clear',
@@ -434,13 +473,47 @@ export class Files {
 	 */
 	async upload(path: string, options?: FileOptions): Promise<Upload> {
 		this.#outside('an upload')
-		const connection = await this.#link.connection()
-		const write = BlobsWrite.encode({
-			...this.#fields(path, options),
-			handle: await this.#handle(connection),
-		})
-		const stream = await connection.session.open(methods['blobs.upload'], write, false)
-		return new Upload(stream, pieceOf(connection), options?.signal)
+		return this.#begin(this.#fields(path, options), options?.signal)
+	}
+
+	/**
+	 * Holds the place of a file before a byte of it comes: its size counts
+	 * toward maxSize and maxFolderSize at once, its bytes land in the slot, and
+	 * the slot's `commit` makes them the file. One past a ceiling is
+	 * LimitError, and a path that holds a slot already ConflictError.
+	 *
+	 *     const slot = await files.reserve('report.pdf', { size, hold: '15m', contentType: 'application/pdf' })
+	 *     await slot.put(request.body!) // no reader sees it yet
+	 *     await slot.commit()
+	 */
+	async reserve(path: string, options: ReserveOptions): Promise<Slot> {
+		const reserve = {
+			folder: this.#folder,
+			path,
+			size: bytesOf(options.size),
+			hold: ms(options.hold),
+			contentType: options.contentType,
+			meta: options.meta,
+			ttl: options.ttl === undefined ? undefined : ms(options.ttl),
+		}
+		const call = () =>
+			this.#call('blobs.reserve', handle => BlobsReserve.encode({ ...reserve, handle }), 'write')
+		const answer = await (options.signal === undefined ? call() : withSignal(options.signal, call))
+		return this.#slot(BlobsSlot.decode(answer))
+	}
+
+	/**
+	 * The slot that holds the path, found again after a restart too; undefined
+	 * when none does or its hold ran out.
+	 */
+	async slot(path: string): Promise<Slot | undefined> {
+		const answer = await this.#call(
+			'blobs.slot',
+			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
+			'read',
+		)
+		const found = BlobsSlotFound.decode(answer).slot
+		return found === undefined ? undefined : this.#slot(found)
 	}
 
 	/**
@@ -591,6 +664,48 @@ export class Files {
 		)
 	}
 
+	/**
+	 * A slot of these files. One reserved inside a transaction takes its bytes
+	 * after it, so its calls go outside, and `tx.with(slot)` takes it in again.
+	 */
+	#slot(held: Held): Slot {
+		const files = this.#inside
+			? new Files(this.#link, this.name, this.#open, this.#folder, this.#home)
+			: this
+		const at = { folder: this.#folder, path: held.path ?? '', id: held.id ?? 0 }
+		const fields = { folder: at.folder, path: at.path, size: held.size ?? 0, slot: at.id }
+		return new Slot(held, {
+			// a put that returned wrote: only a create writes nothing
+			put: async (body, signal) => (await files.#send(sourceOf(body), fields, signal)) as FileInfo,
+			upload: () => files.#begin(fields, undefined),
+			ends: files.#ends(at, files.#via),
+			parts: {
+				name: this.name,
+				open: this.#open,
+				home: this.#home,
+				inside: via => files.#ends(at, via),
+			},
+		})
+	}
+
+	/** A slot's commit and cancel, their calls through `via`. */
+	#ends(at: { folder: string[]; path: string; id: number }, via: Via): TxSlot {
+		const end = (method: 'blobs.commit' | 'blobs.cancel') =>
+			via.call(
+				methods['blobs.open'],
+				this.#open,
+				methods[method],
+				handle => BlobsSlotAt.encode({ ...at, handle }),
+				'write',
+			)
+		return {
+			commit: async () => infoOf(BlobsInfo.decode(await end('blobs.commit'))),
+			cancel: async () => {
+				await end('blobs.cancel')
+			},
+		}
+	}
+
 	#handle(connection: Connection): Promise<number> {
 		return handleOn(connection, methods['blobs.open'], this.#open)
 	}
@@ -644,10 +759,7 @@ export class Files {
 		}
 	}
 
-	/**
-	 * Writes a body: in one call when it fits a piece, else as an upload over
-	 * a stream. What it wrote, nothing when a create found a file.
-	 */
+	/** Writes a body as a put or a create gives it, its own size and type where they give none. */
 	async #write(
 		path: string,
 		body: Body,
@@ -661,6 +773,26 @@ export class Files {
 			size: options?.size ?? source.size,
 			create,
 		}
+		return this.#send(source, fields, options?.signal)
+	}
+
+	/** Opens an upload of what `fields` write. */
+	async #begin(fields: WriteFields, signal: AbortSignal | undefined): Promise<Upload> {
+		const connection = await this.#link.connection()
+		const write = BlobsWrite.encode({ ...fields, handle: await this.#handle(connection) })
+		const stream = await connection.session.open(methods['blobs.upload'], write, false)
+		return new Upload(stream, pieceOf(connection), signal)
+	}
+
+	/**
+	 * Writes a body: in one call when it fits a piece, else as an upload over
+	 * a stream. What it wrote, nothing when a create found a file.
+	 */
+	async #send(
+		source: Source,
+		fields: WriteFields,
+		signal: AbortSignal | undefined,
+	): Promise<FileInfo | undefined> {
 		if (this.#inside) {
 			const bytes = await allOf(source)
 			const answer = await this.#call(
@@ -682,9 +814,9 @@ export class Files {
 				}
 				const write = BlobsWrite.encode({ ...fields, handle })
 				const stream = await connection.session.open(methods['blobs.upload'], write, false)
-				return uploaded(stream, source, piece, options?.signal)
+				return uploaded(stream, source, piece, signal)
 			},
-			options?.signal,
+			signal,
 		)
 	}
 }
@@ -780,6 +912,86 @@ export class Upload implements AsyncDisposable {
 		const body = BlobsPiece.encode({ bytes: this.#piece.subarray(0, this.#filled) })
 		this.#filled = 0
 		await this.#stream.send(body, end)
+	}
+}
+
+/** A slot as the wire carries it. */
+type Held = ReturnType<typeof BlobsSlot.decode>
+
+/** What a slot's calls send, through the files it was reserved from. */
+interface SlotCalls {
+	put(body: Body, signal: AbortSignal | undefined): Promise<FileInfo>
+	upload(): Promise<Upload>
+	/** its commit and cancel outside a transaction */
+	ends: TxSlot
+	parts: SlotParts
+}
+
+/** A slot inside a database's transaction, from `tx.with(slot)`: its end commits with the rows. */
+export interface TxSlot {
+	/** Makes the bytes put the file, once the transaction commits. */
+	commit(): Promise<FileInfo>
+	/** Gives the place back, once the transaction commits. */
+	cancel(): Promise<void>
+}
+
+/**
+ * A place held for a file, as `files.reserve` takes it and `files.slot` finds
+ * it again: its bytes go in with `put` or `upload`, and `commit` makes them
+ * the file. Once its hold ran out its place is anyone's, and its `put` and
+ * `commit` are LostError.
+ */
+export class Slot {
+	/** the file's path within the folder it was reserved in */
+	readonly path: string
+	/** what its body is exactly */
+	readonly size: number
+	readonly contentType: string
+	readonly meta: Record<string, string>
+	/** when its hold runs out */
+	readonly expires: Date
+	readonly #calls: SlotCalls
+
+	/** Slots come from `files.reserve` and `files.slot`. */
+	constructor(held: Held, calls: SlotCalls) {
+		this.path = held.path ?? ''
+		this.size = held.size ?? 0
+		this.contentType = held.contentType ?? ''
+		this.meta = held.meta ?? {}
+		this.expires = new Date(held.expires ?? 0)
+		this.#calls = calls
+		slots.set(this, calls.parts)
+	}
+
+	/**
+	 * Lands the file's bytes in the place held, over any put before, and says
+	 * what the commit publishes; no reader sees them until then. A body that is
+	 * not the slot's size is InvalidError and leaves the slot as it was.
+	 */
+	put(body: Body, options?: { signal?: AbortSignal | undefined }): Promise<FileInfo> {
+		return this.#calls.put(body, options?.signal)
+	}
+
+	/**
+	 * Begins the file's bytes a piece at a time: they land in the slot at the
+	 * upload's `commit`, and the slot's own `commit` makes them the file.
+	 */
+	upload(): Promise<Upload> {
+		return this.#calls.upload()
+	}
+
+	/**
+	 * Makes the bytes put the file, replacing what the path held. It never
+	 * fails for room, which was held; without bytes it is InvalidError and the
+	 * slot stays.
+	 */
+	commit(): Promise<FileInfo> {
+		return this.#calls.ends.commit()
+	}
+
+	/** Gives the place back and lets the bytes put go; a slot that ended already is not an error. */
+	cancel(): Promise<void> {
+		return this.#calls.ends.cancel()
 	}
 }
 
@@ -972,6 +1184,9 @@ function enqueue(controller: ReadableStreamDefaultController<Uint8Array>, body: 
 		controller.enqueue(bytes)
 	}
 }
+
+/** What a write says of its file, before the handle and the bytes. */
+type WriteFields = Omit<Parameters<typeof BlobsWrite.encode>[0], 'handle' | 'bytes'>
 
 /**
  * A body as its bytes come, its size and type when it says them, and whether

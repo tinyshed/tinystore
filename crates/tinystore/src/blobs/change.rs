@@ -22,8 +22,8 @@ macro_rules! hidden {
 }
 pub(crate) use hidden;
 
-/// The bytes a write names: new ones, kept inline or in their file, or the
-/// ones another file names, which a copy shares.
+/// The bytes a write names: new ones, kept inline or in their file, the ones
+/// another file names, which a copy shares, or the ones a hold did.
 pub(crate) struct Content {
     pub(crate) id: i64,
     pub(crate) size: i64,
@@ -35,6 +35,8 @@ pub(crate) enum Place {
     Inline(Vec<u8>),
     File,
     Shared,
+    /// The name a hold's bytes had from it, which its file takes over.
+    Held,
 }
 
 /// A file's row as a write makes it.
@@ -220,8 +222,9 @@ impl<'t, 'c> Change<'t, 'c> {
 
     /// Gives a content the name a write makes: new bytes are written, the
     /// body with them when inline, and a shared content counts one more.
-    fn name(&mut self, content: &Content) -> Result<()> {
+    pub(super) fn name(&mut self, content: &Content) -> Result<()> {
         match &content.place {
+            Place::Held => Ok(()),
             Place::Shared => {
                 let names: Option<i64> = self
                     .tx

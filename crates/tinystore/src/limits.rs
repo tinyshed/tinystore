@@ -273,6 +273,9 @@ pub(crate) const FILE_BYTES: Limit = Limit::of("file bytes", i64::MAX as u64, Ki
 /// What a set of files holds, its `max_size`.
 #[cfg(feature = "blobs")]
 pub(crate) const SET_BYTES: Limit = Limit::of("set bytes", u64::MAX, Kind::Option);
+/// What a folder directly in a set holds, its handle's `max_folder_size`.
+#[cfg(feature = "blobs")]
+pub(crate) const FOLDER_BYTES: Limit = Limit::of("folder bytes", u64::MAX, Kind::Option);
 
 /// The room one body's lists may take of the store's memory as they are read.
 #[cfg(feature = "wire")]
@@ -360,6 +363,7 @@ const INNER: &[Limit] = &[
     DOCUMENT_NUMBERS,
     FILE_BYTES,
     SET_BYTES,
+    FOLDER_BYTES,
     BODY_MEMORY,
 ];
 
