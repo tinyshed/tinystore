@@ -2,13 +2,11 @@
 
 A message is a map from small integer keys to values. Its fields are declared
 by the names docs/wire.md gives them, in snake_case, so that the tests read
-every vector of messages.json through them without a table.
+every vector of protocol.json through them without a table.
 """
 
 from __future__ import annotations
 
-import sys
-from array import array
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -18,12 +16,7 @@ from .msgpack import Reader, Writer
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-SqlValue = None | int | float | str | bytes
-"""A value SQLite returns: NULL, an integer, a float, text or bytes."""
-
-SqlArg = SqlValue | bool | datetime
-"""A value a statement takes: SQLite's five, a bool kept as 1 or 0, and a
-datetime, which sqldb keeps as its unix milliseconds."""
+    from .._rows import SqlArg, SqlValue
 
 
 class Codec:
@@ -61,6 +54,7 @@ def text_of(b: bytes) -> str | None:
 
 
 def _write_text(w: Writer, v: str | bytes) -> None:
+    """Writes text: a str, or a bin whose bytes are text that is not UTF-8, as another program's output may be."""
     if isinstance(v, str):
         w.str(v)
         return
@@ -69,17 +63,6 @@ def _write_text(w: Writer, v: str | bytes) -> None:
         w.bin(v)
     else:
         w.str(spelled)
-
-
-text = Codec(
-    "text",
-    _write_text,
-    lambda r: r.bin() if r.type() == "bin" else r.str(),
-)
-"""Text: a str, or a bin whose bytes are text that is not UTF-8.
-
-Another program's output may be such bytes.
-"""
 
 
 Key = str | bytes | int
@@ -128,7 +111,7 @@ def _read_raw(r: Reader) -> Raw:
 kv_value = Codec("kv value", _write_raw, _read_raw)
 
 
-def _write_sql(w: Writer, v: SqlArg) -> None:
+def _write_sql(w: Writer, v: SqlArg | datetime) -> None:
     if v is None:
         w.nil()
     elif isinstance(v, bool):
@@ -190,40 +173,7 @@ def names(value: Codec | Message) -> Codec:
         r.names(each)
         return named
 
-    return Codec("sql names" if value.kind == "sql value" else "names", write, read, value)
-
-
-# a column's values are little-endian, as the machines this SDK runs on hold
-# them; one that holds them otherwise swaps them
-_little = sys.byteorder == "little"
-
-
-def _column(r: Reader, code: str) -> array[Any]:
-    raw = r.bin()
-    if len(raw) % 8 != 0:
-        raise InvalidError(f"a column of {len(raw)} bytes, which holds no whole number of values")
-    values = array(code, raw)
-    if not _little:
-        values.byteswap()
-    return values
-
-
-def _write_column(w: Writer, code: str, v: Sequence[Any]) -> None:
-    values = v if isinstance(v, array) else array(code, v)
-    if not _little:
-        values = array(code, values)
-        values.byteswap()
-    w.bin(values.tobytes())
-
-
-ints = Codec("ints", lambda w, v: _write_column(w, "q", v), lambda r: _column(r, "q"))
-"""A column of int64s as a bin, eight bytes little-endian each."""
-
-floats = Codec("floats", lambda w, v: _write_column(w, "d", v), lambda r: _column(r, "d"))
-"""A column of float64s as a bin.
-
-The bytes are kept rather than the numbers, so a NaN's payload survives.
-"""
+    return Codec("names", write, read, value)
 
 
 def list_(item: Codec | Message) -> Codec:
@@ -238,16 +188,6 @@ def list_(item: Codec | Message) -> Codec:
         return items
 
     return Codec(f"[]{item.kind}", write, read, item)
-
-
-def nullable(value: Codec | Message) -> Codec:
-    """A value that may be nil in its place, as a settlement's error."""
-    return Codec(
-        f"{value.kind}?",
-        lambda w, v: w.nil() if v is None else value.write(w, v),
-        lambda r: None if r.nil() else value.read(r),
-        value,
-    )
 
 
 class Message:
@@ -318,7 +258,3 @@ class Message:
         value = self.read(r)
         r.end()
         return value
-
-
-def message(name: str, /, **fields: tuple[int, Codec | Message]) -> Message:
-    return Message(name, fields)
