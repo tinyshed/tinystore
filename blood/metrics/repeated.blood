@@ -1,0 +1,45 @@
+/// Samples that are sent again after they were packed.
+///
+/// A program that got no answer sends its samples once more. By then some may
+/// be in blocks, where nothing can change. If every such sample is exactly the
+/// one we have, we skip it. Otherwise we refuse the call.
+namespace metrics
+
+/// How many samples from the front are already packed.
+fn count_repeated(mut c: sqlite.Connection, mut zstd: compress.Zstd, state: SeriesState, samples: Samples) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let .Some(sealed) = state.sealed_before else { return 0 }
+    let count = count_before(samples.times, sealed)
+    if count == 0 { return 0 }
+    let next: u64 = 0
+    for stored in groups_between(mut c, state.id, samples.times[0], samples.times[count - 1] + 1, std.i64.MAX)? {
+        let group = read_group(mut c, mut zstd, stored.row)?
+        for i in 0..group.blocks.len() {
+            let block = group.blocks[i].clone()
+            // Blocks follow each other in time, so these belong to this one.
+            let to = count_before(samples.times.view_of()[..count], block.times.end + 1)
+            if !group.is_live(i) || to <= next { continue }
+            fetch_body(mut c, mut block)?
+            let packed = Samples.new()
+            unpack_block(mut zstd, block, mut packed)?
+            check_same(samples, next, to, packed, sealed)?
+            next = to
+        }
+    }
+    if next < count { fail refused(samples.times[next], sealed, "no sample") }
+    count
+}
+
+/// Fails unless each of `samples[from..to]` is also in `packed`.
+priv fn check_same(samples: Samples, from: u64, to: u64, packed: Samples, sealed: i64) fails { base.Error } {
+    for i in from..to {
+        let at = samples.times[i]
+        let place = count_before(packed.times, at)
+        if place == packed.len() || packed.times[place] != at { fail refused(at, sealed, "no sample") }
+        if packed.values[place].to_bits() != samples.values[i].to_bits() { fail refused(at, sealed, "another value") }
+    }
+}
+
+priv fn refused(at: i64, sealed: i64, has: str) -> base.Error {
+    let what = "sample at ${time_text(at)}, behind what its series has packed, which holds $has there"
+    base.Error.new(.TooOld, "$what (packed up to ${time_text(sealed)})")
+}

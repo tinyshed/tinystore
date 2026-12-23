@@ -13,6 +13,7 @@ Ready to use. Same bytes as the Rust's
 | rice codes                       | `RiceCost.of(values).cheapest()`, `write_rice`, `read_rice`          |
 | a zstd frame                     | `Zstd.new()`, keep it, `squeeze` and `expand(frame, most)`           |
 | CRC-32                           | `std.hash.crc32(bytes)`, and `std.hash.crc32_from(before, more)`     |
+| zstd from many threads           | `ZstdPool.new()`, `take`, `give_back`, `clear`, `close`              |
 
 ## Decided
 
@@ -25,3 +26,6 @@ Ready to use. Same bytes as the Rust's
   struct. Hence `part`.
 - The bit reader keeps a position instead of a buffer of bits: one load, one
   shift, no refill. Blood has no `u128`, and this did not need one.
+- `ZstdPool` keeps up to eight idle `Zstd`, since a new one allocates its tables
+  again. Forgetting to give one back costs only that. Records has a pool of its
+  own that looks the same, `records/zstds.blood`: one of the two can go.

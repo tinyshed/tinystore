@@ -1,0 +1,115 @@
+namespace metrics
+
+priv fn block_values_round_trip(values: [f64], hint: GridHint) -> PackedBlock fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let run = quarter_minutes(values.len()) { i => values[i] }
+    let times = BlockTimes.of(run.times)
+    let packed = pack_block_values(mut zstd, times, values, hint)
+    assert have_same_bits(unpack_block_values(mut zstd, times, values[0], packed.body)?, values)
+    packed
+}
+
+// contract: MET-01
+test "every way keeps the bits and the shortest wins" {
+    let same: Vec<f64> = [42.0 for _ in 0..240]
+    let constant = block_values_round_trip(same, .Untried)?
+    assert constant.body.is_empty() && constant.hint == .Untried
+    let steps: Vec<f64> = [(i / 60).to_f64() for i in 0..240u64]
+    assert block_values_round_trip(steps, .Untried)?.body[0] == CHANGES_ONLY
+    let raw: Vec<f64> = [std.f64.from_bits(scattered(i + 1)) for i in 0..240]
+    assert block_values_round_trip(raw, .Untried)?.body[0] == PLAIN_VALUES
+    let noisy: Vec<f64> = [(i.to_f64() * 0.137).sin() * 12.0 + 0.1 * 3.0 for i in 0..240u64]
+    let _ = block_values_round_trip(noisy, .Untried)?
+    let cents: Vec<f64> = [(i * 7919 % 1000).to_f64() / 100.0 + 0.1 + 0.2 for i in 0..240u64]
+    let grid = block_values_round_trip(cents, .Untried)?
+    assert grid.body[0] == GRID
+    assert grid.hint.to_column() >= 2
+    assert block_values_round_trip(cents, grid.hint)?.hint == grid.hint
+    assert block_values_round_trip(cents, .NoGrid)?.hint == .NoGrid
+}
+
+// contract: MET-01
+test "the extremes keep their bits in every way" {
+    let kinds = extremes()
+    let values: Vec<f64> = [kinds[i % kinds.len()] for i in 0..240]
+    let _ = block_values_round_trip(values, .Untried)?
+    let mostly: Vec<f64> = [if i == 100 { kinds[2] } else { 7.0 } for i in 0..240u64]
+    assert block_values_round_trip(mostly, .Untried)?.body[0] == CHANGES_ONLY
+}
+
+// contract: MET-01
+test "any block comes back" {
+    assert first_failing_seed(200, { mut t => is_any_block_kept(mut t) }) == .None
+}
+
+priv fn is_any_block_kept(mut t: std.Tape) -> bool {
+    let count = t.uint_span(1, MOST_IN_RUN)
+    let kind = t.pick(6)
+    let stays = t.pick(4)
+    let run = Samples.new()
+    let at = t.draw<i64>() / 2
+    let value = any_value(mut t, kind)
+    for _ in 0..count {
+        run.push(at, value)
+        at += if stays == 0 { 1000 } else { 1000 * stays.to_i64() + t.pick(9).to_i64() }
+        if t.pick(stays + 1) == 0 { value = any_value(mut t, kind) }
+    }
+    let zstd = compress.Zstd.new()
+    let read = try {
+        let times = BlockTimes.of(run.times)
+        let packed = pack_block_values(mut zstd, times, run.values, .Untried)
+        let clock = unpack_clock(pack_clock([times.clone()]))?
+        Samples { times: clock[0].list()?, values: unpack_block_values(mut zstd, clock[0], run.values[0], packed.body)? }
+    }
+    read is .Ok(back) && are_same(back, run)
+}
+
+// contract: MET-01
+test "a body read as another blocks is refused" {
+    let run = quarter_minutes(240) { i => (i % 7).to_f64() }
+    let zstd = compress.Zstd.new()
+    let times = BlockTimes.of(run.times)
+    let body = pack_block_values(mut zstd, times, run.values, .Untried).body
+    let moved = BlockTimes { start: times.start + 1, end: times.end + 1, ..times.clone() }
+    assert is_corrupt(try unpack_block_values(mut zstd, moved, 0.0, body))
+    assert is_corrupt(try unpack_block_values(mut zstd, times, 1.0, body))
+    for place in 0..body.len() {
+        assert is_corrupt(try unpack_block_values(mut zstd, times, 0.0, damaged(body, place)))
+    }
+}
+
+priv fn residuals_round_trip(residuals: [i64]) -> u8 fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let packed = pack_residuals(mut zstd, residuals)
+    assert unpack_residuals(mut zstd, packed, residuals.len())? == residuals
+    packed[0]
+}
+
+/// Picks one of `choices` for each place, in an order zstd finds no pattern in.
+priv fn mixed(choices: [i64]) -> Vec<i64> {
+    [choices[scattered(i).rotate_left(23) % choices.len()] for i in 0..239]
+}
+
+test "residuals read back whichever way is shortest" {
+    assert residuals_round_trip(mixed([0]))? == ZEROS
+    assert residuals_round_trip(mixed([0, 0, 1, -1]))? == SIGNS
+    assert residuals_round_trip(mixed([0, 0, 0, 1, -2, 3, -3]))? == BITMAP
+    assert residuals_round_trip(mixed([-3, -2, -1, 0, 1, 2, 3]))? == PACKED
+    let one: Vec<i64> = [if i == 7 { 1i64 << 40 } else { 0 } for i in 0..239u64]
+    assert residuals_round_trip(one)? == SPARSE
+    let three: Vec<i64> = [1i64 << 50, -(1i64 << 33), 5]
+    let repeated: Vec<i64> = [three[i % 3] for i in 0..239]
+    assert residuals_round_trip(repeated)? == SQUEEZED_VARINTS
+}
+
+test "residuals that do not read whole are refused" {
+    let zstd = compress.Zstd.new()
+    let residuals: Vec<i64> = [i % 3 - 1 for i in 0..100i64]
+    let packed = pack_residuals(mut zstd, residuals)
+    assert is_corrupt(try unpack_residuals(mut zstd, packed.view_of()[..packed.len() - 1], 100))
+    packed.push(0)
+    assert is_corrupt(try unpack_residuals(mut zstd, packed, 100))
+    assert is_corrupt(try unpack_residuals(mut zstd, [SPARSE, 0, 2], 10)) // no gap
+    assert is_corrupt(try unpack_residuals(mut zstd, [PACKED, 65], 1)) // too wide
+    assert is_corrupt(try unpack_residuals(mut zstd, [9], 1))
+}

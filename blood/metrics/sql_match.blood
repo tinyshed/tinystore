@@ -1,0 +1,203 @@
+/// The SQL that finds series by their labels, through an index from each label
+/// to its series. So nothing ever walks over all series.
+///
+/// We start from the condition with the fewest series and check the others for
+/// each of them.
+namespace metrics
+
+/// A series a query found.
+struct Found {
+    id: i64
+    kind: Kind
+    /// How long its name keeps samples, in milliseconds.
+    keep: i64
+    labels: Labels
+}
+
+/// The labels a condition stands for.
+priv enum LabelSet {
+    /// Their ids, as a JSON list.
+    Ids { json: str }
+    /// All values of a label that start with `prefix`.
+    Prefix { label: str, prefix: str }
+}
+
+/// A value to bind to a statement we put together ourselves.
+priv enum Bound {
+    Text { value: str }
+    Bytes { value: Vec<u8> }
+}
+
+/// All series the conditions find, by their ids.
+fn find_series(mut c: sqlite.Connection, asked: Asked) -> Vec<Found> needs { sqlite.Lib } fails { base.Error } {
+    let wanted: Vec<(i64, LabelSet)> = []
+    let unwanted: Vec<LabelSet> = []
+    for condition in asked.conditions {
+        let (count, set) = labels_of(mut c, condition.0, condition.1)?
+        if condition.1 is .NoneOf(_) {
+            unwanted.push(move set)
+        } else {
+            if count == 0 { return [] }
+            wanted.push((count, move set))
+        }
+    }
+    wanted.sort_by { a, b => a.0.cmp(b.0) }
+    let sets: Vec<LabelSet> = [entry.1.clone() for entry in wanted]
+    with_labels(mut c, matching_rows(mut c, sets, unwanted)?)?
+}
+
+/// The labels of a condition, and how many series they have together.
+priv fn labels_of(mut c: sqlite.Connection, label: str, condition: Condition) -> (i64, LabelSet) needs { sqlite.Lib } fails { base.Error } {
+    match condition {
+        .OneOf(values) | .NoneOf(values) => ids_of_values(mut c, label, values)?
+        .Prefix(text) => {
+            let count = count_with_prefix(mut c, label, text)?
+            (count, .Prefix { label: label.clone(), prefix: text.clone() })
+        }
+    }
+}
+
+priv fn ids_of_values(mut c: sqlite.Connection, label: str, values: Vec<str>) -> (i64, LabelSet) needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, posting_count from label_values
+    where name = ?1 and value in (select value from json_each(?2))")?
+    defer select.reset()
+    select.text(1, label)?
+    select.text(2, std.json.encode(values))?
+    let ids: Vec<i64> = []
+    let count: i64 = 0
+    while select.step("find a label's values")? {
+        ids.push(select.int_at(0))
+        count += select.int_at(1)
+    }
+    (count, .Ids(std.json.encode(ids)))
+}
+
+priv fn count_with_prefix(mut c: sqlite.Connection, label: str, prefix: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select coalesce(sum(posting_count), 0) from label_values
+    where name = ?1 and value >= ?2 and value < cast(?3 as text)")?
+    defer select.reset()
+    select.text(1, label)?
+    select.text(2, prefix)?
+    select.blob(3, end_of_prefix(prefix))?
+    let _ = select.step("count a prefix's series")?
+    select.int_at(0)
+}
+
+/// The first text after all that start with `prefix`. It may not be UTF-8, so
+/// it is bound as bytes. The last byte of a UTF-8 text is never 255.
+priv fn end_of_prefix(prefix: str) -> Vec<u8> {
+    let end = std.bytes.of_str(prefix)
+    let last = end.len() - 1
+    end[last] = end[last] + 1
+    end
+}
+
+/// A row of the match, its labels still as ids.
+priv struct MatchedRow {
+    id: i64
+    kind: Kind
+    keep: i64
+    label_ids: Vec<i64>
+}
+
+priv fn matching_rows(mut c: sqlite.Connection, wanted: [LabelSet], unwanted: [LabelSet]) -> Vec<MatchedRow> needs { sqlite.Lib } fails { base.Error } {
+    // The text depends only on the kinds of conditions, so SQLite compiles it
+    // once for each.
+    let bound: Vec<Bound> = []
+    let sql = "select s.id, n.kind, n.keep, s.label_ids from (
+    select p.series_id from postings p where ${in_set("p", wanted[0], mut bound)}"
+    for set in wanted[1..] { sql.push(" and ${has_label(set, mut bound)}") }
+    for set in unwanted { sql.push(" and not ${has_label(set, mut bound)}") }
+    sql.push(") m join series s on s.id = m.series_id join names n on n.id = s.name order by s.id")
+    let select = c.statement(sql)?
+    defer select.reset()
+    for i in 0..bound.len() {
+        match bound[i] {
+            .Text(value) => select.text(i.to_i32() + 1, value)?
+            .Bytes(value) => select.blob(i.to_i32() + 1, value)?
+        }
+    }
+    let rows: Vec<MatchedRow> = []
+    while select.step("match series")? { rows.push(matched_row(select)?) }
+    rows
+}
+
+priv fn has_label(set: LabelSet, mut bound: Vec<Bound>) -> str {
+    "exists (select 1 from postings q where ${in_set("q", set, mut bound)} and q.series_id = p.series_id)"
+}
+
+/// Asks that a row of `postings` is for one of the labels.
+priv fn in_set(table: str, set: LabelSet, mut bound: Vec<Bound>) -> str {
+    let first = bound.len() + 1
+    match set {
+        .Ids(json) => {
+            bound.push(.Text(json.clone()))
+            "$table.label_id in (select value from json_each(?$first))"
+        }
+        .Prefix { label, prefix } => {
+            bound.push(.Text(label.clone()))
+            bound.push(.Text(prefix.clone()))
+            bound.push(.Bytes(end_of_prefix(prefix)))
+            "$table.label_id in (select id from label_values where name = ?$first
+        and value >= ?${first + 1} and value < cast(?${first + 2} as text))"
+        }
+    }
+}
+
+/// Series that were found damaged, each with the reason.
+fn suspended_series(mut c: sqlite.Connection, most: u64) -> Vec<(Found, str)> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select s.id, n.kind, n.keep, s.label_ids, st.failure from series_state st
+    join series s on s.id = st.series_id join names n on n.id = s.name
+    where st.failed_at is not null order by s.id limit cast(?1 as integer)")?
+    defer select.reset()
+    select.int(1, most.to_i64())?
+    let rows: Vec<MatchedRow> = []
+    let reasons: Vec<str> = []
+    while select.step("read the damaged series")? {
+        rows.push(matched_row(select)?)
+        reasons.push(select.text_at(4)?)
+    }
+    let suspended: Vec<(Found, str)> = []
+    let i: u64 = 0
+    for found in with_labels(mut c, move rows)? {
+        suspended.push((found.clone(), reasons[i].clone()))
+        i += 1
+    }
+    suspended
+}
+
+/// Reads the columns `id`, `kind`, `keep` and `label_ids`.
+priv fn matched_row(select: sqlite.Statement) -> MatchedRow needs { sqlite.Lib } fails { base.Error } {
+    MatchedRow {
+        id: select.int_at(0), kind: Kind.parse(select.text_at(1)?)?, keep: select.int_or_null_at(2) ?? DEFAULT_KEEP
+        label_ids: unpack_label_ids(select.bytes_at(3))?
+    }
+}
+
+/// Reads the labels of all rows with one statement.
+priv fn with_labels(mut c: sqlite.Connection, move rows: Vec<MatchedRow>) -> Vec<Found> needs { sqlite.Lib } fails { base.Error } {
+    let labels = labels_by_id(mut c, rows)?
+    let found: Vec<Found> = []
+    for row in rows {
+        let pairs: Vec<Label> = []
+        for id in row.label_ids {
+            let .Some(label) = labels.get_view(id) else { fail corrupt("a series' label is missing") }
+            pairs.push(label.to_owned())
+        }
+        found.push(Found { id: row.id, kind: row.kind, keep: row.keep, labels: Labels.from_file(move pairs)? })
+    }
+    found
+}
+
+priv fn labels_by_id(mut c: sqlite.Connection, rows: [MatchedRow]) -> Map<i64, Label> needs { sqlite.Lib } fails { base.Error } {
+    let ids: Set<i64> = Set.new()
+    for row in rows { for id in row.label_ids { let _ = ids.insert(id) } }
+    let select = c.statement("select id, name, value from label_values where id in (select value from json_each(?1))")?
+    defer select.reset()
+    select.text(1, std.json.encode(ids.items_view().to_vec()))?
+    let labels: Map<i64, Label> = Map.new()
+    while select.step("read the labels of series")? {
+        labels.insert(select.int_at(0), Label { name: select.text_at(1)?, value: select.text_at(2)? })
+    }
+    labels
+}

@@ -1,0 +1,221 @@
+/// A series' head: its newest samples, still waiting to be packed into blocks.
+/// It is one row that is written again with every new sample.
+///
+///     head  = 1 | samples | chunk … | crc-32
+///     chunk = start | end - start | samples | first value, 8 bytes | length of the run | run
+///
+/// Each chunk is a run of up to 320 samples. New samples usually go at the
+/// end, so we unpack only the last chunk and copy the others as they are.
+namespace metrics
+
+/// The most samples a head holds. Packing takes them out long before.
+const MOST_IN_HEAD: u64 = 16_384
+priv const MOST_HEAD_BYTES: u64 = 1_048_576
+priv const HEAD_VERSION: u8 = 1
+
+/// How many samples a head has and from when to when. This is kept in another
+/// row, so that a read knows whether it needs the head at all.
+@derive(Copy, Eq)
+struct Extent {
+    count: u64
+    start: i64
+    end: i64
+}
+
+fn Extent.none() -> Extent { Extent { count: 0, start: 0, end: 0 } }
+
+struct Head {
+    priv bytes: Vec<u8>
+    priv chunks: Vec<Chunk>
+}
+
+@derive(Copy)
+priv struct Chunk {
+    run: RunHead
+    body: compress.Part
+    /// All its bytes, to copy it without unpacking.
+    whole: compress.Part
+}
+
+fn Head.empty() -> Head { Head { bytes: [], chunks: [] } }
+
+/// Splits a head into chunks, without unpacking them. `extent` is what the
+/// other row says, and must match.
+fn Head.parse(series: i64, extent: Extent, move bytes: Vec<u8>) -> Head fails { base.Error } {
+    let chunks = read_chunks(series, extent, bytes) catch { error => fail error.within("a head") }
+    Head { bytes, chunks }
+}
+
+priv fn read_chunks(series: i64, extent: Extent, bytes: [u8]) -> Vec<Chunk> fails { base.Error } {
+    if bytes.len() < 6 || bytes.len() > MOST_HEAD_BYTES { fail corrupt("its length") }
+    let content = bytes[..bytes.len() - 4]
+    if std.hash.crc32_from(checksum_of_series(series), content) != std.bytes.load_u32_le(bytes, content.len()) {
+        fail corrupt("its checksum")
+    }
+    let reader = compress.Reader.of(content)
+    if reader.byte() != HEAD_VERSION { fail corrupt("its version") }
+    let count = reader.count(MOST_IN_HEAD)
+    if count == 0 || count != extent.count { fail corrupt("its count is not its state's") }
+    let chunks: Vec<Chunk> = []
+    let left = count
+    while left > 0 {
+        let chunk = read_chunk(mut reader, left)?
+        let overlaps = !chunks.is_empty() && chunk.run.start <= chunks[chunks.len() - 1].run.end
+        if overlaps { fail corrupt("its chunks overlap") }
+        left -= chunk.run.count
+        chunks.push(chunk)
+    }
+    reader.finish()?
+    if chunks[0].run.start != extent.start || chunks[chunks.len() - 1].run.end != extent.end {
+        fail corrupt("its first and last times are not its state's")
+    }
+    chunks
+}
+
+priv fn read_chunk(mut reader: compress.Reader, left: u64) -> Chunk fails { base.Error } {
+    let from = reader.at()
+    let start = reader.int()
+    let span = reader.uvarint()
+    let count = reader.count(std.num.min(MOST_IN_RUN, left))
+    let first = std.f64.from_bits(reader.word())
+    let length = reader.count(MOST_BODY)
+    let body = reader.part(length)
+    reader.check()?
+    let has_a_shape = count > 0 && length >= 8 && (count == 1) == (span == 0)
+    if !has_a_shape || span >= distance(start, std.i64.MAX) { fail corrupt("the extent of a chunk") }
+    Chunk { run: RunHead { start, end: later(start, span), count, first }, body, whole: reader.part_since(from) }
+}
+
+/// Covers the id, so that a head never reads as another series'.
+priv fn checksum_of_series(series: i64) -> u32 {
+    let key: Vec<u8> = Vec.with_capacity(8)
+    key.push_u64_le(series.to_u64())
+    std.hash.crc32(key)
+}
+
+priv fn Chunk.overlaps(chunk: Chunk, from: i64, to: i64) -> bool { chunk.run.end >= from && chunk.run.start < to }
+
+/// Appends the samples of all chunks that touch `[from, to)`. A chunk always
+/// comes whole, so there may be samples outside of it.
+fn Head.unpack(head: Head, mut zstd: compress.Zstd, from: i64, to: i64, mut out: Samples) fails { base.Error } {
+    for chunk in head.chunks {
+        if chunk.overlaps(from, to) { head.unpack_chunk(mut zstd, chunk, mut out)? }
+    }
+}
+
+/// Like `unpack`, but only the newest of those chunks.
+fn Head.unpack_newest(head: Head, mut zstd: compress.Zstd, from: i64, to: i64, mut out: Samples) fails { base.Error } {
+    for i in 0..head.chunks.len() {
+        let chunk = head.chunks[head.chunks.len() - 1 - i]
+        if chunk.overlaps(from, to) { return head.unpack_chunk(mut zstd, chunk, mut out)? }
+    }
+}
+
+priv fn Head.unpack_chunk(head: Head, mut zstd: compress.Zstd, chunk: Chunk, mut out: Samples) fails { base.Error } {
+    unpack_run(mut zstd, chunk.run, chunk.body.of(head.bytes), mut out) catch {
+        error => fail error.within("a head's chunk")
+    }
+}
+
+/// Where to start unpacking to also get the newest sample before `at`, if the
+/// head has one: that may be the last one of the chunk before.
+fn Head.start_before(head: Head, at: i64) -> i64 {
+    let start = at
+    for chunk in head.chunks { if chunk.run.start < at { start = std.num.min(chunk.run.end, at) } }
+    start
+}
+
+/// How many samples `unpack` would give.
+fn Head.count_within(head: Head, from: i64, to: i64) -> u64 {
+    let count: u64 = 0
+    for chunk in head.chunks { if chunk.overlaps(from, to) { count += chunk.run.count } }
+    count
+}
+
+/// The bytes of a head and what they hold.
+struct PackedHead {
+    bytes: Vec<u8>
+    extent: Extent
+}
+
+/// Adds samples, which must be in order. A sample at a time the head already
+/// has replaces it. Returns `None` if that changes nothing, as when the same
+/// samples are sent twice.
+fn Head.with(head: Head, mut zstd: compress.Zstd, series: i64, more: Samples) -> Option<PackedHead> fails { base.Error } {
+    let kept = head.full_chunks_before(more.times[0])
+    let open = Samples.new()
+    for chunk in head.chunks[kept..] { head.unpack_chunk(mut zstd, chunk, mut open)? }
+    let merged = merge(open, more)
+    if merged.times == open.times && have_same_bits(merged.values, open.values) { return .None }
+    let count = merged.len()
+    for chunk in head.chunks[..kept] { count += chunk.run.count }
+    if count > MOST_IN_HEAD {
+        fail base.Error.new(.Limit, "$count samples not packed yet, a series holds $MOST_IN_HEAD: packing has not caught up")
+    }
+    let start = if kept > 0 { head.chunks[0].run.start } else { merged.times[0] }
+    let bytes = head.write(mut zstd, series, kept, count, merged)?
+    .Some(PackedHead { bytes, extent: Extent { count, start, end: merged.times[merged.len() - 1] } })
+}
+
+/// How many chunks from the front a write from `at` on leaves alone. The last
+/// chunk is open until it is full.
+fn Head.full_chunks_before(head: Head, at: i64) -> u64 {
+    let kept: u64 = 0
+    for chunk in head.chunks {
+        if chunk.run.count < MOST_IN_RUN || chunk.run.end >= at { break }
+        kept += 1
+    }
+    kept
+}
+
+/// The head of `samples`, which are in order, or no bytes if there are none.
+fn pack_head(mut zstd: compress.Zstd, series: i64, samples: Samples) -> Vec<u8> fails { base.Error } {
+    if samples.len() == 0 { return [] }
+    Head.empty().write(mut zstd, series, 0, samples.len(), samples)?
+}
+
+/// Copies the first `kept` chunks and packs `samples` after them. `count` is
+/// how many samples that makes.
+priv fn Head.write(head: Head, mut zstd: compress.Zstd, series: i64, kept: u64, count: u64, samples: Samples) -> Vec<u8> fails { base.Error } {
+    let out: Vec<u8> = [HEAD_VERSION]
+    compress.put_count(mut out, count)
+    for chunk in head.chunks[..kept] { out.push_bytes(chunk.whole.of(head.bytes)) }
+    let from: u64 = 0
+    while from < samples.len() {
+        let to = std.num.min(from + MOST_IN_RUN, samples.len())
+        put_chunk(mut out, mut zstd, samples.times.view_of()[from..to], samples.values.view_of()[from..to])?
+        from = to
+    }
+    out.push_u32_le(std.hash.crc32_from(checksum_of_series(series), out))
+    if out.len() > MOST_HEAD_BYTES {
+        fail base.Error.new(.Limit, "a head past $MOST_HEAD_BYTES bytes: packing has not caught up")
+    }
+    out
+}
+
+priv fn put_chunk(mut out: Vec<u8>, mut zstd: compress.Zstd, times: [i64], values: [f64]) fails { base.Error } {
+    let run = RunHead.of(times, values)
+    let body = pack_run(mut zstd, times, values)?
+    compress.put_int(mut out, run.start)
+    compress.put_count(mut out, distance(run.start, run.end))
+    compress.put_count(mut out, run.count)
+    out.push_u64_le(run.first.to_bits())
+    compress.put_count(mut out, body.len())
+    out.push_bytes(body)
+}
+
+/// Both in order of time. At a time that is in both, `new` wins.
+fn merge(old: Samples, new: Samples) -> Samples {
+    let merged = Samples { times: Vec.with_capacity(old.len() + new.len()), values: Vec.with_capacity(old.len() + new.len()) }
+    let i: u64 = 0
+    for j in 0..new.len() {
+        while i < old.len() && old.times[i] < new.times[j] {
+            merged.push(old.times[i], old.values[i])
+            i += 1
+        }
+        if i < old.len() && old.times[i] == new.times[j] { i += 1 }
+        merged.push(new.times[j], new.values[j])
+    }
+    merged.append(old, i, old.len())
+    merged
+}

@@ -1,0 +1,174 @@
+/// The small corrections that turn rounded values back into the real ones.
+///
+/// A block may keep its values rounded to, say, two decimals. For each value
+/// the residual says how many floats away the real one is. Most are 0, so
+/// there are seven ways to write them, and we take the shortest:
+///
+///     zeros     nothing, all are 0
+///     signs     a bitmap of those that are not 0, and a sign for each
+///     bitmap    a bitmap of those that are not 0, and each in the same width
+///     packed    all of them in the same width
+///     sparse    how far the next one that is not 0 is, and its value
+///     varints   all of them as varints
+///     squeezed  those varints through zstd
+namespace metrics
+
+priv const ZEROS: u8 = 0
+priv const SIGNS: u8 = 1
+priv const BITMAP: u8 = 2
+priv const PACKED: u8 = 3
+priv const SPARSE: u8 = 4
+priv const VARINTS: u8 = 5
+priv const SQUEEZED_VARINTS: u8 = 6
+
+fn pack_residuals(mut zstd: compress.Zstd, residuals: [i64]) -> Vec<u8> {
+    let folded: Vec<u64> = [compress.fold(residual) for residual in residuals]
+    let used: Vec<u64> = [i for i in 0..folded.len() if folded[i] != 0]
+    if used.is_empty() { return [ZEROS] }
+    let widest: u64 = 0
+    for number in folded { widest |= number }
+    let width = 64 - widest.leading_zeros()
+    let best = as_varints(folded)
+    keep_shorter(mut best, squeezed_varints(mut zstd, best))
+    keep_shorter(mut best, as_packed(folded, width))
+    keep_shorter(mut best, as_bitmap(folded, used, width))
+    // 1 and 2 are what +1 and -1 fold to.
+    if used.all({ i => folded[i] == 1 || folded[i] == 2 }) { keep_shorter(mut best, as_signs(folded, used)) }
+    keep_shorter(mut best, as_sparse(folded, used))
+    best
+}
+
+priv fn keep_shorter(mut best: Vec<u8>, move other: Vec<u8>) { if other.len() < best.len() { best = move other } }
+
+priv fn as_varints(folded: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = [VARINTS]
+    for number in folded { compress.put_count(mut out, number) }
+    out
+}
+
+priv fn squeezed_varints(mut zstd: compress.Zstd, varints: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [SQUEEZED_VARINTS]
+    out.append_move(zstd.squeeze(varints[1..]))
+    out
+}
+
+priv fn as_packed(folded: [u64], width: u64) -> Vec<u8> {
+    let out: Vec<u8> = [PACKED, width.to_u8()]
+    compress.pack(mut out, folded, width)
+    out
+}
+
+priv fn as_bitmap(folded: [u64], used: [u64], width: u64) -> Vec<u8> {
+    let out: Vec<u8> = [BITMAP, width.to_u8()]
+    put_bitmap(mut out, used, folded.len())
+    let numbers: Vec<u64> = [folded[i] for i in used]
+    compress.pack(mut out, numbers, width)
+    out
+}
+
+priv fn as_signs(folded: [u64], used: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = [SIGNS]
+    put_bitmap(mut out, used, folded.len())
+    let negative: Vec<u64> = [folded[i] & 1 for i in used]
+    compress.pack(mut out, negative, 1)
+    out
+}
+
+priv fn put_bitmap(mut out: Vec<u8>, used: [u64], count: u64) {
+    let start = out.len()
+    for _ in 0..(count + 7) / 8 { out.push(0) }
+    for i in used { out[start + i / 8] = out[start + i / 8] | (1u8 << (i % 8).to_u8()) }
+}
+
+priv fn as_sparse(folded: [u64], used: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = [SPARSE]
+    let after: u64 = 0
+    for i in used {
+        compress.put_count(mut out, i + 1 - after)
+        compress.put_count(mut out, folded[i])
+        after = i + 1
+    }
+    out
+}
+
+/// Reads exactly `count` residuals.
+fn unpack_residuals(mut zstd: compress.Zstd, bytes: [u8], count: u64) -> Vec<i64> fails { base.Error } {
+    if count >= MOST_IN_RUN || bytes.is_empty() { fail corrupt("the bounds of a grid's residuals") }
+    let rest = bytes[1..]
+    if bytes[0] == SQUEEZED_VARINTS { return read_varints(zstd.expand(rest, 10 * MOST_IN_RUN)?, count)? }
+    match bytes[0] {
+        ZEROS => {
+            if !rest.is_empty() { fail corrupt("bytes after residuals that are all 0") }
+            Vec.filled(count, 0)
+        }
+        VARINTS => read_varints(rest, count)?
+        SPARSE => read_sparse(rest, count)?
+        PACKED => {
+            if rest.is_empty() { fail corrupt("the width of a grid's residuals") }
+            let numbers = read_packed(rest[1..], count, rest[0].to_u64())?
+            [compress.unfold(number) for number in numbers]
+        }
+        SIGNS => read_bitmap(rest, count, .None)?
+        BITMAP => {
+            if rest.is_empty() { fail corrupt("the width of a grid's residuals") }
+            read_bitmap(rest[1..], count, .Some(rest[0].to_u64()))?
+        }
+        _ => fail corrupt("a grid's residuals in a way we don't know")
+    }
+}
+
+priv fn read_varints(bytes: [u8], count: u64) -> Vec<i64> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let residuals: Vec<i64> = [reader.int() for _ in 0..count]
+    reader.finish()?
+    residuals
+}
+
+priv fn read_sparse(bytes: [u8], count: u64) -> Vec<i64> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let residuals: Vec<i64> = Vec.filled(count, 0)
+    let after: u64 = 0
+    while reader.left() > 0 {
+        let gap = reader.count(count - after)
+        let value = reader.int()
+        reader.check()?
+        if gap == 0 { fail corrupt("a grid's residual does not move on") }
+        after += gap
+        residuals[after - 1] = value
+    }
+    residuals
+}
+
+/// Fails unless `bytes` are exactly `count` numbers and zero padding.
+priv fn read_packed(bytes: [u8], count: u64, width: u64) -> Vec<u64> fails { base.Error } {
+    if width > 64 || bytes.len() != compress.packed_len(count, width) { fail corrupt("the length of a grid's residuals") }
+    check_padding(bytes, count * width)?
+    compress.unpack(bytes, count, width)
+}
+
+/// The bits of the last byte past `used` must be zero.
+priv fn check_padding(bytes: [u8], used: u64) fails { base.Error } {
+    if used % 8 != 0 && bytes[bytes.len() - 1].to_u64() >> (used % 8) != 0 { fail corrupt("the padding of a grid's residuals") }
+}
+
+/// Without a `width` the numbers are signs, one bit each.
+priv fn read_bitmap(bytes: [u8], count: u64, width: Option<u64>) -> Vec<i64> fails { base.Error } {
+    let length = (count + 7) / 8
+    if bytes.len() < length { fail corrupt("the bitmap of a grid's residuals") }
+    let bitmap = bytes[..length]
+    check_padding(bitmap, count)?
+    let used: u64 = 0
+    for byte in bitmap { used += byte.popcount().to_u64() }
+    let numbers = read_packed(bytes[length..], used, width ?? 1)?
+    let residuals = Vec.with_capacity<i64>(count)
+    let next: u64 = 0
+    for i in 0..count {
+        if (bitmap[i / 8].to_u64() >> (i % 8)) & 1 == 0 {
+            residuals.push(0)
+            continue
+        }
+        residuals.push(if width.is_some() { compress.unfold(numbers[next]) } else { 1 - 2 * numbers[next].to_i64() })
+        next += 1
+    }
+    residuals
+}

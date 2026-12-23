@@ -1,0 +1,80 @@
+/// Arithmetic on the 35 words of an exact sum, always without a sign.
+namespace metrics
+
+/// What a division left over, compared with one unit of the result.
+@derive(Copy, Eq)
+priv enum Rest { Nothing, BelowHalf, Half, AboveHalf }
+
+/// The float nearest to `words` units and `rest`. In the middle between two,
+/// the even one.
+///
+/// The bits of a positive float, read as an integer, grow with the float. So
+/// we can put the exponent and the mantissa together with a plain addition:
+/// a mantissa that rounds up too far moves into the exponent by itself.
+priv fn nearest_float(words: [u64; 35], rest: Rest) -> f64 {
+    let length = length_in_bits(words)
+    let shift = length.saturating_sub(53)
+    let mantissa = shifted_right(words, shift)[0]
+    let up = if shift == 0 {
+        rest == .AboveHalf || (rest == .Half && mantissa & 1 == 1)
+    } else {
+        let at_least_half = (words[(shift - 1) / 64] >> ((shift - 1) % 64)) & 1 == 1
+        let above_half = trailing_zeros(words) < shift - 1 || rest != .Nothing
+        at_least_half && (above_half || mantissa & 1 == 1)
+    }
+    let bits = (shift << 52) + mantissa + (if up { 1 } else { 0 })
+    let infinity: u64 = 0x7ff0_0000_0000_0000
+    std.f64.from_bits(std.num.min(bits, infinity))
+}
+
+/// Where the highest 1 is, counted from 1. Zero has none, so 0.
+priv fn length_in_bits(words: [u64; 35]) -> u64 {
+    for i in 0..words.len() {
+        let place = words.len() - 1 - i
+        if words[place] != 0 { return place * 64 + 64 - words[place].leading_zeros() }
+    }
+    0
+}
+
+/// How many zeros are below the lowest 1. For zero, all of them.
+priv fn trailing_zeros(words: [u64; 35]) -> u64 {
+    for i in 0..words.len() {
+        if words[i] != 0 { return i * 64 + words[i].trailing_zeros() }
+    }
+    words.len() * 64
+}
+
+priv fn shifted_right(words: [u64; 35], by: u64) -> [u64; 35] {
+    let out: [u64; 35] = [0; 35]
+    let whole = by / 64
+    let bits = by % 64
+    for i in whole..words.len() {
+        let above = if i + 1 < words.len() { words[i + 1] } else { 0 }
+        out[i - whole] = (words[i] >> bits) | ((above << 1) << (63 - bits))
+    }
+    out
+}
+
+priv fn multiply(mut words: [u64; 35], factor: u64) {
+    if factor == 1 { return }
+    let carry: u64 = 0
+    for word in mut words {
+        let product = std.u64.mul_wide(word, factor)
+        let (low, over) = std.u64.add_carry(product.lo, carry, 0)
+        word = low
+        carry = product.hi + over
+    }
+}
+
+/// Divides in place and returns what is left over. `divisor` is not 0.
+priv fn divide(mut words: [u64; 35], divisor: u64) -> u64 {
+    let left: u64 = 0
+    for i in 0..words.len() {
+        let place = words.len() - 1 - i
+        // What is left is always below the divisor, so this can't overflow.
+        let (quotient, rest) = std.u64.div_rem_wide(std.u64.Wide { hi: left, lo: words[place] }, divisor) ?? (0, 0)
+        words[place] = quotient
+        left = rest
+    }
+    left
+}

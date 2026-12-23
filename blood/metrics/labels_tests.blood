@@ -1,0 +1,49 @@
+namespace metrics
+
+priv fn labels_of_cpu(pairs: [(str, str)]) -> Labels fails { base.Error } {
+    let labels: Vec<Label> = [Label { name: pair.0.clone(), value: pair.1.clone() } for pair in pairs]
+    Labels.of("cpu", labels)?
+}
+
+// contract: MET-02
+test "a series is its name and its labels in any order" {
+    let one = labels_of_cpu([("zone", "a"), ("host", "web-1"), ("Region", "eu")])?
+    let names: Vec<str> = [label.name.clone() for label in one.pairs()]
+    assert names == ["Region", "__name__", "host", "zone"]
+    assert "$one" == "cpu{Region=\"eu\",host=\"web-1\",zone=\"a\"}"
+    assert one.name() == "cpu" && one.without_name().len() == 3
+    assert one.digest() == labels_of_cpu([("host", "web-1"), ("Region", "eu"), ("zone", "a")])?.digest()
+    assert one.digest() != labels_of_cpu([("host", "web-1"), ("Region", "eu"), ("zone", "b")])?.digest()
+    // A name and a value can't run into each other.
+    assert labels_of_cpu([("ab", "c")])?.digest() != labels_of_cpu([("a", "bc")])?.digest()
+    assert "${Labels.of("up", [])?}" == "up"
+}
+
+test "a value is printed as prometheus escapes it" {
+    let say = Labels.of("say", [Label { name: "text", value: "a \"b\" \\ c\nd" }])?
+    assert "$say" == "say{text=\"a \\\"b\\\" \\\\ c\\nd\"}"
+}
+
+priv fn why_refused(name: str, label: str, value: str) -> str {
+    message_of(try Labels.of(name, [Label { name: label.clone(), value: value.clone() }]))
+}
+
+test "a series past a bound or with a label of the stores is refused" {
+    assert why_refused("", "a", "b").contains("needs a name")
+    assert why_refused("cpu", "__host", "a").contains("the store's own")
+    assert why_refused("cpu", "", "a").contains("1 to 256 bytes")
+    assert why_refused("cpu", "n".repeat(257), "a").contains("1 to 256 bytes")
+    assert why_refused("cpu", "host", "v".repeat(4097)).contains("4096 bytes at most")
+    let many: Vec<Label> = [Label { name: "l$n", value: "" } for n in 0..128u64]
+    assert message_of(try Labels.of("cpu", many)).contains("129 labels")
+    let heavy: Vec<Label> = [Label { name: "l$n", value: "v".repeat(4000) } for n in 0..5u64]
+    assert message_of(try Labels.of("cpu", heavy)).contains("bytes of labels")
+    assert message_of(try labels_of_cpu([("a", "1"), ("a", "2")])).contains("twice")
+}
+
+test "label ids read back and refuse what does not increase" {
+    assert unpack_label_ids(pack_label_ids([40, 3, 1_000_000, 7]))? == [3i64, 7, 40, 1_000_000]
+    assert is_corrupt(try unpack_label_ids([2, 3, 0]))
+    assert is_corrupt(try unpack_label_ids([0]))
+    assert is_corrupt(try unpack_label_ids([2, 3]))
+}

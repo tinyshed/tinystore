@@ -1,0 +1,106 @@
+namespace metrics
+
+/// Every page of a query, one after the other. Checks that each has at most
+/// `limit` samples and that only the last one may have none.
+priv fn Fixture.pages(f: Fixture, query: Query, limit: u64) -> Vec<SeriesPage> needs { sqlite.Lib, std.sys.Clock, std.r#test.Asserts } fails { base.Error } {
+    let pages: Vec<SeriesPage> = [f.stats.read(query.clone().limit(limit))?]
+    while pages[pages.len() - 1].next is .Some(next) {
+        assert count_samples(pages[pages.len() - 1].series) > 0
+        let page = f.stats.read(query.clone().limit(limit).after(next))?
+        assert count_samples(page.series) <= limit
+        pages.push(move page)
+    }
+    pages
+}
+
+priv fn count_samples(series: [Series]) -> u64 {
+    let count: u64 = 0
+    for one in series { count += one.samples.len() }
+    count
+}
+
+/// Joins what the pages cut.
+priv fn joined(pages: [SeriesPage]) -> Vec<Series> {
+    let joined: Vec<Series> = []
+    for page in pages {
+        for series in page.series {
+            let goes_on = !joined.is_empty() && "${joined[joined.len() - 1]}" == "$series"
+            if !goes_on {
+                joined.push(series.clone())
+                continue
+            }
+            let last = joined.len() - 1
+            for sample in series.samples { joined[last].samples.push(sample) }
+        }
+    }
+    joined
+}
+
+priv fn are_same_series(a: [Series], b: [Series]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if "${a[i]}" != "${b[i]}" || !have_same_samples(a[i].samples, b[i].samples) { return false } }
+    true
+}
+
+priv fn host_gauge(now: i64, host: str, count: u64, step: i64) -> Series {
+    gauge_until(now, "cpu", count, step, { i => i.to_f64() * 0.5 - 7.0 }).label("host", host)
+}
+
+// contract: MET-17
+test "pages followed by next give the whole read once and in order" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // Three hosts with blocks and a head after them, and one that is old.
+        let old = Series.gauge("cpu").label("host", "old").sample(START - 3 * HOUR, 1.0)
+        f.stats.ingest([
+            host_gauge(START, "a", 1000, 15 * SECOND), host_gauge(START, "b", 37, MINUTE)
+            host_gauge(START, "c", 2401, 15 * SECOND), old
+        ])?
+        let _ = f.stats.maintain()?
+        pass(20 * MINUTE)
+        let now = START + 20 * MINUTE
+        f.stats.ingest([host_gauge(now, "a", 80, 15 * SECOND), host_gauge(now, "c", 80, 15 * SECOND)])?
+        let query = Query.of("cpu").since(std.time.seconds(36_000))
+        let whole = f.stats.read(query)?.series
+        assert count_samples(whole) == 3519
+        let limits: Vec<u64> = [7, 240, 1000, 3518, 3519, 100_000]
+        for limit in limits { assert are_same_series(joined(f.pages(query, limit)?), whole) }
+        let range = Query.of("cpu").from(now - HOUR).to(now)
+        assert are_same_series(joined(f.pages(range, 100)?), f.stats.read(range)?.series)
+    }
+}
+
+// contract: MET-17
+test "a page stops before the samples it may decode and pages keep the first ones clock" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "ping", 90_000, SECOND) { i => i.to_f64() }])?
+        let _ = f.stats.maintain()?
+        let query = Query.of("ping").since(std.time.seconds(90_000))
+        let first = f.stats.read(query.clone().limit(10_000))?
+        assert first.series[0].samples.len() == 10_000
+        let .Some(next) = first.next else { assert false; return }
+        pass(HOUR)
+        f.stats.ingest([Series.gauge("ping").sample(START + HOUR, -1.0)])?
+        let second = f.stats.read(query.clone().limit(10_000).after(next))?
+        assert second.series[0].samples[0].value == 10_000.0
+        let other = Query.of("ping").since(std.time.seconds(80_000)).limit(10_000).after(next)
+        assert testing.kind_of(try f.stats.read(other)) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: MET-17
+test "a page goes on past the series one portion takes" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let hosts: Vec<Series> = [Series.gauge("up").label("host", "$n").sample(START, n.to_f64()) for n in 0..1001u64]
+        f.stats.ingest(hosts)?
+        let query = Query.of("up").since(std.time.seconds(3600))
+        let sizes: Vec<u64> = [page.series.len() for page in f.pages(query, 400)?]
+        assert sizes == [400u64, 400, 201]
+        assert f.pages(query, 100_000)?.len() == 1
+    }
+}

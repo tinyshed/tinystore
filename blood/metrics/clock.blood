@@ -1,0 +1,66 @@
+/// A clock: the times of all blocks of a group in one row.
+///
+/// Series that are written together have the same times. They then share one
+/// clock, and the times are stored once for all of them.
+///
+///     clock = 2 | blocks | each block | crc-32
+///     block = start | end - start | samples | length of the steps | steps
+///
+/// A start is written as its distance from the end of the block before. In
+/// version 1 it was written whole. We still read that.
+namespace metrics
+
+/// The most bytes of a clock.
+const MOST_CLOCK: u64 = 65_536
+const MOST_BLOCKS: u64 = 32
+
+priv const CLOCK_VERSION: u8 = 2
+priv const WITH_WHOLE_STARTS: u8 = 1
+/// Ten bytes for every step and a few around them.
+priv const MOST_STEPS: u64 = 10 * MOST_IN_RUN + 32
+
+fn pack_clock(blocks: [BlockTimes]) -> Vec<u8> {
+    let out: Vec<u8> = [CLOCK_VERSION, blocks.len().to_u8()]
+    for i in 0..blocks.len() {
+        let block = blocks[i]
+        compress.put_int(mut out, if i == 0 { block.start } else { block.start.wrapping_sub(blocks[i - 1].end) })
+        compress.put_count(mut out, distance(block.start, block.end))
+        compress.put_count(mut out, block.count)
+        compress.put_count(mut out, block.steps.len())
+        out.push_bytes(block.steps)
+    }
+    out.push_u32_le(std.hash.crc32(out))
+    out
+}
+
+/// The steps of a block are only checked when it lists its times: many blocks
+/// are answered from their summary and never do.
+fn unpack_clock(bytes: [u8]) -> Vec<BlockTimes> fails { base.Error } {
+    if bytes.len() < 6 || bytes.len() > MOST_CLOCK { fail corrupt("a clock's length") }
+    let content = bytes[..bytes.len() - 4]
+    if std.hash.crc32(content) != std.bytes.load_u32_le(bytes, content.len()) { fail corrupt("a clock's checksum") }
+    let reader = compress.Reader.of(content)
+    let version = reader.byte()
+    if version != CLOCK_VERSION && version != WITH_WHOLE_STARTS { fail corrupt("a clock's version") }
+    let count = reader.byte().to_u64()
+    if count == 0 || count > MOST_BLOCKS { fail corrupt("how many blocks a clock has") }
+    let blocks = Vec.with_capacity<BlockTimes>(count)
+    for i in 0..count {
+        let end_before = if i == 0 { Option<i64>.None } else { Option<i64>.Some(blocks[i - 1].end) }
+        blocks.push(read_block_times(mut reader, version, end_before)?)
+    }
+    reader.finish()?
+    blocks
+}
+
+priv fn read_block_times(mut reader: compress.Reader, version: u8, end_before: Option<i64>) -> BlockTimes fails { base.Error } {
+    let given = reader.int()
+    let span = reader.uvarint()
+    let count = reader.count(MOST_IN_RUN)
+    let steps = reader.counted(MOST_STEPS).to_vec()
+    reader.check()?
+    let start = if version == CLOCK_VERSION && end_before is .Some(end) { end.wrapping_add(given) } else { given }
+    if span >= distance(start, std.i64.MAX) || count == 0 { fail corrupt("the extent of a clock's block") }
+    if end_before is .Some(end) && start <= end { fail corrupt("a clock whose blocks overlap") }
+    BlockTimes { start, end: later(start, span), count, steps }
+}

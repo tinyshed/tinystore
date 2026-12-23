@@ -1,0 +1,236 @@
+/// The SQL about the state of a series and its head. One small function for
+/// each statement.
+namespace metrics
+
+/// All we know about a series, with its name and its head.
+struct SeriesState {
+    id: i64
+    name: i64
+    kind: Kind
+    /// How long its name keeps samples, in milliseconds.
+    keep: i64
+    /// The time of its newest sample ever.
+    max_seen: i64
+    /// Everything before this is packed. None if nothing is.
+    sealed_before: Option<i64>
+    /// Goes up with every change of the head.
+    version: i64
+    /// Enough samples wait to make a block.
+    is_ready: bool
+    /// When its oldest sample gets too old.
+    due: Option<i64>
+    oldest: i64
+    hint: GridHint
+    /// Why it takes no more samples, if it was found damaged.
+    failure: Option<str>
+    extent: Extent
+    head: Vec<u8>
+}
+
+priv const STATE: str = "select s.id, s.name, n.kind, n.keep, st.max_seen, st.sealed_before, st.version, st.ready,
+    st.due, st.oldest, st.scale, st.failed_at, st.failure, st.head_count, st.head_start, st.head_end, h.body
+    from series s join names n on n.id = s.name join series_state st on st.series_id = s.id
+    left join heads h on h.series_id = s.id where "
+
+fn state_by_digest(mut c: sqlite.Connection, digest: [u8]) -> Option<SeriesState> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("${STATE}s.identity = ?1")?
+    defer select.reset()
+    select.blob(1, digest)?
+    read_state(select)?
+}
+
+fn state_of_series(mut c: sqlite.Connection, series: i64) -> Option<SeriesState> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("${STATE}s.id = ?1")?
+    defer select.reset()
+    select.int(1, series)?
+    read_state(select)?
+}
+
+priv fn read_state(select: sqlite.Statement) -> Option<SeriesState> needs { sqlite.Lib } fails { base.Error } {
+    if !select.step("read a series' state")? { return .None }
+    let failure = if select.is_null(11) { Option<str>.None } else { Option<str>.Some(select.text_at(12)?) }
+    .Some(SeriesState {
+        id: select.int_at(0)
+        name: select.int_at(1)
+        kind: Kind.parse(select.text_at(2)?)?
+        keep: select.int_or_null_at(3) ?? DEFAULT_KEEP
+        max_seen: select.int_at(4)
+        sealed_before: select.int_or_null_at(5)
+        version: select.int_at(6)
+        is_ready: select.int_at(7) != 0
+        due: select.int_or_null_at(8)
+        oldest: select.int_at(9)
+        hint: GridHint.from_column(select.int_at(10))
+        failure
+        extent: extent_at(select, 13)
+        head: select.bytes_at(16)
+    })
+}
+
+/// Reads the columns `head_count`, `head_start` and `head_end`.
+fn extent_at(select: sqlite.Statement, column: i32) -> Extent needs { sqlite.Lib } {
+    Extent { count: select.int_at(column).to_u64(), start: select.int_at(column + 1), end: select.int_at(column + 2) }
+}
+
+/// What a read needs to know of a series.
+struct WaitingSamples {
+    extent: Extent
+    /// Retention took samples, or would if it ran now.
+    is_trimmed: bool
+    /// Empty if the head has nothing in the range.
+    head: Vec<u8>
+}
+
+/// None if the series is gone.
+fn samples_waiting(mut c: sqlite.Connection, series: i64, from: i64, to: i64, now: i64) -> Option<WaitingSamples> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select st.trimmed = 1 or (st.due is not null and st.due <= ?4),
+    st.head_count, st.head_start, st.head_end,
+    case when st.head_end >= ?2 and st.head_start < ?3 then h.body end
+    from series_state st left join heads h on h.series_id = st.series_id where st.series_id = ?1")?
+    defer select.reset()
+    select.int(1, series)?
+    select.int(2, from)?
+    select.int(3, to)?
+    select.int(4, now)?
+    if !select.step("read a series' head")? { return .None }
+    .Some(WaitingSamples { is_trimmed: select.int_at(0) != 0, extent: extent_at(select, 1), head: select.bytes_at(4) })
+}
+
+/// Takes the head out of the state and splits it into its chunks.
+fn SeriesState.open_head(mut state: SeriesState) -> Head fails { base.Error } {
+    if state.extent.count == 0 && state.head.is_empty() { return Head.empty() }
+    if state.extent.count == 0 || state.head.is_empty() { fail corrupt("a head that is not its state's") }
+    Head.parse(state.id, state.extent, std.mem.take(mut state.head))?
+}
+
+/// Takes the head out of the state and unpacks every sample of it.
+fn SeriesState.waiting_samples(mut state: SeriesState, mut zstd: compress.Zstd) -> Samples fails { base.Error } {
+    let head = state.open_head()?
+    let samples = Samples.new()
+    head.unpack(mut zstd, std.i64.MIN, std.i64.MAX, mut samples)?
+    samples
+}
+
+fn insert_state(mut c: sqlite.Connection, series: i64, name: i64, first: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into series_state (series_id, name, oldest, max_seen) values (?1, ?2, ?3, ?3)")?
+    insert.int(1, series)?
+    insert.int(2, name)?
+    insert.int(3, first)?
+    let _ = insert.run("start a series' state")?
+}
+
+fn delete_state(mut c: sqlite.Connection, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from series_state where series_id = ?1")?
+    delete.int(1, series)?
+    let _ = delete.run("remove a series' state")?
+}
+
+/// `ready` and `due` have indexes. Setting them writes the index again even if
+/// the value stays the same, so they have statements of their own.
+fn set_extent(mut c: sqlite.Connection, series: i64, max_seen: i64, extent: Extent) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set max_seen = ?2, version = version + 1,
+    head_count = ?3, head_start = ?4, head_end = ?5 where series_id = ?1")?
+    update.int(1, series)?
+    update.int(2, max_seen)?
+    bind_extent(update, 3, extent)?
+    let _ = update.run("write a series' state")?
+}
+
+priv fn bind_extent(statement: sqlite.Statement, at: i32, extent: Extent) needs { sqlite.Lib } fails { base.Error } {
+    let has_samples = extent.count > 0
+    statement.int(at, extent.count.to_i64())?
+    statement.int_or_null(at + 1, if has_samples { Option<i64>.Some(extent.start) } else { Option<i64>.None })?
+    statement.int_or_null(at + 2, if has_samples { Option<i64>.Some(extent.end) } else { Option<i64>.None })?
+}
+
+fn set_ready(mut c: sqlite.Connection, series: i64, is_ready: bool) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set ready = ?2 where series_id = ?1")?
+    update.int(1, series)?
+    update.int(2, if is_ready { 1 } else { 0 })?
+    let _ = update.run("write whether a series is ready")?
+}
+
+fn set_due(mut c: sqlite.Connection, series: i64, due: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set due = ?2 where series_id = ?1")?
+    update.int(1, series)?
+    update.int_or_null(2, due)?
+    let _ = update.run("write when a series is due")?
+}
+
+fn set_oldest(mut c: sqlite.Connection, series: i64, oldest: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set oldest = ?2 where series_id = ?1")?
+    update.int(1, series)?
+    update.int(2, oldest)?
+    let _ = update.run("move a series' oldest sample")?
+}
+
+/// Remembers that retention took samples of the series, so that nobody counts
+/// the step from one of them.
+fn set_trimmed(mut c: sqlite.Connection, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set trimmed = 1 where series_id = ?1")?
+    update.int(1, series)?
+    let _ = update.run("mark a series as trimmed")?
+}
+
+/// Everything before `sealed_before` is in blocks now.
+fn set_sealed(mut c: sqlite.Connection, series: i64, sealed_before: i64, hint: GridHint) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set sealed_before = ?2, scale = ?3 where series_id = ?1")?
+    update.int(1, series)?
+    update.int(2, sealed_before)?
+    update.int(3, hint.to_column())?
+    let _ = update.run("move what a series has sealed")?
+}
+
+/// Stops a damaged series from taking samples. Keeps the first reason.
+fn set_failure(mut c: sqlite.Connection, series: i64, at: i64, why: str) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update series_state set failed_at = ?2, failure = ?3
+    where series_id = ?1 and failed_at is null")?
+    update.int(1, series)?
+    update.int(2, at)?
+    // The column takes 1024 characters.
+    update.text(3, why[..why.floor_char_boundary(1024)].clone())?
+    let _ = update.run("suspend a series")?
+}
+
+/// Writes a head that has grown.
+fn save_head(mut c: sqlite.Connection, series: i64, head: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let upsert = c.statement("insert into heads (series_id, body) values (?1, ?2)
+    on conflict (series_id) do update set body = excluded.body")?
+    upsert.int(1, series)?
+    upsert.blob(2, head)?
+    let _ = upsert.run("write a series' head")?
+}
+
+/// Writes a head that got smaller, or removes it if it is empty. We delete the
+/// row and insert it again: SQLite only joins half-empty pages on a delete, so
+/// otherwise the file would stay as large as the heads once were.
+fn shrink_head(mut c: sqlite.Connection, series: i64, head: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from heads where series_id = ?1")?
+    delete.int(1, series)?
+    let _ = delete.run("remove a head")?
+    if !head.is_empty() { save_head(mut c, series, head)? }
+}
+
+/// Series after `after` that have enough samples for a block.
+fn ready_series(mut c: sqlite.Connection, after: i64, most: u64) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select series_id from series_state where ready = 1 and failed_at is null
+    and series_id > ?1 order by series_id limit cast(?2 as integer)")?
+    defer select.reset()
+    select.int(1, after)?
+    select.int(2, most.to_i64())?
+    let ids: Vec<i64> = []
+    while select.step("find the series ready to pack")? { ids.push(select.int_at(0)) }
+    ids
+}
+
+/// Series with a sample that is too old by now, the longest overdue first.
+fn due_series(mut c: sqlite.Connection, now: i64, most: u64) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select series_id from series_state where due is not null and due <= ?1
+    and failed_at is null order by due, series_id limit cast(?2 as integer)")?
+    defer select.reset()
+    select.int(1, now)?
+    select.int(2, most.to_i64())?
+    let ids: Vec<i64> = []
+    while select.step("find what names keep no longer")? { ids.push(select.int_at(0)) }
+    ids
+}

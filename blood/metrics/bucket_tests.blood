@@ -1,0 +1,61 @@
+namespace metrics
+
+/// The bucket of one series: a minute with these values.
+priv fn bucket_with(before: Option<f64>, values: [f64], op: Op) -> Bucket {
+    let open = OpenBucket { at: 0, start: 0, end: MINUTE, sum: Exact.zero(), before }
+    open.add(values, op)
+    let group = GroupBucket.like(open)
+    group.join(open, op)
+    group.answer(0, op) ?? Bucket { at: 0, value: .None }
+}
+
+priv fn value_with(before: Option<f64>, values: [f64], op: Op) -> f64 { bucket_with(before, values, op).value ?? std.f64.NAN }
+
+test "an increase counts a reset as its new value and a first step from the sample before" {
+    let alone = bucket_with(.None, [100.0, 110.0, 5.0, 20.0], .Increase)
+    assert alone.value == .Some(30.0) && alone.resets == 1 && alone.samples == 4
+    let stepped = bucket_with(.Some(90.0), [100.0, 110.0, 5.0, 20.0], .Increase)
+    assert stepped.value == .Some(40.0) && stepped.resets == 1
+    let reset_into = bucket_with(.Some(500.0), [2.0, 3.0], .Increase)
+    assert reset_into.value == .Some(3.0) && reset_into.resets == 1
+    // 30 in a minute.
+    assert value_with(.Some(0.0), [30.0], .Rate) == 0.5
+}
+
+test "a delta is the last sample less the one before the first" {
+    assert value_with(.None, [5.0, 9.0, 7.0], .Delta) == 2.0
+    assert value_with(.Some(1.0), [5.0, 9.0, 7.0], .Delta) == 6.0
+    assert value_with(.Some(7.5), [7.0], .Delta) == -0.5
+}
+
+// contract: MET-04
+test "sums are exact and rounded once" {
+    // No infinity on the way.
+    assert value_with(.None, [1e308, 1e308, -1e308], .Sum) == 1e308
+    assert value_with(.None, [0.1, 0.2], .Sum) == 0.30000000000000004
+    assert value_with(.None, [1.0, 2.0, 2.0], .Avg) == 5.0f64 / 3.0f64
+    // More than a float holds.
+    assert value_with(.None, [std.f64.MAX, std.f64.MAX], .Sum) == std.f64.INFINITY
+    assert value_with(.None, [4.0, 4.0, 4.0], .Count) == 3.0
+}
+
+test "the least and the greatest put minus zero before plus zero and ends keep their bits" {
+    let minus_zero: u64 = 0x8000_0000_0000_0000
+    assert value_with(.None, [0.0, -0.0, 0.0], .Min).to_bits() == minus_zero
+    assert value_with(.None, [0.0, -0.0, 0.0], .Max).to_bits() == 0
+    assert value_with(.None, [-0.0, 1.0], .First).to_bits() == minus_zero
+    assert value_with(.None, [1.0, -0.0], .Last).to_bits() == minus_zero
+}
+
+test "a group adds its series buckets and rounds once" {
+    let group = GroupBucket { start: 0, end: MINUTE, sum: Exact.zero() }
+    let series: Vec<Vec<f64>> = [[0.5, 0.25], [1.0, 2.0], [1e308, -1e308]]
+    for values in series {
+        let open = OpenBucket { at: 0, start: 0, end: MINUTE, sum: Exact.zero() }
+        open.add(values, .Avg)
+        group.join(open, .Avg)
+    }
+    let .Some(answer) = group.answer(0, .Avg) else { fail base.Error.new(.Internal, "no answer") }
+    // The sum of all samples over their count.
+    assert answer.value == .Some(0.625) && answer.samples == 6
+}

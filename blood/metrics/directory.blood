@@ -1,0 +1,207 @@
+/// A group is up to 32 blocks of one series. Its directory is one row that
+/// says for each block what it needs to be found and summed up:
+///
+///     directory = 1 | blocks | live, 4 bytes | outside, 4 bytes | squeezed | entries | crc-32
+///     entry     = first value | flags | the summary | the body's length | the body or its id
+///
+/// `live` and `outside` have a bit for each block: it still counts, and its
+/// body is in a row of its own. Bodies of up to 16 bytes are kept right here.
+namespace metrics
+
+/// The most bytes of a directory.
+const MOST_DIRECTORY: u64 = 8192
+/// Entries may fill this much before zstd. The rest is for what is around them.
+const MOST_ENTRIES: u64 = MOST_DIRECTORY - 128
+/// A body this short is kept in the directory.
+const MOST_INSIDE: u64 = 16
+
+priv const DIRECTORY_VERSION: u8 = 1
+priv const BEFORE_ENTRIES: u64 = 11
+
+struct Block {
+    times: BlockTimes
+    first: f64
+    summary: Summary
+    body_length: u64
+    /// The row of `payloads` with the body, or 0 if it is inside. It never
+    /// changes, so blocks can move to another group without being copied.
+    payload: i64
+    /// Empty while the body is outside and nobody has read it yet.
+    body: Vec<u8>
+}
+
+fn Block.is_outside(block: Block) -> bool { block.body_length > MOST_INSIDE }
+
+struct Group {
+    series: i64
+    start: i64
+    end: i64
+    clock: i64
+    /// Bit `i` is set while block `i` counts. Retention clears it.
+    live: u32
+    blocks: Vec<Block>
+}
+
+/// A group as its row has it.
+struct GroupRow {
+    series: i64
+    start: i64
+    end: i64
+    clock: i64
+    directory: Vec<u8>
+}
+
+fn Group.is_live(group: Group, i: u64) -> bool { (group.live >> i.to_u32()) & 1 == 1 }
+
+/// The bits of the first `count` blocks.
+fn first_bits(count: u64) -> u32 { std.u64.mask_below(count).to_u32() }
+
+/// A checksum to go on from, so that a directory never reads as another
+/// group's.
+priv fn checksum_of_group(series: i64, start: i64, end: i64, clock: i64) -> u32 {
+    let key: Vec<u8> = Vec.with_capacity(32)
+    key.push_u64_le(series.to_u64())
+    key.push_u64_le(start.to_u64())
+    key.push_u64_le(end.to_u64())
+    key.push_u64_le(clock.to_u64())
+    std.hash.crc32(key)
+}
+
+fn pack_directory(mut zstd: compress.Zstd, group: Group) -> Vec<u8> fails { base.Error } {
+    let entries: Vec<u8> = []
+    let outside: u32 = 0
+    for i in 0..group.blocks.len() {
+        put_entry(mut entries, group.blocks[i])
+        if group.blocks[i].is_outside() { outside |= 1u32 << i.to_u32() }
+    }
+    let squeezed = zstd.squeeze(entries)
+    let is_shorter = squeezed.len() < entries.len()
+    let out: Vec<u8> = [DIRECTORY_VERSION, group.blocks.len().to_u8()]
+    out.push_u32_le(group.live)
+    out.push_u32_le(outside)
+    out.push(if is_shorter { 1 } else { 0 })
+    out.append_move(if is_shorter { move squeezed } else { move entries })
+    out.push_u32_le(std.hash.crc32_from(checksum_of_group(group.series, group.start, group.end, group.clock), out))
+    if out.len() > MOST_DIRECTORY {
+        fail base.Error.new(.Limit, "a group's directory of ${out.len()} bytes, $MOST_DIRECTORY at most")
+    }
+    out
+}
+
+/// `times` is the group's clock.
+fn unpack_directory(mut zstd: compress.Zstd, row: GroupRow, move times: Vec<BlockTimes>) -> Group fails { base.Error } {
+    read_directory(mut zstd, row, move times) catch {
+        error => fail error.within("a group of series ${row.series} from ${row.start}")
+    }
+}
+
+priv fn read_directory(mut zstd: compress.Zstd, row: GroupRow, move times: Vec<BlockTimes>) -> Group fails { base.Error } {
+    let bytes: [u8] = row.directory
+    if bytes.len() < BEFORE_ENTRIES + 4 || bytes.len() > MOST_DIRECTORY || bytes[0] != DIRECTORY_VERSION {
+        fail corrupt("its directory's version or length")
+    }
+    let content = bytes[..bytes.len() - 4]
+    let key = checksum_of_group(row.series, row.start, row.end, row.clock)
+    if std.hash.crc32_from(key, content) != std.bytes.load_u32_le(bytes, content.len()) {
+        fail corrupt("its directory's checksum")
+    }
+    let count = content[1].to_u64()
+    let live = std.bytes.load_u32_le(content, 2)
+    let outside = std.bytes.load_u32_le(content, 6)
+    let is_possible = count > 0 && count <= MOST_BLOCKS && count == times.len() && live != 0
+    if !is_possible || (live | outside) & ~first_bits(count) != 0 { fail corrupt("which blocks its directory has") }
+    let group = Group { series: row.series, start: row.start, end: row.end, clock: row.clock, live, blocks: [] }
+    match content[BEFORE_ENTRIES - 1] {
+        0 => read_entries(content[BEFORE_ENTRIES..], move times, outside, mut group.blocks)?
+        1 => read_entries(zstd.expand(content[BEFORE_ENTRIES..], MOST_DIRECTORY)?, move times, outside, mut group.blocks)?
+        _ => fail corrupt("how its directory is packed")
+    }
+    if group.blocks[0].times.start != row.start || group.blocks[count - 1].times.end != row.end {
+        fail corrupt("its first and last times are not its row's")
+    }
+    group
+}
+
+priv fn read_entries(entries: [u8], move times: Vec<BlockTimes>, outside: u32, mut blocks: Vec<Block>) fails { base.Error } {
+    let reader = compress.Reader.of(entries)
+    let i: u32 = 0
+    for block_times in move times {
+        let block = read_entry(mut reader, entries, move block_times, (outside >> i) & 1 == 1)?
+        if block.payload != 0 && blocks.any({ before => before.payload == block.payload }) {
+            fail corrupt("a payload two blocks name")
+        }
+        blocks.push(move block)
+        i += 1
+    }
+    reader.finish()?
+}
+
+/// Bits 0 to 4 say that a number of the summary is the one we would expect if
+/// all values were the same, so it is not written.
+priv const VALID: u8 = 32
+priv const HAS_SUMS: u8 = 64
+
+/// The numbers of a summary in the order an entry has them.
+priv fn Summary.numbers(summary: Summary) -> [f64; 5] {
+    [summary.last, summary.min, summary.max, summary.rounded_sum, summary.rounded_increase]
+}
+
+priv fn expected_numbers(count: u64, first: f64) -> [f64; 5] { [first, first, first, count.to_f64() * first, 0.0] }
+
+priv fn put_entry(mut out: Vec<u8>, block: Block) {
+    let summary = block.summary
+    let numbers = summary.numbers()
+    let expected = expected_numbers(block.times.count, block.first)
+    let flags: u8 = 0
+    if summary.is_valid { flags |= VALID }
+    if !summary.sums.is_empty() { flags |= HAS_SUMS }
+    for i in 0..5u8 { if numbers[i].to_bits() == expected[i].to_bits() { flags |= 1u8 << i } }
+    put_float(mut out, block.first)
+    out.push(flags)
+    for i in 0..5u8 { if flags & (1u8 << i) == 0 { put_float(mut out, numbers[i]) } }
+    compress.put_count(mut out, summary.resets)
+    out.push_bytes(summary.sums)
+    compress.put_count(mut out, block.body_length)
+    if block.is_outside() { compress.put_count(mut out, block.payload.to_u64()) } else { out.push_bytes(block.body) }
+}
+
+/// How many bytes the block adds to a directory, before zstd. Its body may
+/// not have an id yet, so we count the longest one.
+fn length_of_entry(block: Block) -> u64 {
+    let out: Vec<u8> = []
+    put_entry(mut out, block)
+    out.len() + (if block.is_outside() { 9 } else { 0 })
+}
+
+priv fn read_entry(mut reader: compress.Reader, entries: [u8], move times: BlockTimes, is_outside: bool) -> Block fails { base.Error } {
+    let first = read_float(mut reader)
+    let summary = read_summary(mut reader, entries, times.count, first)?
+    let body_length = reader.count(MOST_BODY)
+    reader.check()?
+    if (body_length > 0 && body_length < 6) || is_outside != (body_length > MOST_INSIDE) {
+        fail corrupt("the length of a block's body")
+    }
+    let payload = if is_outside { reader.uvarint().to_i64() } else { 0 }
+    if is_outside && payload <= 0 { reader.stop("the id of a block's payload") }
+    let body = if is_outside { [] } else { reader.take(body_length).to_vec() }
+    reader.check()?
+    Block { times, first, summary, body_length, payload, body }
+}
+
+priv fn read_summary(mut reader: compress.Reader, entries: [u8], count: u64, first: f64) -> Summary fails { base.Error } {
+    let flags = reader.byte()
+    if flags >= 128 { reader.stop("a summary's flags") }
+    let numbers = expected_numbers(count, first)
+    for i in 0..5u8 { if flags & (1u8 << i) == 0 { numbers[i] = read_float(mut reader) } }
+    let resets = reader.count(count - 1)
+    let from = reader.at()
+    if flags & HAS_SUMS != 0 {
+        skip_exact(mut reader, BLOCK_BITS)
+        skip_exact(mut reader, BLOCK_BITS)
+    }
+    reader.check()?
+    Summary {
+        last: numbers[0], min: numbers[1], max: numbers[2], rounded_sum: numbers[3], rounded_increase: numbers[4]
+        resets, is_valid: flags & VALID != 0, sums: entries[from..reader.at()].to_vec()
+    }
+}

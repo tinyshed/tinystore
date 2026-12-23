@@ -1,0 +1,10 @@
+[package]
+name = "metrics-exchange"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tinystore = { path = "/src/crates/tinystore", default-features = false, features = ["metrics"] }
+
+[workspace]

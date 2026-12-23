@@ -77,3 +77,11 @@ run, not compile-time evaluation", whatever the test provides, `std.sys.Host`
 included. The checker decides by itself where a test runs, and one without
 tasks or C runs in its own machine. **Way round:** have such a test start tasks,
 or give the time as an argument.
+
+## A generic type that holds itself checks but does not build
+
+`Turn<W, R>` with a `Vec<Answered<W, R>>` in it, and in `Answered` a
+`Sink<Turn<W, R>>`: `blood check` is green, `blood test` and `blood build` end
+with "unsupported link: generic_in_concrete" for every function near it.
+**Way round:** none that keeps the shape. It cost us a faster way to wake the
+callers of a commit, see `gaps.md`.

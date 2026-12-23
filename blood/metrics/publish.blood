@@ -1,0 +1,116 @@
+/// Puts new blocks into the file and takes their samples out of the head, in
+/// one step.
+///
+/// Small groups would pile up, one for every time we pack. So a new group takes
+/// in the one before it as long as that has no more blocks than itself. Groups
+/// then double in size, and a block is rewritten only a few times. Its values
+/// stay in their row and are never copied.
+namespace metrics
+
+/// Returns how many samples it removed because they were too old. Fails with
+/// `Conflict` if a write changed the packed samples meanwhile. Then nothing is
+/// lost: the series is packed again next time.
+fn publish_series(mut c: sqlite.Connection, mut zstd: compress.Zstd, packed: PackedSeries, now: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let from = packed.from
+    let .Some(state) = state_of_series(mut c, from.series)? else { fail conflict("a series gone since it was read") }
+    let expired: u64 = 0
+    if from.too_old > 0 {
+        if state.version != from.version { fail conflict("a series written to since it was read") }
+        // Left in the head they would lie before the new blocks.
+        expired = expire_series(mut c, mut zstd, from.series, now)?.samples
+        let .Some(shrunk) = state_of_series(mut c, from.series)? else { fail conflict("a series gone since it was read") }
+        state = move shrunk
+    }
+    let (group, merged) = merge_with_older(mut c, mut zstd, packed.group.clone())?
+    replace_groups(mut c, mut zstd, mut group, merged)?
+    take_from_head(mut c, mut zstd, move state, packed)?
+    expired
+}
+
+priv fn conflict(what: str) -> base.Error { base.Error.new(.Conflict, what.clone()) }
+
+/// Returns the larger group and the ones that are now in it.
+priv fn merge_with_older(
+    mut c: sqlite.Connection, mut zstd: compress.Zstd, move group: Group,
+) -> (Group, Vec<StoredGroup>) needs { sqlite.Lib } fails { base.Error } {
+    let merged: Vec<StoredGroup> = []
+    while group.blocks.len() < MOST_BLOCKS {
+        let .Some(stored) = last_group_before(mut c, group.series, group.start)? else { break }
+        let older = read_group(mut c, mut zstd, stored.row)?
+        if older.end >= group.start { fail corrupt("two groups of a series overlap") }
+        let blocks = live_blocks(move older)
+        if blocks.len() > group.blocks.len() || blocks.len() + group.blocks.len() > MOST_BLOCKS { break }
+        for block in group.blocks { blocks.push(block.clone()) }
+        if !fit_in_a_group(blocks) { break }
+        group = new_group(group.series, move blocks)
+        merged.push(move stored)
+    }
+    (group, merged)
+}
+
+fn live_blocks(move group: Group) -> Vec<Block> {
+    let live = group.live
+    let blocks: Vec<Block> = []
+    let i: u32 = 0
+    for block in move group.blocks {
+        if (live >> i) & 1 == 1 { blocks.push(move block) }
+        i += 1
+    }
+    blocks
+}
+
+priv fn fit_in_a_group(blocks: [Block]) -> bool {
+    let entries: u64 = 0
+    let clock: u64 = 6
+    for block in blocks {
+        entries += length_of_entry(block)
+        clock += block.times.steps.len() + 32
+    }
+    entries <= MOST_ENTRIES && clock <= MOST_CLOCK
+}
+
+/// Removes exactly the packed samples from the head and moves what is sealed.
+priv fn take_from_head(mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, packed: PackedSeries) needs { sqlite.Lib } fails { base.Error } {
+    let all = state.waiting_samples(mut zstd)?
+    let count = packed.from.samples.len()
+    // The packed samples are the oldest, so they must be the first ones here,
+    // bit for bit, and no new one may have come in between.
+    if all.len() < count || !are_same(all.part(0, count), packed.from.samples) {
+        fail conflict("a sample changed since it was packed")
+    }
+    let left = all.part(count, all.len())
+    write_smaller_head(mut c, mut zstd, state, left)?
+    set_sealed(mut c, state.id, packed.group.end.saturating_add(1), packed.hint)?
+    let oldest = oldest_live_block(mut c, mut zstd, state.id)?
+    set_due(mut c, state.id, due_of(oldest, left, state.keep))?
+}
+
+/// Writes a head that lost some of its samples.
+fn write_smaller_head(mut c: sqlite.Connection, mut zstd: compress.Zstd, state: SeriesState, left: Samples) needs { sqlite.Lib } fails { base.Error } {
+    let extent = if left.len() == 0 { Extent.none() } else {
+        Extent { count: left.len(), start: left.times[0], end: left.times[left.len() - 1] }
+    }
+    shrink_head(mut c, state.id, pack_head(mut zstd, state.id, left)?)?
+    set_extent(mut c, state.id, state.max_seen, extent)?
+    let is_ready = has_a_block(extent, state.max_seen)
+    if is_ready != state.is_ready { set_ready(mut c, state.id, is_ready)? }
+}
+
+/// The first and last time of the series' oldest block that still counts.
+fn oldest_live_block(mut c: sqlite.Connection, mut zstd: compress.Zstd, series: i64) -> Option<(i64, i64)> needs { sqlite.Lib } fails { base.Error } {
+    let .Some(stored) = oldest_group(mut c, series)? else { return .None }
+    let group = read_group(mut c, mut zstd, stored.row)?
+    for i in 0..group.blocks.len() {
+        if group.is_live(i) { return .Some((group.blocks[i].times.start, group.blocks[i].times.end)) }
+    }
+    .None
+}
+
+/// When the next samples are too old. A block goes as a whole, once its last
+/// sample is too old. The head goes sample by sample.
+fn due_of(oldest_block: Option<(i64, i64)>, head: Samples, keep: i64) -> Option<i64> {
+    let first = std.i64.MAX
+    if oldest_block is .Some(times) { first = times.1 }
+    if head.len() > 0 { first = std.num.min(first, head.times[0]) }
+    if first == std.i64.MAX { .None } else { .Some(expires(first, keep)) }
+}

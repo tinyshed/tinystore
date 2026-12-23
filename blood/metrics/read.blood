@@ -1,0 +1,99 @@
+/// `read`: the samples of every series a query finds, as they were written.
+namespace metrics
+
+pub struct SeriesPage {
+    /// In the order the store got to know them.
+    pub series: Vec<Series>
+    /// Give it to `Query.after` for the next page. None on the last page, and
+    /// always without a `limit`. A page may end in the middle of a series,
+    /// which then goes on in the next one.
+    pub next: Option<str>
+}
+
+/// Series without a sample in the range are left out.
+///
+/// Without a `limit` you get everything at once. The store reads it a portion
+/// at a time, but the answer itself has to fit in memory.
+pub fn Metrics.read(metrics: Metrics, query: Query) -> SeriesPage needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    metrics.read_page(query, store.now_millis()) catch { error => fail error.within("metrics") }
+}
+
+priv fn Metrics.read_page(metrics: Metrics, query: Query, now: i64) -> SeriesPage needs { sqlite.Lib } fails { base.Error } {
+    let (asked, start) = query.check_page(now)?
+    let series = metrics.file.read { mut c => try find_series(mut c, asked) }?
+    let answer = Answered { series: [], room: query.limit ?? std.u64.MAX, open: .None }
+    let place = place_of(series, start)
+    while place.index < series.len() && answer.room > 0 {
+        let portion = metrics.take_portion(series, asked, .Samples, std.num.min(answer.room, PORTION), mut place)?
+        for taken in portion {
+            let samples = metrics.unpack_taken(taken) catch {
+                error => fail metrics.name_damage(series[taken.index], now, error.clone())
+            }
+            let cut_at = answer.add(series[taken.index], samples)
+            if cut_at is .Some(at) {
+                place = Place { index: taken.index, at }
+                break
+            }
+            if answer.room == 0 {
+                place = after_piece(taken, asked.to)
+                break
+            }
+        }
+    }
+    let page = SeriesPage { series: std.mem.take(mut answer.series), next: .None }
+    if place.index < series.len() { page.next = .Some(next_page(query, asked, series[place.index].id, place.at)) }
+    page
+}
+
+/// The place in this list of series, which may have changed since the last
+/// page.
+priv fn place_of(series: [Found], start: PageStart) -> Place {
+    let index = series.partition_point({ found => found.id < start.series })
+    let is_same = index < series.len() && series[index].id == start.series
+    Place { index, at: if is_same { start.at } else { std.i64.MIN } }
+}
+
+/// Where to go on after a piece: later in the same series if it was cut.
+priv fn after_piece(taken: Taken, to: i64) -> Place {
+    if taken.to < to { Place { index: taken.index, at: taken.to } } else { Place { index: taken.index + 1, at: std.i64.MIN } }
+}
+
+/// The samples in the piece's range, in order.
+fn Metrics.unpack_taken(metrics: Metrics, taken: Taken) -> Samples fails { base.Error } {
+    let zstd = metrics.zstds.take()
+    defer metrics.zstds.give_back(move zstd)
+    let all = Samples.new()
+    for part in taken.blocks { unpack_block(mut zstd, part.block, mut all)? }
+    if taken.head is .Some(head) { head.unpack(mut zstd, taken.head_from, taken.to, mut all)? }
+    if !goes_up(all.times) { fail corrupt("samples out of the order of their times") }
+    let from = count_before(all.times, taken.from)
+    let to = count_before(all.times, taken.to)
+    if from == 0 && to == all.len() { return all }
+    all.part(from, std.num.max(from, to))
+}
+
+/// The answer as it grows.
+priv struct Answered {
+    series: Vec<Series>
+    /// How many more samples fit on the page.
+    room: u64
+    /// The id of the last series, whose next piece goes to the same entry.
+    open: Option<i64>
+}
+
+/// Returns the time of the first sample that no longer fits, if there is one.
+priv fn Answered.add(mut answer: Answered, found: Found, samples: Samples) -> Option<i64> {
+    if samples.len() == 0 { return .None }
+    let count = std.num.min(samples.len(), answer.room)
+    if answer.open != Option<i64>.Some(found.id) {
+        answer.open = .Some(found.id)
+        answer.series.push(Series {
+            name: found.labels.name(), kind: found.kind, labels: found.labels.without_name(), samples: []
+        })
+    }
+    let last = answer.series.len() - 1
+    answer.series[last].samples.reserve(count)
+    for i in 0..count { answer.series[last].samples.push(samples.get(i)) }
+    answer.room -= count
+    if count < samples.len() { .Some(samples.times[count]) } else { .None }
+}

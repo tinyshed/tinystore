@@ -1,0 +1,77 @@
+/// Removes samples that are older than their name keeps them.
+///
+/// Every series has a time when its oldest sample gets too old, with an index
+/// on it. So we find what to do without looking at the other series.
+namespace metrics
+
+@derive(Copy)
+struct Expired {
+    samples: u64
+    /// The series had nothing left and is gone.
+    is_gone: bool
+}
+
+/// Removes what one series keeps no longer.
+fn expire_series(mut c: sqlite.Connection, mut zstd: compress.Zstd, series: i64, now: i64) -> Expired needs { sqlite.Lib } fails { base.Error } {
+    let .Some(state) = state_of_series(mut c, series)? else { return Expired { samples: 0, is_gone: false } }
+    let cutoff = now.saturating_sub(state.keep)
+    let all = state.waiting_samples(mut zstd)?
+    let too_old = count_before(all.times, cutoff)
+    let left = all.part(too_old, all.len())
+    if too_old > 0 { write_smaller_head(mut c, mut zstd, state, left)? }
+    let samples = too_old + expire_blocks(mut c, mut zstd, series, cutoff)?
+    let oldest = oldest_live_block(mut c, mut zstd, series)?
+    if left.len() == 0 && oldest.is_none() {
+        remove_series(mut c, series)?
+        return Expired { samples, is_gone: true }
+    }
+    set_due(mut c, series, due_of(oldest, left, state.keep))?
+    set_oldest(mut c, series, if oldest is .Some(times) { times.0 } else { left.times[0] })?
+    if samples > 0 { set_trimmed(mut c, series)? }
+    Expired { samples, is_gone: false }
+}
+
+/// A block goes once its last sample is too old, and a group with its last
+/// block. Until then the group only marks which blocks still count.
+priv fn expire_blocks(mut c: sqlite.Connection, mut zstd: compress.Zstd, series: i64, cutoff: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let expired: u64 = 0
+    while oldest_group(mut c, series)? is .Some(stored) {
+        let group = read_group(mut c, mut zstd, stored.row)?
+        let before = group.live
+        for i in 0..group.blocks.len() {
+            let block = group.blocks[i]
+            if !group.is_live(i) { continue }
+            if block.times.end >= cutoff { break }
+            if block.is_outside() { delete_payload(mut c, block.payload)? }
+            expired += block.times.count
+            group.live = group.live & ~(1u32 << i.to_u32())
+        }
+        if group.live == 0 {
+            delete_group(mut c, stored.id)?
+            let_go_clock(mut c, group.clock)?
+            continue
+        }
+        if group.live != before { set_directory(mut c, stored.id, pack_directory(mut zstd, group)?)? }
+        break
+    }
+    expired
+}
+
+/// Removes a series with everything that points to it. Its blocks must be gone
+/// already.
+fn remove_series(mut c: sqlite.Connection, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let row = series_row(mut c, series)?
+    let ids = unpack_label_ids(row.label_ids)?
+    for id in ids {
+        delete_posting(mut c, id, series)?
+        add_to_posting_count(mut c, id, -1)?
+        let label = label_by_id(mut c, id)?
+        if !is_own_label(label.name) { take_from_name_label(mut c, row.name, label)? }
+    }
+    shrink_head(mut c, series, [])?
+    delete_state(mut c, series)?
+    delete_series(mut c, series)?
+    for id in ids { delete_unused_label(mut c, id)? }
+    free_kind(mut c, row.name)?
+    add_to_count_of_series(mut c, -1)?
+}

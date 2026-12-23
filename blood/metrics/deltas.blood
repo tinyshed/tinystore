@@ -1,0 +1,131 @@
+/// A list of small numbers, packed in one of two ways, whichever is shorter:
+///
+///     words   0 | given | 64-bit words, each as many numbers as fit
+///     rice    1 | given | k | a rice code of each number
+///
+/// `given` is whatever the caller wants in front, such as a scale.
+namespace metrics
+
+priv const IN_WORDS: u8 = 0
+priv const IN_RICE: u8 = 1
+
+/// The first four bits of a word choose one of these: how many numbers it
+/// holds and how many bits each has. The rest of the word is the numbers, the
+/// first one lowest. With no bits at all, every number is 1. This is known as
+/// Simple8b.
+priv const COUNTS: [u64; 16] = [240, 120, 60, 30, 20, 15, 12, 10, 8, 7, 6, 5, 4, 3, 2, 1]
+priv const WIDTHS: [u64; 16] = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 30, 60]
+priv const BITS_FOR_NUMBERS: u64 = 60
+
+/// Every number must be under 2^60.
+fn pack_deltas(given: [u8], deltas: [u64]) -> Vec<u8> {
+    let words = start_of(IN_WORDS, given)
+    pack_words(mut words, deltas)
+    let rice = compress.RiceCost.of(deltas).cheapest()
+    if 2 + given.len() + (rice.bits + 7) / 8 >= words.len() { return words }
+    let start = start_of(IN_RICE, given)
+    start.push(rice.k.to_u8())
+    let bits = compress.BitWriter.onto(move start)
+    for delta in deltas { compress.write_rice(mut bits, delta, rice.k) }
+    compress.BitWriter.finish(move bits)
+}
+
+priv fn start_of(packing: u8, given: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [packing]
+    out.push_bytes(given)
+    out
+}
+
+/// `packing` is the first byte, already read, as is what was given.
+fn unpack_deltas(packing: u8, mut reader: compress.Reader, count: u64) -> Vec<u64> fails { base.Error } {
+    reader.check()?
+    match packing {
+        IN_WORDS => unpack_words(reader.rest(), count)?
+        IN_RICE => {
+            let k = reader.byte().to_u64()
+            reader.check()?
+            if k > 63 { fail corrupt("a run's rice parameter") }
+            read_all_rice(reader.rest(), k, count)?
+        }
+        _ => fail corrupt("integers packed in a way we don't know")
+    }
+}
+
+/// Fails unless `bytes` are exactly `count` codes.
+fn read_all_rice(bytes: [u8], k: u64, count: u64) -> Vec<u64> fails { base.Error } {
+    let bits = compress.BitReader.of(bytes)
+    let numbers = Vec.with_capacity<u64>(count)
+    for _ in 0..count { numbers.push(compress.read_rice(mut bits, k)) }
+    if !bits.is_finished() { fail corrupt("rice codes that end too early or too late") }
+    numbers
+}
+
+priv fn pack_words(mut out: Vec<u8>, deltas: [u64]) {
+    let at: u64 = 0
+    while at < deltas.len() {
+        let kind = kind_that_fits(deltas[at..])
+        let count = std.num.min(COUNTS[kind], deltas.len() - at)
+        let word = kind << BITS_FOR_NUMBERS
+        if WIDTHS[kind] > 0 {
+            for i in 0..count { word |= deltas[at + i] << (i * WIDTHS[kind]) }
+        }
+        out.push_u64_le(word)
+        at += count
+    }
+}
+
+/// The kind of word that takes the most numbers from the start of `deltas`.
+priv fn kind_that_fits(deltas: [u64]) -> u64 {
+    let ones = count_ones(deltas)
+    if ones >= COUNTS[0] { return 0 }
+    if ones >= COUNTS[1] { return 1 }
+    // Go through the numbers once. Each may need wider fields than the ones
+    // before, and then fewer fit.
+    let kind: u64 = 2
+    for i in 0..std.num.min(deltas.len(), COUNTS[2]) {
+        if i >= COUNTS[kind] { break }
+        while deltas[i] >> WIDTHS[kind] != 0 { kind += 1 }
+    }
+    kind
+}
+
+/// How many ones the list starts with. Stops where more make no difference.
+priv fn count_ones(deltas: [u64]) -> u64 {
+    let most = std.num.min(deltas.len(), COUNTS[0])
+    for i in 0..most {
+        if deltas[i] != 1 { return i }
+    }
+    most
+}
+
+priv fn unpack_words(bytes: [u8], count: u64) -> Vec<u64> fails { base.Error } {
+    if bytes.len() % 8 != 0 { fail corrupt("a run's integer words") }
+    let deltas = Vec.with_capacity<u64>(count)
+    let at: u64 = 0
+    while deltas.len() < count {
+        if at == bytes.len() { fail corrupt("a run ends inside its words") }
+        unpack_word(std.bytes.load_u64_le(bytes, at), count - deltas.len(), mut deltas)?
+        at += 8
+    }
+    if at < bytes.len() { fail corrupt("words after a run's last integer") }
+    deltas
+}
+
+/// Appends the numbers of one word, at most `left` of them.
+@inline
+priv fn unpack_word(word: u64, left: u64, mut deltas: Vec<u64>) fails { base.Error } {
+    let kind = word >> BITS_FOR_NUMBERS
+    let width = WIDTHS[kind]
+    let fields = word & std.u64.mask_below(BITS_FOR_NUMBERS)
+    if width == 0 {
+        if fields != 0 || COUNTS[kind] > left { fail corrupt("a run of ones past its run's end") }
+        for _ in 0..COUNTS[kind] { deltas.push(1) }
+        return
+    }
+    let mask = std.u64.mask_below(width)
+    for _ in 0..std.num.min(COUNTS[kind], left) {
+        deltas.push(fields & mask)
+        fields >>= width
+    }
+    if fields != 0 { fail corrupt("a word's padding") }
+}

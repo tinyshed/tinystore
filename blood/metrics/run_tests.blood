@@ -1,0 +1,142 @@
+namespace metrics
+
+/// Packs and unpacks a run, checks that everything came back, and returns the
+/// flags that say how it was packed.
+priv fn check_round_trip(run: Samples) -> u8 fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let body = pack_run(mut zstd, run.times, run.values)?
+    let out = samples_of([7], [7.0])
+    unpack_run(mut zstd, RunHead.of(run.times, run.values), body, mut out)?
+    let whole = samples_of([7], [7.0])
+    whole.append(run, 0, run.len())
+    assert are_same(out, whole)
+    body[1]
+}
+
+priv fn way_of_values(flags: u8) -> u8 { (flags >> 2) & 7 }
+
+// contract: MET-01
+test "every value representation keeps the bits" {
+    let constant = quarter_minutes(240) { _ => 42.5 }
+    assert way_of_values(check_round_trip(constant)?) == CONSTANT
+    let integers = quarter_minutes(240) { i => i.to_f64() * 3.0 - 100.0 }
+    assert way_of_values(check_round_trip(integers)?) == INTEGERS
+    let decimals = quarter_minutes(240) { i => (i % 17).to_f64() / 10.0 }
+    assert way_of_values(check_round_trip(decimals)?) == DECIMALS
+    let xor = quarter_minutes(240) { i => std.f64.from_bits(0x4059_0000_0000_0000 + i * 7919 % 1024) }
+    assert way_of_values(check_round_trip(xor)?) == XOR
+    let raw = quarter_minutes(16) { i => std.f64.from_bits(scattered(i + 1)) }
+    assert way_of_values(check_round_trip(raw)?) == RAW
+    let one = quarter_minutes(1) { _ => std.f64.from_bits(0x7ff4_0000_dead_beef) }
+    assert way_of_values(check_round_trip(one)?) == CONSTANT
+}
+
+// contract: MET-01
+test "the extremes survive too" {
+    let kinds = extremes()
+    let values: Vec<f64> = [kinds[i % kinds.len()] for i in 0..240]
+    let early: Vec<i64> = [std.i64.MIN + i for i in 0..240i64]
+    let late: Vec<i64> = [std.i64.MAX - 239 + i for i in 0..240i64]
+    let _ = check_round_trip(samples_of(early, values))?
+    let _ = check_round_trip(samples_of(late, values))?
+    let _ = check_round_trip(samples_of([std.i64.MIN, std.i64.MAX], [1.0, 2.0]))?
+}
+
+// contract: MET-01
+test "any run comes back" {
+    assert first_failing_seed(300, { mut t => is_any_run_kept(mut t) }) == .None
+}
+
+/// Values of one kind a run, since a mix of all kinds is always packed raw.
+priv fn is_any_run_kept(mut t: std.Tape) -> bool {
+    let count = t.uint_span(1, MOST_IN_RUN)
+    let kind = t.pick(6)
+    let run = Samples.new()
+    let at = t.draw<i64>() / 2
+    let step = t.uint_span(1, 100_000).to_i64()
+    let steady = t.draw<bool>()
+    for _ in 0..count {
+        run.push(at, any_value(mut t, kind))
+        at += if steady { step } else { t.uint_span(1, 100_000).to_i64() }
+    }
+    let zstd = compress.Zstd.new()
+    let out = Samples.new()
+    let kept = try {
+        let body = pack_run(mut zstd, run.times, run.values)?
+        unpack_run(mut zstd, RunHead.of(run.times, run.values), body, mut out)?
+    }
+    kept.is_ok() && are_same(run, out)
+}
+
+fn any_value(mut t: std.Tape, kind: u64) -> f64 {
+    let drawn = t.draw<u64>()
+    match kind {
+        0 => std.f64.from_bits(drawn)
+        1 => (drawn % 1000).to_f64()
+        2 => (drawn % 100_000).to_f64() / 100.0
+        3 => std.f64.from_bits(0x4059_0000_0000_0000 + drawn % 4096)
+        4 => (drawn >> 1).to_f64()
+        _ => (drawn % 3).to_f64()
+    }
+}
+
+test "times are kept evenly as deltas or as their changes whichever is shortest" {
+    let steady = quarter_minutes(240) { i => i.to_f64() }
+    assert check_round_trip(steady)? & 3 == 0
+    steady.times[100] = steady.times[100] + 1
+    assert check_round_trip(steady)? & 3 == 2
+    // Steps of 1 and 100 in turns: a step is one byte and a change two.
+    let jumpy: Vec<i64> = [i / 2 * 101 + i % 2 for i in 0..240i64]
+    let ones: Vec<f64> = [1.0 for _ in 0..240]
+    assert check_round_trip(samples_of(jumpy, ones))? & 3 == 1
+}
+
+test "a corrupt body is refused" {
+    let run = quarter_minutes(240) { i => i.to_f64().sin() }
+    let head = RunHead.of(run.times, run.values)
+    let zstd = compress.Zstd.new()
+    let body = pack_run(mut zstd, run.times, run.values)?
+    let out = Samples.new()
+    let refused: u64 = 0
+    for place in 0..body.len() {
+        if is_corrupt(try unpack_run(mut zstd, head, damaged(body, place), mut out)) { refused += 1 }
+        if is_corrupt(try unpack_run(mut zstd, head, body.view_of()[..place], mut out)) { refused += 1 }
+    }
+    assert refused == body.len() * 2
+    assert out.len() == 0
+}
+
+test "a head that does not fit its body is refused" {
+    let run = quarter_minutes(100) { i => i.to_f64() }
+    let head = RunHead.of(run.times, run.values)
+    let zstd = compress.Zstd.new()
+    let body = pack_run(mut zstd, run.times, run.values)?
+    let others: Vec<RunHead> = [
+        RunHead { start: head.start + 1, ..head }
+        RunHead { end: head.end + 15_000, ..head }
+        RunHead { count: head.count - 1, ..head }
+        RunHead { first: 1.0, ..head }
+        RunHead { count: 0, ..head }
+        RunHead { count: MOST_IN_RUN + 1, ..head }
+        RunHead { end: head.start - 1, ..head }
+    ]
+    let out = Samples.new()
+    for other in others { assert is_corrupt(try unpack_run(mut zstd, other, body, mut out)) }
+    assert out.len() == 0
+}
+
+test "unordered or oversized input is refused" {
+    let zstd = compress.Zstd.new()
+    let long = quarter_minutes(MOST_IN_RUN + 1) { _ => 1.0 }
+    assert (try pack_run(mut zstd, [], [])).is_err()
+    assert (try pack_run(mut zstd, long.times, long.values)).is_err()
+    assert (try pack_run(mut zstd, [5, 5], [1.0, 2.0])).is_err()
+    assert (try pack_run(mut zstd, [6, 5], [1.0, 2.0])).is_err()
+}
+
+test "values alone read back" {
+    let values: Vec<f64> = [(i % 9).to_f64() * 0.5 for i in 0..240]
+    let zstd = compress.Zstd.new()
+    let packed = pack_values_alone(mut zstd, values)
+    assert unpack_values_alone(mut zstd, values[0], packed, 240)? == values
+}

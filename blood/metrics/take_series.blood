@@ -1,0 +1,114 @@
+/// Copies the packed samples of one series out of the file.
+namespace metrics
+
+/// Takes the series at `copying.place`, or as much of it as still fits, and
+/// moves the place behind that.
+fn take_series(mut c: sqlite.Connection, mut copying: Copying, found: Found, asked: Asked, want: Want) -> Taken needs { sqlite.Lib } fails { base.Error } {
+    let is_first_piece = copying.place.at == std.i64.MIN
+    let cutoff = cutoff_of(found, asked.now)
+    let from = std.num.max(std.num.max(asked.from, cutoff), copying.place.at)
+    let taken = Taken {
+        index: copying.place.index, from, to: asked.to, is_trimmed: false, blocks: [], head: .None, head_from: from, before: .None
+    }
+    let next = Place { index: copying.place.index + 1, at: std.i64.MIN }
+    if samples_waiting(mut c, found.id, from, asked.to, asked.now)? is .Some(waiting) {
+        taken.is_trimmed = waiting.is_trimmed
+        // Every block is older than the head. So if the head is too old, all is.
+        if waiting.extent.count == 0 || waiting.extent.end >= from {
+            next = take_packed(mut c, mut copying, found.id, waiting, mut taken, want)? ?? next
+            let needs_before = want.counts_steps() && is_first_piece && from > cutoff
+            if needs_before && !has_sample_before(waiting.extent, taken) {
+                taken.before = newest_before(mut c, mut copying, found.id, from, cutoff, want)?
+            }
+        }
+    }
+    // Only now: after a failure the place still tells which series it was.
+    copying.place = next
+    taken
+}
+
+/// Takes the blocks and then the head. Returns where to go on if not all fit.
+priv fn take_packed(
+    mut c: sqlite.Connection, mut copying: Copying, series: i64, waiting: WaitingSamples, mut taken: Taken, want: Want,
+) -> Option<Place> needs { sqlite.Lib } fails { base.Error } {
+    if take_blocks(mut c, mut copying, series, mut taken, want)? is .Some(stopped_at) {
+        taken.to = stopped_at
+        return .Some(Place { index: taken.index, at: stopped_at })
+    }
+    if !waiting.head.is_empty() { take_head(mut copying, series, waiting, mut taken, want)? }
+    .None
+}
+
+/// Whether what we took starts with samples from before the range.
+priv fn has_sample_before(waiting: Extent, taken: Taken) -> bool {
+    if !taken.blocks.is_empty() { return taken.blocks[0].block.times.start < taken.from }
+    waiting.count > 0 && waiting.start < taken.from
+}
+
+/// Returns the time to go on from if not all blocks fit.
+priv fn take_blocks(mut c: sqlite.Connection, mut copying: Copying, series: i64, mut taken: Taken, want: Want) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let groups = groups_between(mut c, series, taken.from, taken.to, GROUPS_AT_ONCE.to_i64())?
+    for stored in groups {
+        let group = open_group(mut c, mut copying, stored.row)?
+        for block in move live_blocks(move group) {
+            if block.times.start >= taken.to || block.times.end < taken.from { continue }
+            if copying.left == 0 { return .Some(std.num.max(block.times.start, taken.from)) }
+            let by_summary = want.takes_summary(block, taken.from, taken.to)
+            if !by_summary { fetch_body(mut c, mut block)? }
+            // A summary costs about as much as eight samples.
+            copying.left = copying.left.saturating_sub(if by_summary { 8 } else { block.times.count })
+            taken.blocks.push(TakenBlock { block: move block, by_summary })
+        }
+    }
+    if groups.len() < GROUPS_AT_ONCE { return .None }
+    .Some(groups[groups.len() - 1].row.end + 1)
+}
+
+/// Reads a group with a clock we may have already.
+priv fn open_group(mut c: sqlite.Connection, mut copying: Copying, row: GroupRow) -> Group needs { sqlite.Lib } fails { base.Error } {
+    if !copying.clocks.contains(row.clock) {
+        if copying.clocks.len() >= MOST_CLOCKS { copying.clocks.clear() }
+        copying.clocks.insert(row.clock, unpack_clock(read_clock(mut c, row.clock)?)?)
+    }
+    let times = copying.clocks.get_cloned(row.clock) ?? []
+    unpack_directory(mut copying.zstd, row, move times)?
+}
+
+priv const MOST_CLOCKS: u64 = 64
+
+priv fn take_head(mut copying: Copying, series: i64, waiting: WaitingSamples, mut taken: Taken, want: Want) fails { base.Error } {
+    let head = Head.parse(series, waiting.extent, waiting.head.clone())?
+    if want.counts_steps() { taken.head_from = head.start_before(taken.from) }
+    copying.left = copying.left.saturating_sub(head.count_within(taken.head_from, taken.to))
+    taken.head = .Some(move head)
+}
+
+/// The newest sample before the range that still counts, from a block that
+/// ends before it.
+priv fn newest_before(
+    mut c: sqlite.Connection, mut copying: Copying, series: i64, from: i64, cutoff: i64, want: Want,
+) -> Option<Sample> needs { sqlite.Lib } fails { base.Error } {
+    let .Some(stored) = last_group_before(mut c, series, from)? else { return .None }
+    let blocks = live_blocks(open_group(mut c, mut copying, stored.row)?)
+    while blocks.try_pop() is .Some(block) {
+        if block.times.end >= from { continue }
+        if block.times.end < cutoff { return .None }
+        let last = Sample { at: block.times.end, value: block.summary.last }
+        if !(last.value.is_nan() && want.skips_nan()) { return .Some(last) }
+        return .Some(last_number(mut c, mut copying, block)? ?? last)
+    }
+    .None
+}
+
+/// The newest sample of a block that is not a NaN.
+priv fn last_number(mut c: sqlite.Connection, mut copying: Copying, block: Block) -> Option<Sample> needs { sqlite.Lib } fails { base.Error } {
+    let whole = block.clone()
+    fetch_body(mut c, mut whole)?
+    let samples = Samples.new()
+    unpack_block(mut copying.zstd, whole, mut samples)?
+    for i in 0..samples.len() {
+        let sample = samples.get(samples.len() - 1 - i)
+        if !sample.value.is_nan() { return .Some(sample) }
+    }
+    .None
+}

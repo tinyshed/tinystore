@@ -1,0 +1,149 @@
+/// The values of a run, packed. We try a few ways and keep the shortest:
+///
+///     constant  nothing, all are the first one
+///     integers  the difference of each from the one before
+///     decimals  the same, after moving the point: 19.99 becomes 1999
+///     xor       the bits that differ from the value before, as Gorilla does
+///     raw       eight bytes each
+///
+/// The first value is kept beside the run, so it is never in here.
+namespace metrics
+
+const RAW: u8 = 0
+const CONSTANT: u8 = 1
+const INTEGERS: u8 = 2
+const XOR: u8 = 3
+const DECIMALS: u8 = 4
+
+/// More decimals than this gained nothing in measurements of the Rust, and
+/// made packing five times slower.
+priv const MOST_DECIMALS: u64 = 9
+
+struct PackedValues {
+    way: u8
+    bytes: Vec<u8>
+}
+
+fn pack_values(values: [f64]) -> PackedValues {
+    if are_all_the_same(values) { return PackedValues { way: CONSTANT, bytes: [] } }
+    let best = raw_values(values)
+    match move pack_integers(values) {
+        .Some(bytes) => best.keep_shorter(INTEGERS, move bytes)
+        .None => match move pack_decimals(values) {
+            .Some(bytes) => best.keep_shorter(DECIMALS, move bytes)
+            .None => ()
+        }
+    }
+    best.keep_shorter(XOR, pack_xor(values))
+    best
+}
+
+priv fn PackedValues.keep_shorter(mut best: PackedValues, way: u8, move bytes: Vec<u8>) {
+    if bytes.len() < best.bytes.len() { best = PackedValues { way, bytes } }
+}
+
+/// Compares bits: `-0` is not `0` here, and a NaN is the same as itself.
+fn are_all_the_same(values: [f64]) -> bool {
+    let first = values[0].to_bits()
+    values.all({ value => value.to_bits() == first })
+}
+
+fn raw_values(values: [f64]) -> PackedValues {
+    let bytes = Vec.with_capacity<u8>(values.len() * 8)
+    for value in values[1..] { bytes.push_u64_le(value.to_bits()) }
+    PackedValues { way: RAW, bytes }
+}
+
+/// Appends `count` values to `out`.
+fn unpack_values(way: u8, first: f64, bytes: [u8], count: u64, mut out: Vec<f64>) fails { base.Error } {
+    out.push(first)
+    match way {
+        CONSTANT => {
+            if !bytes.is_empty() { fail corrupt("values after a constant run's") }
+            for _ in 1..count { out.push(first) }
+        }
+        RAW => unpack_raw(bytes, count, mut out)?
+        INTEGERS => unpack_integers(first, bytes, count, mut out)?
+        DECIMALS => unpack_decimals(first, bytes, count, mut out)?
+        XOR => unpack_xor(first, bytes, count, mut out)?
+        _ => fail corrupt("a run's flags")
+    }
+}
+
+priv fn unpack_raw(bytes: [u8], count: u64, mut out: Vec<f64>) fails { base.Error } {
+    if bytes.len() != (count - 1) * 8 { fail corrupt("a raw run's length") }
+    for i in 0..count - 1 { out.push(std.f64.from_bits(std.bytes.load_u64_le(bytes, i * 8))) }
+}
+
+/// `None` if some value is not a whole number.
+priv fn pack_integers(values: [f64]) -> Option<Vec<u8>> {
+    let deltas = deltas_in_units(values, 1.0)?
+    .Some(pack_deltas([], deltas))
+}
+
+/// `None` if there is no power of ten that makes every value whole.
+priv fn pack_decimals(values: [f64]) -> Option<Vec<u8>> {
+    let decimals: u64 = 0
+    for value in values { decimals = std.num.max(decimals, decimals_of(value)?) }
+    // Whole numbers are for `pack_integers`.
+    if decimals == 0 { return .None }
+    let deltas = deltas_in_units(values, POWERS_OF_TEN[decimals])?
+    .Some(pack_deltas([decimals.to_u8()], deltas))
+}
+
+/// How many digits after the point it takes to write `value` down exactly.
+fn decimals_of(value: f64) -> Option<u64> {
+    if !value.is_finite() { return .None }
+    for decimals in 0..MOST_DECIMALS + 1 {
+        if as_units(value, POWERS_OF_TEN[decimals]) is .Some(_) { return .Some(decimals) }
+    }
+    .None
+}
+
+/// Every value as an integer, and of those the differences, folded so that
+/// none is negative. `None` if one does not fit in 60 bits.
+priv fn deltas_in_units(values: [f64], factor: f64) -> Option<Vec<u64>> {
+    let deltas = Vec.with_capacity<u64>(values.len())
+    let before = as_units(values[0], factor)?
+    for value in values[1..] {
+        let units = as_units(value, factor)?
+        let .Ok(delta) = try units.checked_sub(before) else { return .None }
+        let folded = compress.fold(delta)
+        if folded >= 1u64 << 60 { return .None }
+        deltas.push(folded)
+        before = units
+    }
+    .Some(deltas)
+}
+
+priv fn unpack_integers(first: f64, bytes: [u8], count: u64, mut out: Vec<f64>) fails { base.Error } {
+    let .Some(units) = as_units(first, 1.0) else { fail corrupt("a run's first integer") }
+    let reader = compress.Reader.of(bytes)
+    let packing = reader.byte()
+    for folded in unpack_deltas(packing, mut reader, count - 1)? {
+        units = add_delta(units, folded)?
+        let value = units.to_f64()
+        // Above 2^53 not every integer is a float.
+        if as_units(value, 1.0) != Option<i64>.Some(units) { fail corrupt("a run's integer is not exact") }
+        out.push(value)
+    }
+}
+
+priv fn unpack_decimals(first: f64, bytes: [u8], count: u64, mut out: Vec<f64>) fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let packing = reader.byte()
+    let decimals = reader.byte().to_u64()
+    if decimals > MOST_DECIMALS { fail corrupt("a run's scale") }
+    let factor = POWERS_OF_TEN[decimals]
+    let .Some(units) = as_units(first, factor) else { fail corrupt("a run's first decimal") }
+    for folded in unpack_deltas(packing, mut reader, count - 1)? {
+        units = add_delta(units, folded)?
+        out.push(units.to_f64() / factor)
+    }
+}
+
+priv fn add_delta(units: i64, folded: u64) -> i64 fails { base.Error } {
+    units.checked_add(compress.unfold(folded)) catch {
+        std.Overflow { .. } => fail corrupt("a run's integer overflows")
+    }
+}

@@ -1,0 +1,288 @@
+namespace metrics
+
+// contract: MET-01
+test "a sample comes back bit for bit and survives a restart" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let kinds = extremes()
+        let odd = gauge_until(START, "odd", kinds.len(), SECOND) { i => kinds[i] }
+        let written = try {
+            f.stats.ingest([odd.clone()])?
+            f.samples("odd")?
+        }
+        let again = f.reopen()?
+        defer again.close()
+        assert have_same_samples(written?, odd.samples)
+        let read = again.read("odd")?
+        assert read.len() == 1 && have_same_samples(read[0].samples, odd.samples)
+        assert read[0].name == "odd" && read[0].kind == .Gauge
+    }
+}
+
+priv fn bucket_of_rpc(bound: str) -> Series { Series.histogram("rpc_ms_bucket").label("le", bound) }
+
+test "a histograms bound is written as javascript writes it and one without is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let bounds: Vec<str> = ["5.0", "1e3", "+Inf", "0.250"]
+        let buckets: Vec<Series> = [bucket_of_rpc(bound).sample(START, 1.0) for bound in bounds]
+        f.stats.ingest(buckets)?
+        // The same bound is one series, however it is written.
+        f.stats.ingest([bucket_of_rpc("5").sample(START - SECOND, 0.0)])?
+        let read: Vec<str> = ["${series.labels[0].value} ${series.samples.len()}" for series in f.read("rpc_ms_bucket")?]
+        read.sort()
+        assert read == ["+Inf 1", "0.25 1", "1000 1", "5 2"]
+        let wrong: Vec<Series> = [Series.histogram("rpc_ms_bucket"), bucket_of_rpc("five"), bucket_of_rpc("-1"), bucket_of_rpc("NaN")]
+        for series in wrong {
+            let refused = try f.stats.ingest([series.clone().sample(START, 1.0)])
+            assert testing.kind_of(refused) == .Some(base.Kind.Invalid)
+            assert message_of(refused).contains("the label le")
+        }
+    }
+}
+
+// contract: MET-02
+test "a series is its name and its labels in any order in the file too" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let one = Series.gauge("cpu").label("host", "a").label("zone", "1").sample(START - SECOND, 1.0)
+        let same = Series.gauge("cpu").label("zone", "1").label("host", "a").sample(START, 2.0)
+        let other = Series.gauge("cpu").label("host", "a").sample(START, 3.0)
+        f.stats.ingest([one, same, other])?
+        assert f.rows("series")? == 2
+        let read = f.stats.read(Query.of("cpu").filter("zone", .OneOf(["1"])))?.series
+        assert read.len() == 1 && values_of(read[0].samples) == [1.0, 2.0]
+    }
+}
+
+// contract: MET-02, MET-03
+test "an ingest is atomic and a time given twice keeps the last value" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let good = Series.gauge("cpu").label("host", "a").sample(START, 1.0)
+        let bad = Series.gauge("cpu").label("__host", "b").sample(START, 2.0)
+        assert testing.kind_of(try f.stats.ingest([good.clone(), bad])) == .Some(base.Kind.Invalid)
+        assert f.read("cpu")?.is_empty()
+        f.stats.ingest([good.clone().sample(START - SECOND, 5.0).sample(START, 7.0)])?
+        f.stats.ingest([Series.gauge("cpu").label("host", "a").sample(START - SECOND, 6.0)])?
+        assert values_of(f.samples("cpu")?) == [6.0, 7.0]
+    }
+}
+
+// contract: ERR-01, ERR-02
+test "a refused series names itself and its sample" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let day = 24 * HOUR
+        let old = try f.stats.ingest([Series.gauge("cpu").label("host", "web-1").sample(START - 31 * day, 1.0)])
+        assert testing.kind_of(old) == .Some(base.Kind.TooOld)
+        assert message_of(old).contains("cpu{host=\"web-1\"}: sample at 2026-12-15T08:00:00Z")
+        let ahead = Series.gauge("cpu").sample(START + 11 * MINUTE, 1.0)
+        assert testing.kind_of(try f.stats.ingest([ahead])) == .Some(base.Kind.TooNew)
+        f.stats.ingest([Series.gauge("cpu").sample(START + 10 * MINUTE, 1.0)])?
+    }
+}
+
+test "a name has one kind while it has series" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([Series.gauge("jobs").label("queue", "a").sample(START, 1.0)])?
+        let other = Series.counter("jobs").label("queue", "b").sample(START, 1.0)
+        let same = Series.counter("jobs").label("queue", "a").sample(START, 1.0)
+        assert testing.kind_of(try f.stats.ingest([other])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.stats.ingest([same])) == .Some(base.Kind.Invalid)
+        let both: Vec<Series> =
+            [Series.gauge("x").sample(START, 1.0), Series.counter("x").label("a", "b").sample(START, 1.0)]
+        assert testing.kind_of(try f.stats.ingest(both)) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: MET-12
+test "a names keep is its own and another while the store is open is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let day = 24 * HOUR
+        let week = std.time.seconds(7 * 86_400)
+        let two_weeks = std.time.seconds(14 * 86_400)
+        let old = Series.gauge("short").sample(START - 8 * day, 1.0)
+        let outcomes = try {
+            f.stats.ingest([Series.gauge("short").sample(START, 1.0).keep_for(week)])?
+            f.stats.ingest([Series.gauge("short").sample(START, 2.0).keep_for(week)])?
+            f.stats.ingest([Series.gauge("short").label("a", "b").sample(START, 2.0)])?
+            let changed = try f.stats.ingest([Series.gauge("short").sample(START, 3.0).keep_for(two_weeks)])
+            (changed, try f.stats.ingest([old.clone()]))
+        }
+        let again = f.reopen()?
+        defer again.close()
+        let (changed, too_old) = outcomes?
+        assert testing.kind_of(changed) == .Some(base.Kind.Invalid)
+        assert message_of(changed).contains("while the store is open")
+        assert testing.kind_of(too_old) == .Some(base.Kind.TooOld)
+        again.stats.ingest([Series.gauge("short").sample(START, 3.0).keep_for(two_weeks)])?
+        again.stats.ingest([old])?
+        let never = Series.gauge("x").sample(START, 1.0).keep_for(std.time.seconds(0))
+        assert testing.kind_of(try again.stats.ingest([never])) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: MET-03
+test "an ingest refused inside its write makes no name and moves no keep" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let hour = std.time.seconds(3600)
+        f.stats.ingest([gauge_until(START, "cpu", 481, 15 * SECOND) { i => i.to_f64() }])?
+        let _ = f.stats.maintain()?
+        let due = f.number("select due from series_state")?
+        let late = Series.gauge("cpu").sample(START - 30 * MINUTE + 1, 1.0).keep_for(hour)
+        assert testing.kind_of(try f.stats.ingest([late])) == .Some(base.Kind.TooOld)
+        assert f.number("select coalesce(keep, -1) from names where name = 'cpu'")? == -1
+        assert f.number("select due from series_state")? == due
+        // The refused keep is forgotten, so another one is fine.
+        f.stats.ingest([Series.gauge("cpu").sample(START, 1.0).keep_for(std.time.seconds(7200))])?
+        f.tamper("update store_state set series_count = 100000")?
+        let fresh = Series.gauge("fresh").sample(START, 1.0).keep_for(hour)
+        assert testing.kind_of(try f.stats.ingest([fresh])) == .Some(base.Kind.Limit)
+        assert f.number("select count(*) from names where name = 'fresh'")? == 0
+    }
+}
+
+// contract: ERR-05, MET-30
+test "an ingest takes what one text takes in one write and past it is a limit" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let many = gauge_until(START, "many", 100_001, 10) { i => i.to_f64() }
+        assert testing.kind_of(try f.stats.ingest([many])) == .Some(base.Kind.Limit)
+        assert f.rows("series")? == 0
+        let hosts: Vec<Series> =
+            [gauge_until(START, "many", 14_000, 5 * SECOND, { i => i.to_f64() }).label("host", "$host") for host in 0..7u64]
+        f.stats.ingest(hosts)?
+        let read: u64 = 0
+        for series in f.read("many")? { read += series.samples.len() }
+        assert read == 98_000
+    }
+}
+
+// contract: ERR-05
+test "a store holds the series its options say" {
+    provide { testing.Services } {
+        let f = open_in(testing.TempStore.new("metrics")?, Options { max_series: 2 })?
+        defer f.close()
+        let one = Series.gauge("cpu").label("host", "a").sample(START, 1.0)
+        f.stats.ingest([one, Series.gauge("cpu").label("host", "b").sample(START, 1.0)])?
+        let third = Series.gauge("cpu").label("host", "c").sample(START, 1.0)
+        assert testing.kind_of(try f.stats.ingest([third])) == .Some(base.Kind.Limit)
+        f.stats.ingest([Series.gauge("cpu").label("host", "a").sample(START, 2.0)])?
+    }
+}
+
+test "a series without samples is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert testing.kind_of(try f.stats.ingest([Series.gauge("cpu")])) == .Some(base.Kind.Invalid)
+        f.stats.ingest([])?
+    }
+}
+
+test "samples in any order come back in the order of their times" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let shuffled = Series.gauge("shuffled")
+        for i in 0..500i64 { shuffled.samples.push(Sample { at: START - SECOND * (i * 7919 % 500), value: i.to_f64() }) }
+        f.stats.ingest([shuffled])?
+        let samples = f.samples("shuffled")?
+        assert samples.len() == 500
+        let times: Vec<i64> = [sample.at for sample in samples]
+        assert goes_up(times)
+    }
+}
+
+test "a call refused for its times makes no name and moves no keep" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let fresh = Series.gauge("fresh").sample(START, 1.0)
+        let stale = Series.gauge("stale").sample(START - 31 * 24 * HOUR, 1.0)
+        let week = std.time.seconds(7 * 86_400)
+        assert testing.kind_of(try f.stats.ingest([fresh.clone().keep_for(week), stale])) == .Some(base.Kind.TooOld)
+        assert f.rows("names")? == 0
+        f.stats.ingest([fresh.keep_for(std.time.seconds(14 * 86_400))])?
+    }
+}
+
+// contract: MET-36
+test "a history past what a head holds is one call which packs as it writes" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // Three days of a sample every 3 s: five and a half heads.
+        let history = gauge_until(START, "temperature", 90_000, 3 * SECOND) { i => (i % 100).to_f64() }
+        f.stats.ingest([history.clone()])?
+        assert have_same_samples(f.samples("temperature")?, history.samples)
+        let temperature = Query.of("temperature")
+        assert f.values(temperature, Aggregation.of(.Count))? == [90_000.0]
+        assert f.values(temperature, Aggregation.of(.Sum))? == [4_455_000.0]
+        assert f.number("select head_count from series_state")? <= MOST_IN_HEAD.to_i64()
+        assert f.rows("groups")? > 0
+        let version = f.number("select version from series_state")?
+        let payloads = f.rows("payloads")?
+        f.stats.ingest([history.clone()])?
+        assert f.number("select version from series_state")? == version && f.rows("payloads")? == payloads
+        assert have_same_samples(f.samples("temperature")?, history.samples)
+    }
+}
+
+// contract: MET-36
+test "a history behind a head that holds newer samples packs none of them early" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([Series.gauge("temperature").sample(START, 1.0).sample(START - MINUTE, 1.0)])?
+        // Two days that end an hour ago.
+        f.stats.ingest([gauge_until(START - HOUR, "temperature", 43_200, 4 * SECOND) { _ => 1.0 }])?
+        assert f.samples("temperature")?.len() == 43_202
+        // Nothing of the last hour was packed, so a late sample is still taken.
+        f.stats.ingest([Series.gauge("temperature").sample(START - 30 * MINUTE, 1.0)])?
+        assert f.samples("temperature")?.len() == 43_203
+    }
+}
+
+// contract: MET-36
+test "a counters increase is the same packed as it was written in pieces" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // Starts again every 1000 samples, and each run counts from 0 to 999.
+        let jobs = Series.counter("jobs_total")
+        for i in 0..40_000 {
+            jobs.samples.push(Sample { at: START - 5 * SECOND * (39_999 - i.to_i64()), value: (i % 1000).to_f64() })
+        }
+        f.stats.ingest([jobs])?
+        assert f.values(Query.of("jobs_total"), Aggregation.of(.Increase))? == [39_960.0]
+    }
+}
+
+test "writers of one series from many threads lose nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let callers: Vec<i64> = [0, 1, 2, 3, 4, 5, 6, 7]
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for(callers) { caller =>
+            for i in 0..50i64 {
+                let at = START - SECOND * (caller * 50 + i)
+                if (try f.stats.ingest([Series.gauge("cpu").sample(at, 1.0)])).is_err() { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert failed.load(.Relaxed) == 0
+        assert f.samples("cpu")?.len() == 400
+    }
+}

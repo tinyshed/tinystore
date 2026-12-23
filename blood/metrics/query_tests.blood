@@ -1,0 +1,94 @@
+namespace metrics
+
+/// Finds series and returns them as `name/host`, sorted.
+priv fn Fixture.found(f: Fixture, query: Query) -> Vec<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let found: Vec<str> = []
+    for series in f.stats.read(query.clone().since(std.time.seconds(3600)))?.series {
+        for label in series.labels { if label.name == "host" { found.push("${series.name}/${label.value}") } }
+    }
+    found.sort()
+    found
+}
+
+priv fn request(host: str, status: str, env: str) -> Series {
+    Series.counter("requests").label("host", host).label("status", status).label("env", env).sample(START, 1.0)
+}
+
+test "a condition finds series beyond equality" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([
+            request("api-1", "500", "prod")
+            request("api-2", "502", "dev")
+            request("web-1", "200", "prod")
+            request("api-3", "200", "test")
+            Series.counter("cpu").label("host", "api-1").label("env", "prod").sample(START, 1.0)
+        ])?
+        let requests = Query.of("requests")
+        assert f.found(requests.clone().filter("status", .OneOf(["500", "502"])))? == ["requests/api-1", "requests/api-2"]
+        assert f.found(requests.clone().filter("env", .NoneOf(["dev"])))? == ["requests/api-1", "requests/api-3", "requests/web-1"]
+        let api = Query.any_name().filter("host", .Prefix("api-"))
+        assert f.found(api.clone().filter("env", .NoneOf(["dev", "test"])))? == ["cpu/api-1", "requests/api-1"]
+        assert f.found(Query.any_name().filter("host", .OneOf(["api-1"])))? == ["cpu/api-1", "requests/api-1"]
+        // A series without the label is none of the list.
+        let prod = Query.any_name().filter("env", .OneOf(["prod"]))
+        assert f.found(prod.filter("status", .NoneOf(["500"])))? == ["cpu/api-1", "requests/web-1"]
+        assert f.found(Query.of("nothing"))?.is_empty()
+        assert f.found(Query.any_name().filter("host", .Prefix("zzz")))?.is_empty()
+        assert f.found(Query.of("cpu").filter("status", .OneOf(["500"])))?.is_empty()
+    }
+}
+
+priv fn is_invalid(f: Fixture, query: Query) -> bool needs { sqlite.Lib, std.sys.Clock } {
+    testing.kind_of(try f.stats.read(query)) == .Some(base.Kind.Invalid)
+}
+
+test "a condition that finds nothing or cannot be taken is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert is_invalid(f, Query.any_name().filter("env", .NoneOf(["dev"])))
+        assert is_invalid(f, Query.any_name())
+        assert is_invalid(f, Query.any_name().filter("__name__", .OneOf(["cpu"])))
+        assert is_invalid(f, Query.any_name().filter("host", .OneOf([])))
+        assert is_invalid(f, Query.any_name().filter("host", .Prefix("")))
+        assert is_invalid(f, Query.of("cpu").since(std.time.seconds(3600)).from(START))
+        assert is_invalid(f, Query.of("cpu").from(START).to(START - SECOND))
+        assert is_invalid(f, Query.of("cpu").limit(0))
+        assert is_invalid(f, Query.of("cpu").limit(10).after("not a page"))
+    }
+}
+
+priv fn Fixture.minutes(f: Fixture, query: Query) -> Vec<f64> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let series = f.stats.read(query)?.series
+    if series.is_empty() { [] } else { values_of(series[0].samples) }
+}
+
+test "a range is its start to its end excluded or now included" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "m", 10, MINUTE) { i => i.to_f64() }])?
+        let m = Query.of("m")
+        assert f.minutes(m.clone().since(std.time.seconds(180)))? == [6.0, 7.0, 8.0, 9.0]
+        assert f.minutes(m.clone().from(START - 5 * MINUTE).to(START - 2 * MINUTE))? == [4.0, 5.0, 6.0]
+        assert f.minutes(m.clone().to(START - 8 * MINUTE))? == [0.0]
+        assert f.minutes(m.clone().from(START + SECOND))?.is_empty()
+        pass(1)
+        assert f.minutes(m.since(std.time.seconds(0)))?.is_empty()
+    }
+}
+
+// contract: MET-07
+test "a read and a latest answer any number of series" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let wide: Vec<Series> = [Series.gauge("wide").label("n", "$n").sample(START, n.to_f64()) for n in 0..2500u64]
+        f.stats.ingest(wide)?
+        assert f.read("wide")?.len() == 2500
+        assert f.stats.latest(Query.of("wide"))?.len() == 2500
+        assert f.stats.read(Query.of("wide").filter("n", .NoneOf(["0"])))?.series.len() == 2499
+    }
+}

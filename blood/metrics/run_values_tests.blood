@@ -1,0 +1,98 @@
+namespace metrics
+
+priv fn unpacked_integers(bytes: [u8]) -> Vec<f64> fails { base.Error } {
+    let out: Vec<f64> = []
+    unpack_values(INTEGERS, 5.0, bytes, 3, mut out)?
+    out
+}
+
+/// One word behind the byte that says the numbers are in words.
+priv fn in_a_word(word: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = [0]
+    bytes.push_u64_le(word)
+    bytes
+}
+
+test "a decimal travels as the integer it was written as" {
+    // A price that walks by cents, which never repeats, so zstd can't help.
+    let cents: i64 = 1999
+    let values: Vec<f64> = []
+    for i in 0..240i64 {
+        cents += i * 7919 % 13 - 6
+        values.push(cents.to_f64() / 100.0)
+    }
+    assert pack_values(values).way == DECIMALS
+    assert decimals_of(19.99) == .Some(2)
+    assert decimals_of(1e-9) == .Some(9)
+}
+
+test "deltas that wander go in rice codes and steady ones in words" {
+    let wandering: Vec<f64> = [(230 + i * 7919 % 9).to_f64() / 10.0 for i in 0..240u64]
+    let packed = pack_values(wandering)
+    assert packed.way == DECIMALS && packed.bytes[0] == 1
+    // One less each time: a word of 120 ones and two of 60 bits.
+    let falling: Vec<f64> = [1000.0 - i.to_f64() for i in 0..240u64]
+    let words = pack_values(falling)
+    assert words.way == INTEGERS && words.bytes[0] == 0 && words.bytes.len() == 25
+}
+
+test "a list of small numbers comes back whatever its size" {
+    assert first_failing_seed(400, { mut t => is_any_list_kept(mut t) }) == .None
+}
+
+priv fn is_any_list_kept(mut t: std.Tape) -> bool {
+    let width = t.uint_span(0, 59)
+    let numbers: Vec<u64> = []
+    for _ in 0..t.uint_span(1, 400) {
+        let bits = t.uint_span(0, width)
+        numbers.push(t.draw<u64>() & std.u64.mask_below(bits))
+    }
+    let packed = pack_deltas([9], numbers)
+    let reader = compress.Reader.of(packed)
+    let packing = reader.byte()
+    let given = reader.byte()
+    let back = try unpack_deltas(packing, mut reader, numbers.len())
+    given == 9 && back is .Ok(same) && same == numbers
+}
+
+test "rice codes that end early or late are refused" {
+    // k = 1: -1 folds to 1, "0 1", then -2 to 3, "1 0 1", the lowest bit first.
+    assert unpacked_integers([1, 1, 0b1_0110])? == [5.0, 4.0, 2.0]
+    assert is_corrupt(try unpacked_integers([1, 1, 0b1_0110, 0]))
+    assert is_corrupt(try unpacked_integers([1, 1]))
+    assert is_corrupt(try unpacked_integers([1, 64, 0]))
+}
+
+test "a value no scale reproduces is refused rather than rounded" {
+    assert decimals_of(0.1 + 0.2) == .None
+    assert decimals_of(std.f64.from_bits(1u64 << 63)) == .None
+    assert decimals_of(std.f64.from_bits(0x7ff8_0000_0000_0000)) == .None
+    assert decimals_of(1e-10) == .None
+    // One such value keeps the whole run from being decimals.
+    let values: Vec<f64> = [if i == 7 { 0.1 + 0.2 } else { i.to_f64() / 10.0 } for i in 0..240u64]
+    assert pack_values(values).way != DECIMALS
+}
+
+test "a word of ones past its run or padding that is not zero is refused" {
+    assert is_corrupt(try unpacked_integers(in_a_word(1u64 << 60)))
+    assert is_corrupt(try unpacked_integers(in_a_word((2u64 << 60) | 0b100)))
+    assert unpacked_integers(in_a_word((2u64 << 60) | 0b11))? == [5.0, 4.0, 3.0]
+}
+
+test "a float takes the shortest token that gives its bits back" {
+    let cases: Vec<(f64, u64)> = [(7.0, 1), (-0.25, 2), (-17.5, 2), (1e300, 9)]
+    for value in extremes() { if value != 0.0 || value.to_bits() != 0 { cases.push((value, 9)) } }
+    for case in cases {
+        let out: Vec<u8> = []
+        put_float(mut out, case.0)
+        let reader = compress.Reader.of(out)
+        assert out.len() == case.1 && read_float(mut reader).to_bits() == case.0.to_bits()
+        reader.finish()?
+    }
+}
+
+test "a distance spans the whole range of times" {
+    assert distance(std.i64.MIN, std.i64.MAX) == std.u64.MAX
+    assert later(std.i64.MIN, std.u64.MAX) == std.i64.MAX
+    assert distance(-5, 5) == 10
+}

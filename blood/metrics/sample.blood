@@ -1,0 +1,73 @@
+/// A sample is a time and a number. Inside the engine many samples travel as
+/// two columns, because we pack times and values apart.
+namespace metrics
+
+@derive(Copy)
+pub struct Sample {
+    /// Milliseconds since 1970.
+    pub at: i64
+    /// Kept bit for bit: `-0`, infinities and every kind of NaN come back as
+    /// they were.
+    pub value: f64
+}
+
+/// Samples in the order of their times. Both columns have the same length.
+pub struct Samples {
+    pub times: Vec<i64>
+    pub values: Vec<f64>
+}
+
+pub fn Samples.new() -> Samples { Samples { times: [], values: [] } }
+
+pub fn Samples.len(samples: Samples) -> u64 { samples.times.len() }
+
+pub fn Samples.clear(mut samples: Samples) {
+    samples.times.clear()
+    samples.values.clear()
+}
+
+pub fn Samples.push(mut samples: Samples, at: i64, value: f64) {
+    samples.times.push(at)
+    samples.values.push(value)
+}
+
+pub fn Samples.get(samples: Samples, i: u64) -> Sample {
+    Sample { at: samples.times[i], value: samples.values[i] }
+}
+
+/// A copy of the samples `[from, to)`, counted from 0.
+fn Samples.part(samples: Samples, from: u64, to: u64) -> Samples {
+    Samples { times: samples.times.view_of()[from..to].to_vec(), values: samples.values.view_of()[from..to].to_vec() }
+}
+
+/// Appends `more[from..to]`.
+fn Samples.append(mut samples: Samples, more: Samples, from: u64, to: u64) {
+    for i in from..to { samples.push(more.times[i], more.values[i]) }
+}
+
+/// Same times and the same bits of every value.
+fn are_same(a: Samples, b: Samples) -> bool { a.times == b.times && have_same_bits(a.values, b.values) }
+
+/// Like `==`, but `-0` is not `0` and a NaN is the same as itself.
+fn have_same_bits(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+/// How many samples are before `at`. The times must be in order.
+fn count_before(times: [i64], at: i64) -> u64 { times.partition_point({ time => time < at }) }
+
+/// How far `end` is after `start`. As a `u64` it fits whatever the two are.
+@inline
+fn distance(start: i64, end: i64) -> u64 { end.to_u64().wrapping_sub(start.to_u64()) }
+
+/// The time `span` after `start`. Check first that it exists: this wraps.
+@inline
+fn later(start: i64, span: u64) -> i64 { start.to_u64().wrapping_add(span).to_i64() }
+
+/// What stored bytes are when they don't read as what we wrote.
+@cold
+fn corrupt(what: str) -> base.Error { base.Error.new(.Corrupt, what.clone()) }

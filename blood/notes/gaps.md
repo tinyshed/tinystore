@@ -16,6 +16,10 @@ Each line is something the Rust promises or does and the port does not.
 - **macOS** needs `fullfsync` for a real sync. Linux only here.
 - **Migrations** run with foreign keys on. Fine until a step rebuilds a table
   others point to.
+- **The one who commits wakes everybody itself**, some microseconds each. In the
+  Rust those who are woken wake others. With 64 callers and no wait for the disk
+  that is a third of the time, and the port writes about 15% less. Blood 0.0.21
+  can't build the type it needs, see `compiler.md`.
 - **Vacuum, copies, replication, backup, cancelling a read, `submit`.**
 
 ## kv
@@ -92,3 +96,47 @@ above:
   a grapheme at a time`, `a piece between spaces is cut as the rules cut the text
   whole`: they compare two ways inside the Rust. Here the 300 texts of the Rust
   take their place.
+
+## metrics
+
+- **MET-07**, the store's memory: an answer is not counted against a limit, and
+  neither is what an aggregate holds. `fill` has a bound of its own, a million
+  buckets for a group. A read copies 500,000 samples at a time, whatever they weigh.
+- **MET-17, 20, 21, 28, 35**, pages of an aggregate: `limit` with `aggregate` is
+  refused. Pages of a `read` work, but a `next` of the Rust is not one of ours.
+- **MET-27** and calendars: buckets have a fixed length, counted from 1970 in UTC.
+- **MET-08**, percentiles. **MET-09, 10, 14, 15, 18, 24, 29, 31 to 34**: instruments,
+  Prometheus text, `compare`, the store's own metrics. **MET-11** only in part:
+  `__overflow` in a file of the Rust stays a group of its own, but nobody here
+  writes it.
+- **MET-19**, `replace`. **`explain`, `describe`, lists of names and labels.** What
+  they need in the file is kept up to date.
+- **Maintenance does not run by itself**: call `Metrics.maintain`.
+- **Free pages** are not given back to the disk after packing or expiring.
+- **Durability** is the store's, `Full` by default. The Rust's metrics use `Os`
+  unless told otherwise. Set it before you compare the speed of an ingest.
+- **A series that is suspended or deleted** is not logged. `damaged` lists the first.
+- **Facts of an error** (`limit`, `at`, `packed`) are only in its text.
+- **Cancelling a read.**
+- **A clock's steps** are checked when a block lists its times, not when the clock
+  is read. An aggregate that needs only summaries does not notice damaged steps.
+  The checksum still covers them.
+- **The bound of a histogram** that is 10^15 or more, or very small, may be written
+  in another way than JavaScript does. Then the label `le` is another one.
+
+Tests of the Rust with no test of the same name here, besides those of the parts
+above and of memory:
+
+- `a value alone read back into the times their caller gives` and its neighbour:
+  part of `values alone read back` and `any block comes back`.
+- `a page …` that count what a page costs: the cost is not counted here. One test
+  does it another way, `a series whose blocks lie whole in their buckets is
+  answered with no sample read`: it deletes the samples first.
+- `an infinity or a nan makes the sum what a float sum makes it`: `Exact.add_float`
+  says no to them and leaves the choice to you.
+- `a series past the stores bound is a limit`: is part of `a store holds the series
+  its options say`.
+- `heads a bulk load grew leave their pages once packed` and the one after an
+  expiry: they need the pages given back.
+- `a file this release wrote is refused by the steps v0 3 0 knows`: about older
+  releases of the Rust.

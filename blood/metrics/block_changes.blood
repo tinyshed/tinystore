@@ -1,0 +1,82 @@
+/// A block whose value rarely changes: for each change, how many samples after
+/// the last one it is and by how much.
+///
+///     5 5 5 7 7 9    whole numbers, 3 later by +2, 2 later by +2
+///
+/// The amounts are whole numbers (kind 0), hundredths (1), or the new value's
+/// eight bytes (2).
+namespace metrics
+
+priv const AMOUNTS_WHOLE: u8 = 0
+priv const AMOUNTS_HUNDREDTHS: u8 = 1
+priv const AMOUNTS_RAW: u8 = 2
+
+/// Starts with the byte that says a body is made of changes.
+fn pack_changes(values: [f64]) -> Vec<u8> {
+    let best = raw_changes(values)
+    for kind in AMOUNTS_WHOLE..AMOUNTS_RAW {
+        if changes_in_units(values, kind) is .Some(other) && other.len() < best.len() { best = other.clone() }
+    }
+    best
+}
+
+priv fn units_of_kind(kind: u8) -> f64 { if kind == AMOUNTS_HUNDREDTHS { 100.0 } else { 1.0 } }
+
+priv fn raw_changes(values: [f64]) -> Vec<u8> {
+    let out: Vec<u8> = [CHANGES_ONLY, AMOUNTS_RAW]
+    let last: u64 = 0
+    for i in 1..values.len() {
+        if values[i].to_bits() == values[i - 1].to_bits() { continue }
+        compress.put_count(mut out, i - last)
+        out.push_u64_le(values[i].to_bits())
+        last = i
+    }
+    out
+}
+
+/// `None` if some value is not a whole number of units.
+priv fn changes_in_units(values: [f64], kind: u8) -> Option<Vec<u8>> {
+    let out: Vec<u8> = [CHANGES_ONLY, kind]
+    let before = small_units(values[0], kind)?
+    let last: u64 = 0
+    for i in 1..values.len() {
+        if values[i].to_bits() == values[i - 1].to_bits() { continue }
+        let units = small_units(values[i], kind)?
+        compress.put_count(mut out, i - last)
+        compress.put_int(mut out, units - before)
+        before = units
+        last = i
+    }
+    .Some(out)
+}
+
+priv fn small_units(value: f64, kind: u8) -> Option<i64> {
+    let units = as_units(value, units_of_kind(kind))?
+    if is_small(units) { .Some(units) } else { .None }
+}
+
+/// `packed` is what comes after the byte that says these are changes.
+fn unpack_changes(first: f64, packed: [u8], count: u64) -> Vec<f64> fails { base.Error } {
+    let reader = compress.Reader.of(packed)
+    let kind = reader.byte()
+    if kind > AMOUNTS_RAW { fail corrupt("the kind of a block's changes") }
+    let units = if kind == AMOUNTS_RAW { 0 } else { small_units(first, kind) ?? fail corrupt("a block's first value as its changes") }
+    let values = Vec.with_capacity<f64>(count)
+    let value = first
+    values.push(value)
+    while reader.left() > 0 {
+        let gap = reader.count(count - values.len())
+        if gap == 0 { reader.stop("a block's change does not move on") }
+        for _ in 1..gap { values.push(value) }
+        if kind == AMOUNTS_RAW { value = std.f64.from_bits(reader.word()) } else {
+            units = units.wrapping_add(reader.int())
+            if !is_small(units) { reader.stop("a block's change past its range") }
+            value = units.to_f64() / units_of_kind(kind)
+        }
+        reader.check()?
+        values.push(value)
+    }
+    for _ in values.len()..count { values.push(value) }
+    reader.finish()?
+    values
+}

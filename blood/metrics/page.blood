@@ -1,0 +1,50 @@
+/// The text that leads from one page of a read to the next.
+///
+/// It holds the range and the time of the first page, so that all pages answer
+/// one question, even if they are read an hour apart.
+namespace metrics
+
+priv const MOST_ON_A_PAGE: u64 = 100_000
+
+/// The first series and time of a page.
+@derive(Copy)
+struct PageStart {
+    series: i64
+    at: i64
+}
+
+fn Query.check_page(query: Query, now: i64) -> (Asked, PageStart) fails { base.Error } {
+    let asked = query.check(now)?
+    if query.limit is .Some(limit) && (limit == 0 || limit > MOST_ON_A_PAGE) {
+        fail base.Error.new(.Invalid, "a page of 1 to $MOST_ON_A_PAGE samples, not $limit")
+    }
+    let .Some(after) = query.after else { return (asked, PageStart { series: std.i64.MIN, at: std.i64.MIN }) }
+    if query.limit.is_none() { fail base.Error.new(.Invalid, "`after` goes on from a page, so it needs a `limit`") }
+    let parts = after.split(":")
+    let numbers: Vec<i64> = [std.num.parse_i64(parts[i]) ?? 0 for i in 1..parts.len()]
+    if numbers.len() != 5 { fail base.Error.new(.Invalid, "after \"$after\": not the `next` of a page") }
+    if parts[0] != query.fingerprint() { fail base.Error.new(.Invalid, "after \"$after\": the `next` of another query") }
+    (Asked { from: numbers[0], to: numbers[1], now: numbers[2], ..asked }, PageStart { series: numbers[3], at: numbers[4] })
+}
+
+fn next_page(query: Query, asked: Asked, series: i64, at: i64) -> str {
+    "${query.fingerprint()}:${asked.from}:${asked.to}:${asked.now}:$series:$at"
+}
+
+/// Tells queries apart. It covers everything but the page itself.
+priv fn Query.fingerprint(query: Query) -> str {
+    let bytes: Vec<u8> = []
+    compress.put_text(mut bytes, "${query.name} ${query.since} ${query.from} ${query.to}")
+    for condition in query.conditions {
+        compress.put_text(mut bytes, condition.0)
+        let (kind, values): (u8, Vec<str>) = match condition.1 {
+            .OneOf(values) => (0, values.clone())
+            .NoneOf(values) => (1, values.clone())
+            .Prefix(text) => (2, [text.clone()])
+        }
+        bytes.push(kind)
+        compress.put_count(mut bytes, values.len())
+        for value in values { compress.put_text(mut bytes, value) }
+    }
+    std.text.fmt_hex_u64(std.bytes.load_u64_le(std.crypto.sha256(bytes), 0), 16)
+}

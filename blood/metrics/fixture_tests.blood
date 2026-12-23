@@ -1,0 +1,140 @@
+/// What the tests of the packing share.
+namespace metrics
+
+/// Numbers that look random and are the same on every run. As in the Rust.
+@overflow(wrap)
+fn scattered(n: u64) -> u64 { n * 0x9e37_79b9_7f4a_7c15 }
+
+/// `count` samples, one every 15 seconds.
+fn quarter_minutes(count: u64, value: u64 -> f64) -> Samples {
+    let samples = Samples.new()
+    for i in 0..count { samples.push(1_700_000_000_000 + i.to_i64() * 15_000, value(i)) }
+    samples
+}
+
+fn samples_of(times: [i64], values: [f64]) -> Samples {
+    Samples { times: times.to_vec(), values: values.to_vec() }
+}
+
+/// The values most likely to be lost on the way.
+fn extremes() -> Vec<f64> {
+    let bits: Vec<u64> = [
+        0x8000_0000_0000_0000, // -0
+        0
+        0x7ff8_0000_0000_0000
+        0x7ff8_0000_0000_0001
+        0xfff4_0000_0000_beef // a signalling NaN with a payload
+        0x7ff0_0000_0000_0000 // infinities
+        0xfff0_0000_0000_0000
+        0x0010_0000_0000_0000 // the least normal float
+        1
+        0x8000_0000_0000_0001
+        0x7fef_ffff_ffff_ffff // the largest
+        0xffef_ffff_ffff_ffff
+        0x4340_0000_0000_0001
+        0xc3e0_0000_0000_0000 // -2^63
+    ]
+    [std.f64.from_bits(b) for b in bits]
+}
+
+fn is_corrupt<T>(outcome: Result<T, base.Error>) -> bool { testing.kind_of(outcome) == .Some(base.Kind.Corrupt) }
+
+/// `bytes` with one bit of the byte at `place` changed.
+fn damaged(bytes: [u8], place: u64) -> Vec<u8> {
+    let copy = bytes.to_vec()
+    copy[place] = copy[place] ^ 0x10
+    copy
+}
+
+/// Tries `property` on that many random inputs. Returns the seed of the first
+/// one it fails on, so that the test names it.
+fn first_failing_seed(trials: u64, property: (mut std.Tape) -> bool) -> Option<u64> {
+    for seed in 0..trials {
+        let tape = std.tape.fresh_biased(seed)
+        if !property(mut tape) { return .Some(seed) }
+    }
+    .None
+}
+
+// What the tests of the engine share: metrics in a store of its own.
+
+const SECOND: i64 = 1000
+const MINUTE: i64 = 60_000
+const HOUR: i64 = 3_600_000
+const START: i64 = testing.START
+
+linear struct Fixture {
+    home: testing.TempStore
+    stats: Metrics
+}
+
+fn fixture() -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    open_in(testing.TempStore.new("metrics")?, Options {})?
+}
+
+fn open_in(move home: testing.TempStore, options: Options) -> Fixture needs { std.sys.Fs, sqlite.Lib } fails { base.Error } {
+    errdefer home.close()
+    let stats = Metrics.open(home.store, options)?
+    Fixture { home, stats }
+}
+
+fn Fixture.close(move f: Fixture) needs { std.sys.Fs, sqlite.Lib } {
+    let Fixture { home, stats } = move f
+    stats.close()
+    home.close()
+}
+
+/// Closes everything and opens it again, as a restart does.
+fn Fixture.reopen(move f: Fixture) -> Fixture needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    let Fixture { home, stats } = move f
+    stats.close()
+    open_in(home.reopen()?, Options {})?
+}
+
+/// Moves the clock ahead by this many milliseconds.
+fn pass(millis: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.millis(millis)) }
+
+/// A gauge of `count` samples, `step` apart, the last one at `now`.
+fn gauge_until(now: i64, name: str, count: u64, step: i64, value: u64 -> f64) -> Series {
+    let series = Series.gauge(name)
+    let first = now - step * (count.to_i64() - 1)
+    for i in 0..count { series.samples.push(Sample { at: first + step * i.to_i64(), value: value(i) }) }
+    series
+}
+
+/// Everything the store has of a name.
+fn Fixture.read(f: Fixture, name: str) -> Vec<Series> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    f.stats.read(Query.of(name))?.series
+}
+
+/// The samples of a name that has one series.
+fn Fixture.samples(f: Fixture, name: str) -> Vec<Sample> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let series = f.read(name)?
+    if series.is_empty() { [] } else { series[0].samples.clone() }
+}
+
+fn values_of(samples: [Sample]) -> Vec<f64> { [sample.value for sample in samples] }
+
+fn have_same_samples(a: [Sample], b: [Sample]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].at != b[i].at || a[i].value.to_bits() != b[i].value.to_bits() { return false } }
+    true
+}
+
+/// The first number that a query on the file returns.
+fn Fixture.number(f: Fixture, sql: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    f.stats.file.read { mut c => try testing.number(mut c, sql) }?
+}
+
+fn Fixture.rows(f: Fixture, table: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    f.number("select count(*) from $table")?
+}
+
+/// Changes the file behind the engine's back.
+fn Fixture.tamper(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
+    f.stats.file.transaction { mut c => try c.batch(sql) }?
+}
+
+fn message_of<T>(outcome: Result<T, base.Error>) -> str {
+    match outcome { .Ok(_) => "", .Err(error) => "$error" }
+}

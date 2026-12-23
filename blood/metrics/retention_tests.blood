@@ -1,0 +1,124 @@
+namespace metrics
+
+const DAY_LONG: i64 = 86_400_000
+
+test "a block expires whole once its last sample has and a group keeps its payloads addresses" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 961, 15 * SECOND) { i => i.to_f64().sqrt() }])?
+        let _ = f.stats.maintain()?
+        assert f.rows("payloads")? == 4
+        let groups = f.groups()?.len()
+        // The last sample of the first hour is one millisecond too old.
+        pass(DEFAULT_KEEP - 3 * HOUR - 15 * SECOND + 1)
+        assert f.stats.maintain()?.expired == 240
+        assert f.groups()?.len() == groups && f.rows("payloads")? == 3
+        assert f.samples("cpu")?.len() == 961 - 240
+    }
+}
+
+/// Two hours of samples kept for two hours, ten minutes later: the first 39
+/// are too old, but nobody has removed them yet.
+priv fn Fixture.write_partly_expired(f: Fixture) -> Series needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let written = gauge_until(START, "cpu", 480, 15 * SECOND) { i => i.to_f64() }
+    f.stats.ingest([written.clone().keep_for(std.time.seconds(7200))])?
+    pass(10 * MINUTE)
+    written
+}
+
+test "packing a head whose oldest samples have expired leaves none of them before its blocks" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = f.write_partly_expired()?
+        let now = store.now_millis()
+        let .Some(packed) = f.stats.pack_series(1, now)? else { assert false; return }
+        let done = f.stats.write(.Publish { packed: [packed], now }, 0)?.maintenance()?
+        assert done == Maintenance { packed: 440, blocks: 2, expired: 39 }
+        assert have_same_samples(f.samples("cpu")?, written.samples.view_of()[39..])
+        assert f.number("select head_count from series_state")? == 1
+    }
+}
+
+test "a head packing expires first is published only as packing read it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.write_partly_expired()?
+        let now = store.now_millis()
+        let .Some(packed) = f.stats.pack_series(1, now)? else { assert false; return }
+        f.stats.ingest([Series.gauge("cpu").sample(now, 1.0)])?
+        let done = f.stats.write(.Publish { packed: [packed], now }, 0)?.maintenance()?
+        assert done == Maintenance { conflicts: 1 } && f.rows("groups")? == 0
+    }
+}
+
+// contract: MET-12
+test "samples past what their name keeps go and the rest stay" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 100, HOUR) { i => i.to_f64() }])?
+        pass(DEFAULT_KEEP - 50 * HOUR)
+        let done = f.stats.maintain()?
+        assert done.expired == 49 && done.reclaimed == 0
+        let left = f.samples("cpu")?
+        assert left.len() == 51 && left[0].at == START - 50 * HOUR
+        assert f.stats.maintain()? == Maintenance {}
+    }
+}
+
+test "a series left with nothing goes with its pairs and frees its place and its names kind" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([Series.gauge("jobs").label("queue", "mail").label("region", "eu").sample(START, 1.0)])?
+        pass(20 * DAY_LONG)
+        f.stats.ingest([Series.gauge("disk").label("region", "eu").sample(START + 20 * DAY_LONG, 1.0)])?
+        assert f.rows("series")? == 2 && f.rows("label_values")? == 4 && f.rows("name_labels")? == 3
+        pass(11 * DAY_LONG)
+        let done = f.stats.maintain()?
+        assert done.expired == 1 && done.reclaimed == 1
+        assert f.rows("series")? == 1 && f.rows("heads")? == 1 && f.rows("name_labels")? == 1
+        assert f.number("select series_count from store_state")? == 1
+        // The label both had stays with the other series.
+        assert f.rows("label_values")? == 2
+        assert f.number("select posting_count from label_values where name = 'region'")? == 1
+        // Without series the name may get another kind.
+        f.stats.ingest([Series.counter("jobs").sample(START + 31 * DAY_LONG, 1.0)])?
+    }
+}
+
+test "a keep changed between runs moves when its series are due" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let week = std.time.seconds(7 * 86_400)
+        let expired = try {
+            f.stats.ingest([Series.gauge("short").sample(START, 1.0).keep_for(std.time.seconds(14 * 86_400))])?
+            pass(7 * DAY_LONG + SECOND)
+            f.stats.maintain()?.expired
+        }
+        let again = f.reopen()?
+        defer again.close()
+        assert expired? == 0
+        let now = store.now_millis()
+        again.stats.ingest([Series.gauge("short").label("a", "b").sample(now, 1.0).keep_for(week)])?
+        let done = again.stats.maintain()?
+        assert done.expired == 1 && done.reclaimed == 1
+    }
+}
+
+test "a block stays until its last sample is too old, to the millisecond" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 961, 15 * SECOND) { i => i.to_f64() }])?
+        assert f.stats.maintain()?.blocks == 4
+        // The second hour ends with the oldest sample that is still kept.
+        pass(DEFAULT_KEEP - 2 * HOUR - 15 * SECOND)
+        assert f.stats.maintain()?.expired == 240
+        pass(1)
+        assert f.stats.maintain()?.expired == 240
+    }
+}

@@ -1,0 +1,108 @@
+/// The times of a run of samples, packed. A run is up to 320 samples of one
+/// series that wait in its head.
+///
+/// The run's first and last time and its count are kept beside it, so a run
+/// with even steps, the most common one, needs no bytes at all.
+namespace metrics
+
+priv const EVEN: u8 = 0
+/// Every step.
+priv const STEPS: u8 = 1
+/// The first step, then how much each one differs from the one before.
+priv const CHANGES: u8 = 2
+
+struct PackedTimes {
+    way: u8
+    bytes: Vec<u8>
+}
+
+fn PackedTimes.none() -> PackedTimes { PackedTimes { way: EVEN, bytes: [] } }
+
+fn pack_times(times: [i64]) -> PackedTimes {
+    if times.len() == 1 || has_even_steps(times) { return PackedTimes.none() }
+    let steps: Vec<u8> = []
+    let changes: Vec<u8> = []
+    let before = distance(times[0], times[1])
+    compress.put_count(mut changes, before)
+    // A change of a step above i64 has no sign to be written with.
+    let signed = before <= std.i64.MAX.to_u64()
+    for i in 1..times.len() {
+        let step = distance(times[i - 1], times[i])
+        compress.put_count(mut steps, step)
+        signed = signed && step <= std.i64.MAX.to_u64()
+        if signed && i > 1 { compress.put_int(mut changes, step.to_i64() - before.to_i64()) }
+        before = step
+    }
+    if signed && changes.len() < steps.len() {
+        PackedTimes { way: CHANGES, bytes: changes }
+    } else {
+        PackedTimes { way: STEPS, bytes: steps }
+    }
+}
+
+priv fn has_even_steps(times: [i64]) -> bool {
+    let first = distance(times[0], times[1])
+    for i in 2..times.len() {
+        if distance(times[i - 1], times[i]) != first { return false }
+    }
+    true
+}
+
+/// Appends the run's times to `out`. Fails unless they go up and end where
+/// the head says.
+fn unpack_times(way: u8, bytes: [u8], head: RunHead, mut out: Vec<i64>) fails { base.Error } {
+    let end = match way {
+        EVEN => {
+            if !bytes.is_empty() { fail corrupt("times after an even run's") }
+            put_even_times(head.start, head.end, head.count, mut out)?
+        }
+        STEPS | CHANGES => read_steps(way, bytes, head, mut out)?
+        _ => fail corrupt("a run's flags")
+    }
+    if end != head.end { fail corrupt("a run's last time is not its head's") }
+}
+
+/// Appends `count` times with the same step from `start` to `end`. Returns the
+/// last one.
+fn put_even_times(start: i64, end: i64, count: u64, mut out: Vec<i64>) -> i64 fails { base.Error } {
+    out.push(start)
+    if count == 1 { return start }
+    let span = distance(start, end)
+    if span == 0 || span % (count - 1) != 0 { fail corrupt("an even run's step") }
+    let step = span / (count - 1)
+    let at = start
+    for _ in 1..count {
+        at = later(at, step)
+        out.push(at)
+    }
+    at
+}
+
+priv fn read_steps(way: u8, bytes: [u8], head: RunHead, mut out: Vec<i64>) -> i64 fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let at = head.start
+    let step: u64 = 0
+    out.push(at)
+    for i in 1..head.count {
+        step = if way == STEPS || i == 1 { reader.uvarint() } else { changed(step, reader.int()) }
+        at = step_on(at, step)?
+        out.push(at)
+    }
+    reader.finish()?
+    at
+}
+
+/// The step after a change, or 0, which no step is, if there is none.
+priv fn changed(step: u64, change: i64) -> u64 {
+    if step > std.i64.MAX.to_u64() { return 0 }
+    let next = step.to_i64().checked_add(change) ?? 0
+    if next > 0 { next.to_u64() } else { 0 }
+}
+
+/// The time one step after `at`. Times always go up, so 0 is not a step.
+fn step_on(at: i64, step: u64) -> i64 fails { base.Error } {
+    if step == 0 || step > distance(at, std.i64.MAX) {
+        fail corrupt("times that do not go up, or go past the end of time")
+    }
+    later(at, step)
+}

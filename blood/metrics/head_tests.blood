@@ -1,0 +1,94 @@
+namespace metrics
+
+priv fn seconds(count: u64, from: i64) -> Samples {
+    let samples = Samples.new()
+    for i in 0..count { samples.push(from + i.to_i64() * 1000, (i % 13).to_f64() * 0.5) }
+    samples
+}
+
+priv fn extent_of(samples: Samples) -> Extent {
+    Extent { count: samples.len(), start: samples.times[0], end: samples.times[samples.len() - 1] }
+}
+
+priv fn head_of(series: i64, samples: Samples) -> Head fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    Head.parse(series, extent_of(samples), pack_head(mut zstd, series, samples)?)?
+}
+
+priv fn read_all(head: Head) -> Samples fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let out = Samples.new()
+    head.unpack(mut zstd, std.i64.MIN, std.i64.MAX, mut out)?
+    out
+}
+
+test "a head reads back in chunks of 320" {
+    let written = seconds(777, 1000)
+    let head = head_of(7, written)?
+    let counts: Vec<u64> = [chunk.run.count for chunk in head.chunks]
+    assert counts == [320u64, 320, 137]
+    assert are_same(read_all(head)?, written)
+    let zstd = compress.Zstd.new()
+    assert pack_head(mut zstd, 7, Samples.new())?.is_empty()
+}
+
+test "untouched head chunks keep their bytes" {
+    let written = seconds(700, 0)
+    let head = head_of(7, written)?
+    let later_ones = seconds(10, 700_000)
+    let zstd = compress.Zstd.new()
+    let .Some(next) = head.with(mut zstd, 7, later_ones)? else { assert false; return }
+    written.append(later_ones, 0, 10)
+    assert next.extent == extent_of(written)
+    let again = Head.parse(7, next.extent, next.bytes.clone())?
+    assert are_same(read_all(again)?, written)
+    // A version and a count of two bytes, then two chunks as they were.
+    let same = 3 + head.chunks[0].whole.of(head.bytes).len() + head.chunks[1].whole.of(head.bytes).len()
+    assert next.bytes.view_of()[3..same] == head.bytes.view_of()[3..same]
+    assert head.full_chunks_before(700_000) == 2 && head.full_chunks_before(100_000) == 0
+}
+
+test "samples sent again change nothing" {
+    let written = seconds(700, 0)
+    let head = head_of(7, written)?
+    let zstd = compress.Zstd.new()
+    assert head.with(mut zstd, 7, written)?.is_none()
+    written.values[5] = 77.0
+    assert head.with(mut zstd, 7, written)?.is_some()
+}
+
+test "a head reads only as its own series and extent" {
+    let written = seconds(300, 0)
+    let zstd = compress.Zstd.new()
+    let bytes = pack_head(mut zstd, 7, written)?
+    let extent = extent_of(written)
+    assert is_corrupt(try Head.parse(8, extent, bytes.clone()))
+    assert is_corrupt(try Head.parse(7, Extent { count: 299, ..extent }, bytes.clone()))
+    assert is_corrupt(try Head.parse(7, Extent { start: 1, ..extent }, bytes.clone()))
+    assert is_corrupt(try Head.parse(7, Extent { end: extent.end + 1, ..extent }, bytes.clone()))
+    for place in 0..bytes.len() { assert is_corrupt(try Head.parse(7, extent, damaged(bytes, place))) }
+}
+
+test "a read decodes only the chunks its range touches" {
+    // The chunks hold 0 to 319 s, 320 to 639 s and 640 to 799 s.
+    let head = head_of(1, seconds(800, 0))?
+    assert head.count_within(330_000, 340_000) == 320
+    assert head.count_within(300_000, 340_000) == 640
+    let zstd = compress.Zstd.new()
+    let out = Samples.new()
+    head.unpack(mut zstd, 639_500, 640_001, mut out)?
+    assert out.len() == 160 && out.times[0] == 640_000
+}
+
+test "a merge keeps the incoming value of a time given twice" {
+    let old = samples_of([10, 11, 13], [1.0, 1.0, 1.0])
+    let new = samples_of([11, 12, 14], [2.0, 2.0, 2.0])
+    assert are_same(merge(old, new), samples_of([10, 11, 12, 13, 14], [1.0, 2.0, 2.0, 1.0, 2.0]))
+}
+
+test "a head past its bound is a limit" {
+    let zstd = compress.Zstd.new()
+    let full = head_of(1, seconds(MOST_IN_HEAD, 0))?
+    let more = try full.with(mut zstd, 1, seconds(1, MOST_IN_HEAD.to_i64() * 1000))
+    assert testing.kind_of(more) == .Some(base.Kind.Limit)
+}

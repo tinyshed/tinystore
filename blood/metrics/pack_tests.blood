@@ -1,0 +1,254 @@
+namespace metrics
+
+/// How many samples each block of the file has, the oldest group first.
+priv fn Fixture.block_counts(f: Fixture) -> Vec<u64> needs { sqlite.Lib } fails { base.Error } {
+    let counts: Vec<u64> = []
+    for group in f.groups()? { for block in group.blocks { counts.push(block.times.count) } }
+    counts
+}
+
+/// The groups of the series with the id 1.
+fn Fixture.groups(f: Fixture) -> Vec<Group> needs { sqlite.Lib } fails { base.Error } {
+    f.stats.file.read { mut c => try all_groups(mut c) }?
+}
+
+priv fn all_groups(mut c: sqlite.Connection) -> Vec<Group> needs { sqlite.Lib } fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let groups: Vec<Group> = []
+    for stored in groups_between(mut c, 1, std.i64.MIN, std.i64.MAX, std.i64.MAX)? {
+        groups.push(read_group(mut c, mut zstd, stored.row)?)
+    }
+    groups
+}
+
+// contract: MET-01
+test "a series is cut into blocks where its hours begin and reads back whole" {
+    provide { testing.Services } {
+        let f = fixture()?
+        // Three and a half hours that end at a whole hour.
+        let written = gauge_until(START, "cpu", 841, 15 * SECOND) { i => (i % 97).to_f64() * 0.25 }
+        let outcome = try {
+            f.stats.ingest([written.clone()])?
+            let done = f.stats.maintain()?
+            // The newest sample waits for its hour to end.
+            assert done.packed == 840 && done.blocks == 4
+            assert f.block_counts()? == [120u64, 240, 240, 240]
+            for group in f.groups()? {
+                for block in group.blocks { assert unit_start(block.times.start, HOUR) == unit_start(block.times.end, HOUR) }
+            }
+            assert f.number("select head_count from series_state")? == 1
+            assert have_same_samples(f.samples("cpu")?, written.samples)
+        }
+        let again = f.reopen()?
+        defer again.close()
+        outcome?
+        assert have_same_samples(again.samples("cpu")?, written.samples)
+    }
+}
+
+test "a range reads the blocks and the head it touches and no more" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "cpu", 2401, 15 * SECOND) { i => i.to_f64() }
+        f.stats.ingest([written.clone()])?
+        let _ = f.stats.maintain()?
+        let from = written.samples[1000].at
+        let query = Query.of("cpu").from(from).to(from + 10 * MINUTE)
+        let read = f.stats.read(query)?.series[0].samples.clone()
+        assert read.len() == 40 && read[0].value == 1000.0
+        // One or two blocks of an hour, not all ten.
+        let asked = query.check(START)?
+        let found = f.stats.file.read { mut c => try find_series(mut c, asked) }?
+        let place = Place.start()
+        let portion = f.stats.take_portion(found, asked, .Samples, PORTION, mut place)?
+        assert portion[0].blocks.len() <= 2 && portion[0].head.is_none()
+    }
+}
+
+// contract: DUR-08
+test "a read sees one state while ingests and packing go on beside it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "cpu", 4000, 15 * SECOND) { i => i.to_f64() }
+        let is_done = Atomic.new(false)
+        let torn = Atomic.new(0u64)
+        let roles: Vec<u64> = [0, 1]
+        std.tasks.par_for(roles) { role =>
+            if role == 0 {
+                if (try write_in_pieces(f.stats, written.samples)).is_err() { let _ = torn.fetch_add(1000, .Relaxed) }
+                is_done.store(true, .Release)
+            } else {
+                while !is_done.load(.Acquire) {
+                    let samples = f.samples("cpu") ?? []
+                    if samples.len() % 100 != 0 { let _ = torn.fetch_add(1, .Relaxed) }
+                    for i in 0..samples.len() { if samples[i].value != i.to_f64() { let _ = torn.fetch_add(1, .Relaxed) } }
+                }
+            }
+        }
+        assert torn.load(.Relaxed) == 0
+        assert have_same_samples(f.samples("cpu")?, written.samples)
+    }
+}
+
+/// A hundred samples at a time, packing after each.
+priv fn write_in_pieces(stats: Metrics, samples: [Sample]) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let from: u64 = 0
+    while from < samples.len() {
+        let piece = Series.gauge("cpu")
+        for i in from..from + 100 { piece.samples.push(samples[i]) }
+        stats.ingest([piece])?
+        let _ = stats.maintain()?
+        from += 100
+    }
+}
+
+// contract: ERR-01, MET-03
+test "a sample behind what its series has packed is too old" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "cpu", 481, 15 * SECOND) { i => i.to_f64() }
+        f.stats.ingest([written.clone()])?
+        let _ = f.stats.maintain()?
+        let late = try f.stats.ingest([Series.gauge("cpu").sample(written.samples[100].at + 1, 1.0)])
+        assert testing.kind_of(late) == .Some(base.Kind.TooOld)
+        assert message_of(late).contains("behind what its series has packed")
+        f.stats.ingest([Series.gauge("cpu").sample(START, 7.0)])?
+    }
+}
+
+test "series written at the same ticks share a clock until the last lets go" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let a = Series.gauge("a")
+        let b = Series.gauge("b")
+        for i in 0..481i64 {
+            let at = START - 15 * SECOND * (480 - i) - 6 + i % 7
+            a.samples.push(Sample { at, value: i.to_f64() })
+            b.samples.push(Sample { at, value: -i.to_f64() })
+        }
+        f.stats.ingest([a, b])?
+        let _ = f.stats.maintain()?
+        assert f.rows("clocks")? == 1 && f.number("select refs from clocks")? == 2
+        pass(DEFAULT_KEEP + HOUR)
+        let _ = f.stats.maintain()?
+        assert f.rows("clocks")? == 0 && f.rows("groups")? == 0 && f.rows("payloads")? == 0 && f.rows("series")? == 0
+    }
+}
+
+/// An hour of samples that has just ended, and the first one of the next.
+priv fn Fixture.pass_an_hour(f: Fixture, start: i64, value: u64 -> f64) needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    pass(HOUR)
+    let series = Series.gauge("cpu")
+    for i in 0..240u64 { series.samples.push(Sample { at: start + 15 * SECOND * i.to_i64(), value: value(i) }) }
+    f.stats.ingest([series.sample(start + HOUR, 0.0)])?
+    assert f.stats.maintain()?.conflicts == 0
+}
+
+test "a group takes in the one before it while that holds no more blocks" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for hour in 0..8i64 { f.pass_an_hour(START + hour * HOUR) { i => (hour * 1000).to_f64() + i.to_f64() + 1.0 }? }
+        assert f.groups()?.len() == 1 && f.block_counts()?.len() == 8
+        // The clocks of the groups it took in are gone too.
+        assert f.rows("clocks")? == 1 && f.number("select sum(refs) from clocks")? == 1
+        assert f.samples("cpu")?.len() == 8 * 240 + 1
+    }
+}
+
+test "a group of the most blocks goes after every row and one still growing before" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for hour in 0..33i64 { f.pass_an_hour(START + hour * HOUR) { i => (i % 7).to_f64() }? }
+        let sizes: Vec<u64> = [group.blocks.len() for group in f.groups()?]
+        assert sizes == [32u64, 1]
+        assert f.number("select count(*) from groups where id > 0")? == 1
+        assert f.number("select count(*) from groups where id < 0")? == 1
+        assert f.number("select count(*) from clocks where id > 0")? == 1
+    }
+}
+
+test "a unit holding more than 320 samples is cut every 320" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // One a day ago, 400 within a second twelve hours ago, and one now.
+        let written = Series.gauge("bursty").sample(START - 24 * HOUR, -1.0)
+        for i in 0..400i64 { written.samples.push(Sample { at: START - 12 * HOUR + i, value: i.to_f64() }) }
+        written.samples.push(Sample { at: START, value: -2.0 })
+        f.stats.ingest([written.clone()])?
+        let _ = f.stats.maintain()?
+        assert f.block_counts()? == [1u64, 320, 80]
+        assert have_same_samples(f.samples("bursty")?, written.samples)
+    }
+}
+
+test "a series a sample a millisecond packs before its head is full" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for batch in 0..4i64 {
+            let piece = Series.gauge("fast")
+            for i in 0..10_000i64 { piece.samples.push(Sample { at: START - 40_000 + batch * 10_000 + i, value: i.to_f64() }) }
+            f.stats.ingest([piece])?
+            let _ = f.stats.maintain()?
+        }
+        let counts = f.block_counts()?
+        assert counts.all({ count => count == 200 })
+        assert f.number("select head_count from series_state")? + 200 * counts.len().to_i64() == 40_000
+    }
+}
+
+test "a quiet series is not forced into a block" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // Every half hour since 03:30: its unit is the day, which has not ended.
+        f.stats.ingest([gauge_until(START, "quiet", 10, 30 * MINUTE) { i => i.to_f64() }])?
+        assert f.stats.maintain()?.blocks == 0
+        pass(DEFAULT_KEEP + 2 * HOUR)
+        assert f.stats.maintain()? == Maintenance { expired: 10, reclaimed: 1 }
+    }
+}
+
+// contract: DUR-03, MET-03
+test "a publication another write raced among its samples is dropped and tried again" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "cpu", 481, 15 * SECOND) { i => i.to_f64() }
+        f.stats.ingest([written.clone()])?
+        let among = written.samples[100].at
+        // One sample that changed, and one that came in between.
+        for at in [among, among + 1] {
+            let .Some(packed) = f.stats.pack_series(1, START)? else { assert false; return }
+            f.stats.ingest([Series.gauge("cpu").sample(at, 9.0)])?
+            let done = f.stats.write(.Publish { packed: [packed], now: START }, 0)?.maintenance()?
+            assert done == Maintenance { conflicts: 1 }
+            assert f.rows("groups")? == 0 && f.rows("payloads")? == 0 && f.rows("clocks")? == 0
+        }
+        assert f.stats.maintain()?.packed == 481
+        assert f.samples("cpu")?.len() == 482
+    }
+}
+
+test "a write past what packing read leaves its publication standing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 481, 15 * SECOND) { i => i.to_f64() }])?
+        let .Some(packed) = f.stats.pack_series(1, START)? else { assert false; return }
+        f.stats.ingest([Series.gauge("cpu").sample(START, 9.0).sample(START + 15 * SECOND, 10.0)])?
+        let done = f.stats.write(.Publish { packed: [packed], now: START }, 0)?.maintenance()?
+        assert done == Maintenance { packed: 480, blocks: 2 }
+        assert f.number("select head_count from series_state")? == 2
+        let series = f.stats.read(Query.of("cpu").to(START + MINUTE))?.series
+        let values = values_of(series[0].samples)
+        assert values.len() == 482 && values[479] == 479.0 && values[480] == 9.0 && values[481] == 10.0
+    }
+}

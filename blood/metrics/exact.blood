@@ -1,0 +1,246 @@
+/// Sums of floats without rounding errors.
+///
+/// Every finite float is a whole number of units of 2^-1074, the smallest
+/// float there is. So we add them as integers, in 35 words of 64 bits, and
+/// round once at the end. The order of adding then makes no difference, and a
+/// sum put together from many blocks is the same as one over all samples:
+///
+///     1e308 + 1e308 - 1e308    with floats: infinity    exactly: 1e308
+///
+/// The largest float is below 2^2098 units. 35 words hold 2^63 of those, times
+/// the thousand that a rate multiplies by.
+namespace metrics
+
+priv const WORDS: u64 = 35
+/// The number 1 is 2^1074 units.
+priv const ONE: u64 = 1074
+
+/// The bits the sum of a block takes: 320 floats below 2^2098 units each.
+const BLOCK_BITS: u64 = 2107
+
+/// A whole number of units, the lowest word first. A negative one is the
+/// two's complement, as in an ordinary integer.
+pub struct Exact { priv words: [u64; 35] }
+
+pub fn Exact.zero() -> Exact { Exact { words: [0; 35] } }
+
+/// Returns false for a NaN or an infinity, and then adds nothing.
+@inline
+pub fn Exact.add_float(mut sum: Exact, value: f64) -> bool {
+    let bits = value.to_bits()
+    let exponent = (bits >> 52) & 0x7ff
+    let fraction = bits & std.u64.mask_below(52)
+    if exponent == 0x7ff { return false }
+    // The top bit of a normal float is not stored. The smallest floats, with
+    // exponent 0, don't have it.
+    let mantissa = if exponent == 0 { fraction } else { fraction | (1u64 << 52) }
+    let shift = if exponent == 0 { 0 } else { exponent - 1 }
+    if bits >> 63 == 1 { sum.take_shifted(mantissa, shift) } else { sum.add_shifted(mantissa, shift) }
+    true
+}
+
+/// Adds every value. Returns false if one is a NaN or an infinity.
+fn Exact.add_all(mut sum: Exact, values: [f64]) -> bool {
+    if add_integers(values) is .Some(total) {
+        sum.add_integer(total)
+        return true
+    }
+    for value in values {
+        if !sum.add_float(value) { return false }
+    }
+    true
+}
+
+/// The sum of values that are all whole and not too large, which is common:
+/// counters, bytes, milliseconds. An `i64` is exact for those and much faster.
+priv fn add_integers(values: [f64]) -> Option<i64> {
+    let total: i64 = 0
+    for value in values {
+        // 2^43 * 320 is far below 2^63.
+        if !(value.abs() < 8_796_093_022_208.0) { return .None }
+        let whole = value.to_i64()
+        if whole.to_f64() != value { return .None }
+        total += whole
+    }
+    .Some(total)
+}
+
+pub fn Exact.add_integer(mut sum: Exact, value: i64) {
+    if value < 0 { sum.take_shifted(value.unsigned_abs(), ONE) } else { sum.add_shifted(value.to_u64(), ONE) }
+}
+
+pub fn Exact.add(mut sum: Exact, other: Exact) {
+    let carry: u64 = 0
+    for i in 0..WORDS {
+        let (word, over) = std.u64.add_carry(sum.words[i], other.words[i], carry)
+        sum.words[i] = word
+        carry = over
+    }
+}
+
+pub fn Exact.take(mut sum: Exact, other: Exact) {
+    let borrow: u64 = 0
+    for i in 0..WORDS {
+        let (word, under) = std.u64.sub_borrow(sum.words[i], other.words[i], borrow)
+        sum.words[i] = word
+        borrow = under
+    }
+}
+
+/// Adds `mantissa << shift`. Two words change, and the carry rarely goes on.
+@inline
+priv fn Exact.add_shifted(mut sum: Exact, mantissa: u64, shift: u64) {
+    let i = shift / 64
+    let bits = shift % 64
+    let (low, carry) = std.u64.add_carry(sum.words[i], mantissa << bits, 0)
+    let (high, more) = std.u64.add_carry(sum.words[i + 1], (mantissa >> 1) >> (63 - bits), carry)
+    sum.words[i] = low
+    sum.words[i + 1] = high
+    let next = i + 2
+    while more != 0 && next < WORDS {
+        sum.words[next] = sum.words[next].wrapping_add(1)
+        more = if sum.words[next] == 0 { 1 } else { 0 }
+        next += 1
+    }
+}
+
+@inline
+priv fn Exact.take_shifted(mut sum: Exact, mantissa: u64, shift: u64) {
+    let i = shift / 64
+    let bits = shift % 64
+    let (low, borrow) = std.u64.sub_borrow(sum.words[i], mantissa << bits, 0)
+    let (high, more) = std.u64.sub_borrow(sum.words[i + 1], (mantissa >> 1) >> (63 - bits), borrow)
+    sum.words[i] = low
+    sum.words[i + 1] = high
+    let next = i + 2
+    while more != 0 && next < WORDS {
+        more = if sum.words[next] == 0 { 1 } else { 0 }
+        sum.words[next] = sum.words[next].wrapping_sub(1)
+        next += 1
+    }
+}
+
+pub fn Exact.is_zero(sum: Exact) -> bool { length_in_bits(sum.words) == 0 }
+
+pub fn Exact.is_negative(sum: Exact) -> bool { sum.words[WORDS - 1] >> 63 == 1 }
+
+/// The nearest float. In the middle between two, the even one. Infinity if it
+/// is past the largest float.
+pub fn Exact.round(sum: Exact) -> f64 { with_sign(sum, nearest_float(sum.magnitude(), .Nothing)) }
+
+/// `sum * factor / divisor`, rounded once. For an average the factor is 1, for
+/// a rate it is a thousand over milliseconds. NaN if the divisor is 0.
+pub fn Exact.scaled(sum: Exact, factor: u64, divisor: u64) -> f64 {
+    if divisor == 0 { return std.f64.from_bits(0x7ff8_0000_0000_0000) }
+    let words = sum.magnitude()
+    multiply(mut words, factor)
+    let left = divide(mut words, divisor)
+    // Compare what is left with half the divisor, without doubling it, which
+    // could overflow.
+    let rest = if left == 0 {
+        Rest.Nothing
+    } else if left < divisor - left {
+        Rest.BelowHalf
+    } else if left == divisor - left {
+        Rest.Half
+    } else {
+        Rest.AboveHalf
+    }
+    with_sign(sum, nearest_float(words, rest))
+}
+
+priv fn with_sign(sum: Exact, magnitude: f64) -> f64 { if sum.is_negative() { -magnitude } else { magnitude } }
+
+priv fn Exact.magnitude(sum: Exact) -> [u64; 35] {
+    if !sum.is_negative() { return sum.words }
+    let positive = Exact.zero()
+    positive.take(sum)
+    positive.words
+}
+
+/// Appends the sum in the only way it can be written: how many bytes, how many
+/// zero bits were cut from the low end and the sign, then the bytes, the
+/// highest first. Zero is a single 0.
+pub fn Exact.put(sum: Exact, mut out: Vec<u8>) {
+    let words = sum.magnitude()
+    let zeros = trailing_zeros(words)
+    if zeros == WORDS * 64 {
+        out.push(0)
+        return
+    }
+    let shifted = shifted_right(words, zeros)
+    let bytes = (length_in_bits(shifted) + 7) / 8
+    compress.put_count(mut out, bytes)
+    compress.put_count(mut out, (zeros << 1) | (if sum.is_negative() { 1 } else { 0 }))
+    for i in 0..bytes {
+        let place = bytes - 1 - i
+        out.push((shifted[place / 8] >> (place % 8 * 8)).to_u8())
+    }
+}
+
+/// Reads what `put` wrote. Stops the reader if the number takes more than
+/// `most_bits`, or if it is written in another way than `put` would.
+pub fn Exact.read(mut reader: compress.Reader, most_bits: u64) -> Exact {
+    let sum = Exact.zero()
+    let token: u64 = 0
+    let magnitude = read_spelling(mut reader, most_bits, mut token)
+    for i in 0..magnitude.len() {
+        sum.add_shifted(magnitude[magnitude.len() - 1 - i].to_u64(), (token >> 1) + i * 8)
+    }
+    if token & 1 == 0 { return sum }
+    let negative = Exact.zero()
+    negative.take(sum)
+    negative
+}
+
+/// Checks a sum as `read` does but does not build it. Most sums in a directory
+/// are never asked for.
+fn skip_exact(mut reader: compress.Reader, most_bits: u64) {
+    let token: u64 = 0
+    let _ = read_spelling(mut reader, most_bits, mut token)
+}
+
+/// The bytes of a sum, none for zero. `token` becomes the zero bits that were
+/// cut, times two, and one more if the sum is negative.
+priv fn read_spelling(mut reader: compress.Reader, most_bits: u64, mut token: u64) -> [u8] {
+    let bytes = reader.count((most_bits + 7) / 8)
+    if bytes == 0 { return [] }
+    token = reader.uvarint()
+    let part = reader.part(bytes)
+    if problem_with(reader.look_at(part), bytes, token >> 1, most_bits) is .Some(problem) {
+        reader.stop(problem)
+        token = 0
+        return []
+    }
+    reader.look_at(part)
+}
+
+/// What is wrong with a written sum, if anything.
+priv fn problem_with(magnitude: [u8], bytes: u64, zeros: u64, most_bits: u64) -> Option<str> {
+    if magnitude.len() != bytes || zeros >= most_bits { return .Some("an exact sum past its bound") }
+    if magnitude[0] == 0 || magnitude[bytes - 1] & 1 == 0 {
+        return .Some("an exact sum not written in its one way")
+    }
+    let length = bytes * 8 - magnitude[0].leading_zeros().to_u64() + zeros
+    if length > most_bits { return .Some("an exact sum past its bound") }
+    .None
+}
+
+impl std.Eq for Exact {
+    fn eq(a: Exact, b: Exact) -> bool { a.cmp(b) == .Equal }
+}
+
+impl std.Ord for Exact {
+    /// Only for types that have something like a NaN.
+    fn unordered(_sum: Exact) -> bool { false }
+
+    fn cmp(a: Exact, b: Exact) -> Ordering {
+        if a.is_negative() != b.is_negative() { return if a.is_negative() { .Less } else { .Greater } }
+        // Of two with the same sign, two's complement keeps the order.
+        for i in 0..WORDS {
+            let place = WORDS - 1 - i
+            if a.words[place] != b.words[place] { return a.words[place].cmp(b.words[place]) }
+        }
+        .Equal
+    }
+}

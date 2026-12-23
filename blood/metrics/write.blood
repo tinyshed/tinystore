@@ -1,0 +1,114 @@
+/// Every change metrics can make to its file, and how each is made.
+///
+/// A write is a value because many callers share one commit: whoever commits
+/// runs the writes of the others too. So a write carries all it needs, the
+/// time included.
+namespace metrics
+
+enum Write {
+    Ingest(Ingest)
+    /// Blocks made by packing.
+    Publish { packed: Vec<PackedSeries>, now: i64 }
+    /// Remove what these series keep no longer.
+    Expire { series: Vec<i64>, now: i64 }
+    /// This series' data is damaged: take no more samples for it.
+    Suspend { series: i64, now: i64, why: str }
+    /// Remove the series with these labels.
+    Delete { series: Vec<u8> }
+    /// It looked as if this series had a block, but it does not.
+    NotReady { series: i64, version: i64 }
+}
+
+@derive(Copy, Eq)
+enum Answer {
+    Done
+    /// A series now has enough samples for a block.
+    Ingested { has_a_block: bool }
+    Maintained(Maintenance)
+    Deleted { was_there: bool }
+}
+
+/// Carries one write out. The only place that knows them all.
+fn apply(mut c: sqlite.Connection, zstds: compress.ZstdPool, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    match write {
+        .Ingest(ingest) => .Ingested(store_batches(mut c, zstds, ingest)?)
+        .Publish { packed, now } => .Maintained(publish_all(mut c, zstds, packed, now)?)
+        .Expire { series, now } => .Maintained(expire_all(mut c, zstds, series, now)?)
+        .Suspend { series, now, why } => {
+            set_failure(mut c, series, now, why)?
+            .Done
+        }
+        .Delete { series } => {
+            let zstd = zstds.take()
+            defer zstds.give_back(move zstd)
+            .Deleted { was_there: delete_everything_of(mut c, mut zstd, series)? }
+        }
+        .NotReady { series, version } => {
+            if state_of_series(mut c, series)? is .Some(state) && state.version == version { set_ready(mut c, series, false)? }
+            .Done
+        }
+    }
+}
+
+/// Runs `body` so that its failure undoes only what it did itself.
+priv fn alone<T>(
+    mut c: sqlite.Connection, body: (mut sqlite.Connection) -> Result<T, base.Error> from {},
+) -> Result<T, base.Error> needs { sqlite.Lib } fails { base.Error } {
+    let _ = c.statement("savepoint one_series")?.run("a savepoint")?
+    let done = body(mut c)
+    if done.is_err() { let _ = c.statement("rollback to one_series")?.run("a series undone")? }
+    let _ = c.statement("release one_series")?.run("a savepoint")?
+    done
+}
+
+/// One series that can't be published does not stop the others.
+priv fn publish_all(mut c: sqlite.Connection, zstds: compress.ZstdPool, packed: [PackedSeries], now: i64) -> Maintenance needs { sqlite.Lib } fails { base.Error } {
+    let zstd = zstds.take()
+    let total = Maintenance {}
+    for one in packed {
+        let outcome = alone(mut c) { mut c => try publish_series(mut c, mut zstd, one, now) }?
+        match outcome {
+            .Ok(expired) => {
+                total.packed += one.from.samples.len()
+                total.blocks += one.group.blocks.len()
+                total.expired += expired
+            }
+            .Err(error) => {
+                // It is still ready, so the next pass tries again.
+                if error.kind == .Conflict { total.conflicts += 1; continue }
+                suspend_if_damaged(mut c, one.from.series, now, error)?
+                total.suspended += 1
+            }
+        }
+    }
+    zstds.give_back(move zstd)
+    total
+}
+
+priv fn expire_all(mut c: sqlite.Connection, zstds: compress.ZstdPool, series: [i64], now: i64) -> Maintenance needs { sqlite.Lib } fails { base.Error } {
+    let zstd = zstds.take()
+    let total = Maintenance {}
+    for one in series {
+        let outcome = alone(mut c) { mut c => try expire_series(mut c, mut zstd, one, now) }?
+        match outcome {
+            .Ok(done) => {
+                total.expired += done.samples
+                if done.is_gone { total.reclaimed += 1 }
+            }
+            .Err(error) => {
+                suspend_if_damaged(mut c, one, now, error)?
+                total.suspended += 1
+            }
+        }
+    }
+    zstds.give_back(move zstd)
+    total
+}
+
+/// Any other failure, such as a full disk, is not the series' fault.
+priv fn suspend_if_damaged(mut c: sqlite.Connection, series: i64, now: i64, error: base.Error) needs { sqlite.Lib } fails { base.Error } {
+    if !is_damage(error) { fail error.clone() }
+    set_failure(mut c, series, now, "$error")?
+}
+
+fn is_damage(error: base.Error) -> bool { error.kind == .Corrupt || error.kind == .Limit }

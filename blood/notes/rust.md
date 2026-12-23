@@ -123,3 +123,46 @@ stream, appended one by one and not packed yet, made a page of 100 events take
 `bench/scenes.md`, agents working beside. Packing ends it, so it lasts about a
 minute after a burst. Worth an index on `(stream, last_at)` only if somebody
 meets it.
+
+## metrics: an increase needs no sum of every step
+
+`metrics/bucket.rs`, `step`, and `metrics/summary.rs`, lines 80 to 90. For each
+sample of a counter both add the value to the exact sum and take the one before
+away again. Between restarts all of that cancels: the increase is the last value
+less the first, plus the value before each restart. That is two exact additions
+for a run and one for each restart, not two for each sample. The sums are exact,
+so the result is the same bits. The port does it in `exact_increase`,
+`blood/metrics/summary.blood`, and a test holds it to the long way.
+**Known from reading, and from the port's tests. Not measured in either.**
+
+## metrics: whole numbers can be summed as integers first
+
+`metrics/summary.rs` and `bucket.rs` put every sample through `Exact::add_float`.
+When the values of a run are whole and below 2^43, an `i64` holds the sum of all
+320, and one addition to the `Exact` is enough. Counters and many gauges are
+whole. `Exact.add_all` in `blood/metrics/exact.blood` does it.
+**Not measured.**
+
+## metrics: registering many series counts each label again and again
+
+`metrics/registry.rs`, `register`. For every new series it runs one
+`COUNT_POSTING` for each label and one `COUNT_NAME_LABEL` for each label of the
+program. A first scrape of 5000 series with 5 labels and a name is 55,000 updates,
+most of them of the same few rows. The port adds them up in memory and writes each
+row once at the end, `write_counts` in `blood/metrics/store_batches.blood`.
+**Known from reading. Not measured.**
+Careful: `Registering` can be dropped with a part of a write that is undone, so the
+sums would have to live in it, as `registered` does.
+
+## metrics: small things on the way of an ingest
+
+- `ingest.rs`, `SET_NEWEST` runs for every series, though it is about the name.
+  Once for each name is enough.
+- `registry.rs`, `RESOLVE` finds the series and `ingest.rs`, `STATE` then reads its
+  state: two statements where one join does both.
+- `clock.rs:298` walks all steps of every block when a clock is read, and `fill`
+  walks them again for the blocks that are decoded. For an aggregate answered from
+  summaries the first walk is the only use of the steps. Without it, damaged steps
+  under a good checksum are found only by whoever reads those samples.
+
+**Known from reading. Not measured.**

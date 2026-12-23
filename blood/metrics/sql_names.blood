@@ -1,0 +1,196 @@
+/// The SQL about names, series and their labels. One small function for each
+/// statement; what it means is decided by whoever calls it.
+namespace metrics
+
+@derive(Copy)
+struct NameRow {
+    id: i64
+    /// None while the name has no series.
+    kind: Option<Kind>
+    /// In milliseconds. None means the default.
+    keep: Option<i64>
+}
+
+fn find_name(mut c: sqlite.Connection, name: str) -> Option<NameRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, kind, keep from names where name = ?1")?
+    defer select.reset()
+    select.text(1, name)?
+    if !select.step("find a name")? { return .None }
+    let kind = if select.is_null(1) { Option<Kind>.None } else { Option<Kind>.Some(Kind.parse(select.text_at(1)?)?) }
+    .Some(NameRow { id: select.int_at(0), kind, keep: select.int_or_null_at(2) })
+}
+
+fn insert_name(mut c: sqlite.Connection, name: str, keep: Option<i64>) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into names (name, keep) values (?1, ?2)")?
+    insert.text(1, name)?
+    insert.int_or_null(2, keep)?
+    let _ = insert.run("write a name")?
+    c.last_rowid()
+}
+
+fn set_kind(mut c: sqlite.Connection, name: i64, kind: Kind) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update names set kind = ?2 where id = ?1")?
+    update.int(1, name)?
+    update.text(2, kind.name())?
+    let _ = update.run("write a name's kind")?
+}
+
+/// Changes how long a name keeps its samples, and moves when each of its
+/// series is due by as much.
+fn set_keep(mut c: sqlite.Connection, name: i64, keep: i64, longer_by: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update names set keep = ?2 where id = ?1")?
+    update.int(1, name)?
+    update.int(2, keep)?
+    let _ = update.run("write how long a name keeps")?
+    let shift = c.statement("update series_state set due = due + ?2 where due is not null and name = ?1")?
+    shift.int(1, name)?
+    shift.int(2, longer_by)?
+    let _ = shift.run("move when a name's series are due")?
+}
+
+/// Only ever moves it later.
+fn set_newest(mut c: sqlite.Connection, name: i64, at: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update names set newest = ?2 where id = ?1 and (newest is null or newest < ?2)")?
+    update.int(1, name)?
+    update.int(2, at)?
+    let _ = update.run("move a name's newest sample")?
+}
+
+/// Call it when a series is gone whose newest sample was at `gone`. If no other
+/// series of the name is as new, we look through all of them.
+fn find_newest_again(mut c: sqlite.Connection, name: i64, gone: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update names set newest = (select max(max_seen) from series_state where name = ?1)
+    where id = ?1 and newest = ?2 and not exists (select 1 from series_state where name = ?1 and max_seen = ?2)")?
+    update.int(1, name)?
+    update.int(2, gone)?
+    let _ = update.run("find a name's newest sample again")?
+}
+
+/// Call it when a series of the name is gone. With the last one the name loses
+/// its kind, so the next series may have another.
+fn free_kind(mut c: sqlite.Connection, name: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update names set kind = null, newest = null where id = ?1
+    and not exists (select 1 from series_state where name = ?1)")?
+    update.int(1, name)?
+    let _ = update.run("free a name's kind")?
+}
+
+fn count_of_series(mut c: sqlite.Connection) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select series_count from store_state where id = 1")?
+    defer select.reset()
+    if !select.step("read the count of series")? { fail corrupt("the count of series is missing") }
+    select.int_at(0)
+}
+
+fn add_to_count_of_series(mut c: sqlite.Connection, more: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update store_state set series_count = series_count + ?1 where id = 1")?
+    update.int(1, more)?
+    let _ = update.run("count the series")?
+}
+
+fn insert_series(mut c: sqlite.Connection, digest: [u8], name: i64, label_ids: [u8]) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into series (identity, name, label_ids) values (?1, ?2, ?3)")?
+    insert.blob(1, digest)?
+    insert.int(2, name)?
+    insert.blob(3, label_ids)?
+    let _ = insert.run("register a series")?
+    c.last_rowid()
+}
+
+struct SeriesRow {
+    name: i64
+    label_ids: Vec<u8>
+}
+
+fn series_row(mut c: sqlite.Connection, series: i64) -> SeriesRow needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select name, label_ids from series where id = ?1")?
+    defer select.reset()
+    select.int(1, series)?
+    if !select.step("read a series' row")? { fail corrupt("a series without its row") }
+    SeriesRow { name: select.int_at(0), label_ids: select.bytes_at(1) }
+}
+
+fn delete_series(mut c: sqlite.Connection, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from series where id = ?1")?
+    delete.int(1, series)?
+    let _ = delete.run("remove a series")?
+}
+
+/// The id of a label with this value, new if nobody had it yet.
+fn label_id(mut c: sqlite.Connection, label: Label) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    if find_label(mut c, label)? is .Some(id) { return id }
+    let insert = c.statement("insert into label_values (name, value) values (?1, ?2)")?
+    insert.text(1, label.name)?
+    insert.text(2, label.value)?
+    let _ = insert.run("write a label")?
+    c.last_rowid()
+}
+
+priv fn find_label(mut c: sqlite.Connection, label: Label) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id from label_values where name = ?1 and value = ?2")?
+    defer select.reset()
+    select.text(1, label.name)?
+    select.text(2, label.value)?
+    if select.step("find a label")? { .Some(select.int_at(0)) } else { .None }
+}
+
+fn label_by_id(mut c: sqlite.Connection, id: i64) -> Label needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select name, value from label_values where id = ?1")?
+    defer select.reset()
+    select.int(1, id)?
+    if !select.step("read a label")? { fail corrupt("a series' label is missing") }
+    Label { name: select.text_at(0)?, value: select.text_at(1)? }
+}
+
+fn insert_posting(mut c: sqlite.Connection, label: i64, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into postings (label_id, series_id) values (?1, ?2)")?
+    insert.int(1, label)?
+    insert.int(2, series)?
+    let _ = insert.run("index a series' label")?
+}
+
+fn delete_posting(mut c: sqlite.Connection, label: i64, series: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from postings where label_id = ?1 and series_id = ?2")?
+    delete.int(1, label)?
+    delete.int(2, series)?
+    if delete.run("remove a series' posting")? != 1 { fail corrupt("a series' posting is missing") }
+}
+
+/// How many series have the label. `more` may be negative.
+fn add_to_posting_count(mut c: sqlite.Connection, label: i64, more: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update label_values set posting_count = posting_count + ?2 where id = ?1")?
+    update.int(1, label)?
+    update.int(2, more)?
+    let _ = update.run("count a label's series")?
+}
+
+fn delete_unused_label(mut c: sqlite.Connection, label: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from label_values where id = ?1 and posting_count = 0")?
+    delete.int(1, label)?
+    let _ = delete.run("remove a label no series has")?
+}
+
+/// How many series of this name have the label.
+fn add_to_name_label(mut c: sqlite.Connection, name: i64, label: Label, more: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into name_labels (name, label, value, series) values (?1, ?2, ?3, ?4)
+    on conflict (name, label, value) do update set series = series + excluded.series")?
+    insert.int(1, name)?
+    insert.text(2, label.name)?
+    insert.text(3, label.value)?
+    insert.int(4, more)?
+    let _ = insert.run("count a name's label")?
+}
+
+/// One series of this name less has the label. The last one takes the row.
+fn take_from_name_label(mut c: sqlite.Connection, name: i64, label: Label) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from name_labels where name = ?1 and label = ?2 and value = ?3 and series = 1")?
+    delete.int(1, name)?
+    delete.text(2, label.name)?
+    delete.text(3, label.value)?
+    if delete.run("remove a name's label")? > 0 { return }
+    let update = c.statement("update name_labels set series = series - 1 where name = ?1 and label = ?2 and value = ?3")?
+    update.int(1, name)?
+    update.text(2, label.name)?
+    update.text(3, label.value)?
+    let _ = update.run("uncount a name's label")?
+}

@@ -1,0 +1,53 @@
+/// Numbers over time, in the store's `metrics.db`.
+///
+///     let stats = metrics.Metrics.open(store, metrics.Options {})?
+///     defer stats.close()
+///     stats.ingest([metrics.Series.gauge("cpu").label("host", "web-1").sample(now, 0.42)])?
+///     let hour = metrics.Query.of("cpu").since(std.time.seconds(3600))
+///     for series in stats.read(hour)?.series { .. }
+///
+/// New samples of a series wait in its head, one row. `maintain` packs them
+/// into blocks of up to 320, each with a summary, and removes what is too old.
+/// Call it about once a minute.
+namespace metrics
+
+@derive(Copy)
+pub struct Options {
+    /// The most series the store holds. A label with ever new values, such as
+    /// a user's id, would otherwise fill the disk.
+    pub max_series: i64 = 100_000
+}
+
+/// One for the whole program: open it once and lend it to everybody.
+pub linear struct Metrics {
+    priv file: sqlite.File<Write, Answer>
+    priv zstds: compress.ZstdPool
+    priv keeps: Keeps
+    priv max_series: i64
+}
+
+pub fn Metrics.open(store: store.Store, options: Options) -> Metrics needs { sqlite.Lib } fails { base.Error } {
+    let file: sqlite.File<Write, Answer> = store.open_file("metrics.db", sqlite.Config { incremental_vacuum: true })?
+    errdefer file.close()
+    file.migrate("metrics", migrations())?
+    Metrics { file, zstds: compress.ZstdPool.new(), keeps: Keeps.new(), max_series: options.max_series }
+}
+
+pub fn Metrics.close(move metrics: Metrics) needs { sqlite.Lib } {
+    let Metrics { file, zstds, keeps, .. } = move metrics
+    keeps.close()
+    zstds.close()
+    file.close()
+}
+
+/// Saves one write, together with others that arrive at the same time.
+fn Metrics.write(metrics: Metrics, move write: Write, bytes: u64) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    metrics.file.write(move write, bytes, { mut c, write => try apply(mut c, metrics.zstds, write) }, { _ => .Ok(()) })?
+}
+
+fn Answer.maintenance(answer: Answer) -> Maintenance fails { base.Error } {
+    match answer {
+        .Maintained(done) => done
+        _ => fail base.Error.new(.Internal, "a write answered as another one")
+    }
+}

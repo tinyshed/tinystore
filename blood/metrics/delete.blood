@@ -1,0 +1,75 @@
+/// `delete` removes one series, and `damaged` lists those whose bytes no longer
+/// read.
+///
+/// A series is found damaged by whoever reads or packs it. From then on it
+/// takes no more samples and nobody packs it, but the other series go on. It
+/// stays so until you delete it.
+///
+///     for damage in stats.damaged()? {
+///         log("$damage: ${damage.why}")
+///         stats.delete(damage.name, damage.labels)?
+///     }
+namespace metrics
+
+/// A series that takes no more samples.
+pub struct Damage {
+    pub name: str
+    pub labels: Vec<Label>
+    /// What the one who found it could not read.
+    pub why: str
+}
+
+impl std.Show for Damage {
+    fn show(damage: Damage, mut out: str) { show_series(damage.name, damage.labels, mut out) }
+}
+
+/// The most that one call of `damaged` lists. Delete them to see the next.
+priv const MOST_DAMAGED: u64 = 1000
+
+/// All damaged series, 1000 at most.
+pub fn Metrics.damaged(metrics: Metrics) -> Vec<Damage> needs { sqlite.Lib } fails { base.Error } {
+    let rows = metrics.file.read { mut c => try suspended_series(mut c, MOST_DAMAGED) } catch { error => fail error.within("metrics") }
+    let damaged: Vec<Damage> = []
+    for row in rows { damaged.push(Damage { name: row.0.labels.name(), labels: row.0.labels.without_name(), why: row.1.clone() }) }
+    damaged
+}
+
+/// Removes the series with exactly these labels and all its samples, damaged or
+/// not. Returns whether there was one. The name keeps its settings.
+pub fn Metrics.delete(metrics: Metrics, name: str, labels: [Label]) -> bool needs { sqlite.Lib } fails { base.Error } {
+    try {
+        let series = Labels.with_own(name, labels)?
+        let answer = metrics.write(.Delete { series: series.digest() }, 0)?
+        answer == Answer.Deleted { was_there: true }
+    } catch { error => {
+        let which = ""
+        show_series(name, labels, mut which)
+        fail error.within("metrics $which")
+    } }
+}
+
+fn delete_everything_of(mut c: sqlite.Connection, mut zstd: compress.Zstd, digest: [u8]) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let .Some(state) = state_by_digest(mut c, digest)? else { return false }
+    while oldest_group(mut c, state.id)? is .Some(stored) { delete_with_payloads(mut c, mut zstd, stored)? }
+    remove_series(mut c, state.id)?
+    find_newest_again(mut c, state.name, state.max_seen)?
+    true
+}
+
+/// Only a group that reads says which payloads are its own. Those of a damaged
+/// one stay in the file, since they could be anybody's.
+priv fn delete_with_payloads(mut c: sqlite.Connection, mut zstd: compress.Zstd, stored: StoredGroup) needs { sqlite.Lib } fails { base.Error } {
+    let blocks = try read_group(mut c, mut zstd, stored.row)
+    match move blocks {
+        .Ok(group) => for block in live_blocks(move group) {
+            if block.is_outside() { even_if_damaged(try delete_payload(mut c, block.payload))? }
+        }
+        .Err(error) => even_if_damaged(.Err(error))?
+    }
+    delete_group(mut c, stored.id)?
+    even_if_damaged(try let_go_clock(mut c, stored.row.clock))?
+}
+
+priv fn even_if_damaged(outcome: Result<(), base.Error>) fails { base.Error } {
+    if outcome is .Err(error) && error.kind != .Corrupt { fail error.clone() }
+}

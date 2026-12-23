@@ -1,0 +1,54 @@
+/// Many measured numbers are whole, or have a few decimals: 7, 0.25, 19.99.
+/// Such a number fits a small integer and a power of ten. Everything here
+/// checks that the integer gives back the same float, bit for bit.
+namespace metrics
+
+const POWERS_OF_TEN: [f64; 16] =
+    [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15]
+
+const TWO_TO_53: f64 = 9_007_199_254_740_992.0
+const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0
+
+/// The integer `n` for which `n / factor` is exactly `value`. `None` for `-0`,
+/// NaN, infinities and anything else that would not come back.
+@inline
+fn as_units(value: f64, factor: f64) -> Option<i64> {
+    let scaled = (value * factor).round()
+    if !(scaled >= -TWO_TO_63 && scaled < TWO_TO_63) { return .None }
+    let units = scaled.to_i64()
+    if (units.to_f64() / factor).to_bits() == value.to_bits() { .Some(units) } else { .None }
+}
+
+/// Integers below 2^60 leave room for a sign and two more bits in a `u64`.
+@inline
+fn is_small(units: i64) -> bool { units.unsigned_abs() < 1u64 << 60 }
+
+/// Marks a float written as its eight bytes.
+priv const WHOLE: u64 = 2
+
+/// Appends a float in as few bytes as we can:
+///
+///     7        one byte: the integer 7
+///     0.25     two bytes: 25 hundredths
+///     -0, NaN  nine bytes: a mark and the float itself
+fn put_float(mut out: Vec<u8>, value: f64) {
+    for tag in 0..2u64 {
+        if as_units(value, if tag == 0 { 1.0 } else { 100.0 }) is .Some(units) && is_small(units) {
+            compress.put_count(mut out, (compress.fold(units) << 2) | tag)
+            return
+        }
+    }
+    compress.put_count(mut out, WHOLE)
+    out.push_u64_le(value.to_bits())
+}
+
+fn read_float(mut reader: compress.Reader) -> f64 {
+    let token = reader.uvarint()
+    if token == WHOLE { return std.f64.from_bits(reader.word()) }
+    let units = compress.unfold(token >> 2).to_f64()
+    match token & 3 {
+        0 => units
+        1 => units / 100.0
+        _ => { reader.stop("a float's token"); 0.0 }
+    }
+}

@@ -1,0 +1,165 @@
+/// A run: up to 320 samples of one series as a few bytes. A series' head is
+/// made of runs, and a block keeps its values the way a run does.
+///
+///     body   = 1 | flags | length of the times, 2 bytes | times | values | crc-32
+///     flags  = how the times are packed | how the values are << 2 | 32 if zstd was used
+namespace metrics
+
+pub const MOST_IN_RUN: u64 = 320
+
+/// The most bytes the times and values take together, before and after zstd.
+priv const MOST_STREAM: u64 = 8192
+priv const VERSION: u8 = 1
+priv const FRONT: u64 = 4
+priv const CHECKSUM: u64 = 4
+priv const SQUEEZED: u8 = 32
+/// On fewer bytes than this zstd never wins.
+priv const WORTH_SQUEEZING: u64 = 48
+
+/// What whoever stores a run keeps beside it. The run itself does not repeat
+/// it, but its checksum covers it.
+@derive(Copy)
+struct RunHead {
+    start: i64
+    end: i64
+    count: u64
+    first: f64
+}
+
+/// Times and values packed together, maybe through zstd.
+priv struct Stream {
+    flags: u8
+    bytes: Vec<u8>
+}
+
+fn RunHead.of(times: [i64], values: [f64]) -> RunHead {
+    RunHead { start: times[0], end: times[times.len() - 1], count: times.len(), first: values[0] }
+}
+
+/// A checksum to go on from, so that a body never reads with another's head.
+fn RunHead.checksum(head: RunHead) -> u32 {
+    let key: Vec<u8> = Vec.with_capacity(26)
+    key.push_u64_le(head.start.to_u64())
+    key.push_u64_le(head.end.to_u64())
+    key.push_u16_le(head.count.to_u16())
+    key.push_u64_le(head.first.to_bits())
+    std.hash.crc32(key)
+}
+
+/// Packs 1 to 320 samples. Their times must go up.
+fn pack_run(mut zstd: compress.Zstd, times: [i64], values: [f64]) -> Vec<u8> fails { base.Error } {
+    check_run(times)?
+    let packed = pack_times(times)
+    let stream = pack_stream(mut zstd, packed, values)
+    let out: Vec<u8> = Vec.with_capacity(FRONT + stream.bytes.len() + CHECKSUM)
+    out.push(VERSION)
+    out.push(stream.flags)
+    out.push_u16_le(packed.bytes.len().to_u16())
+    out.push_bytes(stream.bytes)
+    out.push_u32_le(std.hash.crc32_from(RunHead.of(times, values).checksum(), out))
+    out
+}
+
+priv fn check_run(times: [i64]) fails { base.Error } {
+    if times.is_empty() || times.len() > MOST_IN_RUN {
+        fail base.Error.new(.Internal, "metrics: a run of ${times.len()} samples, 1 to $MOST_IN_RUN make one")
+    }
+    for i in 1..times.len() {
+        if times[i] <= times[i - 1] { fail base.Error.new(.Internal, "metrics: a run's times do not go up") }
+    }
+}
+
+/// Appends the run's samples to `out`. If it fails, `out` is as it was.
+fn unpack_run(mut zstd: compress.Zstd, head: RunHead, body: [u8], mut out: Samples) fails { base.Error } {
+    let before = out.len()
+    try { read_run(mut zstd, head, body, mut out)? } catch {
+        error => {
+            out.times.truncate(before)
+            out.values.truncate(before)
+            fail error
+        }
+    }
+}
+
+priv fn read_run(mut zstd: compress.Zstd, head: RunHead, body: [u8], mut out: Samples) fails { base.Error } {
+    check_head(head)?
+    if body.len() < FRONT + CHECKSUM || body.len() > MOST_STREAM + FRONT + CHECKSUM { fail corrupt("a run's length") }
+    if body[0] != VERSION { fail corrupt("a run's version") }
+    let content = body[..body.len() - CHECKSUM]
+    if std.hash.crc32_from(head.checksum(), content) != std.bytes.load_u32_le(body, content.len()) {
+        fail corrupt("a run's checksum")
+    }
+    let flags = content[1]
+    let expanded = expand_stream(mut zstd, flags, content[FRONT..])?
+    let stream: [u8] = if flags & SQUEEZED != 0 { expanded } else { content[FRONT..] }
+    let split = std.bytes.load_u16_le(content, 2).to_u64()
+    if split > stream.len() { fail corrupt("a run's times past its end") }
+    unpack_times(flags & 3, stream[..split], head, mut out.times)?
+    unpack_values((flags >> 2) & 7, head.first, stream[split..], head.count, mut out.values)?
+}
+
+priv fn check_head(head: RunHead) fails { base.Error } {
+    let one_with_two_times = head.count == 1 && head.end != head.start
+    if head.count == 0 || head.count > MOST_IN_RUN || head.end < head.start || one_with_two_times {
+        fail corrupt("a run's head")
+    }
+}
+
+/// Packs values without times: a flags byte and the values. There is no
+/// checksum, so whoever stores them adds one.
+fn pack_values_alone(mut zstd: compress.Zstd, values: [f64]) -> Vec<u8> {
+    let stream = pack_stream(mut zstd, PackedTimes.none(), values)
+    let out: Vec<u8> = Vec.with_capacity(1 + stream.bytes.len())
+    out.push(stream.flags)
+    out.push_bytes(stream.bytes)
+    out
+}
+
+fn unpack_values_alone(mut zstd: compress.Zstd, first: f64, packed: [u8], count: u64) -> Vec<f64> fails { base.Error } {
+    if count == 0 || count > MOST_IN_RUN { fail corrupt("a block's count") }
+    if packed.is_empty() { fail corrupt("the length of a block's values") }
+    let flags = packed[0]
+    if flags & 3 != 0 { fail corrupt("a block's values with times") }
+    let expanded = expand_stream(mut zstd, flags, packed[1..])?
+    let stream: [u8] = if flags & SQUEEZED != 0 { expanded } else { packed[1..] }
+    let values = Vec.with_capacity<f64>(count)
+    unpack_values((flags >> 2) & 7, first, stream, count, mut values)?
+    values
+}
+
+priv fn pack_stream(mut zstd: compress.Zstd, times: PackedTimes, values: [f64]) -> Stream {
+    let packed = pack_values(values)
+    let best = squeeze_if_shorter(mut zstd, times, packed)
+    // zstd finds repetition in raw values that packing has destroyed.
+    let worth_trying = match packed.way {
+        INTEGERS | DECIMALS => values.len() >= 32
+        XOR => values.len() >= 8
+        _ => false
+    }
+    if worth_trying {
+        let raw = squeeze_if_shorter(mut zstd, times, raw_values(values))
+        if raw.bytes.len() < best.bytes.len() { best = raw }
+    }
+    best
+}
+
+priv fn squeeze_if_shorter(mut zstd: compress.Zstd, times: PackedTimes, values: PackedValues) -> Stream {
+    let flags = times.way | (values.way << 2)
+    let bytes = times.bytes.clone()
+    bytes.push_bytes(values.bytes)
+    if bytes.len() >= WORTH_SQUEEZING {
+        let squeezed = zstd.squeeze(bytes)
+        if squeezed.len() < bytes.len() { return Stream { flags: flags | SQUEEZED, bytes: squeezed } }
+    }
+    Stream { flags, bytes }
+}
+
+/// The stream before zstd, or nothing if it was not squeezed.
+priv fn expand_stream(mut zstd: compress.Zstd, flags: u8, bytes: [u8]) -> Vec<u8> fails { base.Error } {
+    if flags >= SQUEEZED * 2 { fail corrupt("a run's flags") }
+    if flags & SQUEEZED == 0 {
+        if bytes.len() > MOST_STREAM { fail corrupt("a run past its length") }
+        return []
+    }
+    zstd.expand(bytes, MOST_STREAM)?
+}

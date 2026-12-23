@@ -1,0 +1,111 @@
+namespace metrics
+
+priv fn exact_of(values: [f64], kind: Kind) -> ExactSums {
+    Summary.of(values, kind).exact() ?? ExactSums { sum: Exact.zero(), increase: Exact.zero() }
+}
+
+test "a counters increase counts a reset as its new value" {
+    let values: Vec<f64> = [100.0, 110.0, 5.0, 20.0]
+    let summary = Summary.of(values, .Counter)
+    assert summary.resets == 1 && summary.rounded_increase == 30.0 && summary.last == 20.0 && summary.is_valid
+    let exact = exact_of(values, .Counter)
+    assert exact.sum.round() == 235.0 && exact.increase.round() == 30.0
+}
+
+test "an exact increase is the same as adding every step" {
+    let values: Vec<f64> = [(scattered(i) % 1000).to_f64() / 7.0 for i in 0..320]
+    let steps = Exact.zero()
+    for i in 1..values.len() {
+        let _ = steps.add_float(values[i])
+        if values[i] >= values[i - 1] { let _ = steps.add_float(-values[i - 1]) }
+    }
+    assert exact_increase(values) == steps
+}
+
+test "a gauges least and greatest put minus zero below plus zero" {
+    let summary = Summary.of([0.0, -0.0, 3.0], .Gauge)
+    assert summary.min.to_bits() == 1u64 << 63 && summary.max == 3.0
+    assert exact_of([0.0, -0.0, 3.0], .Gauge).increase.is_zero()
+}
+
+test "a block of a nan an infinity or a counter below zero has no exact sums" {
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0000)
+    let infinity = std.f64.from_bits(0x7ff0_0000_0000_0000)
+    let largest: f64 = 1.7976931348623157e308
+    assert Summary.of([1.0, nan], .Gauge).exact().is_none()
+    assert Summary.of([1.0, infinity], .Gauge).exact().is_none()
+    assert Summary.of([1.0, -1.0], .Counter).exact().is_none()
+    // Too large for a float, but not for an exact sum.
+    let large = Summary.of([largest, largest], .Gauge)
+    assert !large.is_valid && large.exact().is_some()
+}
+
+/// A block of `values`, a second apart.
+priv fn block_of(start: i64, values: [f64], payload: i64) -> Block {
+    let zstd = compress.Zstd.new()
+    let times: Vec<i64> = [start + i.to_i64() * 1000 for i in 0..values.len()]
+    let block_times = BlockTimes.of(times)
+    let body = pack_block_values(mut zstd, block_times, values, .Untried).body
+    let is_outside = body.len() > MOST_INSIDE
+    Block {
+        times: block_times, first: values[0], summary: Summary.of(values, .Counter), body_length: body.len()
+        payload: if is_outside { payload } else { 0 }, body: if is_outside { [] } else { move body }
+    }
+}
+
+priv fn group_of_three() -> Group {
+    let same: Vec<f64> = [5.0 for _ in 0..240]
+    let squares: Vec<f64> = [(i * i).to_f64() for i in 0..240u64]
+    let blocks: Vec<Block> =
+        [block_of(0, same, 0), block_of(300_000, squares, 17), block_of(600_000, [1.0, 2.0, 2.0, 7.0], 0)]
+    Group { series: 9, start: 0, end: blocks[2].times.end, clock: 4, live: 0b111, blocks }
+}
+
+priv fn row_of(group: Group) -> GroupRow fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    let directory = pack_directory(mut zstd, group)?
+    GroupRow { series: group.series, start: group.start, end: group.end, clock: group.clock, directory }
+}
+
+priv fn read_row(row: GroupRow, group: Group) -> Group fails { base.Error } {
+    let zstd = compress.Zstd.new()
+    unpack_directory(mut zstd, row, [block.times.clone() for block in group.blocks])?
+}
+
+test "a directory reads back every block it describes" {
+    let group = group_of_three()
+    let read = read_row(row_of(group)?, group)?
+    assert read.live == 0b111 && read.is_live(2) && !read.is_live(3)
+    for i in 0..3 {
+        let a = group.blocks[i]
+        let b = read.blocks[i]
+        assert a.times == b.times && a.first == b.first && a.body == b.body
+        assert a.body_length == b.body_length && a.payload == b.payload
+        assert a.summary.last == b.summary.last && a.summary.sums == b.summary.sums
+        assert a.summary.resets == b.summary.resets && a.summary.is_valid == b.summary.is_valid
+    }
+    assert read.blocks[1].is_outside() && !read.blocks[2].is_outside()
+}
+
+test "a directory reads only as its own groups" {
+    let group = group_of_three()
+    let row = row_of(group)?
+    assert is_corrupt(try read_row(GroupRow { series: 10, ..row.clone() }, group))
+    assert is_corrupt(try read_row(GroupRow { clock: 5, ..row.clone() }, group))
+    assert is_corrupt(try read_row(GroupRow { end: group.end + 1, ..row.clone() }, group))
+    for place in 0..row.directory.len() {
+        assert is_corrupt(try read_row(GroupRow { directory: damaged(row.directory, place), ..row.clone() }, group))
+    }
+    group.blocks.truncate(2)
+    assert is_corrupt(try read_row(row, group))
+}
+
+test "a payload two blocks name is refused" {
+    let group = group_of_three()
+    let roots: Vec<f64> = [i.to_f64().sqrt() for i in 0..240u64]
+    group.blocks[0] = block_of(0, roots, 17)
+    match try read_row(row_of(group)?, group) {
+        .Ok(_) => assert false
+        .Err(error) => assert "$error".contains("a payload two blocks name")
+    }
+}

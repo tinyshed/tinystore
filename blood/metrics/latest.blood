@@ -1,0 +1,86 @@
+/// `latest`: the newest sample of every series a query finds.
+///
+/// The range says how old it may be. A machine that went down an hour ago is
+/// then left out, instead of showing its last value forever.
+namespace metrics
+
+pub struct Latest {
+    pub name: str
+    pub labels: Vec<Label>
+    pub at: i64
+    pub value: f64
+}
+
+/// How many series we look at in one read of the file.
+priv const LOOKED_AT_ONCE: u64 = 1000
+
+/// Series without a sample in the range are left out. However long the range
+/// is, this reads one small piece of each series.
+pub fn Metrics.latest(metrics: Metrics, query: Query) -> Vec<Latest> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    metrics.find_latest(query, store.now_millis()) catch { error => fail error.within("metrics") }
+}
+
+priv fn Metrics.find_latest(metrics: Metrics, query: Query, now: i64) -> Vec<Latest> needs { sqlite.Lib } fails { base.Error } {
+    if query.limit.is_some() || query.after.is_some() { fail base.Error.new(.Invalid, "latest has no pages") }
+    let asked = query.check(now)?
+    let series = metrics.file.read { mut c => try find_series(mut c, asked) }?
+    let answer: Vec<Latest> = []
+    let from: u64 = 0
+    while from < series.len() {
+        let to = std.num.min(series.len(), from + LOOKED_AT_ONCE)
+        let samples = metrics.newest_of_some(series.view_of()[from..to], asked)?
+        for i in 0..samples.len() {
+            if samples[i] is .Some(sample) {
+                let labels = series[from + i].labels
+                answer.push(Latest { name: labels.name(), labels: labels.without_name(), at: sample.at, value: sample.value })
+            }
+        }
+        from = to
+    }
+    answer
+}
+
+priv fn Metrics.newest_of_some(metrics: Metrics, series: [Found], asked: Asked) -> Vec<Option<Sample>> needs { sqlite.Lib } fails { base.Error } {
+    let zstd = metrics.zstds.take()
+    let samples: Vec<Option<Sample>> = []
+    let done = try metrics.file.read { mut c =>
+        try { for found in series { samples.push(newest_of(mut c, mut zstd, found, asked)?) } }
+    }
+    metrics.zstds.give_back(move zstd)
+    if move done is .Err(error) { fail metrics.name_damage(series[samples.len()], asked.now, move error) }
+    samples
+}
+
+/// Its piece is so small that we unpack it right here.
+priv fn newest_of(mut c: sqlite.Connection, mut zstd: compress.Zstd, found: Found, asked: Asked) -> Option<Sample> needs { sqlite.Lib } fails { base.Error } {
+    let from = std.num.max(asked.from, cutoff_of(found, asked.now))
+    let .Some(waiting) = samples_waiting(mut c, found.id, from, asked.to, asked.now)? else { return .None }
+    // Every block is older than the head.
+    if waiting.extent.count > 0 && waiting.extent.end < from { return .None }
+    let samples = Samples.new()
+    if !waiting.head.is_empty() {
+        let head = Head.parse(found.id, waiting.extent, waiting.head.clone())?
+        head.unpack_newest(mut zstd, from, asked.to, mut samples)?
+        return last_between(samples, from, asked.to)
+    }
+    let .Some(stored) = last_group_before(mut c, found.id, asked.to)? else { return .None }
+    if stored.row.end < from { return .None }
+    let blocks = live_blocks(read_group(mut c, mut zstd, stored.row)?)
+    while blocks.try_pop() is .Some(block) {
+        if block.times.start >= asked.to { continue }
+        if block.times.end < asked.to {
+            if block.times.end < from { return .None }
+            return .Some(Sample { at: block.times.end, value: block.summary.last })
+        }
+        fetch_body(mut c, mut block)?
+        unpack_block(mut zstd, block, mut samples)?
+        return last_between(samples, from, asked.to)
+    }
+    .None
+}
+
+priv fn last_between(samples: Samples, from: i64, to: i64) -> Option<Sample> {
+    let count = count_before(samples.times, to)
+    if count == 0 || samples.times[count - 1] < from { return .None }
+    .Some(samples.get(count - 1))
+}

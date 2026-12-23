@@ -1,0 +1,105 @@
+/// Reads the samples of many series from the file, a portion at a time.
+///
+/// While a read is open the file can't clean up behind it. So we copy a few
+/// hundred thousand packed samples, end the read, and unpack them after. Then
+/// the next portion. A series can be cut in the middle and goes on in the next
+/// one.
+namespace metrics
+
+/// The most samples and series of one portion.
+const PORTION: u64 = 500_000
+priv const MOST_SERIES: u64 = 1000
+/// A group is up to 8 KiB, so this is half a megabyte of directories.
+priv const GROUPS_AT_ONCE: u64 = 64
+
+/// Where to go on: which series of the list, and from what time.
+@derive(Copy)
+struct Place {
+    index: u64
+    at: i64
+}
+
+fn Place.start() -> Place { Place { index: 0, at: std.i64.MIN } }
+
+/// What we need of each series.
+@derive(Copy)
+enum Want {
+    /// Every sample of the range.
+    Samples
+    /// What an aggregate needs: whole blocks only by their summaries, and
+    /// maybe the last sample before the range.
+    Buckets { shape: Shape }
+}
+
+/// A piece of one series, still packed.
+struct Taken {
+    /// Its place in the list of series.
+    index: u64
+    /// Only samples in `[from, to)` count. Blocks may have others.
+    from: i64
+    to: i64
+    /// Older samples are gone, or no longer wanted.
+    is_trimmed: bool
+    blocks: Vec<TakenBlock>
+    head: Option<Head>
+    /// Where in the head to start.
+    head_from: i64
+    /// The newest sample before the range, if we want it and it is not in the
+    /// first block or the head.
+    before: Option<Sample>
+}
+
+struct TakenBlock {
+    block: Block
+    /// Its summary is enough, so we did not read its values.
+    by_summary: bool
+}
+
+/// The oldest time that still counts.
+fn cutoff_of(found: Found, now: i64) -> i64 { now.saturating_sub(found.keep) }
+
+/// Takes the next portion and moves `place` behind it. The walk is over when
+/// `place.index` is behind the last series.
+///
+/// A damaged series is suspended, and the error names it.
+fn Metrics.take_portion(
+    metrics: Metrics, series: [Found], asked: Asked, want: Want, most: u64, mut place: Place,
+) -> Vec<Taken> needs { sqlite.Lib } fails { base.Error } {
+    let copying = Copying { zstd: metrics.zstds.take(), clocks: Map.new(), place, left: most }
+    let taken = try metrics.file.read { mut c => try take_some(mut c, mut copying, series, asked, want) }
+    place = copying.place
+    metrics.zstds.give_back(move copying.zstd)
+    match move taken {
+        .Ok(portion) => portion
+        .Err(error) => fail metrics.name_damage(series[place.index], asked.now, move error)
+    }
+}
+
+/// Says which series the error is about, and suspends it if its bytes no
+/// longer read.
+fn Metrics.name_damage(metrics: Metrics, found: Found, now: i64, move error: base.Error) -> base.Error needs { sqlite.Lib } {
+    if error.kind == .Corrupt {
+        let suspended = try metrics.write(.Suspend { series: found.id, now, why: "$error" }, 0)
+        // Then the next one to read the series does it.
+        if suspended is .Err(why) { error = error.because("and it could not be suspended: $why") }
+    }
+    error.within("${found.labels}")
+}
+
+/// What we carry from one series to the next while the read is open.
+struct Copying {
+    zstd: compress.Zstd
+    /// Clocks we unpacked already. Series written together share them.
+    clocks: Map<i64, Vec<BlockTimes>>
+    place: Place
+    /// How many more samples fit in this portion.
+    left: u64
+}
+
+priv fn take_some(mut c: sqlite.Connection, mut copying: Copying, series: [Found], asked: Asked, want: Want) -> Vec<Taken> needs { sqlite.Lib } fails { base.Error } {
+    let portion: Vec<Taken> = []
+    while copying.place.index < series.len() && copying.left > 0 && portion.len() < MOST_SERIES {
+        portion.push(take_series(mut c, mut copying, series[copying.place.index], asked, want)?)
+    }
+    portion
+}

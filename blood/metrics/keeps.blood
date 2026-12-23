@@ -1,0 +1,43 @@
+/// Remembers how long this program said each name keeps its samples.
+///
+/// The first one to say it wins while the store is open. Otherwise one part of
+/// a program could shorten what another part relies on.
+namespace metrics
+
+linear struct Keeps { priv said: Mutex<Map<str, i64>> }
+
+fn Keeps.new() -> Keeps { Keeps { said: Mutex.new(Map.new()) } }
+
+/// Takes note of what these names ask for, or fails if one asked for something
+/// else before. Returns the names that are new. If saving fails, hand those to
+/// `give_up`.
+fn Keeps.claim(keeps: Keeps, names: [WantedName]) -> Vec<str> fails { base.Error } {
+    let claimed = keeps.said.with({ mut said => claim_all(mut said, names) })
+    match move claimed { .Ok(new_ones) => new_ones, .Err(error) => fail error }
+}
+
+fn Keeps.give_up(keeps: Keeps, claimed: [str]) {
+    keeps.said.with { mut said => for name in claimed { let _ = said.remove(name) } }
+}
+
+fn Keeps.close(move keeps: Keeps) {
+    let Keeps { said } = move keeps
+    let _ = Mutex.into_inner(move said)
+}
+
+/// All or nothing: check first, then write down.
+priv fn claim_all(mut said: Map<str, i64>, names: [WantedName]) -> Result<Vec<str>, base.Error> {
+    let claimed: Vec<str> = []
+    for wanted in names {
+        let .Some(keep) = wanted.keep else { continue }
+        match said.get_cloned(wanted.name) {
+            .Some(before) => if before != keep {
+                let what = "metrics ${wanted.name}: keep $keep ms, where it is kept $before ms while the store is open"
+                return .Err(base.Error.new(.Invalid, what))
+            }
+            .None => claimed.push(wanted.name.clone())
+        }
+    }
+    for wanted in names { if wanted.keep is .Some(keep) { said.insert(wanted.name.clone(), keep) } }
+    .Ok(claimed)
+}

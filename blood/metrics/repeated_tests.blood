@@ -1,0 +1,110 @@
+namespace metrics
+
+/// Three hours of samples, packed but for the last one.
+priv fn Fixture.write_packed(f: Fixture, value: u64 -> f64) -> Series needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let written = gauge_until(START, "revenue", 721, 15 * SECOND, value).label("site", "kazan")
+    f.stats.ingest([written.clone()])?
+    let _ = f.stats.maintain()?
+    written
+}
+
+/// What a call that changes nothing must leave alone.
+priv fn Fixture.state(f: Fixture) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let version = f.number("select version from series_state")?
+    let head = f.number("select head_count from series_state")?
+    [version, head, f.rows("groups")?, f.rows("payloads")?]
+}
+
+// contract: MET-16, MET-03
+test "a batch sent again after packing changes nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = f.write_packed() { i => i.to_f64() * 0.25 }?
+        let before = f.state()?
+        for _ in 0..2 {
+            f.stats.ingest([written.clone()])?
+            assert f.state()? == before
+        }
+        assert have_same_samples(f.samples("revenue")?, written.samples)
+    }
+}
+
+/// The same series with another value at `i`.
+priv fn with_value(series: Series, i: u64, value: f64) -> Series {
+    let copy = series.clone()
+    copy.samples[i] = Sample { at: series.samples[i].at, value }
+    copy
+}
+
+// contract: MET-16, MET-01, MET-03, ERR-01
+test "a sample behind what is packed that is not the one kept is too old" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let nan = std.f64.from_bits(0x7ff4_0000_0000_beef)
+        let written = f.write_packed() { i => if i == 10 { -0.0 } else if i == 20 { nan } else { i.to_f64() } }?
+        let before = f.state()?
+        let between = written.samples[30].at + 1
+        let refused: Vec<(Series, str)> = [
+            (with_value(written, 10, 0.0), "another value")
+            (with_value(written, 20, std.f64.from_bits(0x7ff4_0000_0000_beee)), "another value")
+            (with_value(written, 40, 40.000_000_000_001), "another value")
+            (written.clone().sample(between, 30.0), "no sample")
+            (Series.gauge("revenue").label("site", "kazan").sample(between, 30.0), "no sample")
+        ]
+        for one in refused {
+            // The new sample is refused with the others.
+            let outcome = try f.stats.ingest([one.0.clone().sample(START + SECOND, 9.0)])
+            assert testing.kind_of(outcome) == .Some(base.Kind.TooOld)
+            assert message_of(outcome).contains("behind what its series has packed, which holds ${one.1}")
+            assert f.state()? == before
+        }
+    }
+}
+
+// contract: MET-16
+test "a batch sent again with newer samples writes the newer" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = f.write_packed() { i => i.to_f64() }?
+        pass(MINUTE)
+        let newer = written.clone().sample(START + 30 * SECOND, 1000.0).sample(START + MINUTE, 1001.0)
+        f.stats.ingest([newer.clone()])?
+        assert have_same_samples(f.samples("revenue")?, newer.samples)
+    }
+}
+
+// contract: MET-16, MET-12
+test "a batch sent again past what its name keeps is too old" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "revenue", 721, 15 * SECOND) { i => i.to_f64() }
+        f.stats.ingest([written.clone().keep_for(std.time.seconds(4 * 3600))])?
+        let _ = f.stats.maintain()?
+        pass(2 * HOUR)
+        let _ = f.stats.maintain()?
+        let again = try f.stats.ingest([written])
+        assert testing.kind_of(again) == .Some(base.Kind.TooOld)
+        assert message_of(again).contains("older than its name keeps")
+    }
+}
+
+// contract: MET-16, MET-04
+test "a counter sent again across a reset keeps its increase" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let first = START - 4 * DAY
+        let counted = with_run(Series.counter("jobs_total"), first, DAY, [100.0, 110.0, 5.0, 20.0])
+        let range = Query.of("jobs_total").from(first).to(START)
+        f.stats.ingest([counted.clone()])?
+        assert f.stats.maintain()?.packed > 0
+        // 10, then 5 from the reset, then 15.
+        assert f.values(range, Aggregation.of(.Increase))? == [30.0]
+        f.stats.ingest([counted])?
+        assert f.values(range, Aggregation.of(.Increase))? == [30.0]
+    }
+}

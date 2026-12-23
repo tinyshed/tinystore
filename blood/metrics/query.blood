@@ -1,0 +1,107 @@
+/// Which series to look at, and from when to when.
+///
+///     let failing = metrics.Query.of("http_requests_total")
+///         .since(std.time.seconds(3600))
+///         .filter("status", .OneOf(["500", "502"]))
+///         .filter("host", .Prefix("api-"))
+namespace metrics
+
+/// What a label must be for a series to be found.
+pub enum Condition {
+    OneOf { values: Vec<str> }
+    /// Any other value, or no such label at all.
+    NoneOf { values: Vec<str> }
+    Prefix { text: str }
+}
+
+pub struct Query {
+    priv name: Option<str>
+    priv conditions: Vec<(str, Condition)>
+    priv since: Option<i64> = .None
+    priv from: Option<i64> = .None
+    priv to: Option<i64> = .None
+    priv limit: Option<u64> = .None
+    priv after: Option<str> = .None
+}
+
+/// The series of one name.
+pub fn Query.of(name: str) -> Query { Query { name: .Some(name.clone()), conditions: [] } }
+
+/// Series of any name. Add at least one filter.
+pub fn Query.any_name() -> Query { Query { name: .None, conditions: [] } }
+
+/// Only series whose label meets the condition. Several filters must all hold.
+pub fn Query.filter(move query: Query, label: str, move condition: Condition) -> Query {
+    query.conditions.push((label.clone(), move condition))
+    query
+}
+
+/// From this long ago until now. Without it, or `from`, from the beginning.
+pub fn Query.since(move query: Query, span: std.time.Duration) -> Query {
+    Query { since: .Some(span.ns / 1_000_000), ..query }
+}
+
+/// The first moment of the range, in milliseconds since 1970.
+pub fn Query.from(move query: Query, at: i64) -> Query { Query { from: .Some(at), ..query } }
+
+/// The end of the range. A sample at exactly this time is not in it. Without
+/// it, the range ends now, with a sample from right now still in it.
+pub fn Query.to(move query: Query, at: i64) -> Query { Query { to: .Some(at), ..query } }
+
+/// Reads in pages of at most this many samples.
+pub fn Query.limit(move query: Query, samples: u64) -> Query { Query { limit: .Some(samples), ..query } }
+
+/// Goes on where a page ended: give it that page's `next`, and keep the rest of
+/// the query as it was.
+pub fn Query.after(move query: Query, next: str) -> Query { Query { after: .Some(next.clone()), ..query } }
+
+/// A query that makes sense, with the time read once.
+struct Asked {
+    conditions: Vec<(str, Condition)>
+    from: i64
+    to: i64
+    now: i64
+}
+
+priv const MOST_VALUES: u64 = 1000
+
+fn Query.check(query: Query, now: i64) -> Asked fails { base.Error } {
+    if query.since.is_some() && query.from.is_some() {
+        fail base.Error.new(.Invalid, "a query starts `since` before now or `from` a time, not both")
+    }
+    let from = if query.since is .Some(span) { now.saturating_sub(span) } else { query.from ?? std.i64.MIN }
+    let to = query.to ?? std.num.max(now.saturating_add(1), from)
+    if to < from { fail base.Error.new(.Invalid, "a query whose range ends before it starts") }
+    let conditions: Vec<(str, Condition)> = []
+    if query.name is .Some(name) { conditions.push((NAME.clone(), Condition.OneOf([name.clone()]))) }
+    for condition in query.conditions {
+        check_condition(condition.0, condition.1)?
+        conditions.push(condition.clone())
+    }
+    if !conditions.any({ condition => !(condition.1 is .NoneOf(_)) }) {
+        fail base.Error.new(.Invalid, "a query needs a name, or a filter that says which series to take: leaving some out is not enough")
+    }
+    if conditions.len() > MOST_LABELS { fail base.Error.new(.Invalid, "a query of more than $MOST_LABELS conditions") }
+    Asked { conditions, from, to, now }
+}
+
+priv fn check_condition(label: str, condition: Condition) fails { base.Error } {
+    if is_own_label(label) {
+        fail base.Error.new(.Invalid, "label \"$label\": a name beginning with __ is the store's own")
+    }
+    if label.is_empty() || label.len() > MOST_LABEL_NAME {
+        fail base.Error.new(.Invalid, "label \"$label\": a name of 1 to $MOST_LABEL_NAME bytes")
+    }
+    match condition {
+        .OneOf(values) | .NoneOf(values) => {
+            if values.is_empty() || values.len() > MOST_VALUES {
+                fail base.Error.new(.Invalid, "label \"$label\": a condition lists 1 to $MOST_VALUES values")
+            }
+        }
+        .Prefix(text) => {
+            if text.is_empty() || text.len() > MOST_LABEL_VALUE {
+                fail base.Error.new(.Invalid, "label \"$label\": a prefix of 1 to $MOST_LABEL_VALUE bytes")
+            }
+        }
+    }
+}

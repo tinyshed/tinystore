@@ -1,0 +1,53 @@
+/// A series: what `ingest` takes and what `read` returns.
+///
+///     let cpu = metrics.Series.gauge("cpu").label("host", "web-1").sample(at, 0.42)
+///     stats.ingest([cpu])?
+namespace metrics
+
+/// How long samples are kept if nobody says: 30 days.
+const DEFAULT_KEEP: i64 = 2_592_000_000
+/// 100 years.
+const LONGEST_KEEP: i64 = 3_153_600_000_000
+
+pub struct Series {
+    pub name: str
+    pub kind: Kind
+    pub labels: Vec<Label>
+    pub samples: Vec<Sample>
+    /// How long to keep samples of this name, in milliseconds.
+    pub keep: Option<i64> = .None
+}
+
+pub fn Series.gauge(name: str) -> Series { new_series(name, .Gauge) }
+
+pub fn Series.counter(name: str) -> Series { new_series(name, .Counter) }
+
+/// One bucket of a histogram. Give it the label `le`, its upper bound.
+pub fn Series.histogram(name: str) -> Series { new_series(name, .Histogram) }
+
+priv fn new_series(name: str, kind: Kind) -> Series { Series { name: name.clone(), kind, labels: [], samples: [] } }
+
+pub fn Series.label(move series: Series, name: str, value: str) -> Series {
+    series.labels.push(Label { name: name.clone(), value: value.clone() })
+    series
+}
+
+/// `at` is in milliseconds since 1970.
+pub fn Series.sample(move series: Series, at: i64, value: f64) -> Series {
+    series.samples.push(Sample { at, value })
+    series
+}
+
+/// How long every sample of this name stays, 30 days if nobody says. It belongs
+/// to the name, not to this one series. While the store is open you can't
+/// change your mind.
+pub fn Series.keep_for(move series: Series, keep: std.time.Duration) -> Series {
+    Series { keep: .Some(keep.ns / 1_000_000), ..series }
+}
+
+impl std.Show for Series {
+    fn show(series: Series, mut out: str) { show_series(series.name, series.labels, mut out) }
+}
+
+/// The time as errors show it: `2026-10-11T09:00:00Z`.
+fn time_text(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at.saturating_mul(1_000_000) }) }

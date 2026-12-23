@@ -1,0 +1,196 @@
+/// The times of a block, without its values.
+///
+/// Even steps need no bytes, as in a run. For the others we try four ways and
+/// keep the shortest. `unit` divides every step, so that steps in whole
+/// seconds are small numbers:
+///
+///     plain       0 | unit | every step
+///     repeats     1 | unit | how often a step comes in a row, and the step
+///     exceptions  2 | unit | the usual step | how far the next other one is, and it
+///     jitter      3 | unit | the middle step | k | how far each is from it, in rice codes
+///
+/// Jitter is for times taken when an answer came back, such as a ping: a few
+/// milliseconds early or late every time.
+namespace metrics
+
+priv const PLAIN: u8 = 0
+priv const REPEATS: u8 = 1
+priv const EXCEPTIONS: u8 = 2
+priv const JITTER: u8 = 3
+
+@derive(Eq)
+struct BlockTimes {
+    start: i64
+    end: i64
+    count: u64
+    /// Empty if the steps are even.
+    steps: Vec<u8>
+}
+
+fn BlockTimes.of(times: [i64]) -> BlockTimes {
+    BlockTimes { start: times[0], end: times[times.len() - 1], count: times.len(), steps: pack_steps(times) }
+}
+
+/// All times of the block. Fails unless they go up and end where they should.
+fn BlockTimes.list(block: BlockTimes) -> Vec<i64> fails { base.Error } {
+    if block.count == 0 || block.count > MOST_IN_RUN || block.end < block.start { fail corrupt("a block's extent") }
+    let times = Vec.with_capacity<i64>(block.count)
+    if block.steps.is_empty() {
+        let last = put_even_times(block.start, block.end, block.count, mut times)?
+        if last != block.end { fail corrupt("a block of one time with two") }
+        return times
+    }
+    let at = block.start
+    times.push(at)
+    for step in unpack_steps(block.steps, block.count - 1)? {
+        at = step_on(at, step)?
+        times.push(at)
+    }
+    if at != block.end { fail corrupt("times that do not end at their block's end") }
+    times
+}
+
+priv fn pack_steps(times: [i64]) -> Vec<u8> {
+    let steps: Vec<u64> = [distance(times[i - 1], times[i]) for i in 1..times.len()]
+    if steps.all({ step => step == steps[0] }) { return [] }
+    let unit: u64 = 0
+    for step in steps { unit = common_divisor(unit, step) }
+    let units: Vec<u64> = [step / unit for step in steps]
+    let sorted = units.clone()
+    sorted.sort_u64()
+    let best = as_plain(unit, units)
+    let others: Vec<Vec<u8>> = [
+        as_repeats(unit, units)
+        as_exceptions(unit, units, most_common(sorted))
+        as_jitter(unit, units, sorted[sorted.len() / 2])
+    ]
+    for other in move others { if other.len() < best.len() { best = move other } }
+    best
+}
+
+priv fn common_divisor(a: u64, b: u64) -> u64 {
+    loop (more: u64 = a, less: u64 = b) {
+        if less == 0 { break more }
+        continue(less, more % less)
+    }
+}
+
+/// The number that comes most often, the smallest one if several do.
+priv fn most_common(sorted: [u64]) -> u64 {
+    let best = sorted[0]
+    let most: u64 = 0
+    let from: u64 = 0
+    for i in 0..sorted.len() {
+        if sorted[i] != sorted[from] { from = i }
+        if i + 1 - from > most {
+            most = i + 1 - from
+            best = sorted[i]
+        }
+    }
+    best
+}
+
+priv fn packed_steps(way: u8, unit: u64) -> Vec<u8> {
+    let out: Vec<u8> = [way]
+    compress.put_count(mut out, unit)
+    out
+}
+
+priv fn as_plain(unit: u64, steps: [u64]) -> Vec<u8> {
+    let out = packed_steps(PLAIN, unit)
+    for step in steps { compress.put_count(mut out, step) }
+    out
+}
+
+priv fn as_repeats(unit: u64, steps: [u64]) -> Vec<u8> {
+    let out = packed_steps(REPEATS, unit)
+    let from: u64 = 0
+    for i in 1..steps.len() + 1 {
+        if i < steps.len() && steps[i] == steps[from] { continue }
+        compress.put_count(mut out, i - from)
+        compress.put_count(mut out, steps[from])
+        from = i
+    }
+    out
+}
+
+priv fn as_exceptions(unit: u64, steps: [u64], usual: u64) -> Vec<u8> {
+    let out = packed_steps(EXCEPTIONS, unit)
+    compress.put_count(mut out, usual)
+    let after: u64 = 0
+    for i in 0..steps.len() {
+        if steps[i] == usual { continue }
+        compress.put_count(mut out, i + 1 - after)
+        compress.put_count(mut out, steps[i])
+        after = i + 1
+    }
+    out
+}
+
+/// The differences wrap around, so a step of any size comes back.
+priv fn as_jitter(unit: u64, steps: [u64], middle: u64) -> Vec<u8> {
+    let folded: Vec<u64> = [compress.fold(step.wrapping_sub(middle).to_i64()) for step in steps]
+    let rice = compress.RiceCost.of(folded).cheapest()
+    let out = packed_steps(JITTER, unit)
+    compress.put_count(mut out, middle)
+    out.push(rice.k.to_u8())
+    let bits = compress.BitWriter.onto(move out)
+    for number in folded { compress.write_rice(mut bits, number, rice.k) }
+    compress.BitWriter.finish(move bits)
+}
+
+priv fn unpack_steps(bytes: [u8], count: u64) -> Vec<u64> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let way = reader.byte()
+    let unit = reader.uvarint()
+    let steps = match way {
+        PLAIN => [reader.uvarint() for _ in 0..count]
+        REPEATS => read_repeats(mut reader, count)?
+        EXCEPTIONS => read_exceptions(mut reader, count)?
+        JITTER => read_jitter(mut reader, count)?
+        _ => fail corrupt("times packed in a way we don't know")
+    }
+    reader.finish()?
+    if unit == 1 { return steps }
+    for step in mut steps {
+        step = step.checked_mul(unit) catch { std.Overflow { .. } => fail corrupt("a step that overflows") }
+    }
+    steps
+}
+
+priv fn read_repeats(mut reader: compress.Reader, count: u64) -> Vec<u64> fails { base.Error } {
+    let steps = Vec.with_capacity<u64>(count)
+    while steps.len() < count {
+        let times = reader.count(count - steps.len())
+        let step = reader.uvarint()
+        reader.check()?
+        if times == 0 { fail corrupt("a step repeated no times") }
+        for _ in 0..times { steps.push(step) }
+    }
+    steps
+}
+
+priv fn read_exceptions(mut reader: compress.Reader, count: u64) -> Vec<u64> fails { base.Error } {
+    let usual = reader.uvarint()
+    let steps: Vec<u64> = Vec.filled(count, usual)
+    let after: u64 = 0
+    while reader.left() > 0 {
+        let gap = reader.count(count - after)
+        let step = reader.uvarint()
+        reader.check()?
+        if gap == 0 { fail corrupt("an exception that does not move on") }
+        after += gap
+        steps[after - 1] = step
+    }
+    steps
+}
+
+priv fn read_jitter(mut reader: compress.Reader, count: u64) -> Vec<u64> fails { base.Error } {
+    let middle = reader.uvarint()
+    let k = reader.byte().to_u64()
+    reader.check()?
+    if k > 63 { fail corrupt("the rice parameter of times") }
+    let steps = read_all_rice(reader.rest(), k, count)?
+    for step in mut steps { step = middle.wrapping_add(compress.unfold(step).to_u64()) }
+    steps
+}

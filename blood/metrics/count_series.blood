@@ -1,0 +1,170 @@
+/// Sorts the samples of one series into buckets, in the order of their times.
+///
+/// A step from one sample to the next counts in the bucket where it ends. So we
+/// carry the last sample from bucket to bucket, and the first bucket may need
+/// one from before the range:
+///
+///     samples   09:59:45   10:00:00 … 10:59:45   11:00:00 …
+///     buckets              10:00                 11:00
+///                 ^ where the first step at 10:00 begins
+namespace metrics
+
+struct SeriesCount {
+    priv shape: Shape
+    priv kind: Kind
+    /// Samples count from here: where the range starts, or the oldest time the
+    /// name keeps.
+    priv from: i64
+    priv cutoff: i64
+    priv range_from: i64
+    priv to: i64
+    priv now: i64
+    /// Older samples are gone. The first step may have begun at one of them.
+    priv is_trimmed: bool = false
+    /// The last sample so far that is a number.
+    priv carried: Option<Sample> = .None
+    /// There was a NaN before the range and no number after it, so nobody
+    /// knows where the first step begins.
+    priv lost_the_start: bool = false
+    priv has_started: bool = false
+    priv newest: Option<i64> = .None
+    /// The last one still takes samples.
+    priv buckets: Vec<OpenBucket>
+}
+
+fn SeriesCount.of(found: Found, asked: Asked, shape: Shape) -> SeriesCount {
+    let cutoff = cutoff_of(found, asked.now)
+    SeriesCount {
+        shape, kind: found.kind, from: std.num.max(asked.from, cutoff), cutoff
+        range_from: if asked.from == std.i64.MIN { cutoff } else { asked.from }, to: asked.to, now: asked.now, buckets: []
+    }
+}
+
+/// Adds the next piece of the series.
+fn SeriesCount.add(mut count: SeriesCount, mut zstd: compress.Zstd, taken: Taken) fails { base.Error } {
+    count.is_trimmed = count.is_trimmed || taken.is_trimmed
+    if taken.before is .Some(sample) { count.carry(sample) }
+    let samples = Samples.new()
+    for part in taken.blocks {
+        if part.by_summary {
+            count.add_block(part.block)?
+            continue
+        }
+        samples.clear()
+        unpack_block(mut zstd, part.block, mut samples)?
+        count.add_samples(samples)?
+    }
+    if taken.head is .Some(head) {
+        samples.clear()
+        head.unpack(mut zstd, taken.head_from, taken.to, mut samples)?
+        count.add_samples(samples)?
+    }
+}
+
+/// All buckets that have samples, in order.
+fn SeriesCount.finish(move count: SeriesCount) -> Vec<OpenBucket> { std.mem.take(mut count.buckets) }
+
+priv fn SeriesCount.add_block(mut count: SeriesCount, block: Block) fails { base.Error } {
+    count.check_order(block.times.start, block.times.end)?
+    count.start()?
+    let open = count.enter(block.times.start)
+    count.buckets[open].add_block(block, count.shape.op)?
+    count.carried = .Some(Sample { at: block.times.end, value: block.summary.last })
+}
+
+priv fn SeriesCount.add_samples(mut count: SeriesCount, samples: Samples) fails { base.Error } {
+    if samples.len() == 0 { return }
+    count.check_order(samples.times[0], samples.times[samples.len() - 1])?
+    let kept = count_before(samples.times, count.cutoff)
+    // The name keeps them no longer, but nobody has removed them yet.
+    if kept > 0 { count.is_trimmed = true }
+    let from = count_before(samples.times, count.from)
+    for i in kept..from { count.carry(samples.get(i)) }
+    let to = count_before(samples.times, count.to)
+    while from < to {
+        count.start()?
+        let open = count.enter(samples.times[from])
+        let end = from + count_before(samples.times.view_of()[from..to], count.buckets[open].end)
+        count.add_run(open, samples, from, end)?
+        from = end
+    }
+}
+
+priv fn SeriesCount.check_order(mut count: SeriesCount, first: i64, last: i64) fails { base.Error } {
+    if count.newest is .Some(newest) && first <= newest { fail corrupt("samples out of the order of their times") }
+    count.newest = .Some(last)
+}
+
+/// Notes a sample from before the range.
+priv fn SeriesCount.carry(mut count: SeriesCount, sample: Sample) {
+    if sample.value.is_nan() && count.shape.skips_nan {
+        if count.carried.is_none() { count.lost_the_start = true }
+        return
+    }
+    count.carried = .Some(sample)
+    count.lost_the_start = false
+}
+
+/// Of the samples before the range only the last one counts, so only that one
+/// must be a number.
+priv fn SeriesCount.start(mut count: SeriesCount) fails { base.Error } {
+    if count.has_started { return }
+    count.has_started = true
+    if count.shape.op.counts_steps() && count.carried is .Some(before) { count.check_value(before.at, before.value)? }
+}
+
+/// Adds samples that all lie in the open bucket.
+priv fn SeriesCount.add_run(mut count: SeriesCount, open: u64, samples: Samples, from: u64, to: u64) fails { base.Error } {
+    let values = samples.values.view_of()[from..to]
+    if values.all({ value => is_countable(value, count.kind) }) {
+        count.buckets[open].add(values, count.shape.op)
+        count.carried = .Some(samples.get(to - 1))
+        return
+    }
+    let numbers: Vec<f64> = []
+    for i in from..to {
+        let sample = samples.get(i)
+        if sample.value.is_nan() && count.shape.skips_nan { continue }
+        count.check_value(sample.at, sample.value)?
+        numbers.push(sample.value)
+        count.carried = .Some(sample)
+    }
+    count.buckets[open].add(numbers, count.shape.op)
+    count.buckets[open].skipped += to - from - numbers.len()
+}
+
+priv fn is_countable(value: f64, kind: Kind) -> bool { value.is_finite() && !(kind.counts() && value < 0.0) }
+
+priv fn SeriesCount.check_value(count: SeriesCount, at: i64, value: f64) fails { base.Error } {
+    if is_countable(value, count.kind) { return }
+    let why = if value.is_finite() { "a counter below zero" } else { "a NaN or an infinity" }
+    fail base.Error.new(.Invalid, "sample at ${time_text(at)}: an aggregate over $why")
+}
+
+/// Returns the place of the bucket for this time, a new one if it is not the
+/// last one.
+priv fn SeriesCount.enter(mut count: SeriesCount, at: i64) -> u64 {
+    let count_of_buckets = count.buckets.len()
+    if count_of_buckets > 0 && at < count.buckets[count_of_buckets - 1].end { return count_of_buckets - 1 }
+    count.buckets.push(count.new_bucket(count.shape.bucket_of(at, count.range_from)))
+    count_of_buckets
+}
+
+priv fn SeriesCount.new_bucket(count: SeriesCount, at: i64) -> OpenBucket {
+    let shape = count.shape
+    let bucket_end = shape.bucket_end(at, count.to)
+    let start = std.num.max(at, count.range_from)
+    let end = std.num.min(bucket_end, count.to)
+    let is_cut = start > at || end < bucket_end || end > count.now.saturating_add(1) || start < count.cutoff
+    let open = OpenBucket { at, start, end, sum: Exact.zero(), is_partial: is_cut }
+    if !shape.op.counts_steps() { return open }
+    if count.carried is .Some(before) {
+        open.before = .Some(before.value)
+        // The step is longer than a bucket if it began before the last one.
+        let last = if shape.every.is_some() { shape.bucket_of(at.saturating_sub(1), 0) } else { at.saturating_sub(end - start) }
+        open.has_gap = before.at < last
+    } else if count.is_trimmed || count.lost_the_start {
+        open.is_partial = true
+    }
+    open
+}

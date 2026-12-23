@@ -1,0 +1,180 @@
+namespace metrics
+
+/// Values that don't fit next to the block, so packing gives them payloads.
+priv fn noisy(i: u64) -> f64 { (i * 7919 % 1009).to_f64() * 0.37 }
+
+priv fn host(name: str) -> Vec<Label> { [Label { name: "host", value: name.clone() }] }
+
+/// Two series of `cpu`, hosts `a` and `b`. Returns `b`.
+priv fn Fixture.write_two(f: Fixture) -> Series needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let a = gauge_until(START, "cpu", 841, 15 * SECOND) { i => noisy(i) }
+    let b = gauge_until(START, "cpu", 841, 15 * SECOND) { i => noisy(i + 3) }.label("host", "b")
+    f.stats.ingest([a.label("host", "a"), b.clone()])?
+    b
+}
+
+/// Changes one byte in the middle of a blob, as a failing disk might.
+priv fn Fixture.flip(f: Fixture, table: str, column: str, id: i64) needs { sqlite.Lib } fails { base.Error } {
+    f.stats.file.transaction { mut c => try flip_in(mut c, table, column, id) }?
+}
+
+priv fn flip_in(mut c: sqlite.Connection, table: str, column: str, id: i64) needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select $column from $table where rowid = ?1")?
+    select.int(1, id)?
+    assert select.step("read a blob")?
+    let bytes = select.bytes_at(0)
+    select.reset()
+    let update = c.statement("update $table set $column = ?2 where rowid = ?1")?
+    update.int(1, id)?
+    update.blob(2, damaged(bytes, bytes.len() / 2))?
+    let _ = update.run("change a blob")?
+}
+
+/// Every row that series leave in the file.
+priv fn Fixture.rows_left(f: Fixture) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let tables: Vec<str> =
+        ["series", "series_state", "heads", "groups", "payloads", "clocks", "postings", "label_values", "name_labels"]
+    let left: i64 = 0
+    for table in tables { left += f.rows(table)? }
+    left
+}
+
+// contract: ERR-07, MET-13
+test "a series is deleted whole and its neighbours keep theirs" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let zone = Label { name: "zone", value: "eu" }
+        let gone = gauge_until(START, "cpu", 841, 15 * SECOND) { i => noisy(i) }
+        let stays = gauge_until(START, "cpu", 841, 15 * SECOND) { i => noisy(i + 1) }.label("host", "b").label("zone", "eu")
+        f.stats.ingest([gone.label("host", "a").label("zone", "eu"), stays.clone()])?
+        assert f.stats.maintain()?.blocks == 8 && f.rows("payloads")? > 0
+        let of_a: Vec<Label> = [host("a")[0].clone(), zone.clone()]
+        assert f.stats.delete("cpu", of_a)?
+        assert !f.stats.delete("cpu", of_a)?
+        // Exactly these labels, no fewer.
+        assert !f.stats.delete("cpu", host("b"))?
+        let read = f.read("cpu")?
+        assert read.len() == 1 && have_same_samples(read[0].samples, stays.samples)
+        assert f.number("select series_count from store_state")? == 1
+        // The last series takes everything with it, the name's kind too.
+        assert f.stats.delete("cpu", [zone.clone(), host("b")[0].clone()])?
+        assert f.rows_left()? == 0 && f.number("select series_count from store_state")? == 0
+        f.stats.ingest([Series.counter("cpu").sample(START, 1.0)])?
+    }
+}
+
+// contract: MET-13
+test "a name whose newest series is deleted finds its newest among the rest" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let cpu = Series.gauge("cpu")
+        f.stats.ingest([
+            cpu.clone().label("host", "a").sample(START, 1.0)
+            cpu.clone().label("host", "b").sample(START - MINUTE, 1.0)
+            cpu.label("host", "c").sample(START - 2 * MINUTE, 1.0)
+        ])?
+        assert f.stats.delete("cpu", host("b"))?
+        assert f.number("select newest from names")? == START
+        assert f.stats.delete("cpu", host("a"))?
+        assert f.number("select newest from names")? == START - 2 * MINUTE
+    }
+}
+
+// contract: MET-13
+test "a delete names its series and refuses what no series is" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let twice = try f.stats.delete("cpu", [Label { name: "__name__", value: "cpu" }])
+        assert testing.kind_of(twice) == .Some(base.Kind.Invalid)
+        assert message_of(twice).starts_with("metrics cpu{__name__=\"cpu\"}: label \"__name__\" twice")
+        assert testing.kind_of(try f.stats.delete("", [])) == .Some(base.Kind.Invalid)
+        assert !f.stats.delete("cpu", [])?
+    }
+}
+
+// contract: ERR-01, ERR-07, MET-13
+test "a series whose bytes changed is suspended by the read that met them and its neighbours go on" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let outcome = try {
+            let b = f.write_two()?
+            f.stats.maintain()?
+            let of_a = f.groups()?.find({ group => group.series == 1 })
+            let .Some(group) = of_a else { fail base.Error.new(.Internal, "no group of a") }
+            let .Some(block) = group.blocks.find({ block => block.is_outside() }) else { fail base.Error.new(.Internal, "no payload") }
+            f.flip("payloads", "body", block.payload)?
+            let failed = try f.read("cpu")
+            assert is_corrupt(failed) && message_of(failed).contains("cpu{host=\"a\"}: a block from ")
+            let found = f.stats.damaged()?
+            assert found.len() == 1 && "${found[0]}" == "cpu{host=\"a\"}" && found[0].labels == host("a")
+            assert found[0].why.starts_with("a block from ")
+            // It takes no more samples, but what is whole still reads.
+            let refused = try f.stats.ingest([Series.gauge("cpu").label("host", "a").sample(START, 1.0)])
+            assert testing.kind_of(refused) == .Some(base.Kind.Suspended)
+            let recent = Query.of("cpu").filter("host", .OneOf(["a"])).since(std.time.seconds(600))
+            assert f.stats.read(recent)?.series[0].samples.len() == 41
+            let of_b = f.stats.read(Query.of("cpu").filter("host", .OneOf(["b"])))?.series
+            assert have_same_samples(of_b[0].samples, b.samples)
+        }
+        let f = f.reopen()?
+        defer f.close()
+        outcome?
+        // The file remembers it.
+        assert f.stats.damaged()?.len() == 1
+        for damage in f.stats.damaged()? { assert f.stats.delete(damage.name, damage.labels)? }
+        assert f.stats.damaged()?.is_empty() && f.read("cpu")?.len() == 1
+        f.stats.ingest([Series.gauge("cpu").label("host", "a").sample(START, 1.0)])?
+    }
+}
+
+// contract: ERR-07
+test "packing suspends a series whose head changed and packs the rest" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let b = f.write_two()?
+        f.flip("heads", "body", 1)?
+        let done = f.stats.maintain()?
+        assert done.suspended == 1 && done.packed == 840
+        let found = f.stats.damaged()?
+        assert found.len() == 1 && found[0].labels == host("a")
+        let of_b = f.stats.read(Query.of("cpu").filter("host", .OneOf(["b"])))?.series
+        assert have_same_samples(of_b[0].samples, b.samples)
+        // Only counted once.
+        assert f.stats.maintain()?.suspended == 0
+        assert f.stats.delete("cpu", host("a"))? && f.stats.damaged()?.is_empty()
+    }
+}
+
+// contract: ERR-07, MET-13
+test "a deleted series whose group no longer reads leaves that groups values in the file" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.write_two()?
+        f.stats.maintain()?
+        let payloads = f.rows("payloads")?
+        f.flip("groups", "directory", f.number("select min(id) from groups where series_id = 1")?)?
+        assert is_corrupt(try f.read("cpu"))
+        assert f.stats.delete("cpu", host("a"))?
+        assert f.number("select count(*) from groups where series_id = 1")? == 0
+        assert f.rows("payloads")? == payloads && f.read("cpu")?.len() == 1
+    }
+}
+
+test "a series whose head no longer reads is suspended and the others expire" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.write_two()?
+        f.flip("heads", "body", 1)?
+        pass(31 * DAY)
+        f.stats.maintain()?
+        let found = f.stats.damaged()?
+        assert found.len() == 1 && found[0].labels == host("a")
+        assert f.number("select count(*) from heads where series_id != 1")? == 0
+    }
+}

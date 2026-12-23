@@ -1,0 +1,73 @@
+namespace metrics
+
+priv fn way_of_steps(times: [i64]) -> u8 fails { base.Error } {
+    let block = BlockTimes.of(times)
+    assert block.list()? == times
+    if block.steps.is_empty() { std.u8.MAX } else { block.steps[0] }
+}
+
+test "a block evenly spaced keeps no steps and others the shortest spelling" {
+    let even: Vec<i64> = [1000 + i * 15_000 for i in 0..240i64]
+    assert way_of_steps(even)? == std.u8.MAX
+    let one_late: Vec<i64> = [i * 15_000 + (if i == 100 { 30 } else { 0 }) for i in 0..240i64]
+    assert way_of_steps(one_late)? == EXCEPTIONS
+    let halves: Vec<i64> = [if i < 120 { i * 10 } else { 1200 + (i - 120) * 30 } for i in 0..240i64]
+    assert way_of_steps(halves)? == REPEATS
+    // Steps of every size, which rice codes are bad at.
+    let sizes: Vec<i64> = [1, 200, 40_000, 9_000_000, 2_000_000_000]
+    let wild: Vec<i64> = [0]
+    for i in 0..239 { wild.push(wild[i] + sizes[i % 5]) }
+    assert way_of_steps(wild)? == PLAIN
+    // A ping a second, its time taken when the answer came: 4 bits a step.
+    let answered: Vec<i64> = [i * 1000 + i * 7919 % 9 for i in 0..240i64]
+    assert way_of_steps(answered)? == JITTER
+    assert BlockTimes.of(answered).steps.len() < 130
+    assert way_of_steps([7])? == std.u8.MAX
+}
+
+test "deviations bring back steps of any size" {
+    let steps: Vec<u64> = [1000, 1003, 997, 1_000_000_000_000, 1001, std.u64.MAX, 1, 999]
+    let packed = as_jitter(1, steps, 1000)
+    assert unpack_steps(packed, steps.len())? == steps
+    packed.push(0)
+    assert is_corrupt(try unpack_steps(packed, steps.len()))
+}
+
+// Bytes the Rust's tests keep, as v0.1.0 wrote them.
+test "a clock of version 1 reads as it was written" {
+    let written: Vec<u8> = [
+        1, 2, 156, 232, 193, 254, 174, 104, 186, 24, 4, 8, 0, 1, 139, 8, 197, 8, 234, 7, 128, 240, 199, 254, 174, 104
+        176, 234, 1, 3, 0, 66, 228, 49, 118
+    ]
+    let blocks: Vec<BlockTimes> = [
+        BlockTimes.of([1_793_013_070_350, 1_793_013_071_385, 1_793_013_072_478, 1_793_013_073_480])
+        BlockTimes.of([1_793_013_120_000, 1_793_013_135_000, 1_793_013_150_000])
+    ]
+    assert unpack_clock(written)? == blocks
+    assert pack_clock(blocks).len() < written.len()
+}
+
+test "a clock reads back its blocks and refuses what changed" {
+    let seconds: Vec<i64> = [i * 1000 for i in 0..240i64]
+    let answered: Vec<i64> = [400_000 + i * 1000 + i * 31 % 7 for i in 0..60i64]
+    let blocks: Vec<BlockTimes> = [
+        BlockTimes.of(seconds)
+        BlockTimes.of([300_000, 300_500, 302_000])
+        BlockTimes.of(answered)
+        BlockTimes.of([std.i64.MAX - 10])
+    ]
+    let clock = pack_clock(blocks)
+    assert unpack_clock(clock)? == blocks
+    for place in 0..clock.len() { assert is_corrupt(try unpack_clock(damaged(clock, place))) }
+    blocks.swap(0, 1)
+    assert is_corrupt(try unpack_clock(pack_clock(blocks)))
+}
+
+test "steps that do not lead to the end are refused" {
+    let block = BlockTimes.of([0, 10, 30])
+    assert is_corrupt(try BlockTimes { end: 40, ..block }.list())
+    assert is_corrupt(try BlockTimes { start: 0, end: 10, count: 4, steps: [] }.list())
+    let last = std.i64.MAX - 5
+    assert is_corrupt(try BlockTimes { start: last, end: last, count: 2, steps: [PLAIN, 1, 10] }.list())
+    assert is_corrupt(try BlockTimes { start: 0, end: 10, count: 3, steps: [PLAIN, 0, 5, 5] }.list())
+}

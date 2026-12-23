@@ -1,0 +1,151 @@
+/// The part of `ingest` that runs on the writer: finds or registers each
+/// series and adds its samples to its head.
+namespace metrics
+
+/// What one ingest learns on the way. Counters are written once at the end,
+/// not once for every series.
+priv struct Work {
+    zstd: compress.Zstd
+    now: i64
+    names: Vec<NameInUse>
+    /// Ids of the labels seen so far, since many series share them.
+    labels: Map<Label, i64>
+    /// By label id, how many new series have it.
+    label_uses: Map<i64, i64>
+    /// By name and label id, the same for the series of one name.
+    name_uses: Map<(i64, i64), i64>
+    new_series: i64
+    /// How many more series fit.
+    room: i64
+}
+
+@derive(Copy)
+priv struct NameInUse {
+    id: i64
+    kind: Option<Kind>
+    keep: i64
+    newest: i64
+}
+
+/// Returns whether a series now has enough samples for a block.
+fn store_batches(mut c: sqlite.Connection, zstds: compress.ZstdPool, ingest: Ingest) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let names: Vec<NameInUse> = []
+    for wanted in ingest.names { names.push(settle_name(mut c, wanted)?) }
+    let work = Work {
+        zstd: zstds.take(), now: ingest.now, names, labels: Map.new(), label_uses: Map.new(), name_uses: Map.new()
+        new_series: 0, room: ingest.max_series - count_of_series(mut c)?
+    }
+    let is_ready = false
+    for batch in ingest.batches {
+        let one_is_ready = store_batch(mut c, mut work, batch) catch { error => fail error.within("${batch.labels}") }
+        is_ready = is_ready || one_is_ready
+    }
+    write_counts(mut c, work, ingest.batches)?
+    zstds.give_back(move work.zstd)
+    is_ready
+}
+
+/// Finds the name or makes it, and changes how long it keeps its samples if
+/// the call says so.
+priv fn settle_name(mut c: sqlite.Connection, wanted: WantedName) -> NameInUse needs { sqlite.Lib } fails { base.Error } {
+    let .Some(found) = find_name(mut c, wanted.name)? else {
+        let id = insert_name(mut c, wanted.name, wanted.keep)?
+        return NameInUse { id, kind: .None, keep: wanted.keep ?? DEFAULT_KEEP, newest: std.i64.MIN }
+    }
+    let kept = found.keep ?? DEFAULT_KEEP
+    let keep = wanted.keep ?? kept
+    if wanted.keep.is_some() && found.keep != wanted.keep { set_keep(mut c, found.id, keep, keep - kept)? }
+    NameInUse { id: found.id, kind: found.kind, keep, newest: std.i64.MIN }
+}
+
+priv fn store_batch(mut c: sqlite.Connection, mut work: Work, batch: Batch) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let keep = work.names[batch.name].keep
+    check_window(batch.samples.times, keep, work.now)?
+    let state = match move state_by_digest(mut c, batch.digest)? {
+        .Some(found) => found
+        .None => register(mut c, mut work, batch)?
+    }
+    if state.kind != batch.kind { fail wrong_kind(batch.kind, state.kind) }
+    if state.failure is .Some(why) { fail base.Error.new(.Suspended, "it stopped taking samples: $why") }
+    let last = batch.samples.times[batch.samples.len() - 1]
+    work.names[batch.name].newest = std.num.max(work.names[batch.name].newest, last)
+    let repeated = count_repeated(mut c, mut work.zstd, state, batch.samples)?
+    if repeated == batch.samples.len() { return false }
+    let samples = batch.samples.part(repeated, batch.samples.len())
+    if fits(mut work.zstd, state, samples)? { return add_to_head(mut c, mut work.zstd, move state, samples, keep)? }
+    add_in_pieces(mut c, mut work.zstd, move state, samples, keep, work.now)?
+}
+
+/// The times are in order, so the first and the last one tell.
+priv fn check_window(times: [i64], keep: i64, now: i64) fails { base.Error } {
+    let first = times[0]
+    let last = times[times.len() - 1]
+    if first < now.saturating_sub(keep) {
+        fail base.Error.new(.TooOld, "sample at ${time_text(first)}, older than its name keeps")
+    }
+    if last > now.saturating_add(MOST_AHEAD) || last == std.i64.MAX {
+        fail base.Error.new(.TooNew, "sample at ${time_text(last)}, more than ten minutes ahead of the store's clock")
+    }
+}
+
+priv fn wrong_kind(asked: Kind, kept: Kind) -> base.Error {
+    let what = "a ${asked.name()}, but the series of this name are of the kind ${kept.name()}: a name has one kind"
+    base.Error.new(.Invalid, what)
+}
+
+/// Writes down a series nobody has seen before, with its labels.
+priv fn register(mut c: sqlite.Connection, mut work: Work, batch: Batch) -> SeriesState needs { sqlite.Lib } fails { base.Error } {
+    if work.new_series >= work.room {
+        fail base.Error.new(.Limit, "no room for another series: the store holds as many as max_series allows")
+    }
+    let name = work.names[batch.name].id
+    match work.names[batch.name].kind {
+        .Some(kept) => if kept != batch.kind { fail wrong_kind(batch.kind, kept) }
+        .None => {
+            set_kind(mut c, name, batch.kind)?
+            work.names[batch.name].kind = .Some(batch.kind)
+        }
+    }
+    let ids: Vec<i64> = []
+    for label in batch.labels.pairs() { ids.push(work.id_of_label(mut c, label)?) }
+    let series = insert_series(mut c, batch.digest, name, pack_label_ids(ids))?
+    for id in ids { insert_posting(mut c, id, series)? }
+    insert_state(mut c, series, name, batch.samples.times[0])?
+    work.count_labels(name, batch.labels.pairs(), ids)
+    work.new_series += 1
+    let .Some(state) = state_of_series(mut c, series)? else { fail corrupt("a series without its state") }
+    state
+}
+
+priv fn Work.id_of_label(mut work: Work, mut c: sqlite.Connection, label: Label) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    if work.labels.get_cloned(label) is .Some(id) { return id }
+    let id = label_id(mut c, label)?
+    work.labels.insert(label.clone(), id)
+    id
+}
+
+priv fn Work.count_labels(mut work: Work, name: i64, labels: [Label], ids: [i64]) {
+    for i in 0..labels.len() {
+        work.label_uses.insert(ids[i], (work.label_uses.get_cloned(ids[i]) ?? 0) + 1)
+        if is_own_label(labels[i].name) { continue }
+        let key = (name, ids[i])
+        work.name_uses.insert(key, (work.name_uses.get_cloned(key) ?? 0) + 1)
+    }
+}
+
+/// Writes the counters of all series at once.
+priv fn write_counts(mut c: sqlite.Connection, work: Work, batches: [Batch]) needs { sqlite.Lib } fails { base.Error } {
+    for name in work.names { if name.newest > std.i64.MIN { set_newest(mut c, name.id, name.newest)? } }
+    if work.new_series == 0 { return }
+    add_to_count_of_series(mut c, work.new_series)?
+    let label_of: Map<i64, Label> = Map.new()
+    for label in work.labels.keys() {
+        if work.labels.get_cloned(label) is .Some(id) { label_of.insert(id, label.clone()) }
+    }
+    for id in work.label_uses.keys() { add_to_posting_count(mut c, id, work.label_uses.get_cloned(id) ?? 0)? }
+    for key in work.name_uses.keys() {
+        let (name, id) = key
+        let .Some(label) = label_of.get_view(id) else { continue }
+        add_to_name_label(mut c, name, label, work.name_uses.get_cloned(key) ?? 0)?
+    }
+}

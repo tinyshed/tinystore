@@ -1,0 +1,611 @@
+namespace metrics
+
+/// `series` with these values, `step` apart from `first`.
+fn with_run(move series: Series, first: i64, step: i64, values: [f64]) -> Series {
+    for i in 0..values.len() { series.samples.push(Sample { at: first + step * i.to_i64(), value: values[i] }) }
+    series
+}
+
+/// `count` values that grow by `step` from `first`.
+fn growing(count: u64, first: f64, step: f64) -> Vec<f64> { [first + i.to_f64() * step for i in 0..count] }
+
+fn every(op: Op, millis: i64) -> Aggregation { Aggregation.of(op).every(std.time.millis(millis)) }
+
+/// The buckets of the only group.
+fn Fixture.buckets(f: Fixture, query: Query, how: Aggregation) -> Vec<Bucket> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let groups = f.stats.aggregate(query, how)?
+    if groups.len() != 1 { fail base.Error.new(.Internal, "${groups.len()} groups, not one") }
+    groups[0].buckets.clone()
+}
+
+fn Fixture.values(f: Fixture, query: Query, how: Aggregation) -> Vec<f64> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    [bucket.value ?? std.f64.NAN for bucket in f.buckets(query, how)?]
+}
+
+/// Every group as `name{label=value} 1.0 2.0`.
+priv fn Fixture.told(f: Fixture, query: Query, how: Aggregation) -> Vec<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let told: Vec<str> = []
+    for group in f.stats.aggregate(query, how)? {
+        let labels: Vec<str> = ["${label.name}=${label.value}" for label in group.labels]
+        let values: Vec<str> = ["${bucket.value ?? std.f64.NAN}" for bucket in group.buckets]
+        told.push("${group.name}{${std.text.join(labels, ",")}} ${std.text.join(values, " ")}")
+    }
+    told
+}
+
+/// The value of each bucket, and whether it is partial.
+priv fn partial_of(buckets: [Bucket]) -> Vec<(f64, bool)> {
+    [(bucket.value ?? std.f64.NAN, bucket.is_partial) for bucket in buckets]
+}
+
+// contract: MET-04
+test "buckets of any width add up to the range" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let ten = START - HOUR
+        let quarter = 15 * SECOND
+        // One starts at ten and grows by one a second, the other was running.
+        let fresh = Series.counter("requests").label("run", "fresh")
+        let running = Series.counter("requests").label("run", "running")
+        f.stats.ingest([
+            with_run(fresh.clone(), ten, quarter, growing(240, 0.0, 15.0))
+            with_run(running.clone(), ten - quarter, quarter, growing(241, 1000.0, 15.0))
+        ])?
+        // Packing takes the hour once there is a sample after it.
+        f.stats.ingest([fresh.sample(START, 3600.0), running.sample(START, 4615.0)])?
+        for packed in 0..2 {
+            if packed == 1 { assert f.stats.maintain()?.blocks == 3 }
+            let hour = Query.of("requests").from(ten).to(START)
+            let of_fresh = hour.clone().filter("run", .OneOf(["fresh"]))
+            let of_running = hour.filter("run", .OneOf(["running"]))
+            assert f.values(of_fresh, every(.Increase, HOUR))? == [3585.0]
+            let five = f.values(of_fresh, every(.Increase, 5 * MINUTE))?
+            assert five.len() == 12 && five[0] == 285.0 && five.view_of()[1..].all({ value => value == 300.0 })
+            let one = f.values(of_fresh, every(.Increase, MINUTE))?
+            assert one.len() == 60 && one[0] == 45.0 && one.view_of()[1..].all({ value => value == 60.0 })
+            // The first bucket takes its step from the sample at 09:59:45.
+            assert f.values(of_running, every(.Increase, HOUR))? == [3600.0]
+            let five = f.values(of_running, every(.Increase, 5 * MINUTE))?
+            assert five.len() == 12 && five.all({ value => value == 300.0 })
+            let cut = ten + 20 * MINUTE + 7 * SECOND
+            let before = f.values(of_fresh.clone().to(cut), Aggregation.of(.Increase))?
+            let after = f.values(of_fresh.clone().from(cut), Aggregation.of(.Increase))?
+            assert before[0] + after[0] == 3585.0
+        }
+    }
+}
+
+/// How much the counter grew, and how often it started again.
+priv fn Fixture.grew(f: Fixture, from: i64, to: i64) -> (f64, u64) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let groups = f.stats.aggregate(Query.of("jobs_total").from(from).to(to), Aggregation.of(.Increase))?
+    if groups.is_empty() { return (0.0, 0) }
+    let bucket = groups[0].buckets[0]
+    (bucket.value ?? std.f64.NAN, bucket.resets)
+}
+
+// contract: MET-04
+test "a restart counts the same across blocks" {
+    // 2, then a run from 0 to 5: in one block, or in three.
+    let cases: Vec<(i64, bool, u64)> = [(MINUTE, false, 0), (MINUTE, true, 1), (DAY, false, 0), (DAY, true, 3)]
+    for case in cases {
+        let (step, is_packed, blocks) = case
+        provide { testing.Services } {
+            let f = fixture()?
+            defer f.close()
+            let first = START - 3 * step
+            f.stats.ingest([with_run(Series.counter("jobs_total"), first, step, [2.0, 0.0, 5.0, 5.0])])?
+            if is_packed { assert f.stats.maintain()?.blocks == blocks }
+            assert f.grew(first, START + 1)? == (5.0, 1)
+            // Wherever a range cuts them, the two parts add up.
+            for halves in 1..6 {
+                let cut = first + step * halves.to_i64() / 2
+                let before = f.grew(first, cut)?
+                let after = f.grew(cut, START + 1)?
+                assert before.0 + after.0 == 5.0 && before.1 + after.1 == 1
+            }
+        }
+    }
+}
+
+priv fn Fixture.gaps(f: Fixture, name: str, since: i64, how: Aggregation) -> Vec<bool> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    [bucket.has_gap for bucket in f.buckets(Query.of(name).from(START - since).to(START), how)?]
+}
+
+// contract: MET-05
+test "only a step across an empty bucket is a gap" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let dense = with_run(Series.counter("dense"), START - HOUR, 15 * SECOND, growing(240, 0.0, 1.0))
+        // Every hour of eight but the fifth.
+        let hourly = Series.counter("hourly")
+        for hour in 0..8 {
+            if hour != 4 { hourly.samples.push(Sample { at: START - (8 - hour.to_i64()) * HOUR, value: hour.to_f64() }) }
+        }
+        let silent = Series.counter("silent").sample(START - 10 * DAY, 100.0).sample(START - MINUTE, 300.0)
+        let recent = Series.counter("recent").sample(START - 90 * MINUTE, 100.0).sample(START - MINUTE, 300.0)
+        f.stats.ingest([dense, hourly, silent, recent])?
+        let of_dense = f.gaps("dense", HOUR, every(.Increase, MINUTE))?
+        assert of_dense.len() == 60 && !of_dense.any({ gap => gap })
+        assert f.gaps("hourly", 8 * HOUR, every(.Increase, HOUR))? == [false, false, false, false, true, false, false]
+        // With buckets shorter than the time between samples, all have one.
+        assert f.gaps("hourly", 8 * HOUR, every(.Increase, 15 * MINUTE))? == [false, true, true, true, true, true, true]
+        let hour = Query.of("silent").since(std.time.millis(HOUR))
+        let since = f.buckets(hour, Aggregation.of(.Increase))?
+        assert since[0].value == .Some(200.0) && since[0].has_gap
+        // This step began in the hour before the range.
+        assert f.gaps("recent", HOUR, Aggregation.of(.Increase))? == [false]
+        assert !f.buckets(hour, Aggregation.of(.Count))?[0].has_gap
+    }
+}
+
+priv fn Fixture.six_hours(f: Fixture, name: str, op: Op) -> Vec<(f64, bool)> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let query = Query.of(name).from(START - 20 * HOUR - DAY).to(store.now_millis() + MINUTE)
+    partial_of(f.buckets(query, every(op, 6 * HOUR))?)
+}
+
+// contract: MET-04, MET-12
+test "a bucket that retention cut is partial, and so is a step from a sample it took" {
+    // In the head retention takes samples one by one, a block goes whole.
+    let cases: Vec<(bool, u64)> = [(false, 6), (true, 0)]
+    for case in cases {
+        let (is_packed, expired) = case
+        provide { testing.Services } {
+            let f = fixture()?
+            defer f.close()
+            // Every hour from 12:00 the day before. The name keeps one day.
+            let jobs = Series.counter("jobs").keep_for(std.time.millis(DAY))
+            f.stats.ingest([with_run(jobs, START - 20 * HOUR, HOUR, growing(21, 0.0, 1.0))])?
+            if is_packed { assert f.stats.maintain()?.blocks == 1 }
+            // The last bucket has not ended.
+            assert f.six_hours("jobs", .Increase)? == [(5.0, false), (6.0, false), (6.0, false), (3.0, true)]
+            pass(5 * HOUR)
+            // Now it keeps from 13:00. The sample at 12:00 is still in the
+            // file, but no longer counts.
+            assert f.six_hours("jobs", .Increase)?[..2] == [(4.0, true), (6.0, false)]
+            assert f.six_hours("jobs", .Count)?[..2] == [(5.0, true), (6.0, false)]
+            pass(5 * HOUR)
+            assert f.stats.maintain()?.expired == expired
+            // From 18:00: no bucket is cut, but the first step is.
+            assert f.six_hours("jobs", .Increase)?[..2] == [(5.0, true), (6.0, false)]
+            assert f.six_hours("jobs", .Count)?[..2] == [(6.0, false), (6.0, false)]
+            // A series that begins there has lost nothing.
+            let fresh = Series.counter("fresh").keep_for(std.time.millis(DAY))
+            f.stats.ingest([with_run(fresh, START + 10 * HOUR - DAY, HOUR, growing(6, 0.0, 1.0))])?
+            assert f.six_hours("fresh", .Increase)? == [(5.0, false)]
+        }
+    }
+}
+
+// contract: MET-05
+test "a bucket that the range cut or that has not ended is partial" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let seven = START - HOUR
+        let requests = Query.of("requests")
+        f.stats.ingest([with_run(Series.counter("requests"), seven, 15 * SECOND, growing(241, 0.0, 15.0))])?
+        let last_hour = requests.clone().since(std.time.millis(HOUR))
+        let hour = partial_of(f.buckets(last_hour, every(.Rate, 5 * MINUTE))?)
+        assert hour.len() == 13 && hour[0] == (0.95, false)
+        for i in 1..12 { assert hour[i] == (1.0, false) }
+        // The last bucket is a millisecond long and has the sample of now.
+        assert hour[12] == (15_000.0, true)
+        let cut = requests.clone().from(seven + 2 * MINUTE).to(START - 2 * MINUTE)
+        let cut = partial_of(f.buckets(cut, every(.Count, 5 * MINUTE))?)
+        assert cut[0] == (12.0, true) && cut[1] == (20.0, false) && cut[10] == (20.0, false) && cut[11] == (12.0, true)
+        let ahead = requests.clone().from(seven).to(START + HOUR)
+        assert partial_of(f.buckets(ahead, every(.Increase, HOUR))?) == [(3585.0, false), (15.0, true)]
+        assert partial_of(f.buckets(last_hour, Aggregation.of(.Count))?) == [(241.0, false)]
+        assert partial_of(f.buckets(ahead, Aggregation.of(.Count))?) == [(241.0, true)]
+        // With its last millisecond a bucket has ended.
+        pass(5 * MINUTE - 1)
+        let last = requests.since(std.time.millis(5 * MINUTE))
+        assert partial_of(f.buckets(last, every(.Count, 5 * MINUTE))?) == [(1.0, false)]
+    }
+}
+
+priv fn cpu(host: str, zone: str) -> Series { Series.gauge("cpu").label("env", "prod").label("host", host).label("zone", zone) }
+
+test "a group is the series of a name that share the labels kept" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let first = START - 2 * MINUTE
+        let mem = Series.gauge("mem").label("env", "prod").label("host", "a")
+        f.stats.ingest([
+            with_run(cpu("a", "x"), first, MINUTE, [1.0, 2.0, 3.0])
+            with_run(cpu("b", "x"), first, MINUTE, [10.0, 20.0])
+            with_run(cpu("c", "y"), first, MINUTE, [100.0])
+            with_run(mem, first, MINUTE, [7.0])
+        ])?
+        let hour = std.time.millis(HOUR)
+        let prod = Query.any_name().filter("env", .OneOf(["prod"])).since(hour)
+        // Two names are never one group.
+        assert f.told(prod, Aggregation.of(.Sum))? == ["cpu{} 136.0", "mem{} 7.0"]
+        // All samples count the same: 36 / 5, not the mean of 2 and 15.
+        let by_zone = f.told(prod, Aggregation.of(.Avg).by(["zone"]))?
+        assert by_zone == ["cpu{zone=x} 7.2", "cpu{zone=y} 100.0", "mem{} 7.0"]
+        let all = Query.of("cpu").since(hour)
+        let x = all.clone().filter("zone", .OneOf(["x"]))
+        let cases: Vec<(Op, f64)> = [(.Count, 5.0), (.Min, 1.0), (.Max, 20.0), (.Sum, 36.0)]
+        for case in cases {
+            assert f.values(x, Aggregation.of(case.0))? == [case.1]
+        }
+        let without = f.told(all, Aggregation.of(.Count).without(["host"]))?
+        assert without == ["cpu{env=prod,zone=x} 5.0", "cpu{env=prod,zone=y} 1.0"]
+        let apart = f.stats.aggregate(all, Aggregation.of(.Count).without([]))?
+        assert apart.len() == 3 && apart[0].labels[1].value == "a"
+        assert f.told(x, every(.Sum, MINUTE))? == ["cpu{} 11.0 22.0 3.0"]
+    }
+}
+
+test "last adds only series with a sample in the bucket" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let first = START - 2 * MINUTE
+        // `sync` stops after the second minute.
+        f.stats.ingest([
+            with_run(Series.gauge("depth").label("queue", "mail"), first, MINUTE, [5.0, 6.0, 7.0])
+            with_run(Series.gauge("depth").label("queue", "sync"), first, MINUTE, [10.0, 11.0])
+        ])?
+        let depth = Query.of("depth").since(std.time.millis(HOUR))
+        assert f.values(depth, every(.Last, MINUTE))? == [15.0, 17.0, 7.0]
+        assert f.values(depth, every(.First, MINUTE))? == [15.0, 17.0, 7.0]
+        assert f.values(depth, Aggregation.of(.First))? == [15.0]
+        assert f.values(depth, Aggregation.of(.Last))? == [18.0]
+        // Of one series, they keep their bits.
+        f.stats.ingest([Series.gauge("zero").sample(first, -0.0).sample(first + MINUTE, 1.5)])?
+        let zero = f.values(Query.of("zero"), Aggregation.of(.First))?
+        assert zero[0].to_bits() == 0x8000_0000_0000_0000
+    }
+}
+
+/// Every op over some ranges and spans, one line for each answer.
+priv fn Fixture.all_answers(f: Fixture) -> Vec<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let of_gauges: Vec<Op> = [.Count, .Sum, .Avg, .Min, .Max, .Delta, .First, .Last]
+    let of_counters: Vec<Op> = [.Count, .Increase, .Rate, .First, .Last]
+    let spans: Vec<i64> = [0, HOUR, 30 * MINUTE, 7 * MINUTE]
+    let answers: Vec<str> = []
+    for case in [("wave", of_gauges), ("total", of_counters)] {
+        let ranges: Vec<(i64, i64)> = [(4 * HOUR, 0), (3 * HOUR + 10 * MINUTE, 20 * MINUTE), (2 * HOUR, HOUR)]
+        for range in ranges {
+            let query = Query.of(case.0).from(START - range.0).to(START - range.1)
+            for span in spans {
+                for op in case.1 {
+                    let how = if span == 0 { Aggregation.of(op) } else { every(op, span) }
+                    let line = "${case.0} ${range.0} $span ${op.name()}:"
+                    for b in f.buckets(query, how)? {
+                        let bits = (b.value ?? std.f64.NAN).to_bits()
+                        line.push(" ${b.at} $bits ${b.samples} ${b.resets} ${b.has_gap} ${b.is_partial}")
+                    }
+                    answers.push(line)
+                }
+            }
+        }
+    }
+    answers
+}
+
+// contract: MET-04, MET-06
+test "a block inside a bucket answers as its samples would" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let wave = gauge_until(START, "wave", 961, 15 * SECOND) { i => ((i * 37 % 101).to_f64() - 50.0) * 0.1 }
+        // Starts again every 100 samples.
+        let total = Series.counter("total")
+        for i in 0..961 {
+            total.samples.push(Sample { at: START - 15 * SECOND * (960 - i.to_i64()), value: (i % 100).to_f64() * 0.7 })
+        }
+        f.stats.ingest([wave, total])?
+        let from_the_head = f.all_answers()?
+        assert f.stats.maintain()?.blocks == 8
+        let from_blocks = f.all_answers()?
+        assert from_blocks.len() == 156
+        for i in 0..from_blocks.len() { assert from_the_head[i] == from_blocks[i] }
+        // The first hour is also what its samples add up to.
+        let hour = Query.of("wave").from(START - 4 * HOUR).to(START - 3 * HOUR)
+        let sum = Exact.zero()
+        for sample in f.stats.read(hour)?.series[0].samples { assert sum.add_float(sample.value) }
+        let bucket = f.buckets(hour, every(.Sum, HOUR))?[0]
+        assert bucket.value == .Some(sum.round()) && bucket.samples == 240
+    }
+}
+
+test "a rate is for the seconds the range leaves of a bucket, and buckets begin on the grid" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let ten = START - HOUR
+        f.stats.ingest([with_run(Series.counter("requests"), ten, 15 * SECOND, growing(240, 0.0, 15.0))])?
+        let requests = Query.of("requests")
+        let whole = requests.clone().from(ten + 5 * MINUTE).to(ten + 10 * MINUTE)
+        assert f.values(whole, every(.Rate, 5 * MINUTE))? == [1.0]
+        // Three minutes of the first bucket: 180 in 180 seconds.
+        let cut = requests.clone().from(ten + 7 * MINUTE).to(ten + 12 * MINUTE)
+        assert f.values(cut, every(.Rate, 5 * MINUTE))? == [1.0, 1.0]
+        let begins: Vec<i64> = [bucket.at for bucket in f.buckets(cut, every(.Rate, 5 * MINUTE))?]
+        assert begins == [ten + 5 * MINUTE, ten + 10 * MINUTE]
+        let one = f.buckets(cut, Aggregation.of(.Count))?[0]
+        assert one.at == ten + 7 * MINUTE && one.value == .Some(20.0)
+        // Without a start, from the oldest time the name keeps.
+        let all = f.buckets(requests, Aggregation.of(.Count))?[0]
+        assert all.at == START - 30 * DAY && all.value == .Some(240.0)
+        let empty = requests.from(ten - HOUR).to(ten)
+        assert f.stats.aggregate(empty, every(.Increase, MINUTE))?.is_empty()
+    }
+}
+
+/// The message of an aggregate over the last hour, which must be `Invalid`.
+priv fn Fixture.refusal(f: Fixture, name: str, how: Aggregation) -> str needs { sqlite.Lib, std.sys.Clock } {
+    let outcome = try f.stats.aggregate(Query.of(name).since(std.time.millis(HOUR)), how)
+    if testing.kind_of(outcome) == .Some(base.Kind.Invalid) { message_of(outcome) } else { "not refused as invalid" }
+}
+
+test "an op a kind does not have and a value no aggregate takes are invalid" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let nan = std.f64.NAN
+        let temp = Series.gauge("temp").label("room", "attic")
+        f.stats.ingest([
+            temp.sample(START - 2 * MINUTE, 20.5).sample(START - MINUTE, nan)
+            Series.gauge("level").sample(START - MINUTE, std.f64.INFINITY)
+            Series.counter("hits").sample(START - 2 * MINUTE, 3.0).sample(START - MINUTE, -1.0)
+            with_run(Series.gauge("drift"), START - 3 * MINUTE, MINUTE, [nan, 1.0, 4.0])
+        ])?
+        assert f.refusal("temp", Aggregation.of(.Increase)).contains("temp{room=\"attic\"}: increase of a gauge")
+        assert f.refusal("hits", Aggregation.of(.Sum)).contains("sum of a counter")
+        assert f.refusal("hits", Aggregation.of(.Delta)).contains("delta of a counter")
+        let of_nan = f.refusal("temp", Aggregation.of(.Avg))
+        assert of_nan.contains("temp{room=\"attic\"}: sample at 2027-01-15T07:59:00Z: an aggregate over a NaN")
+        assert f.refusal("level", Aggregation.of(.Count)).contains("an infinity")
+        assert f.refusal("hits", Aggregation.of(.Increase)).contains("a counter below zero")
+        // Outside the range it does no harm.
+        assert f.values(Query.of("temp").to(START - MINUTE), Aggregation.of(.Max))? == [20.5]
+        // Of the samples before the range only the last one counts.
+        let drift = Query.of("drift")
+        assert f.values(drift.clone().from(START - 90 * SECOND), Aggregation.of(.Delta))? == [3.0]
+        let from_nan = message_of(try f.stats.aggregate(drift.from(START - 150 * SECOND), Aggregation.of(.Delta)))
+        assert from_nan.contains("drift: sample at 2027-01-15T07:57:00Z: an aggregate over a NaN")
+        let max = Aggregation.of(.Max)
+        assert f.refusal("temp", every(.Max, 0)).contains("every")
+        assert f.refusal("temp", max.clone().every(std.time.nanos(1_500_000))).contains("every")
+        assert f.refusal("temp", max.by(["__name__"])).contains("group by label")
+    }
+}
+
+priv fn kept_labels(how: Aggregation, found: Found) -> Vec<str> { [label.name.clone() for label in how.key_of(found).labels] }
+
+// contract: MET-11
+test "an overflowed set is a group of its own whatever a query groups by" {
+    // As the file has them, since only the store may write `__overflow`.
+    let routed = Labels.of("hits", [Label { name: "route", value: "/notes" }, Label { name: "status", value: "200" }])?
+    let own = Labels.from_file([Label { name: NAME.clone(), value: "hits" }, Label { name: OVERFLOW.clone(), value: "true" }])?
+    let routed = Found { id: 1, kind: .Counter, keep: DAY, labels: routed }
+    let overflowed = Found { id: 2, kind: .Counter, keep: DAY, labels: own }
+    let plain = Aggregation.of(.Increase)
+    assert kept_labels(plain, routed).is_empty() && kept_labels(plain, overflowed) == ["__overflow"]
+    let by_route = plain.clone().by(["route"])
+    assert kept_labels(by_route, routed) == ["route"] && kept_labels(by_route, overflowed) == ["__overflow"]
+    assert kept_labels(plain.clone().without(["route"]), routed) == ["status"]
+    assert kept_labels(plain.without([]), routed) == ["route", "status"]
+}
+
+/// Each bucket's value, its samples and the NaN it left out.
+priv fn skipped_of(buckets: [Bucket]) -> Vec<(f64, u64, u64)> {
+    [(bucket.value ?? std.f64.NAN, bucket.samples, bucket.skipped) for bucket in buckets]
+}
+
+priv fn quantile(q: str) -> Series { Series.gauge("rpc_seconds").label("quantile", q) }
+
+// contract: MET-23, MET-01
+test "an aggregate that skips NaN says how many each bucket left out" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let nan = std.f64.NAN
+        let ten = START - HOUR
+        let quarter = 15 * SECOND
+        // Nothing happens in the second minute, and 0.99 is never known.
+        let half = with_run(quantile("0.5"), ten, quarter, [1.0, 2.0, nan, 3.0, nan, nan, nan, nan, 4.0, nan, 4.0, 4.0])
+        let most = with_run(quantile("0.9"), ten, quarter, [10.0, nan, nan, 10.0, nan, nan, nan, nan, 20.0, 20.0, 20.0, 20.0])
+        f.stats.ingest([with_run(quantile("0.99"), ten, quarter, growing(12, nan, 0.0)), half.clone(), most])?
+        // Two days later there is one more, so packing can take that day.
+        pass(2 * DAY)
+        let later = START + 2 * DAY
+        f.stats.ingest([quantile("0.99").sample(later, 5.0), quantile("0.5").sample(later, 5.0), quantile("0.9").sample(later, 5.0)])?
+        let query = Query.of("rpc_seconds").from(ten).to(ten + 3 * MINUTE)
+        for packed in 0..2 {
+            if packed == 1 { assert f.stats.maintain()?.blocks == 3 }
+            let by = f.stats.aggregate(query, every(.Avg, MINUTE).by(["quantile"]).skip_nan())?
+            // No value for the idle minute, and none at all for 0.99.
+            assert by.len() == 2 && by[0].labels[0].value == "0.5" && by[1].labels[0].value == "0.9"
+            assert skipped_of(by[0].buckets) == [(2.0, 3, 1), (4.0, 3, 1)]
+            assert skipped_of(by[1].buckets) == [(10.0, 2, 2), (20.0, 4, 0)]
+            let least = f.buckets(query, every(.Min, MINUTE).skip_nan())?
+            assert skipped_of(least) == [(1.0, 5, 7), (4.0, 7, 5)]
+            assert skipped_of(f.buckets(query, Aggregation.of(.Count).skip_nan())?) == [(12.0, 12, 24)]
+        }
+        let refused = try f.stats.aggregate(query, Aggregation.of(.Avg))
+        assert testing.kind_of(refused) == .Some(base.Kind.Invalid) && message_of(refused).contains("an aggregate over a NaN")
+        let read = f.stats.read(query.filter("quantile", .OneOf(["0.5"])))?.series
+        assert have_same_samples(read[0].samples, half.samples)
+    }
+}
+
+// contract: MET-23
+test "an infinity is refused and NaN alone gives no bucket" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let level = Series.gauge("level").sample(START - 2 * MINUTE, std.f64.NAN).sample(START - MINUTE, std.f64.INFINITY)
+        f.stats.ingest([level])?
+        assert f.refusal("level", Aggregation.of(.Max).skip_nan()).contains("an aggregate over a NaN or an infinity")
+        let before = Query.of("level").to(START - MINUTE)
+        assert f.stats.aggregate(before, Aggregation.of(.Count).skip_nan())?.is_empty()
+    }
+}
+
+test "a step that skips NaN goes from the sample before it to the one after" {
+    let nan = std.f64.NAN
+    for case in [(MINUTE, false), (MINUTE, true), (DAY, false), (DAY, true)] {
+        let (step, is_packed) = case
+        provide { testing.Services } {
+            let f = fixture()?
+            defer f.close()
+            let first = START - 6 * step
+            f.stats.ingest([with_run(Series.counter("served"), first, step, [10.0, 20.0, nan, 35.0, nan, 50.0, 60.0])])?
+            if is_packed { assert f.stats.maintain()?.blocks > 0 }
+            let served = Query.of("served").to(first + 6 * step)
+            let steps = f.buckets(served.clone().from(first), every(.Increase, step).skip_nan())?
+            let told: Vec<(f64, bool)> = [(bucket.value ?? nan, bucket.has_gap) for bucket in steps]
+            assert told == [(0.0, false), (10.0, false), (15.0, true), (15.0, true)]
+            let whole = Aggregation.of(.Increase).skip_nan()
+            // Both begin at the 20, from before the NaN and from after it.
+            assert partial_of(f.buckets(served.clone().from(first + step * 3 / 2), whole)?) == [(30.0, false)]
+            // With a block for each day, the one before the range has only the
+            // NaN, and nobody reads on to the 20.
+            let after: (f64, bool) = if step == DAY && is_packed { (15.0, true) } else { (30.0, false) }
+            assert partial_of(f.buckets(served.from(first + step * 5 / 2), whole)?) == [after]
+        }
+    }
+}
+
+test "a step from a block that ends in a NaN begins at its last number" {
+    for packed in 0..2 {
+        provide { testing.Services } {
+            let f = fixture()?
+            defer f.close()
+            let first = START - 4 * DAY
+            let served = with_run(Series.counter("served"), first, DAY, [10.0, 20.0, 35.0, 50.0, 60.0])
+            f.stats.ingest([served.sample(first + DAY + 12 * HOUR, std.f64.NAN)])?
+            if packed == 1 { assert f.stats.maintain()?.blocks == 4 }
+            let query = Query.of("served").from(first + 2 * DAY - HOUR).to(START)
+            let bucket = f.buckets(query, Aggregation.of(.Increase).skip_nan())?[0]
+            assert bucket.value == .Some(30.0) && bucket.skipped == 0 && !bucket.is_partial
+        }
+    }
+}
+
+// contract: MET-26
+test "fill gives every bucket of the range, an empty one without a value" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let errors = Series.counter("errors_total").sample(START - 20 * HOUR, 1.0).sample(START - 19 * HOUR, 3.0)
+        f.stats.ingest([errors.sample(START - 2 * HOUR - MINUTE, 7.0), Series.gauge("other").sample(START, 1.0)])?
+        let day = Query.of("errors_total").since(std.time.millis(DAY))
+        let sparse = f.buckets(day, every(.Increase, HOUR))?
+        assert sparse.len() == 3
+        let hours = f.buckets(day, every(.Increase, HOUR).fill())?
+        // 24 whole hours, and the one that has just begun.
+        assert hours.len() == 25 && hours[24].is_partial
+        for i in 0..25 { assert hours[i].at == START - DAY + HOUR * i.to_i64() }
+        let full: Vec<Bucket> = [hour for hour in hours if hour.samples > 0]
+        assert full == sparse
+        for hour in hours { assert hour.value.is_none() == (hour.samples == 0) }
+        // Nothing is filled before what the name keeps.
+        let short = Series.gauge("short").keep_for(std.time.millis(3 * HOUR))
+        f.stats.ingest([short.sample(START - HOUR, 1.0)])?
+        let filled = f.buckets(Query.of("short").since(std.time.millis(DAY)), every(.Max, HOUR).fill())?
+        let starts: Vec<i64> = [hour.at for hour in filled]
+        assert starts == [START - 3 * HOUR, START - 2 * HOUR, START - HOUR, START]
+    }
+}
+
+// contract: MET-07, MET-26
+test "a fill the range cannot bound is refused before the read" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([Series.gauge("cpu").sample(START, 1.0)])?
+        let unbounded = try f.stats.aggregate(Query.of("cpu"), every(.Max, MINUTE).fill())
+        assert testing.kind_of(unbounded) == .Some(base.Kind.Invalid) && message_of(unbounded).contains("`since` or `from`")
+        let year = Query.of("cpu").since(std.time.millis(365 * DAY))
+        assert testing.kind_of(try f.stats.aggregate(year, every(.Max, 1).fill())) == .Some(base.Kind.Limit)
+        // Without `every` there is one bucket, and it has a sample.
+        assert f.values(Query.of("cpu").since(std.time.millis(HOUR)), Aggregation.of(.Max).fill())? == [1.0]
+    }
+}
+
+// contract: MET-26
+test "a fill of a year of minutes answers whole" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let cpu = Series.gauge("cpu").keep_for(std.time.millis(400 * DAY))
+        f.stats.ingest([cpu.sample(START - 300 * DAY, 1.0).sample(START - DAY, 2.0)])?
+        let year = f.buckets(Query.of("cpu").since(std.time.millis(365 * DAY)), every(.Max, MINUTE).fill())?
+        assert year.len() == 365 * 24 * 60 + 1
+        let values: Vec<f64> = [minute.value ?? 0.0 for minute in year if minute.value.is_some()]
+        assert values == [1.0, 2.0]
+    }
+}
+
+/// A bucket for every millisecond, over blocks and head.
+test "a bucket for each sample" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for batch in 0..11 {
+            let from = START - 100_000 + batch.to_i64() * 10_000
+            let count: u64 = if batch == 10 { 1 } else { 10_000 }
+            f.stats.ingest([with_run(Series.gauge("fast"), from, 1, growing(count, 1.0, 0.0))])?
+            f.stats.maintain()?
+        }
+        assert f.buckets(Query.of("fast"), every(.Count, 1))?.len() == 100_001
+    }
+}
+
+// contract: MET-06
+test "a series whose blocks lie whole in their buckets is answered with no sample read" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 961, 15 * SECOND) { i => i.to_f64().sqrt() }])?
+        assert f.stats.maintain()?.blocks == 4
+        let hours = Query.of("cpu").to(START)
+        let before = f.buckets(hours, every(.Avg, HOUR))?
+        // Without the values in the file only the summaries can answer.
+        f.tamper("delete from payloads")?
+        assert f.buckets(hours, every(.Avg, HOUR))? == before
+        assert is_corrupt(try f.stats.aggregate(hours, every(.Avg, MINUTE)))
+    }
+}
+
+// contract: MET-12
+test "a step does not begin at a sample that is too old but still in the file" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let jobs = Series.counter("jobs").keep_for(std.time.millis(3 * DAY)).sample(START - 71 * HOUR, 10.0)
+        f.stats.ingest([jobs.sample(START - DAY, 20.0).sample(START, 30.0)])?
+        assert f.stats.maintain()?.blocks == 2
+        let since = Query.of("jobs").from(START - 2 * DAY)
+        assert partial_of(f.buckets(since, Aggregation.of(.Increase))?) == [(20.0, false)]
+        // Now the 10 is an hour too old, and nobody has removed it.
+        pass(2 * HOUR)
+        assert partial_of(f.buckets(since, Aggregation.of(.Increase))?) == [(10.0, true)]
+    }
+}
+
+test "a series of more groups than one read of the file takes" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let calls: i64 = 7
+        for call in 0..calls {
+            let end = START - (calls - 1 - call) * 100_000 * SECOND
+            f.stats.ingest([gauge_until(end, "cpu", 100_000, SECOND) { i => (i % 2).to_f64() }])?
+        }
+        f.stats.maintain()?
+        assert f.rows("groups")? > GROUPS_AT_ONCE.to_i64()
+        let count = f.buckets(Query.of("cpu"), Aggregation.of(.Sum))?[0]
+        assert count.samples == 700_000 && count.value == .Some(350_000.0)
+        assert f.samples("cpu")?.len() == 700_000
+    }
+}

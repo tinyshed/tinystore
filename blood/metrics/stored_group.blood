@@ -1,0 +1,58 @@
+/// Reading and writing whole groups: a row, its clock and the payloads.
+namespace metrics
+
+fn read_group(mut c: sqlite.Connection, mut zstd: compress.Zstd, row: GroupRow) -> Group needs { sqlite.Lib } fails { base.Error } {
+    unpack_directory(mut zstd, row, unpack_clock(read_clock(mut c, row.clock)?)?)?
+}
+
+/// Fetches the values of a block if they are in a row of their own.
+fn fetch_body(mut c: sqlite.Connection, mut block: Block) needs { sqlite.Lib } fails { base.Error } {
+    if !block.is_outside() || !block.body.is_empty() { return }
+    block.body = read_payload(mut c, block.payload)?
+    if block.body.len() != block.body_length { fail corrupt("a block's payload has another length") }
+}
+
+/// Appends the samples of a block whose body is there.
+fn unpack_block(mut zstd: compress.Zstd, block: Block, mut out: Samples) fails { base.Error } {
+    try {
+        let times = block.times.list()?
+        let values = unpack_block_values(mut zstd, block.times, block.first, block.body)?
+        out.times.append_move(move times)
+        out.values.append_move(move values)
+    } catch { error => fail error.within("a block from ${block.times.start}") }
+}
+
+/// Writes a new group in the place of `old` ones that are part of it.
+fn replace_groups(mut c: sqlite.Connection, mut zstd: compress.Zstd, mut group: Group, old: [StoredGroup]) needs { sqlite.Lib } fails { base.Error } {
+    let is_full = group.blocks.len() == MOST_BLOCKS
+    // First hold the new clock, then let the old ones go: it may be the same.
+    group.clock = hold_clock(mut c, clock_of(group), is_full)?
+    write_payloads(mut c, mut group)?
+    // The new group starts when the oldest old one did, and two groups of a
+    // series can't start at the same time.
+    for stored in old {
+        delete_group(mut c, stored.id)?
+        let_go_clock(mut c, stored.row.clock)?
+    }
+    let directory = pack_directory(mut zstd, group)?
+    let row = GroupRow { series: group.series, start: group.start, end: group.end, clock: group.clock, directory }
+    insert_group(mut c, row, is_full)?
+}
+
+fn clock_of(group: Group) -> Vec<u8> {
+    let times: Vec<BlockTimes> = [block.times.clone() for block in group.blocks]
+    pack_clock(times)
+}
+
+priv fn write_payloads(mut c: sqlite.Connection, mut group: Group) needs { sqlite.Lib } fails { base.Error } {
+    let count: u64 = 0
+    for block in group.blocks { if block.is_outside() && block.payload == 0 { count += 1 } }
+    if count == 0 { return }
+    let next = take_payload_ids(mut c, count)?
+    for block in mut group.blocks {
+        if !block.is_outside() || block.payload != 0 { continue }
+        block.payload = next
+        insert_payload(mut c, next, block.body)?
+        next += 1
+    }
+}

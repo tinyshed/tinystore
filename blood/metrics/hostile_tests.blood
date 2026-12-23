@@ -1,0 +1,224 @@
+/// What the decoders do with bytes nobody packed. Checksums catch almost all
+/// of them, so here every changed row gets a new one, and the decoder behind it
+/// has to cope: it returns something, or fails as `Corrupt`. It never stops the
+/// program.
+///
+/// The Rust does this with cargo-fuzz.
+namespace metrics
+
+priv const TRIALS: u64 = 2000
+
+/// Changes a few bytes, and sometimes the length.
+priv fn tampered(mut t: std.Tape, bytes: [u8]) -> Vec<u8> {
+    let copy = bytes.to_vec()
+    for _ in 0..t.uint_span(1, 4) {
+        if copy.is_empty() { return copy }
+        let place = t.pick(copy.len())
+        match t.pick(6) {
+            0 | 1 => copy[place] = copy[place] ^ (1u8 << t.pick(8).to_u8())
+            2 => copy[place] = t.draw<u8>()
+            3 => copy[place] = 255
+            4 => copy.truncate(place)
+            _ => { let _ = try copy.insert(place, t.draw<u8>()) }
+        }
+    }
+    copy
+}
+
+/// The content with a checksum that fits it.
+priv fn sealed(key: u32, content: [u8]) -> Vec<u8> {
+    let row = content.to_vec()
+    row.push_u32_le(std.hash.crc32_from(key, content))
+    row
+}
+
+priv fn without_checksum(row: [u8]) -> [u8] { row[..row.len() - 4] }
+
+/// Whether a decoder did what it may do.
+priv fn is_fine<T>(outcome: Result<T, base.Error>) -> bool { outcome.is_ok() || is_corrupt(outcome) }
+
+/// A run of samples of one of the kinds that are packed differently.
+priv fn drawn_samples(mut t: std.Tape, most: u64) -> Samples {
+    let samples = Samples.new()
+    let kind = t.pick(6)
+    let steps = t.pick(3)
+    let at: i64 = 1_700_000_000_000
+    let value = any_value(mut t, kind)
+    for _ in 0..t.uint_span(1, most) {
+        samples.push(at, value)
+        at += if steps == 0 { 15_000 } else { 15_000 + t.pick(1 + 40 * steps).to_i64() }
+        if t.pick(3) > 0 { value = any_value(mut t, kind) }
+    }
+    samples
+}
+
+// contract: ERR-04
+test "a run read from any bytes gives its samples or fails corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => is_run_safe(mut t) }) == .None
+}
+
+priv fn is_run_safe(mut t: std.Tape) -> bool {
+    let samples = drawn_samples(mut t, MOST_IN_RUN)
+    let zstd = compress.Zstd.new()
+    let head = RunHead.of(samples.times, samples.values)
+    let packed = try pack_run(mut zstd, samples.times, samples.values)
+    let .Ok(body) = packed else { return false }
+    if t.pick(4) == 0 { head.count = t.uint_span(0, 400) }
+    if t.pick(8) == 0 { head.end = t.draw<i64>() }
+    if t.pick(8) == 0 { head.start = t.draw<i64>() }
+    let key = if head.count <= 65_535 { head.checksum() } else { 0 }
+    let out = Samples.new()
+    let outcome = try unpack_run(mut zstd, head, sealed(key, tampered(mut t, without_checksum(body))), mut out)
+    if outcome.is_ok() && (out.len() != head.count || out.values.len() != head.count) { return false }
+    is_fine(outcome) && (outcome.is_ok() || out.len() == 0)
+}
+
+// contract: ERR-04
+test "a blocks values read from any bytes are as many as its times or fail corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => are_values_safe(mut t) }) == .None
+}
+
+priv fn are_values_safe(mut t: std.Tape) -> bool {
+    let samples = drawn_samples(mut t, MOST_IN_RUN)
+    let zstd = compress.Zstd.new()
+    let times = BlockTimes.of(samples.times)
+    let first = samples.values[0]
+    let body = pack_block_values(mut zstd, times, samples.values, .Untried).body
+    if body.is_empty() { return true }
+    let row = sealed(block_checksum(times, first, []), tampered(mut t, without_checksum(body)))
+    match try unpack_block_values(mut zstd, times, first, row) {
+        .Ok(values) => values.len() == times.count
+        .Err(error) => error.kind == .Corrupt
+    }
+}
+
+// contract: ERR-04
+test "a clock read from any bytes gives times that go up or fails corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => is_clock_safe(mut t) }) == .None
+}
+
+priv fn is_clock_safe(mut t: std.Tape) -> bool {
+    let samples = drawn_samples(mut t, MOST_IN_RUN)
+    let half = samples.len() / 2
+    let blocks: Vec<BlockTimes> = [BlockTimes.of(samples.times.view_of()[half..])]
+    if half > 0 { blocks = [BlockTimes.of(samples.times.view_of()[..half]), blocks[0].clone()] }
+    let row = sealed(0, tampered(mut t, without_checksum(pack_clock(blocks))))
+    match try unpack_clock(row) {
+        .Ok(read) => read.all({ block => lists_safely(block) })
+        .Err(error) => error.kind == .Corrupt
+    }
+}
+
+priv fn lists_safely(block: BlockTimes) -> bool {
+    match try block.list() {
+        .Ok(times) => {
+            for i in 1..times.len() { if times[i] <= times[i - 1] { return false } }
+            times.len() == block.count && times[0] == block.start && times[times.len() - 1] == block.end
+        }
+        .Err(error) => error.kind == .Corrupt
+    }
+}
+
+// contract: ERR-04
+test "a directory read from any bytes gives its blocks or fails corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => is_directory_safe(mut t) }) == .None
+}
+
+priv fn is_directory_safe(mut t: std.Tape) -> bool {
+    let zstd = compress.Zstd.new()
+    let blocks: Vec<Block> = []
+    let next: i64 = 0
+    for i in 0..t.uint_span(1, 5) {
+        let samples = drawn_samples(mut t, 40)
+        let first = samples.times[0]
+        for k in 0..samples.len() { samples.times[k] = samples.times[k] - first + next }
+        next = samples.times[samples.len() - 1] + 1000
+        let times = BlockTimes.of(samples.times)
+        let body = pack_block_values(mut zstd, times, samples.values, .Untried).body
+        let summary = Summary.of(samples.values, if t.draw<bool>() { .Counter } else { .Gauge })
+        blocks.push(Block {
+            times, first: samples.values[0], summary, body_length: body.len()
+            payload: if body.len() > MOST_INSIDE { i.to_i64() + 1 } else { 0 }, body
+        })
+    }
+    let count = blocks.len()
+    let group =
+        Group { series: 7, start: 0, end: blocks[count - 1].times.end, clock: -4, live: first_bits(count), blocks }
+    let packed = try row_of(group)
+    let .Ok(row) = packed else { return false }
+    row.directory = tampered_directory(mut t, mut zstd, row)
+    match try read_row(row, group) {
+        .Ok(read) => read.blocks.all({ block => sums_safely(block) })
+        .Err(error) => error.kind == .Corrupt
+    }
+}
+
+/// Changes what is around the entries, or the entries before zstd.
+priv fn tampered_directory(mut t: std.Tape, mut zstd: compress.Zstd, row: GroupRow) -> Vec<u8> {
+    let content = without_checksum(row.directory).to_vec()
+    let key = checksum_of_group(row.series, row.start, row.end, row.clock)
+    if content[10] == 1 && t.draw<bool>() {
+        let entries = (try zstd.expand(content[11..], MOST_DIRECTORY)).ok() ?? []
+        content.truncate(10)
+        content.push(0)
+        content.append_move(tampered(mut t, entries))
+    } else {
+        content = tampered(mut t, content)
+    }
+    sealed(key, content)
+}
+
+/// Adds the block up, as an aggregate does.
+priv fn sums_safely(block: Block) -> bool {
+    let open = OpenBucket { at: 0, start: 0, end: 1000, sum: Exact.zero(), before: .Some(3.0) }
+    let ops: Vec<Op> = [.Sum, .Increase, .Min, .Delta]
+    for op in ops {
+        if block.summary.sums.is_empty() { return true }
+        let added = try open.add_block(block, op)
+        if !is_fine(added) { return false }
+        let group = GroupBucket.like(open)
+        group.join(open, op)
+        let _ = group.answer(0, op)
+    }
+    true
+}
+
+// contract: ERR-04
+test "a head read from any bytes gives its samples or fails corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => is_head_safe(mut t) }) == .None
+}
+
+priv fn is_head_safe(mut t: std.Tape) -> bool {
+    let samples = drawn_samples(mut t, 700)
+    let zstd = compress.Zstd.new()
+    let packed = try pack_head(mut zstd, 7, samples)
+    let .Ok(bytes) = packed else { return false }
+    let extent = extent_of(samples)
+    if t.pick(4) == 0 { extent.count = t.uint_span(0, 800) }
+    let parsed = try Head.parse(7, extent, sealed(checksum_of_series(7), tampered(mut t, without_checksum(bytes))))
+    match parsed {
+        .Err(error) => error.kind == .Corrupt
+        .Ok(head) => {
+            let out = Samples.new()
+            is_fine(try head.unpack(mut zstd, std.i64.MIN, std.i64.MAX, mut out))
+        }
+    }
+}
+
+// contract: ERR-04
+test "label ids and exact sums read from any bytes or fail corrupt" {
+    assert first_failing_seed(TRIALS, { mut t => are_numbers_safe(mut t) }) == .None
+}
+
+priv fn are_numbers_safe(mut t: std.Tape) -> bool {
+    let ids: Vec<i64> = [t.uint_span(1, 100_000).to_i64() * 9 + i.to_i64() for i in 0..t.uint_span(1, 9)]
+    let sum = Exact.zero()
+    for _ in 0..4 { let _ = sum.add_float((t.draw<i64>() / 3).to_f64() * 1e-9) }
+    let bytes: Vec<u8> = []
+    sum.put(mut bytes)
+    let reader = compress.Reader.of(tampered(mut t, bytes))
+    let read = Exact.read(mut reader, BLOCK_BITS)
+    let _ = read.round()
+    let _ = read.scaled(1000, 7)
+    is_fine(try unpack_label_ids(tampered(mut t, pack_label_ids(ids)))) && is_fine(try reader.finish())
+}

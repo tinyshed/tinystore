@@ -1,0 +1,179 @@
+/// Counts samples into one bucket of time.
+///
+/// First every series counts its own (`OpenBucket`), then the series of a group
+/// are added up (`GroupBucket`). All sums are exact until the very end, so it
+/// makes no difference how the samples are spread over blocks and series.
+namespace metrics
+
+/// One bucket of an aggregate.
+@derive(Copy, Eq)
+pub struct Bucket {
+    /// Where it begins. If the whole range is one bucket, that is where the
+    /// range begins.
+    pub at: i64
+    /// None only if you asked for empty buckets too, and this is one.
+    pub value: Option<f64>
+    pub samples: u64 = 0
+    /// How often a counter started again.
+    pub resets: u64 = 0
+    /// NaN samples that were left out, because you asked for it.
+    pub skipped: u64 = 0
+    /// The bucket before this one had no samples at all. What happened there is
+    /// counted here, since nobody knows when it did.
+    pub has_gap: bool = false
+    /// The value is from less than the whole bucket: the range cuts it, it has
+    /// not ended yet, or its oldest samples are gone.
+    pub is_partial: bool = false
+}
+
+/// What one series has in a bucket.
+struct OpenBucket {
+    at: i64
+    /// What the range leaves of the bucket.
+    start: i64
+    end: i64
+    samples: u64 = 0
+    skipped: u64 = 0
+    resets: u64 = 0
+    least: f64 = 0.0
+    greatest: f64 = 0.0
+    first: f64 = 0.0
+    last: f64 = 0.0
+    /// The sum of the samples, or of the steps between them.
+    sum: Exact
+    /// The sample before the first one. The first step starts there.
+    before: Option<f64> = .None
+    has_gap: bool = false
+    is_partial: bool = false
+}
+
+/// Adds samples in order. They must all be numbers.
+fn OpenBucket.add(mut open: OpenBucket, values: [f64], op: Op) {
+    if values.is_empty() { return }
+    let first = values[0]
+    match op {
+        .Sum | .Avg => { let _ = open.sum.add_all(values) }
+        .Increase | .Rate => {
+            open.step_to(first)
+            open.sum.add(exact_increase(values))
+            for i in 1..values.len() { if values[i] < values[i - 1] { open.resets += 1 } }
+        }
+        .Min | .Max => {
+            let (least, greatest) = (first, first)
+            for value in values {
+                least = least.minimum(value)
+                greatest = greatest.maximum(value)
+            }
+            open.widen(least, greatest)
+        }
+        _ => ()
+    }
+    open.count(first, values[values.len() - 1], values.len())
+}
+
+/// Adds a whole block by its summary.
+fn OpenBucket.add_block(mut open: OpenBucket, block: Block, op: Op) fails { base.Error } {
+    let summary = block.summary
+    match op {
+        .Sum | .Avg | .Increase | .Rate => {
+            let .Some(exact) = summary.exact() else { fail base.Error.new(.Internal, "a block without exact sums") }
+            if op is .Sum | .Avg { open.sum.add(exact.sum) } else {
+                if exact.increase.is_negative() { fail corrupt("a block's increase below zero") }
+                open.step_to(block.first)
+                open.sum.add(exact.increase)
+                open.resets += summary.resets
+            }
+        }
+        .Min | .Max => open.widen(summary.min, summary.max)
+        _ => ()
+    }
+    open.count(block.first, summary.last, block.times.count)
+}
+
+/// The step from the sample before. If the counter fell, it started again, and
+/// all it has now is new.
+priv fn OpenBucket.step_to(mut open: OpenBucket, value: f64) {
+    let .Some(before) = (if open.samples == 0 { open.before } else { Option<f64>.Some(open.last) }) else { return }
+    let _ = open.sum.add_float(value)
+    if value < before { open.resets += 1 } else { let _ = open.sum.add_float(-before) }
+}
+
+/// Minus zero is less than zero here.
+priv fn OpenBucket.widen(mut open: OpenBucket, least: f64, greatest: f64) {
+    open.least = if open.samples == 0 { least } else { open.least.minimum(least) }
+    open.greatest = if open.samples == 0 { greatest } else { open.greatest.maximum(greatest) }
+}
+
+priv fn OpenBucket.count(mut open: OpenBucket, first: f64, last: f64, samples: u64) {
+    if open.samples == 0 { open.first = first }
+    open.last = last
+    open.samples += samples
+}
+
+/// What this series adds to its group.
+priv fn OpenBucket.total(open: OpenBucket, op: Op) -> Exact {
+    let total = Exact.zero()
+    match op {
+        .Delta => {
+            let _ = total.add_float(open.last)
+            let _ = total.add_float(-(open.before ?? open.first))
+        }
+        .First => { let _ = total.add_float(open.first) }
+        .Last => { let _ = total.add_float(open.last) }
+        _ => return open.sum.clone()
+    }
+    total
+}
+
+/// What all series of a group have in a bucket.
+struct GroupBucket {
+    start: i64
+    end: i64
+    sum: Exact
+    /// The first or last sample, for a group of one series: adding it up could
+    /// turn `-0` into `0`.
+    alone: f64 = 0.0
+    series: u64 = 0
+    least: f64 = 0.0
+    greatest: f64 = 0.0
+    samples: u64 = 0
+    skipped: u64 = 0
+    resets: u64 = 0
+    has_gap: bool = false
+    is_partial: bool = false
+}
+
+fn GroupBucket.like(open: OpenBucket) -> GroupBucket { GroupBucket { start: open.start, end: open.end, sum: Exact.zero() } }
+
+fn GroupBucket.join(mut group: GroupBucket, open: OpenBucket, op: Op) {
+    group.skipped += open.skipped
+    group.is_partial = group.is_partial || open.is_partial
+    // Only NaN samples, so there is nothing else to take.
+    if open.samples == 0 { return }
+    group.least = if group.series == 0 { open.least } else { group.least.minimum(open.least) }
+    group.greatest = if group.series == 0 { open.greatest } else { group.greatest.maximum(open.greatest) }
+    group.alone = if op == .First { open.first } else { open.last }
+    group.sum.add(open.total(op))
+    group.series += 1
+    group.samples += open.samples
+    group.resets += open.resets
+    group.has_gap = group.has_gap || open.has_gap
+}
+
+/// Rounds, once. None if there were only NaN samples.
+fn GroupBucket.answer(group: GroupBucket, at: i64, op: Op) -> Option<Bucket> {
+    if group.series == 0 { return .None }
+    let value = match op {
+        .Count => group.samples.to_f64()
+        .Sum | .Increase | .Delta => group.sum.round()
+        .Avg => group.sum.scaled(1, group.samples)
+        .Rate => group.sum.scaled(1000, distance(group.start, group.end))
+        .Min => group.least
+        .Max => group.greatest
+        .First | .Last => if group.series == 1 { group.alone } else { group.sum.round() }
+    }
+    .Some(Bucket {
+        at, value: .Some(value), samples: group.samples, resets: group.resets, skipped: group.skipped
+        has_gap: group.has_gap, is_partial: group.is_partial
+    })
+}

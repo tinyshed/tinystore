@@ -1,0 +1,143 @@
+/// The values of a block. If all are the same there are no bytes at all.
+/// Otherwise the shortest of three ways:
+///
+///     plain    as a run packs its values
+///     changes  only where the value changes, and by how much
+///     grid     every value rounded to some decimals, as a run packs them, and
+///              a small correction for each that restores its exact bits
+///
+///     body = way | its bytes | crc-32
+namespace metrics
+
+priv const PLAIN_VALUES: u8 = 0
+priv const CHANGES_ONLY: u8 = 1
+priv const GRID: u8 = 2
+
+/// The most bytes of a body.
+const MOST_BODY: u64 = 8200
+
+/// How many decimals the grid of the next block should try. It is remembered
+/// for each series, because trying all of them for every block is slow.
+@derive(Copy, Eq)
+enum GridHint {
+    /// No block has tried yet: try them all.
+    Untried
+    /// A grid did not help this series, so don't try again.
+    NoGrid
+    Decimals { count: u64 }
+}
+
+/// How the `scale` column of a series stores it.
+fn GridHint.to_column(hint: GridHint) -> i64 {
+    match hint { .Untried => -2, .NoGrid => -1, .Decimals(count) => count.to_i64() }
+}
+
+fn GridHint.from_column(stored: i64) -> GridHint {
+    if stored <= -2 { .Untried } else if stored == -1 { .NoGrid } else { .Decimals(stored.to_u64()) }
+}
+
+struct PackedBlock {
+    /// Empty if all values are the same.
+    body: Vec<u8>
+    /// For the next block of this series.
+    hint: GridHint
+}
+
+fn pack_block_values(mut zstd: compress.Zstd, times: BlockTimes, values: [f64], hint: GridHint) -> PackedBlock {
+    if are_all_the_same(values) { return PackedBlock { body: [], hint } }
+    let body: Vec<u8> = [PLAIN_VALUES]
+    body.append_move(pack_values_alone(mut zstd, values))
+    let changes = pack_changes(values)
+    if changes.len() < body.len() { body = move changes }
+    let next = if hint == .Untried { GridHint.NoGrid } else { hint }
+    for decimals in decimals_to_try(hint) {
+        if move_to_grid(mut zstd, values, decimals) is .Some(grid) && grid.len() < body.len() {
+            body = grid.clone()
+            next = .Decimals(decimals)
+        }
+    }
+    body.push_u32_le(block_checksum(times, values[0], body))
+    PackedBlock { body, hint: next }
+}
+
+priv fn decimals_to_try(hint: GridHint) -> Vec<u64> {
+    match hint {
+        .Untried => [n for n in 0..POWERS_OF_TEN.len()]
+        .NoGrid => []
+        .Decimals(count) => [count]
+    }
+}
+
+fn unpack_block_values(mut zstd: compress.Zstd, times: BlockTimes, first: f64, body: [u8]) -> Vec<f64> fails { base.Error } {
+    if body.is_empty() { return Vec.filled(times.count, first) }
+    if body.len() < 5 { fail corrupt("the length of a block's values") }
+    let content = body[..body.len() - 4]
+    if block_checksum(times, first, content) != std.bytes.load_u32_le(body, content.len()) {
+        fail corrupt("the checksum of a block's values")
+    }
+    let packed = content[1..]
+    match content[0] {
+        PLAIN_VALUES => unpack_values_alone(mut zstd, first, packed, times.count)?
+        CHANGES_ONLY => unpack_changes(first, packed, times.count)?
+        GRID => move_off_grid(mut zstd, first, packed, times.count)?
+        _ => fail corrupt("a block's values in a way we don't know")
+    }
+}
+
+/// Covers the times and the first value too, so that a body only reads with
+/// the block it belongs to.
+priv fn block_checksum(times: BlockTimes, first: f64, content: [u8]) -> u32 {
+    let head = RunHead { start: times.start, end: times.end, count: times.count, first }
+    std.hash.crc32_from(std.hash.crc32_from(head.checksum(), times.steps), content)
+}
+
+/// `None` if some value is too large to have a place on the grid.
+priv fn move_to_grid(mut zstd: compress.Zstd, values: [f64], decimals: u64) -> Option<Vec<u8>> {
+    let factor = POWERS_OF_TEN[decimals]
+    let points = Vec.with_capacity<f64>(values.len())
+    let corrections = Vec.with_capacity<i64>(values.len())
+    for i in 0..values.len() {
+        let point = (values[i] * factor).round()
+        if !(point.abs() <= TWO_TO_53) { return .None }
+        points.push(point)
+        if i > 0 { corrections.push(float_number(values[i]).wrapping_sub(float_number(point / factor)).to_i64()) }
+    }
+    let base = pack_values_alone(mut zstd, points)
+    let out: Vec<u8> = [GRID, decimals.to_u8()]
+    compress.put_count(mut out, base.len() + 1)
+    out.push(PLAIN_VALUES)
+    out.append_move(move base)
+    out.append_move(pack_residuals(mut zstd, corrections))
+    .Some(out)
+}
+
+priv fn move_off_grid(mut zstd: compress.Zstd, first: f64, packed: [u8], count: u64) -> Vec<f64> fails { base.Error } {
+    let reader = compress.Reader.of(packed)
+    let decimals = reader.byte().to_u64()
+    if decimals >= POWERS_OF_TEN.len() { fail corrupt("a grid's decimals") }
+    let factor = POWERS_OF_TEN[decimals]
+    let length = reader.count(MOST_BODY)
+    let base = reader.part(length)
+    reader.check()?
+    let start = (first * factor).round()
+    if !(start.abs() <= TWO_TO_53) { fail corrupt("a grid's first value") }
+    if length == 0 || base.of(packed)[0] != PLAIN_VALUES { fail corrupt("a grid's points") }
+    let values = unpack_values_alone(mut zstd, start, base.of(packed)[1..], count)?
+    let corrections = unpack_residuals(mut zstd, reader.rest(), count - 1)?
+    values[0] = first
+    for i in 1..count {
+        values[i] = float_with_number(float_number(values[i] / factor).wrapping_add(corrections[i - 1].to_u64()))
+    }
+    values
+}
+
+/// Numbers all floats from the lowest to the highest, so that neighbours
+/// differ by 1.
+priv fn float_number(value: f64) -> u64 {
+    let bits = value.to_bits()
+    if bits >> 63 == 1 { ~bits } else { bits | (1u64 << 63) }
+}
+
+priv fn float_with_number(number: u64) -> f64 {
+    std.f64.from_bits(if number >> 63 == 0 { ~number } else { number & std.u64.mask_below(63) })
+}

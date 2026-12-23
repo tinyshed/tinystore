@@ -1,0 +1,68 @@
+/// Adds samples to a series' head, on the writer. If they don't fit, packs the
+/// head on the way, so that a year of history can be sent in one go.
+namespace metrics
+
+/// Whether all samples fit into the head. Samples it already has take no room.
+fn fits(mut zstd: compress.Zstd, state: SeriesState, samples: Samples) -> bool fails { base.Error } {
+    if state.extent.count + samples.len() <= MOST_IN_HEAD { return true }
+    let copy = state.clone()
+    merge(copy.waiting_samples(mut zstd)?, samples).len() <= MOST_IN_HEAD
+}
+
+/// Returns whether the series now has enough samples for a block.
+fn add_to_head(
+    mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, samples: Samples, keep: i64,
+) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let first = samples.times[0]
+    if state.sealed_before is .Some(sealed) && first < sealed {
+        fail base.Error.new(.TooOld, "sample at ${time_text(first)}, behind what its series has packed")
+    }
+    let head = state.open_head()?
+    let .Some(next) = head.with(mut zstd, state.id, samples)? else { return state.is_ready }
+    let max_seen = std.num.max(state.max_seen, samples.times[samples.len() - 1])
+    set_extent(mut c, state.id, max_seen, next.extent)?
+    save_head(mut c, state.id, next.bytes)?
+    let is_ready = has_a_block(next.extent, max_seen)
+    if is_ready != state.is_ready { set_ready(mut c, state.id, is_ready)? }
+    let due = std.num.min(state.due ?? std.i64.MAX, expires(first, keep))
+    if state.due != Option<i64>.Some(due) { set_due(mut c, state.id, .Some(due))? }
+    if first < state.oldest { set_oldest(mut c, state.id, first)? }
+    is_ready
+}
+
+/// The first moment at which a sample is older than its name keeps.
+fn expires(at: i64, keep: i64) -> i64 { at.saturating_add(keep).saturating_add(1) }
+
+/// Fills the head, packs its whole units, fills it again, and so on:
+///
+///     head  [......]  + [aaaa|bbbb|cc]
+///     head  [..aaaa]  pack before b   [a]   + [bbbb]   pack before c   [b] + [cc]
+///
+/// It only packs what lies before the next sample, so that one can still come
+/// in.
+fn add_in_pieces(
+    mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, samples: Samples, keep: i64, now: i64,
+) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let is_ready = state.is_ready
+    let series = state.id
+    let count = state.extent.count
+    let from: u64 = 0
+    let next = Option<SeriesState>.Some(move state)
+    while from < samples.len() {
+        let .Some(current) = std.mem.take(mut next) else { fail corrupt("a series without its state") }
+        let to = std.num.min(samples.len(), from + MOST_IN_HEAD.saturating_sub(count))
+        if to > from { is_ready = add_to_head(mut c, mut zstd, move current, samples.part(from, to), keep)? }
+        if to == samples.len() { break }
+        let has_packed = pack_now(mut c, mut zstd, series, PackLimits { now, before: samples.times[to] })?
+        if !has_packed && to == from { fail does_not_fit(count + samples.len() - from) }
+        from = to
+        next = state_of_series(mut c, series)?
+        count = if next is .Some(now_there) { now_there.extent.count } else { 0 }
+    }
+    is_ready
+}
+
+priv fn does_not_fit(count: u64) -> base.Error {
+    let what = "$count samples not packed yet, a series holds $MOST_IN_HEAD: no block of them ends before the next sample"
+    base.Error.new(.Limit, what)
+}

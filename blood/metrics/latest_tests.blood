@@ -1,0 +1,45 @@
+namespace metrics
+
+/// The newest samples as `host time value`, the time counted from `START`.
+priv fn Fixture.newest(f: Fixture, query: Query) -> Vec<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let newest: Vec<str> =
+        ["${latest.labels[0].value} ${latest.at - START} ${latest.value.to_i64()}" for latest in f.stats.latest(query)?]
+    newest.sort()
+    newest
+}
+
+test "latest is the newest sample of each series that has one in the range" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let up = Series.gauge("cpu").label("host", "up").sample(START - 2 * MINUTE, 1.0).sample(START - MINUTE, 2.0)
+        let down = Series.gauge("cpu").label("host", "down").sample(START - 30 * MINUTE, 9.0)
+        f.stats.ingest([up.sample(START, 3.0), down])?
+        let cpu = Query.of("cpu")
+        assert f.newest(cpu.clone().since(std.time.seconds(300)))? == ["up 0 3"]
+        assert f.newest(cpu.clone().since(std.time.seconds(3600)))? == ["down -1800000 9", "up 0 3"]
+        assert f.newest(cpu.clone().to(START))? == ["down -1800000 9", "up -60000 2"]
+        // Between two samples there is none.
+        assert f.newest(cpu.from(START - 100 * SECOND).to(START - 70 * SECOND))?.is_empty()
+        assert f.newest(Query.of("nothing"))?.is_empty()
+    }
+}
+
+test "latest finds the newest sample in blocks at their end and inside" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let written = gauge_until(START, "cpu", 1921, 15 * SECOND) { i => i.to_f64() }
+        f.stats.ingest([written.label("host", "a")])?
+        let cpu = Query.of("cpu")
+        for packed in 0..2 {
+            assert f.newest(cpu.clone().since(std.time.seconds(86_400)))? == ["a 0 1920"]
+            assert f.newest(cpu.clone().to(START))? == ["a -15000 1919"]
+            assert f.newest(cpu.clone().to(START - 3 * HOUR))? == ["a -10815000 1199"]
+            assert f.newest(cpu.clone().to(START - 30 * MINUTE))? == ["a -1815000 1799"]
+            let gap = START - 30 * MINUTE + SECOND
+            assert f.newest(cpu.clone().from(gap).to(gap + 9 * SECOND))?.is_empty()
+            if packed == 0 { assert f.stats.maintain()?.blocks == 8 }
+        }
+    }
+}

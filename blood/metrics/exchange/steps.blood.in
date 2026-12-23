@@ -1,0 +1,161 @@
+/// The Blood side of the exchange, see run.sh. It makes the samples and asks
+/// the questions of src/main.rs.
+namespace metrics
+
+const EXCHANGE: str = "/work/lanes/metrics-exchange"
+const SERIES: u64 = 32
+/// The last round stays in the heads until somebody else packs it.
+const UNPACKED: i64 = 2
+
+struct Random { state: u64 }
+
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state += 0x9e37_79b9_7f4a_7c15
+    let z = (random.state ^ (random.state >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+fn Random.below(mut random: Random, bound: u64) -> u64 { random.next() % bound }
+
+@overflow(wrap)
+fn hashed(hash: u64, value: u64) -> u64 {
+    let product = (hash ^ value) * 0x0000_0100_0000_01b3
+    (product << 23) | (product >> 41)
+}
+
+fn end_of(round: i64) -> i64 { START + round * 12 * DAY }
+
+fn empty_series(n: u64) -> Series {
+    let series = if n % 8 == 2 { Series.counter("m${n % 8}") } else { Series.gauge("m${n % 8}") }
+    let series = series.label("times", "${n / 8}").label("zone", "${n % 3}")
+    if n % 8 == 4 { series.keep_for(std.time.seconds(11 * 86_400)) } else { series }
+}
+
+fn make_samples(mut random: Random, n: u64, end: i64) -> Vec<Sample> {
+    let times = n / 8
+    let gaps: Vec<i64> = []
+    for _ in 0..(if times == 2 { 250u64 } else { 3000u64 }) {
+        gaps.push(match times {
+            0 => 15_000
+            1 => 15_000 + random.below(200).to_i64()
+            2 => HOUR
+            _ => 1 + random.below(40).to_i64()
+        })
+    }
+    let at = end
+    for gap in gaps { at -= gap }
+    let walk = 0.0
+    let samples: Vec<Sample> = []
+    for i in 0..gaps.len() {
+        at += gaps[i]
+        samples.push(Sample { at, value: make_value(mut random, n % 8, i, mut walk) })
+    }
+    samples
+}
+
+fn make_value(mut random: Random, shape: u64, i: u64, mut walk: f64) -> f64 {
+    match shape {
+        0 => random.below(1000).to_f64() / 10.0
+        1 => i.to_f64() * 0.25
+        2 => ((i % 700) * 15).to_f64()
+        3 => std.f64.from_bits(random.next())
+        4 => 42.5
+        5 => (random.below(2001).to_f64() - 1000.0) / 7.0
+        6 => {
+            walk += random.below(11).to_f64() - 5.0
+            walk
+        }
+        _ => if random.below(50) == 0 { std.f64.NAN } else { random.below(100_000).to_f64() / 100.0 }
+    }
+}
+
+fn write_round(stats: Metrics, round: i64) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let random = Random { state: round.to_u64() }
+    let all: Vec<Vec<Sample>> = []
+    for n in 0..SERIES { all.push(make_samples(mut random, n, end_of(round))) }
+    for part in 0..3 {
+        let batch: Vec<Series> = []
+        for n in 0..SERIES {
+            let series = empty_series(n)
+            let count = all[n].len()
+            for i in count * part / 3..count * (part + 1) / 3 { series.samples.push(all[n][i]) }
+            batch.push(move series)
+        }
+        if part == 0 { for one in batch { stats.ingest([one.clone()])? } } else { stats.ingest(batch)? }
+    }
+}
+
+fn told_labels(labels: [Label]) -> str {
+    let pairs: Vec<str> = ["${label.name}=${label.value}" for label in labels]
+    std.text.join(pairs, ",")
+}
+
+fn all_the_answers(stats: Metrics, now: i64) -> str needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let random = Random { state: 99 }
+    let lines = std.bytes.Bytes.new()
+    for n in 0..8 {
+        let name = "m$n"
+        for series in stats.read(Query.of(name))?.series {
+            let hash: u64 = 0
+            for sample in series.samples { hash = hashed(hashed(hash, sample.at.to_u64()), sample.value.to_bits()) }
+            lines.push_str("$name ${told_labels(series.labels)} read ${series.samples.len()} $hash\n")
+        }
+        for latest in stats.latest(Query.of(name))? {
+            lines.push_str("$name ${told_labels(latest.labels)} latest ${latest.at} ${latest.value.to_bits()}\n")
+        }
+        if n == 3 { continue }
+        let of_counters: Vec<Op> = [.Count, .Increase, .Rate, .First, .Last]
+        let of_gauges: Vec<Op> = [.Count, .Sum, .Avg, .Min, .Max, .Delta, .First, .Last]
+        let ops = if n == 2 { of_counters } else { of_gauges }
+        let spans: Vec<i64> = [0, DAY, HOUR, 7 * MINUTE]
+        for span in spans {
+            let from = now - 32 * DAY + random.below(30 * 86_400_000).to_i64()
+            let to = from + random.below(12 * 86_400_000).to_i64()
+            for part in 0..2 {
+                let query = if part == 0 { Query.of(name) } else { Query.of(name).from(from).to(to) }
+                for op in ops {
+                    let how = Aggregation.of(op).by(["zone"]).skip_nan()
+                    let how = if span == 0 { how } else { how.every(std.time.millis(span)) }
+                    for group in stats.aggregate(query, how)? {
+                        lines.push_str("$name $span ${part == 0} ${op.name()} ${told_group(group)}\n")
+                    }
+                }
+            }
+        }
+    }
+    lines.into_str() ?? ""
+}
+
+fn told_group(group: Aggregate) -> str {
+    let hash: u64 = 0
+    for bucket in group.buckets {
+        hash = hashed(hash, bucket.at.to_u64())
+        hash = hashed(hash, (bucket.value ?? 0.0).to_bits())
+        hash = hashed(hashed(hashed(hash, bucket.samples), bucket.resets), bucket.skipped)
+        hash = hashed(hash, (if bucket.has_gap { 2u64 } else { 0u64 }) + (if bucket.is_partial { 1u64 } else { 0u64 }))
+    }
+    let first = (group.buckets[0].value ?? 0.0).to_bits()
+    "${told_labels(group.labels)} ${group.buckets.len()} $first $hash"
+}
+
+fn exchange(folder: str, rounds: [i64], answers: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    let opened = store.Store.open(std.path.join(EXCHANGE, folder), store.Options { durability: .Os })?
+    defer opened.close()
+    let stats = Metrics.open(opened, Options {})?
+    defer stats.close()
+    pass(end_of(rounds[0]))
+    for i in 0..rounds.len() {
+        if i > 0 { pass(end_of(rounds[i]) - end_of(rounds[i - 1])) }
+        if !answers.is_empty() { break }
+        write_round(stats, rounds[i])?
+        if rounds[i] != UNPACKED { stats.maintain()? }
+    }
+    if !answers.is_empty() { std.sys.write_text(std.path.join(EXCHANGE, answers), all_the_answers(stats, end_of(rounds[0]))?)? }
+}
+
+test "exchange: write a store" { provide { testing.Services } { exchange("stores/blood", [0, 1, 2], "")? } }
+test "exchange: answer on a store of rust" { provide { testing.Services } { exchange("stores/rust-for-blood", [2], "blood-on-rust.txt")? } }
+test "exchange: go on with a store of rust" { provide { testing.Services } { exchange("stores/rust", [3], "")? } }
+test "exchange: answer after going on" { provide { testing.Services } { exchange("stores/rust", [3], "blood-after.txt")? } }

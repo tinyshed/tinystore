@@ -1,0 +1,122 @@
+/// Packing: takes the older samples out of a head and makes blocks of them.
+///
+/// We only pack what can't change any more: whole units of the ladder that are
+/// over. A later sample then never has to go into a block that exists. A series
+/// that writes nothing for a while is left alone.
+///
+/// Making blocks is slow and happens outside the writer. Meanwhile new samples
+/// may come in, so `publish.blood` checks that the packed ones are still there.
+namespace metrics
+
+@derive(Copy)
+struct PackLimits {
+    now: i64
+    /// Pack only units that end by this time.
+    before: i64
+}
+
+/// The samples of a series that can be packed, as we read them.
+struct Candidate {
+    series: i64
+    version: i64
+    keep: i64
+    kind: Kind
+    hint: GridHint
+    samples: Samples
+    /// How many samples in front of these are too old to keep.
+    too_old: u64
+}
+
+/// Blocks that are ready to be written.
+struct PackedSeries {
+    from: Candidate
+    group: Group
+    hint: GridHint
+    /// The group was full before all samples were in it.
+    has_more: bool
+}
+
+/// None if the head has no unit that is over.
+fn find_candidate(mut zstd: compress.Zstd, move state: SeriesState, limits: PackLimits) -> Option<Candidate> fails { base.Error } {
+    let all = state.waiting_samples(mut zstd)?
+    let too_old = count_before(all.times, limits.now.saturating_sub(state.keep))
+    let to = end_of_whole_units(all.times, too_old, std.num.min(state.max_seen, limits.before))
+    if to == too_old { return .None }
+    .Some(Candidate {
+        series: state.id, version: state.version, keep: state.keep, kind: state.kind, hint: state.hint
+        samples: all.part(too_old, to), too_old
+    })
+}
+
+/// Where the last unit that ends by `limit` ends, starting at `from`.
+priv fn end_of_whole_units(times: [i64], from: u64, limit: i64) -> u64 {
+    let to = count_before(times, limit)
+    if to <= from { return from }
+    let unit = unit_of(Extent { count: to - from, start: times[from], end: times[to - 1] })
+    from + times[from..to].partition_point({ at => unit_end(at, unit) <= limit })
+}
+
+/// Makes one group: as many blocks as it holds.
+fn pack_series(mut zstd: compress.Zstd, move from: Candidate) -> PackedSeries {
+    let times: [i64] = from.samples.times
+    let unit = unit_of(Extent { count: times.len(), start: times[0], end: times[times.len() - 1] })
+    let blocks: Vec<Block> = []
+    let hint = from.hint
+    let done: u64 = 0
+    let clock_bytes: u64 = 6
+    let entry_bytes: u64 = 0
+    while done < times.len() && blocks.len() < MOST_BLOCKS {
+        let to = end_of_block(times, done, unit)
+        let (block, next_hint) = pack_block(mut zstd, from.samples, done, to, from.kind, hint)
+        clock_bytes += block.times.steps.len() + 32
+        entry_bytes += length_of_entry(block)
+        if !blocks.is_empty() && (clock_bytes > MOST_CLOCK || entry_bytes > MOST_ENTRIES) { break }
+        blocks.push(move block)
+        hint = next_hint
+        done = to
+    }
+    let has_more = done < times.len()
+    let group = new_group(from.series, move blocks)
+    if has_more { from.samples = from.samples.part(0, done) }
+    PackedSeries { from, group, hint, has_more }
+}
+
+/// All blocks of a new group count.
+fn new_group(series: i64, move blocks: Vec<Block>) -> Group {
+    let start = blocks[0].times.start
+    let end = blocks[blocks.len() - 1].times.end
+    Group { series, start, end, clock: 0, live: first_bits(blocks.len()), blocks }
+}
+
+/// A block ends with its unit, or after 320 samples.
+priv fn end_of_block(times: [i64], from: u64, unit: i64) -> u64 {
+    let end = unit_end(times[from], unit)
+    let most = std.num.min(times.len(), from + MOST_IN_RUN)
+    from + count_before(times[from..most], end)
+}
+
+priv fn pack_block(mut zstd: compress.Zstd, samples: Samples, from: u64, to: u64, kind: Kind, hint: GridHint) -> (Block, GridHint) {
+    let values = samples.values.view_of()[from..to]
+    let times = BlockTimes.of(samples.times.view_of()[from..to])
+    let packed = pack_block_values(mut zstd, times, values, hint)
+    let block = Block {
+        first: values[0], summary: Summary.of(values, kind), body_length: packed.body.len(), payload: 0
+        times, body: std.mem.take(mut packed.body)
+    }
+    (block, packed.hint)
+}
+
+/// Packs a series right now, inside a write that has no room in the head.
+/// Returns false if nothing could be packed.
+fn pack_now(mut c: sqlite.Connection, mut zstd: compress.Zstd, series: i64, limits: PackLimits) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let has_packed = false
+    while true {
+        let .Some(state) = state_of_series(mut c, series)? else { break }
+        let .Some(candidate) = find_candidate(mut zstd, move state, limits)? else { break }
+        let packed = pack_series(mut zstd, move candidate)
+        let _ = publish_series(mut c, mut zstd, packed, limits.now)?
+        has_packed = true
+        if !packed.has_more { break }
+    }
+    has_packed
+}

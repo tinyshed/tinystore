@@ -1,0 +1,117 @@
+/// What we remember about a block, so that a sum or a maximum over a day does
+/// not have to unpack it.
+namespace metrics
+
+/// What the samples of a series are.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Goes up and down: a temperature, the length of a queue.
+    Gauge
+    /// Only goes up, and starts again at zero after a restart: requests served.
+    Counter
+    /// One bucket of a histogram. It counts, so it behaves like a counter.
+    Histogram
+}
+
+/// The name in the file. The Rust writes the same ones.
+pub fn Kind.name(kind: Kind) -> str {
+    match kind { .Gauge => "gauge", .Counter => "counter", .Histogram => "histogram" }
+}
+
+fn Kind.parse(name: str) -> Kind fails { base.Error } {
+    if name == "gauge" { return .Gauge }
+    if name == "counter" { return .Counter }
+    if name == "histogram" { return .Histogram }
+    fail corrupt("a series whose name has no kind")
+}
+
+pub fn Kind.counts(kind: Kind) -> bool { kind != .Gauge }
+
+/// The plain floats are part of the file's format, but they carry rounding
+/// errors, so sums are only ever answered from `sums`.
+struct Summary {
+    last: f64
+    /// Only for gauges, as is `max`. A counter has its first value here.
+    min: f64
+    max: f64
+    rounded_sum: f64
+    rounded_increase: f64
+    /// How often a counter started again.
+    resets: u64
+    /// Every sample is finite, and a counter's is not negative.
+    is_valid: bool
+    /// The exact sum and then the exact increase, as `Exact.put` writes them.
+    /// Empty if some sample has no exact value.
+    sums: Vec<u8>
+}
+
+struct ExactSums {
+    sum: Exact
+    increase: Exact
+}
+
+fn Summary.of(values: [f64], kind: Kind) -> Summary {
+    let summary = summary_in_floats(values, kind)
+    let finite = values.all({ value => value.is_finite() && !(kind.counts() && value < 0.0) })
+    summary.is_valid = finite && summary.rounded_sum.is_finite() && summary.rounded_increase.is_finite()
+    if finite {
+        let exact = exact_sums(values, kind)
+        exact.sum.put(mut summary.sums)
+        exact.increase.put(mut summary.sums)
+    }
+    summary
+}
+
+priv fn summary_in_floats(values: [f64], kind: Kind) -> Summary {
+    let first = values[0]
+    let summary = Summary {
+        last: values[values.len() - 1], min: first, max: first
+        rounded_sum: 0.0, rounded_increase: 0.0, resets: 0, is_valid: false, sums: []
+    }
+    let before = first
+    for value in values {
+        if !kind.counts() {
+            summary.min = summary.min.minimum(value)
+            summary.max = summary.max.maximum(value)
+            summary.rounded_sum += value
+        } else if value < before {
+            summary.resets += 1
+            summary.rounded_increase += value
+        } else {
+            summary.rounded_increase += value - before
+        }
+        before = value
+    }
+    summary
+}
+
+/// All values must be finite. A gauge has no increase, so it is 0.
+fn exact_sums(values: [f64], kind: Kind) -> ExactSums {
+    let sum = Exact.zero()
+    let _ = sum.add_all(values)
+    let increase = if kind.counts() { exact_increase(values) } else { Exact.zero() }
+    ExactSums { sum, increase }
+}
+
+/// How much a counter grew. After a reset it counts from zero again, so
+/// `100 110 5 20` grew by 10, then 5, then 15.
+///
+/// That is the last value less the first, plus the value before every reset.
+/// So a block without resets takes two additions instead of hundreds.
+fn exact_increase(values: [f64]) -> Exact {
+    let increase = Exact.zero()
+    let _ = increase.add_float(values[values.len() - 1])
+    let _ = increase.add_float(-values[0])
+    for i in 1..values.len() {
+        if values[i] < values[i - 1] { let _ = increase.add_float(values[i - 1]) }
+    }
+    increase
+}
+
+/// `None` if the block has a sample without an exact value.
+fn Summary.exact(summary: Summary) -> Option<ExactSums> {
+    if summary.sums.is_empty() { return .None }
+    let reader = compress.Reader.of(summary.sums)
+    let sum = Exact.read(mut reader, BLOCK_BITS)
+    .Some(ExactSums { sum, increase: Exact.read(mut reader, BLOCK_BITS) })
+}

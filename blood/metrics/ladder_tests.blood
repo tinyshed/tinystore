@@ -1,0 +1,33 @@
+namespace metrics
+
+priv fn unit_of_steps(step: i64) -> i64 { unit_of(Extent { count: 1000, start: 0, end: 999 * step }) }
+
+test "a series takes the largest unit that holds 320 of its samples" {
+    let hour: i64 = 3_600_000
+    assert unit_of_steps(15_000) == hour
+    assert unit_of_steps(60_000) == 4 * hour
+    assert unit_of_steps(10_000) == hour / 2
+    assert unit_of_steps(300_000) == DAY && unit_of_steps(hour) == DAY
+    assert unit_of_steps(1000) == 300_000 && unit_of_steps(999) == 300_000
+    assert unit_of_steps(100) == 30_000
+    assert unit_of_steps(1) == 200
+    assert unit_of_steps(11_240) == hour / 2
+    assert unit_of(Extent { count: 1, start: 5, end: 5 }) == DAY
+    assert unit_of(Extent { count: 2, start: 5, end: 5 }) == 200
+}
+
+test "every unit divides a day and none holds more than a head at a millisecond a sample" {
+    for i in 0..UNITS.len() {
+        assert DAY % UNITS[i] == 0
+        assert i == 0 || UNITS[i - 1] < UNITS[i]
+    }
+    assert UNITS[0] <= MOST_IN_RUN.to_i64()
+}
+
+test "a unit is counted from 1970 in utc on either side of it" {
+    let hour: i64 = 3_600_000
+    assert unit_start(3 * hour + 5, hour) == 3 * hour
+    assert unit_end(3 * hour, hour) == 4 * hour
+    assert unit_start(-1, hour) == -hour
+    assert unit_end(std.i64.MAX - 5, DAY) == std.i64.MAX
+}

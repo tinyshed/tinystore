@@ -1,0 +1,67 @@
+/// Values that differ from the one before in only a few bits. Each value is:
+///
+///     0                     the same as before
+///     1 0 | bits            the changed bits lie where the last ones did
+///     1 1 | lead | width    they lie elsewhere: zeros in front (5 bits),
+///         | bits            how many bits (6 bits, 0 means 64), the bits
+///
+/// This is the encoding of Facebook's Gorilla.
+namespace metrics
+
+/// Where the changed bits lie in a value.
+@derive(Copy)
+priv struct Window {
+    leading: u64
+    trailing: u64
+}
+
+fn pack_xor(values: [f64]) -> Vec<u8> {
+    let bits = compress.BitWriter.onto([])
+    let window = Option<Window>.None
+    let before = values[0].to_bits()
+    for value in values[1..] {
+        let changed = value.to_bits() ^ before
+        before = value.to_bits()
+        if changed == 0 {
+            bits.write(0, 1)
+            continue
+        }
+        let own = Window { leading: std.num.min(changed.leading_zeros(), 31), trailing: changed.trailing_zeros() }
+        if window is .Some(last) && own.leading >= last.leading && own.trailing >= last.trailing {
+            bits.write(0b01, 2)
+            bits.write(changed >> last.trailing, last.width())
+        } else {
+            bits.write(0b11, 2)
+            bits.write(own.leading, 5)
+            bits.write(own.width() & 63, 6)
+            bits.write(changed >> own.trailing, own.width())
+            window = .Some(own)
+        }
+    }
+    compress.BitWriter.finish(move bits)
+}
+
+priv fn Window.width(window: Window) -> u64 { 64 - window.leading - window.trailing }
+
+fn unpack_xor(first: f64, bytes: [u8], count: u64, mut out: Vec<f64>) fails { base.Error } {
+    let bits = compress.BitReader.of(bytes)
+    let window = Option<Window>.None
+    let value = first.to_bits()
+    for _ in 1..count {
+        if bits.read(1) == 1 {
+            if bits.read(1) == 1 { window = .Some(read_window(mut bits)?) }
+            let .Some(now) = window else { fail corrupt("an XOR value inside a window never opened") }
+            value ^= bits.read(now.width()) << now.trailing
+        }
+        out.push(std.f64.from_bits(value))
+    }
+    if !bits.is_finished() { fail corrupt("an XOR run's bits") }
+}
+
+priv fn read_window(mut bits: compress.BitReader) -> Window fails { base.Error } {
+    let leading = bits.read(5)
+    let stored = bits.read(6)
+    let width = if stored == 0 { 64 } else { stored }
+    if leading + width > 64 { fail corrupt("an XOR window past 64 bits") }
+    Window { leading, trailing: 64 - leading - width }
+}

@@ -1,0 +1,160 @@
+/// `ingest`: takes the samples of many series and saves all of them or none.
+///
+/// Here we check what the program gave and put it in order. That happens
+/// before we wait for the writer. `store_batches.blood` then saves it.
+namespace metrics
+
+/// The most samples and bytes of one call.
+priv const MOST_IN_INGEST: u64 = 100_000
+priv const MOST_INGEST_BYTES: u64 = 33_554_432
+/// How far a sample may be ahead of our clock. Clocks of other machines differ
+/// a little, but a sample from next year would block its series until then.
+const MOST_AHEAD: i64 = 600_000
+
+struct Ingest {
+    names: Vec<WantedName>
+    batches: Vec<Batch>
+    now: i64
+    /// How many series the store may hold.
+    max_series: i64
+}
+
+/// A name in this call, and how long it asks to keep its samples.
+struct WantedName {
+    name: str
+    keep: Option<i64>
+}
+
+/// All samples of one series in this call, in order, each time once.
+struct Batch {
+    labels: Labels
+    digest: Vec<u8>
+    kind: Kind
+    /// Its place in `Ingest.names`.
+    name: u64
+    samples: Samples
+}
+
+/// Saves the samples of every series, or none if one of them is refused. The
+/// error names the series and the sample.
+///
+/// Sending the same samples again changes nothing, so after a failure you can
+/// simply repeat the call. A sample older than what its series has packed is
+/// refused as `TooOld`.
+pub fn Metrics.ingest(metrics: Metrics, series: [Series]) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let (names, batches) = gather(series)?
+    if batches.is_empty() { return }
+    let claimed = metrics.keeps.claim(names)?
+    let bytes = size_of_batches(batches)
+    try {
+        let _ = metrics.write(.Ingest(Ingest { names, batches, now: store.now_millis(), max_series: metrics.max_series }), bytes)?
+    } catch { error => {
+        metrics.keeps.give_up(claimed)
+        fail error.within("metrics")
+    } }
+}
+
+priv fn size_of_batches(batches: [Batch]) -> u64 {
+    let bytes: u64 = 0
+    for batch in batches { bytes += batch.labels.bytes() + 16 * batch.samples.len() }
+    bytes
+}
+
+/// Checks every series and joins those with the same labels.
+priv fn gather(series: [Series]) -> (Vec<WantedName>, Vec<Batch>) fails { base.Error } {
+    let names: Vec<WantedName> = []
+    let batches: Vec<Batch> = []
+    let place_of_name: Map<str, u64> = Map.new()
+    let place_of_series: Map<Vec<u8>, u64> = Map.new()
+    let samples: u64 = 0
+    for given in series {
+        let labels = check_series(given) catch { error => fail error.within("metrics $given") }
+        samples += given.samples.len()
+        let name = place_of_name.ensure(given.name.clone(), names.len())
+        if name == names.len() { names.push(WantedName { name: given.name.clone(), keep: .None }) }
+        settle_keep(mut names[name], given.keep)?
+        let digest = labels.digest()
+        let place = place_of_series.ensure(digest.clone(), batches.len())
+        if place == batches.len() {
+            batches.push(Batch { labels, digest, kind: given.kind, name, samples: Samples.new() })
+        }
+        if batches[place].kind != given.kind {
+            fail base.Error.new(.Invalid, "metrics $given: given twice in one ingest, as two kinds")
+        }
+        for sample in given.samples { batches[place].samples.push(sample.at, sample.value) }
+    }
+    check_size(samples, size_of_batches(batches))?
+    for batch in mut batches { put_in_order(mut batch.samples) }
+    (names, batches)
+}
+
+priv fn check_series(given: Series) -> Labels fails { base.Error } {
+    if given.name.starts_with("tinystore_") || given.name.starts_with("__") {
+        fail base.Error.new(.Invalid, "a name beginning with tinystore_ or __ is the store's own")
+    }
+    if given.samples.is_empty() { fail base.Error.new(.Invalid, "a series without samples") }
+    if given.keep is .Some(keep) && !(keep > 0 && keep <= LONGEST_KEEP) {
+        fail base.Error.new(.Invalid, "keep $keep ms: a name keeps its samples from 1 ms to 100 years")
+    }
+    let labels = if given.kind == .Histogram { with_plain_bound(given.labels)? } else { given.labels.clone() }
+    Labels.of(given.name, labels)?
+}
+
+/// `5`, `5.0` and `5e0` are the same bound, so they must be the same label.
+priv fn with_plain_bound(labels: [Label]) -> Vec<Label> fails { base.Error } {
+    let out = labels.to_vec()
+    for label in mut out {
+        if label.name == "le" && plain_bound(label.value) is .Some(bound) {
+            label.value = bound.clone()
+            return out
+        }
+    }
+    fail base.Error.new(.Invalid, "a histogram's series needs its upper bound as the label le: a number from 0 on, or +Inf")
+}
+
+/// The shortest way to write a bound, as JavaScript does. None if it is not a
+/// number from 0 on.
+priv fn plain_bound(text: str) -> Option<str> {
+    if text == "+Inf" { return .Some("+Inf") }
+    let .Ok(bound) = try std.num.parse_f64(text) else { return .None }
+    if !(bound >= 0.0) { return .None }
+    if bound.is_infinite() { return .Some("+Inf") }
+    if as_units(bound, 1.0) is .Some(whole) && whole < 1_000_000_000_000_000 { return .Some("$whole") }
+    if bound == 0.0 { return .Some("0") }
+    .Some("$bound")
+}
+
+priv fn settle_keep(mut wanted: WantedName, given: Option<i64>) fails { base.Error } {
+    let .Some(keep) = given else { return }
+    if wanted.keep is .Some(before) {
+        if before != keep { fail base.Error.new(.Invalid, "metrics ${wanted.name}: two keeps in one ingest") }
+        return
+    }
+    wanted.keep = .Some(keep)
+}
+
+priv fn check_size(samples: u64, bytes: u64) fails { base.Error } {
+    if samples > MOST_IN_INGEST || bytes > MOST_INGEST_BYTES {
+        let mib = MOST_INGEST_BYTES >> 20
+        fail base.Error.new(.Limit, "metrics: an ingest past $MOST_IN_INGEST samples or $mib MiB: send it in parts")
+    }
+}
+
+/// Sorts by time. Of samples with the same time the last one given stays.
+priv fn put_in_order(mut samples: Samples) {
+    if goes_up(samples.times) { return }
+    let order: Vec<u64> = [i for i in 0..samples.len()]
+    order.sort_by { a, b => samples.times[a].cmp(samples.times[b]) }
+    let sorted = Samples.new()
+    for i in 0..order.len() {
+        let has_a_later_one = i + 1 < order.len() && samples.times[order[i]] == samples.times[order[i + 1]]
+        if !has_a_later_one { sorted.push(samples.times[order[i]], samples.values[order[i]]) }
+    }
+    samples = move sorted
+}
+
+/// Whether every time is after the one before.
+fn goes_up(times: [i64]) -> bool {
+    for i in 1..times.len() { if times[i] <= times[i - 1] { return false } }
+    true
+}

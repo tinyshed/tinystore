@@ -1,0 +1,172 @@
+/// The SQL about packed samples: groups of blocks, their clocks, and the
+/// payloads that did not fit into a directory.
+namespace metrics
+
+struct StoredGroup {
+    id: i64
+    row: GroupRow
+}
+
+priv fn read_groups(select: sqlite.Statement, series: i64) -> Vec<StoredGroup> needs { sqlite.Lib } fails { base.Error } {
+    let groups: Vec<StoredGroup> = []
+    while select.step("read a series' groups")? {
+        let row = GroupRow {
+            series, start: select.int_at(1), end: select.int_at(2), clock: select.int_at(3), directory: select.bytes_at(4)
+        }
+        groups.push(StoredGroup { id: select.int_at(0), row })
+    }
+    groups
+}
+
+/// The groups that may have samples in `[from, to)`, in order, the first
+/// `most` of them.
+fn groups_between(mut c: sqlite.Connection, series: i64, from: i64, to: i64, most: i64) -> Vec<StoredGroup> needs { sqlite.Lib } fails { base.Error } {
+    // The inner select finds where to start, so that we never walk over older
+    // groups.
+    let select = c.statement("select id, start_ts, end_ts, clock, directory from groups where series_id = ?1
+    and start_ts >= coalesce((select start_ts from groups where series_id = ?1 and start_ts <= ?2
+        order by start_ts desc limit 1), ?2)
+    and start_ts < ?3 and end_ts >= ?2 order by start_ts limit cast(?4 as integer)")?
+    defer select.reset()
+    select.int(1, series)?
+    select.int(2, from)?
+    select.int(3, to)?
+    select.int(4, most)?
+    read_groups(select, series)?
+}
+
+/// The newest group that starts before `start`.
+fn last_group_before(mut c: sqlite.Connection, series: i64, start: i64) -> Option<StoredGroup> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, start_ts, end_ts, clock, directory from groups
+    where series_id = ?1 and start_ts < ?2 order by start_ts desc limit 1")?
+    defer select.reset()
+    select.int(1, series)?
+    select.int(2, start)?
+    let groups = read_groups(select, series)?
+    groups.try_pop()
+}
+
+fn oldest_group(mut c: sqlite.Connection, series: i64) -> Option<StoredGroup> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, start_ts, end_ts, clock, directory from groups
+    where series_id = ?1 order by start_ts limit 1")?
+    defer select.reset()
+    select.int(1, series)?
+    let groups = read_groups(select, series)?
+    groups.try_pop()
+}
+
+/// A full group never changes again, so it goes to the end of the table, where
+/// the pages stay full. One that may still be merged gets a negative id and so
+/// lives at the front, with the others that come and go.
+fn insert_group(mut c: sqlite.Connection, row: GroupRow, is_full: bool) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement(if is_full {
+        "insert into groups (id, series_id, start_ts, end_ts, clock, directory)
+    values ((select max(coalesce(max(id), 0), 0) + 1 from groups), ?1, ?2, ?3, ?4, ?5)"
+    } else {
+        "insert into groups (id, series_id, start_ts, end_ts, clock, directory)
+    values ((select min(coalesce(min(id), 0), 0) - 1 from groups), ?1, ?2, ?3, ?4, ?5)"
+    })?
+    insert.int(1, row.series)?
+    insert.int(2, row.start)?
+    insert.int(3, row.end)?
+    insert.int(4, row.clock)?
+    insert.blob(5, row.directory)?
+    let _ = insert.run("write a group")?
+}
+
+fn set_directory(mut c: sqlite.Connection, group: i64, directory: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update groups set directory = ?2 where id = ?1")?
+    update.int(1, group)?
+    update.blob(2, directory)?
+    let _ = update.run("rewrite a group's directory")?
+}
+
+fn delete_group(mut c: sqlite.Connection, group: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from groups where id = ?1")?
+    delete.int(1, group)?
+    let _ = delete.run("remove a group")?
+}
+
+fn read_clock(mut c: sqlite.Connection, clock: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select body from clocks where id = ?1")?
+    defer select.reset()
+    select.int(1, clock)?
+    if !select.step("read a clock")? { fail corrupt("a group's clock is missing") }
+    select.bytes_at(0)
+}
+
+/// The id of a clock with exactly these bytes. Series written together have
+/// the same one, so we look for it first and count who uses it.
+fn hold_clock(mut c: sqlite.Connection, clock: [u8], is_full: bool) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let digest = std.crypto.sha256(clock)
+    if find_clock(mut c, digest, clock)? is .Some(id) {
+        let update = c.statement("update clocks set refs = refs + 1 where id = ?1")?
+        update.int(1, id)?
+        let _ = update.run("hold a shared clock")?
+        return id
+    }
+    // Placed as in `insert_group`.
+    let insert = c.statement(if is_full {
+        "insert into clocks (id, digest, refs, body)
+    values ((select max(coalesce(max(id), 0), 0) + 1 from clocks), ?1, 1, ?2)"
+    } else {
+        "insert into clocks (id, digest, refs, body)
+    values ((select min(coalesce(min(id), 0), 0) - 1 from clocks), ?1, 1, ?2)"
+    })?
+    insert.blob(1, digest)?
+    insert.blob(2, clock)?
+    let _ = insert.run("write a clock")?
+    c.last_rowid()
+}
+
+priv fn find_clock(mut c: sqlite.Connection, digest: [u8], clock: [u8]) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, body from clocks where digest = ?1")?
+    defer select.reset()
+    select.blob(1, digest)?
+    if !select.step("find a shared clock")? { return .None }
+    if select.bytes_at(1) != clock.to_vec() { fail corrupt("two clocks of one digest") }
+    .Some(select.int_at(0))
+}
+
+/// One group less uses the clock. The last one removes it.
+fn let_go_clock(mut c: sqlite.Connection, clock: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update clocks set refs = refs - 1 where id = ?1 and refs > 0")?
+    update.int(1, clock)?
+    if update.run("let a clock go")? != 1 { fail corrupt("a clock no group holds") }
+    let delete = c.statement("delete from clocks where id = ?1 and refs = 0")?
+    delete.int(1, clock)?
+    let _ = delete.run("remove a clock no group holds")?
+}
+
+/// Takes `count` ids for payloads and returns the first. An id is never used
+/// twice, even if its payload is gone.
+fn take_payload_ids(mut c: sqlite.Connection, count: u64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update store_state set next_payload_id = next_payload_id + ?1 where id = 1")?
+    update.int(1, count.to_i64())?
+    let _ = update.run("take payload ids")?
+    let select = c.statement("select next_payload_id from store_state where id = 1")?
+    defer select.reset()
+    if !select.step("read the next payload's id")? { fail corrupt("the next payload's id is missing") }
+    select.int_at(0) - count.to_i64()
+}
+
+fn insert_payload(mut c: sqlite.Connection, id: i64, body: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into payloads (id, body) values (?1, ?2)")?
+    insert.int(1, id)?
+    insert.blob(2, body)?
+    let _ = insert.run("write a block's values")?
+}
+
+fn delete_payload(mut c: sqlite.Connection, id: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from payloads where id = ?1")?
+    delete.int(1, id)?
+    if delete.run("remove a block's values")? != 1 { fail corrupt("a block's payload is missing") }
+}
+
+fn read_payload(mut c: sqlite.Connection, id: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select body from payloads where id = ?1")?
+    defer select.reset()
+    select.int(1, id)?
+    if !select.step("read the values of a block")? { fail corrupt("a block's payload is missing") }
+    select.bytes_at(0)
+}

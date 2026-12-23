@@ -1,0 +1,75 @@
+/// What an aggregate computes, and into which buckets of time it puts it.
+namespace metrics
+
+@derive(Copy, Eq)
+pub enum Op {
+    /// How many samples there are.
+    Count
+    // For gauges:
+    Sum
+    Avg
+    Min
+    Max
+    /// The last sample less the one before the first: how far it moved.
+    Delta
+    // For counters:
+    /// How much it grew. After a restart it counts from zero again.
+    Increase
+    /// The increase for each second of the bucket.
+    Rate
+    // For both. A group adds up what its series have.
+    First
+    Last
+}
+
+pub fn Op.name(op: Op) -> str {
+    match op {
+        .Count => "count", .Sum => "sum", .Avg => "avg", .Min => "min", .Max => "max", .Delta => "delta"
+        .Increase => "increase", .Rate => "rate", .First => "first", .Last => "last"
+    }
+}
+
+/// Whether it adds up the steps from one sample to the next. Then a bucket
+/// also needs the last sample before it.
+fn Op.counts_steps(op: Op) -> bool { op is .Increase | .Rate | .Delta }
+
+fn Op.fits(op: Op, kind: Kind) -> bool {
+    match op {
+        .Count | .First | .Last => true
+        .Sum | .Avg | .Min | .Max | .Delta => kind == .Gauge
+        .Increase | .Rate => kind != .Gauge
+    }
+}
+
+@derive(Copy)
+struct Shape {
+    op: Op
+    /// How long a bucket is, in milliseconds. None means the whole range is
+    /// one.
+    every: Option<i64>
+    skips_nan: bool
+}
+
+/// Where the bucket with this time begins. Buckets are counted from 1970, so
+/// an hour starts at a whole hour, wherever the range starts.
+fn Shape.bucket_of(shape: Shape, at: i64, range_from: i64) -> i64 {
+    if shape.every is .Some(every) { at.div_floor(every) * every } else { range_from }
+}
+
+fn Shape.bucket_end(shape: Shape, bucket: i64, range_to: i64) -> i64 {
+    if shape.every is .Some(every) { bucket.saturating_add(every) } else { range_to }
+}
+
+/// Whether the summary answers for the block: every sample is a number, and all
+/// of them are in the range and in the same bucket.
+fn Want.takes_summary(want: Want, block: Block, from: i64, to: i64) -> bool {
+    let .Buckets(shape) = want else { return false }
+    let start = block.times.start
+    let end = block.times.end
+    if block.summary.sums.is_empty() || start < from || end >= to { return false }
+    shape.bucket_of(start, 0) == shape.bucket_of(end, 0)
+}
+
+fn Want.counts_steps(want: Want) -> bool { if want is .Buckets(shape) { shape.op.counts_steps() } else { false } }
+
+fn Want.skips_nan(want: Want) -> bool { if want is .Buckets(shape) { shape.skips_nan } else { false } }

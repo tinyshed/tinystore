@@ -1,0 +1,138 @@
+namespace metrics
+
+priv fn sum_of(values: [f64]) -> Exact {
+    let sum = Exact.zero()
+    for value in values { let _ = sum.add_float(value) }
+    sum
+}
+
+/// Floats of every size and both signs, none of them infinite.
+priv fn all_kinds_of_floats(count: u64) -> Vec<f64> {
+    let floats: Vec<f64> = []
+    let state: u64 = 0x9e37_79b9_7f4a_7c15
+    for _ in 0..count {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        let value = std.f64.from_bits(state)
+        floats.push(if value.is_finite() { value } else { std.f64.from_bits(state & ~(1u64 << 62)) })
+    }
+    floats
+}
+
+// contract: MET-04
+test "a sum of two rounds as their float sum does" {
+    let values = all_kinds_of_floats(4000)
+    let wrong: u64 = 0
+    for i in 0..2000 {
+        let a = values[i * 2]
+        let b = values[i * 2 + 1]
+        if sum_of([a, b]).round().to_bits() != (a + b).to_bits() { wrong += 1 }
+        if sum_of([a, -b]).round().to_bits() != (a - b).to_bits() { wrong += 1 }
+    }
+    assert wrong == 0
+}
+
+// contract: MET-04
+test "a quotient rounds as a float division does" {
+    let values = all_kinds_of_floats(2000)
+    let wrong: u64 = 0
+    for i in 0..values.len() {
+        let divisor = i * 7919 % 100_000 + 1
+        let expected = values[i] / divisor.to_f64()
+        if sum_of([values[i]]).scaled(1, divisor).to_bits() != expected.to_bits() { wrong += 1 }
+    }
+    assert wrong == 0
+    assert sum_of([1.0, 1.0, 2.0]).scaled(1, 3) == 4.0 / 3.0
+    assert sum_of([3.0]).scaled(1000, 7) == 3000.0 / 7.0
+}
+
+test "a sum is rounded once whatever order it was added in" {
+    let largest: f64 = 1.7976931348623157e308
+    assert sum_of([0.1, 0.2]).round() == 0.30000000000000004
+    assert sum_of([1e308, 1e308, -1e308]).round() == 1e308
+    assert sum_of([largest, largest]).round().is_infinite()
+    assert sum_of([-largest, -largest]).round() < 0.0
+    assert sum_of([1e16, 1.0, -1e16]).round() == 1.0
+    let tiny = std.f64.from_bits(1)
+    assert sum_of([tiny, tiny, tiny]).round().to_bits() == 3
+    // In the middle between two floats the even one wins.
+    assert sum_of([TWO_TO_53, 1.0]).round() == TWO_TO_53
+    assert sum_of([TWO_TO_53, 3.0]).round() == 9_007_199_254_740_996.0
+    let values = all_kinds_of_floats(240)
+    let forwards = sum_of(values)
+    values.reverse()
+    assert sum_of(values) == forwards
+}
+
+test "zero is positive and a cancelled sum is zero" {
+    assert sum_of([-0.0]).is_zero()
+    assert sum_of([-0.0]).round().to_bits() == 0
+    assert sum_of([5.5, -5.5]).is_zero()
+    let sum = Exact.zero()
+    assert !sum.add_float(std.f64.from_bits(0x7ff8_0000_0000_0000))
+    assert !sum.add_float(std.f64.from_bits(0x7ff0_0000_0000_0000))
+}
+
+test "whole numbers added the fast way make the same sum" {
+    let whole: Vec<f64> = [(i * i * 7919).to_f64() - 5_000_000.0 for i in 0..320u64]
+    let fast = Exact.zero()
+    assert fast.add_all(whole) && fast == sum_of(whole)
+    whole.push(0.5)
+    let mixed = Exact.zero()
+    assert mixed.add_all(whole) && mixed == sum_of(whole)
+    whole.push(std.f64.from_bits(0x7ff0_0000_0000_0000))
+    assert !mixed.add_all(whole)
+}
+
+priv fn read_back(sum: Exact) -> Exact fails { base.Error } {
+    let out: Vec<u8> = []
+    sum.put(mut out)
+    let reader = compress.Reader.of(out)
+    let read = Exact.read(mut reader, BLOCK_BITS)
+    reader.finish()?
+    read
+}
+
+test "an exact sum is written one way and read back" {
+    let most: Vec<f64> = [1.7976931348623157e308 for _ in 0..MOST_IN_RUN]
+    let cases: Vec<Exact> = [Exact.zero(), sum_of([1.0]), sum_of([-1.0]), sum_of([0.1, 0.7]), sum_of(most)]
+    for value in all_kinds_of_floats(64) { cases.push(sum_of([value])) }
+    for sum in cases { assert read_back(sum)? == sum }
+    let zero: Vec<u8> = []
+    Exact.zero().put(mut zero)
+    assert zero == [0u8]
+}
+
+priv fn is_refused(magnitude: [u8], zeros: u64, sign: u64) -> bool {
+    let out: Vec<u8> = []
+    compress.put_count(mut out, magnitude.len())
+    compress.put_count(mut out, (zeros << 1) | sign)
+    out.push_bytes(magnitude)
+    let reader = compress.Reader.of(out)
+    let _ = Exact.read(mut reader, BLOCK_BITS)
+    (try reader.finish()).is_err()
+}
+
+test "another spelling of the same sum or one past its bound is refused" {
+    let top = BLOCK_BITS - 1
+    assert !is_refused([1], 0, 0)
+    assert is_refused([0, 1], 0, 0) // a zero byte in front
+    assert is_refused([2], 0, 0) // a zero bit left at the end
+    assert is_refused([1], top + 1, 1)
+    assert is_refused([3], top, 0)
+    assert !is_refused([1], top, 0)
+    assert !is_refused([1, 1], top - 8, 0)
+    assert is_refused([1, 1], top - 7, 0)
+    assert is_refused([0x80, 1], top - 14, 1)
+    assert !is_refused([0x80, 1], top - 15, 1)
+}
+
+test "sums compare as the numbers they are" {
+    let sorted: Vec<Exact> =
+        [sum_of([-1e300]), sum_of([-1.0]), Exact.zero(), sum_of([1e-300]), sum_of([2.0]), sum_of([1e300])]
+    let order = sorted.clone()
+    order.reverse()
+    order.sort()
+    assert order == sorted
+}
