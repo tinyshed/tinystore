@@ -1,0 +1,168 @@
+/// Whether both programs read one kv.db. `swap_kv_write` puts values of every
+/// kind into it under the program's own name and changes what the other one
+/// left. `swap_kv_dump` prints all of it, so that the two prints can be
+/// compared. The Rust has the same two, in `swap_kv.rs`: keep them in step.
+namespace bench
+
+priv const HOUR: std.time.Duration = std.time.seconds(3600)
+
+bundle KvFile = { sqlite.Lib, std.sys.Clock }
+
+@derive(std.Json)
+struct Note {
+    user: i64
+    title: str
+    score: f64
+    tags: Vec<str>
+    reply: Option<str>
+}
+
+pub fn swap_kv_write(store: store.Store, who: str) needs { KvFile } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    write_numbers(kv, who)?
+    write_texts(kv, who)?
+    write_expiring(kv, who)?
+    clear_a_big_branch(kv, who)?
+    let _ = counters(kv)?.add("shared", 5)?
+    let _ = counters(kv)?.under(who)?.add("own", -3)?
+    let _ = quota(kv)?.allow("ann", 3)?
+    let _ = rate(kv)?.allow("ann", 2)?
+    let _ = once(kv)?.run("shared") { .Ok("done by $who") }?
+    let _ = once(kv)?.run(who) { .Ok("mine") }?
+}
+
+priv fn write_numbers(kv: kv.Kv, who: str) needs { KvFile } fails { base.Error } {
+    let ints = kv.bucket<i64>("ints")?.under(who)?
+    ints.set("least", std.i64.MIN)?
+    ints.set("most", std.i64.MAX)?
+    ints.set("minus", -1)?
+    ints.set("zero", 0)?
+    kv.bucket<bool>("bools")?.set(who, true)?
+    kv.bucket<u64>("wholes")?.set(who, std.u64.MAX)?
+    let floats = kv.bucket<f64>("floats")?.under(who)?
+    floats.set("minus-zero", -0.0)?
+    floats.set("nan", std.f64.from_bits(0x7ff8000000000000))?
+    floats.set("tenth", 0.1)?
+    floats.set("huge", 1e300)?
+    kv.bucket<f32>("halves")?.set(who, 0.1)?
+}
+
+priv fn write_texts(kv: kv.Kv, who: str) needs { KvFile } fails { base.Error } {
+    let texts = kv.bucket<str>("texts")?
+    texts.set(who, "héllo ☃ from $who")?
+    texts.set("shared", "last written by $who")?
+    texts.set("a/b \"quoted\" ключ", "")?
+    texts.under(who)?.under("deep")?.set("key", "two owners down")?
+    texts.set("gone", "soon")?
+    let _ = texts.delete("gone")?
+
+    let bytes = kv.bucket<Vec<u8>>("bytes")?
+    for size in [0u64, 1, 510, 511, 512, 513, 70_000] { bytes.under(who)?.set("$size", many_of(7, size))? }
+    // Big, small, big again over whatever the other program left.
+    for size in [70_000u64, 3, 9_000] { bytes.set("flip", many_of(9, size))? }
+
+    let notes = kv.bucket<kv.Json<Note>>("notes")?.under(who)?
+    notes.set("tenth", note(0.1, .None))?
+    notes.set("whole", note(1.0, .Some("yes")))?
+    notes.set("huge", note(1e300, .Some("yes")))?
+    notes.set("tiny", note(std.f64.from_bits(1), .Some("yes")))?
+    notes.set("third", note(1.0 / 3.0, .Some("yes")))?
+}
+
+priv fn note(score: f64, move reply: Option<str>) -> kv.Json<Note> {
+    kv.Json { value: Note { user: 42, title: "tab\t quote\" slash\\ ☃", score, tags: ["a", "b"], reply } }
+}
+
+priv fn many_of(byte: u8, size: u64) -> Vec<u8> { [byte for _ in 0..size] }
+
+priv fn write_expiring(kv: kv.Kv, who: str) needs { KvFile } fails { base.Error } {
+    kv.bucket<i64>("ttl", .Ttl(HOUR))?.set(who, 1)?
+    kv.bucket<i64>("idle", .Idle(HOUR))?.set(who, 1)?
+    kv.bucket<i64>("short", .Ttl(std.time.millis(1)))?.set(who, 1)?
+    std.sys.Clock.sleep(std.time.millis(5))
+}
+
+/// More keys than a clear deletes itself, so that it leaves a mark.
+priv fn clear_a_big_branch(kv: kv.Kv, who: str) needs { KvFile } fails { base.Error } {
+    let many = kv.bucket<i64>("many")?.under(who)?
+    for number in 0..10_050 { many.set("$number", number.to_i64())? }
+    many.clear()?
+    many.set("7", 77)?
+}
+
+pub fn swap_kv_dump(store: store.Store) needs { KvFile, std.sys.Stdio } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    for owner in ["", "rust", "blood"] {
+        dump_bucket(kv.bucket<i64>("ints")?, "ints", owner, { value => "$value" })?
+        dump_bucket(kv.bucket<bool>("bools")?, "bools", owner, { value => "$value" })?
+        dump_bucket(kv.bucket<u64>("wholes")?, "wholes", owner, { value => "$value" })?
+        dump_bucket(kv.bucket<f64>("floats")?, "floats", owner, { value => "${value.to_bits()}" })?
+        dump_bucket(kv.bucket<f32>("halves")?, "halves", owner, { value => "${value.to_bits()}" })?
+        dump_bucket(kv.bucket<str>("texts")?, "texts", owner, { value => value.clone() })?
+        dump_bucket(kv.bucket<Vec<u8>>("bytes")?, "bytes", owner, { value => bytes_shown(value) })?
+        dump_bucket(kv.bucket<kv.Json<Note>>("notes")?, "notes", owner, { value => note_shown(value.value) })?
+        dump_bucket(kv.bucket<i64>("ttl", .Ttl(HOUR))?, "ttl", owner, { value => "$value" })?
+        dump_bucket(kv.bucket<i64>("short")?, "short", owner, { value => "$value" })?
+        dump_bucket(kv.bucket<i64>("many")?, "many", owner, { value => "$value" })?
+        let someone = if owner == "" { "nobody" } else { owner }
+        say("counter own $owner: ${counters(kv)?.under(someone)?.get("own")?}")
+        say("once $owner: ${once(kv)?.get(someone)? ?? ""}")
+    }
+    for owner in ["rust", "blood"] {
+        let deep = kv.bucket<str>("texts")?.under(owner)?.under("deep")?
+        say("deep $owner: ${deep.get("key")? ?? ""}")
+    }
+    say("counter shared: ${counters(kv)?.get("shared")?}")
+    say("once shared: ${once(kv)?.get("shared")? ?? ""}")
+    let stands = quota(kv)?.peek("ann")?
+    say("quota: ${stands.left} left")
+    for window in stands.windows {
+        say("quota ${window.name}: ${window.used} of ${window.limit}, resets ${window.resets_at ?? 0}")
+    }
+    say("rate: ${rate(kv)?.peek("ann")?.left} left")
+}
+
+priv fn dump_bucket<V: kv.Value>(bucket: kv.Bucket<V>, name: str, owner: str, show: (V) -> str from {})
+    needs { KvFile, std.sys.Stdio } fails { base.Error }
+{
+    if owner != "" { return dump_branch(bucket.under(owner)?, name, owner, show)? }
+    dump_branch(bucket, name, owner, show)?
+}
+
+priv fn dump_branch<V: kv.Value>(branch: kv.Bucket<V>, name: str, owner: str, show: (V) -> str from {})
+    needs { KvFile, std.sys.Stdio } fails { base.Error }
+{
+    say("$name $owner: ${branch.count()?} keys")
+    let all = branch.all()
+    while all.next()? is .Some(entry) {
+        say("$name $owner ${entry.key}: ${show(entry.value)}, expires ${entry.expires_at ?? 0}")
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => {} } }
+
+priv fn bytes_shown(bytes: Vec<u8>) -> str {
+    let sum: u64 = 0
+    for byte in bytes { sum += byte.to_u64() }
+    "${bytes.len()} bytes adding up to $sum"
+}
+
+priv fn note_shown(note: Note) -> str {
+    let tags = "${note.tags[0]}+${note.tags[1]}"
+    "${note.user} ${note.title} ${note.score.to_bits()} $tags ${note.reply ?? "-"}"
+}
+
+priv fn counters(kv: kv.Kv) -> kv.Counters needs { sqlite.Lib } fails { base.Error } { kv.counters("hits")? }
+
+priv fn quota(kv: kv.Kv) -> kv.Quota needs { sqlite.Lib } fails { base.Error } {
+    kv.quota("ai", [
+        kv.Window { name: "session", limit: 100, span: std.time.seconds(5 * 3600) },
+        kv.Window { name: "weekly", limit: 300, span: std.time.seconds(168 * 3600) },
+    ])?
+}
+
+priv fn rate(kv: kv.Kv) -> kv.RateLimit needs { sqlite.Lib } fails { base.Error } { kv.rate_limit("api", 5, HOUR)? }
+
+priv fn once(kv: kv.Kv) -> kv.Once<str> needs { sqlite.Lib } fails { base.Error } { kv.once<str>("charges")? }

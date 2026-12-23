@@ -53,8 +53,9 @@ PowerShell on their way to `sh`.
 - [x] the Rust side of the benchmarks: `bench/rust`, scenes in `bench/scenes.md`,
       built by `bench/build-rust.sh`, every scene ran
 - [ ] the Blood side, `bench/*.blood`: kv done (`tools/b bench-kv`, `bench/quick-kv.sh`), the others as they get their API
+- [x] kv: read, committed, 99 tests; Neon reads the whole of it (`notes/reviews/kv-neon.md`)
 - [ ] as slices land: read the code, Helium on files, Neon once on a whole engine
-- [ ] files read both ways, Rust and Blood
+- [ ] files read both ways: kv does (`bench/swap.sh kv`, both print the same after each has written); the others are to do
 - [ ] 06:45: agents stop, the lead reads the code
 - [ ] last: rename `Connection.batch` to `exec`, since it runs one statement
 - [ ] benchmarks, the tables, the report to the owner
@@ -67,7 +68,7 @@ thread. Thread ids are `thread:` + `delegated-task:command%3Amcp%3A4043ddd2-7bbe
 
 | Engine              | The id's end                           |
 |---------------------|----------------------------------------|
-| kv                  | `188fa14b-598a-486b-9e76-4b764f6124ff` |
+| kv, finished 02:01  | `188fa14b-598a-486b-9e76-4b764f6124ff` |
 | metrics, `compress` | `6327044b-9bbe-4efc-be9e-e6d01afb8fa0` |
 | records             | `c658480d-8b25-4fb5-a7b3-28ae4d87c00a` |
 | search              | `1f61a02d-b69d-4370-8305-2e03889bdfe2` |

@@ -26,6 +26,8 @@ priv fn run(scene: str, dir: str, count: u64)
         "kv-get" => kv_get(store, count)?
         "kv-get-big" => kv_get_big(store)?
         "kv-set" | "kv-set-os" => kv_set(store, scene, count)?
+        "swap-kv-write" => swap_kv_write(store, "blood")?
+        "swap-kv-dump" => swap_kv_dump(store)?
         _ => fail base.Error.new(.NotFound, "scene $scene")
     }
 }

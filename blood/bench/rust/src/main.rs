@@ -6,6 +6,7 @@ mod measure;
 mod metrics;
 mod records;
 mod search;
+mod swap_kv;
 
 use std::path::Path;
 
@@ -37,6 +38,8 @@ fn main() -> Result<()> {
         "search-one" => search::one(&open(dir, Durability::Os)?),
         "search-three" => search::three(&open(dir, Durability::Os)?),
         "search-typo" => search::typo(&open(dir, Durability::Os)?),
+        "swap-kv-write" => swap_kv::write(&open(dir, Durability::Os)?, "rust"),
+        "swap-kv-dump" => swap_kv::dump(&open(dir, Durability::Os)?),
         other => {
             eprintln!("bench: no scene {other}");
             std::process::exit(2);
