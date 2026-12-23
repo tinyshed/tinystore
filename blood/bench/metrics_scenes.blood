@@ -1,0 +1,74 @@
+namespace bench
+
+priv const SERIES: u64 = 100
+priv const SAMPLES: u64 = 20_000
+/// Milliseconds from one sample to the next.
+priv const STEP: i64 = 10_000
+priv const HOUR_MILLIS: i64 = 3_600_000
+
+/// The first sample, on a full hour some two days ago.
+priv fn first_sample() -> i64 needs { std.sys.Clock } {
+    let from = store.now_millis() - SAMPLES.to_i64() * STEP
+    from - from % HOUR_MILLIS
+}
+
+/// A slow wave with two decimals.
+priv fn load(series: u64, i: u64, mut random: Random) -> f64 {
+    let wave = 50.0 + 40.0 * std.f64.sin(i.to_f64() / 500.0 + series.to_f64()) + random.pick(100).to_f64() / 50.0
+    std.f64.round(wave * 100.0) / 100.0
+}
+
+pub fn metrics_ingest(store: store.Store, dir: str) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let stats = metrics.Metrics.open(store, metrics.Options {})?
+    defer stats.close()
+    let from = first_sample()
+    let random = Random.new(42)
+    let times = Times.start("metrics-ingest")
+    defer times.close()
+    times.repeat(SERIES * SAMPLES / 100, { call =>
+        let start = call / SERIES * 100
+        let number = call % SERIES
+        let series = metrics.Series.gauge("load").label("host", "$number")
+        for i in start..start + 100 {
+            series.samples.push(metrics.Sample { at: from + i.to_i64() * STEP, value: load(number, i, mut random) })
+        }
+        stats.ingest([series])?
+    })?
+    let _ = stats.maintain()?
+    times.print(.Some(SERIES * SAMPLES), 0, file_bytes(dir, "metrics.db"))
+}
+
+pub fn metrics_read(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let stats = metrics.Metrics.open(store, metrics.Options {})?
+    defer stats.close()
+    let random = Random.new(42)
+    let samples: u64 = 0
+    let from = first_sample() + HOUR_MILLIS
+    let times = Times.start("metrics-read")
+    defer times.close()
+    times.repeat(200, { _ =>
+        let host = "${random.pick(SERIES)}"
+        let start = from + random.pick(40).to_i64() * HOUR_MILLIS
+        let query = metrics.Query.of("load").filter("host", .OneOf([host])).from(start).to(start + 6 * HOUR_MILLIS)
+        for series in stats.read(query)?.series { samples += series.samples.len() }
+    })?
+    times.print(.None, samples)
+}
+
+pub fn metrics_sum(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let stats = metrics.Metrics.open(store, metrics.Options {})?
+    defer stats.close()
+    let total: f64 = 0.0
+    // Up to here, so that both programs see the same samples.
+    let span = std.time.millis(SAMPLES.to_i64() * STEP + 2 * HOUR_MILLIS)
+    let times = Times.start("metrics-sum")
+    defer times.close()
+    times.repeat(20, { _ =>
+        let hourly = metrics.Aggregation.of(.Sum).every(std.time.millis(HOUR_MILLIS))
+        total = 0.0
+        for group in stats.aggregate(metrics.Query.of("load").since(span), hourly)? {
+            for bucket in group.buckets { total += bucket.value ?? 0.0 }
+        }
+    })?
+    times.print(.None, total.to_u64())
+}

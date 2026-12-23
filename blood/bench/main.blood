@@ -26,6 +26,17 @@ priv fn run(scene: str, dir: str, count: u64)
         "kv-get" => kv_get(store, count)?
         "kv-get-big" => kv_get_big(store)?
         "kv-set" | "kv-set-os" => kv_set(store, scene, count)?
+        "records-append" => records_append(store, dir)?
+        "records-one" => records_one(store)?
+        "records-list" => records_list(store)?
+        "records-count" => records_count(store)?
+        "metrics-ingest" => metrics_ingest(store, dir)?
+        "metrics-read" => metrics_read(store)?
+        "metrics-sum" => metrics_sum(store)?
+        "search-fill" => search_fill(store, dir)?
+        "search-one" => search_one(store)?
+        "search-three" => search_three(store)?
+        "search-typo" => search_typo(store)?
         "swap-kv-write" => swap_kv_write(store, "blood")?
         "swap-kv-dump" => swap_kv_dump(store)?
         _ => fail base.Error.new(.NotFound, "scene $scene")

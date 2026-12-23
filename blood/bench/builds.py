@@ -136,7 +136,12 @@ def run(command, folder):
         raise SystemExit(f"{' '.join(command)}\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
     largest = int(re.findall(r"largest (\d+)", done.stderr)[-1]) / 1024
     cpu = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
-    return {"seconds": seconds, "largest_mib": largest, "cpu_seconds": cpu}
+    result = {"seconds": seconds, "largest_mib": largest, "cpu_seconds": cpu}
+    # Cargo says how long it built; the rest is the tests' own time.
+    built = re.findall(r"Finished .* in (?:(\d+)m )?([\d.]+)s", done.stderr)
+    if built:
+        result["build_seconds"] = int(built[-1][0] or 0) * 60 + float(built[-1][1])
+    return result
 
 
 def steps(side, passes):
@@ -181,7 +186,8 @@ def main():
                 f"{side.name:6} {name:38} {statistics.median(seconds):8.2f} s"
                 f"  ({min(seconds):.2f} to {max(seconds):.2f}),"
                 f" largest process {max(r['largest_mib'] for r in results):.0f} MiB,"
-                f" {statistics.median(r['cpu_seconds'] for r in results):.1f} s of processor",
+                f" {statistics.median(r['cpu_seconds'] for r in results):.1f} s of processor"
+                + (f", of them {statistics.median(r['build_seconds'] for r in results):.2f} s building" if "build_seconds" in results[0] else ""),
                 flush=True,
             )
             with open(options.out, "w") as out:

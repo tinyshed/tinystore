@@ -1,0 +1,95 @@
+namespace bench
+
+priv const EVENTS: u64 = 200_000
+priv const YEAR: std.time.Duration = std.time.seconds(365 * 24 * 3600)
+
+@derive(std.Json)
+struct Request {
+    status: u64
+    ms: u64
+    path: str
+}
+
+/// The events are a tenth of a second apart and end now.
+priv fn first_event() -> i64 needs { std.sys.Clock } { store.now_nanos() - EVENTS.to_i64() * 100_000_000 }
+
+priv fn request(mut random: Random) -> records.Fields fails { base.Error } {
+    let status: u64 = if random.pick(50) == 0 { 500 } else { 200 }
+    let ms = random.pick(1000)
+    records.Fields.read(std.json.encode(Request { status, ms, path: "/p/${random.pick(100)}" }))?
+}
+
+priv fn requests(records: records.Records) -> records.Stream needs { sqlite.Lib } fails { base.Error } {
+    records.stream("requests", records.StreamOptions { keep: .Some(YEAR) })?
+}
+
+/// The events that `records_list` and `records_count` look for.
+priv fn failed() -> records.Query {
+    records.Query { since: .Some(YEAR), conditions: [records.Condition.equals("status", "500")] }
+}
+
+pub fn records_append(store: store.Store, dir: str) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let records = records.Records.open(store)?
+    defer records.close()
+    let stream = requests(records)?
+    let random = Random.new(42)
+    let from = first_event()
+    let times = Times.start("records-append")
+    defer times.close()
+    times.repeat(EVENTS / 100, { call =>
+        let batch: Vec<records.NewEvent> = Vec.with_capacity(100)
+        for i in 0..100 {
+            let at = from + (call * 100 + i).to_i64() * 100_000_000
+            batch.push(records.NewEvent { name: "request", at: .Some(at), fields: request(mut random)? })
+        }
+        let _ = stream.append(move batch)?
+    })?
+    let _ = records.maintain()?
+    let check = stream.count(records.Query { since: .Some(YEAR) })?
+    times.print(.Some(EVENTS), check, file_bytes(dir, "records.db"))
+}
+
+pub fn records_one(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let records = records.Records.open(store)?
+    defer records.close()
+    let stream = records.stream("single", records.StreamOptions { keep: .Some(YEAR) })?
+    let random = Random.new(42)
+    let times = Times.start("records-one")
+    defer times.close()
+    times.repeat_for_five_seconds({ =>
+        let _ = stream.append([records.NewEvent { name: "request", fields: request(mut random)? }])?
+    })?
+    times.print(.None, 0)
+}
+
+pub fn records_list(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let records = records.Records.open(store)?
+    defer records.close()
+    let stream = requests(records)?
+    let found: u64 = 0
+    let next: Option<str> = .None
+    let times = Times.start("records-list")
+    defer times.close()
+    times.repeat(200, { _ =>
+        let query = failed()
+        query.newest = true
+        query.limit = .Some(100)
+        query.after = next.clone()
+        let page = stream.page(query)?
+        found += page.events.len()
+        // After the last page it starts again from the newest.
+        next = page.next.clone()
+    })?
+    times.print(.None, found)
+}
+
+pub fn records_count(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let records = records.Records.open(store)?
+    defer records.close()
+    let stream = requests(records)?
+    let found: u64 = 0
+    let times = Times.start("records-count")
+    defer times.close()
+    times.repeat(20, { _ => found = stream.count(failed())? })?
+    times.print(.None, found)
+}

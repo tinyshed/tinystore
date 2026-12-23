@@ -20,7 +20,7 @@ case $lane in
     testing) packages="base sqlite store testing" ;;
     kv) packages="base sqlite store testing kv" ;;
     records | metrics | search) packages="base sqlite store testing compress $lane" ;;
-    bench-kv) packages="base sqlite store testing kv bench" ;;
+    bench) packages="base sqlite store testing compress kv records metrics search bench" ;;
     all) packages="base sqlite store testing compress kv records metrics search bench" ;;
     *) echo "b: no lane $lane" >&2; exit 2 ;;
 esac
@@ -31,7 +31,7 @@ members=
 for package in $packages; do
     source=$from/$package
     case $lane in
-        "$package" | all | bench-*) ;;
+        "$package" | all) ;;
         *) if [ -d "/work/passed/$package" ]; then source=/work/passed/$package; fi ;;
     esac
     [ -d "$source" ] || continue

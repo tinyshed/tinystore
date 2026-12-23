@@ -5,7 +5,7 @@ set -e
 engine=$1
 rust=/work/target-bench/release/bench
 blood=/work/bench-swap
-sh /src/blood/bench/build-blood.sh "${2:-bench-$engine}" $blood
+sh /src/blood/bench/build-blood.sh bench $blood
 work=$(mktemp -d /work/swap.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 

@@ -75,3 +75,8 @@ priv fn memory(field: str) -> u64 needs { std.sys.Fs } {
     }
     0
 }
+
+/// A database and its WAL together.
+pub fn file_bytes(dir: str, name: str) -> u64 needs { std.sys.Fs } { size_of("$dir/$name") + size_of("$dir/$name-wal") }
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.read(path) ?? []).len() }

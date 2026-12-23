@@ -7,6 +7,9 @@ Package {
         Dep { name: "sqlite", allow_ffi: true }
         Dep { name: "store", allow_ffi: true }
         Dep { name: "kv", allow_ffi: true }
+        Dep { name: "records", allow_ffi: true }
+        Dep { name: "metrics", allow_ffi: true }
+        Dep { name: "search", allow_ffi: true }
     ]
     ffi: Ffi {}
 }
