@@ -18,6 +18,12 @@
 //! each different value of a key is read once a block, and an event is its
 //! place among them, so none is built ([`Each`]).
 //!
+//! Packing and merging write rows anew, an event in a row of another id and
+//! another first time, so no walk goes on after a row in a later snapshot: it
+//! would meet an event twice, or never. A walk past its room is cut by time
+//! instead, and each window of time is read whole in a snapshot of its own
+//! ([`in_windows`]): an event's time never moves.
+//!
 //! A row's count is its events' only while the range holds it whole, its
 //! stream still keeps its first event, no delete left a hole in its segment,
 //! which a block's count goes on counting, and no read met it damaged: a
@@ -42,7 +48,7 @@ use super::repair::Part;
 use super::segment::Schema;
 use crate::limits::SNAPSHOT_MILLIS;
 use crate::sqlite::{File, sql_error};
-use crate::walk::fold::{Counted, Fold, Keeps, Room, Source, Stretch, Weighs, run};
+use crate::walk::fold::{Counted, Fold, Keeps, Room, Source, Stretch, Weighs, run_in_one, share};
 use crate::{Error, Result};
 
 /// The rows of a range of the streams read, after a place in their order: a
@@ -53,7 +59,7 @@ macro_rules! rows_after {
         concat!(
             "select id, stream, first_at, last_at, count, ",
             $segment,
-            " from ",
+            ", size from ",
             $table,
             " where last_at >= ?1 and first_at <= ?2 and (?3 is null or stream in (select value from json_each(?3)))
                and (first_at, id) > (?4, ?5) and (?6 = 0 or levels & ?6 != 0) order by first_at, id"
@@ -78,6 +84,7 @@ const ROOM: Room = Room { bytes: 4 << 20, time: std::time::Duration::from_millis
 
 /// The rows a read's range reaches, the blocks and then the head rows: for a
 /// fold whose answer no order of them changes.
+#[derive(Clone, Copy)]
 pub(super) struct Rows<'r> {
     pub(super) records: &'r Records,
     pub(super) asked: &'r Asked,
@@ -99,6 +106,8 @@ pub(super) struct RowKept {
     pub(super) count: u64,
     /// Whether `count` is the events the row holds, and the row reads.
     pub(super) exact: bool,
+    /// The bytes of its body.
+    size: usize,
 }
 
 /// A row's bytes.
@@ -149,7 +158,9 @@ impl Rows<'_> {
             } else {
                 !self.records.is_damaged(Part::Segment, segment) && !self.holed(snapshot, segment, &mut holed)?
             };
-            let kept = RowKept { stream, first_at, last_at, count: count.max(0) as u64, exact };
+            let size: i64 = row.get(6).map_err(failed)?;
+            let (count, size) = (count.max(0) as u64, size.max(0) as usize);
+            let kept = RowKept { stream, first_at, last_at, count, exact, size };
             let mut read = |_: RowKept| -> Result<RowPiece> {
                 let body: Option<Vec<u8>> = snapshot
                     .prepare_cached(if head { HEAD_BODY } else { BLOCK_BODY })
@@ -167,6 +178,31 @@ impl Rows<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Where a window of these rows ends, so that what it reads fits the
+    /// room: the first time of the first row past it, a time after `start`;
+    /// none when they all fit. A row that begins before the window reaches
+    /// into it wherever it ends, so it never ends one.
+    fn edge(&self, start: i64, reads: &dyn Fn(&Asked, &RowKept) -> bool) -> Result<Option<i64>> {
+        let most = ROOM.bytes.min(share(&self.records.memory));
+        let mut edge: Option<i64> = None;
+        self.records.file.read(|snapshot| {
+            for head in [false, true] {
+                let mut bytes = 0;
+                self.table(snapshot, head, (i64::MIN, i64::MIN), &mut |row| {
+                    let row = row.kept;
+                    if bytes >= most && row.first_at > start {
+                        edge = Some(edge.map_or(row.first_at, |edge| edge.min(row.first_at)));
+                        return Ok(false);
+                    }
+                    bytes += if reads(self.asked, &row) { row.size } else { 0 };
+                    Ok(true)
+                })?;
+            }
+            Ok(())
+        })?;
+        Ok(edge)
     }
 
     /// A segment's row, read once a scan of a table.
@@ -247,6 +283,41 @@ impl Source for Rows<'_> {
     }
 }
 
+/// Runs `each` over the rows of a read, whole in one snapshot when they fit
+/// the room, else a window of the read's range after another, each in a
+/// snapshot of its own. `each` runs a fold over the rows it is given in one
+/// snapshot of a room, and takes nothing of rows that do not fit it. `reads`
+/// says whether that fold reads a row's bytes.
+fn in_windows(
+    rows: Rows<'_>,
+    reads: &dyn Fn(&Asked, &RowKept) -> bool,
+    each: &mut dyn FnMut(Rows<'_>, Room) -> Result<Option<Counted>>,
+) -> Result<Counted> {
+    if let Some(counted) = each(rows, ROOM)? {
+        return Ok(counted);
+    }
+    let mut counted = Counted::default();
+    let (mut start, last, _) = rows.asked.range();
+    loop {
+        let rest = rows.asked.narrowed((start, last));
+        let edge = Rows { asked: &rest, ..rows }.edge(start, reads)?;
+        let window = rest.narrowed((start, edge.map_or(last, |edge| edge - 1)));
+        let read = each(Rows { asked: &window, ..rows }, Room::WHOLE)?;
+        counted += read.ok_or_else(|| Error::internal("records: a window read whole did not fit"))?;
+        match edge {
+            Some(edge) => start = edge,
+            None => return Ok(counted),
+        }
+    }
+}
+
+/// Whether a row's own count says how many of its events a read finds: the
+/// read holds the row whole, or reads nothing of its stream.
+fn counts_alone(asked: &Asked, row: &RowKept) -> bool {
+    let whole = |(from, to)| row.exact && row.first_at >= from && row.last_at <= to;
+    asked.kept_range(row.stream).is_none_or(whole)
+}
+
 /// How many events of a range its rows hold.
 struct Count<'a> {
     records: &'a Records,
@@ -259,8 +330,7 @@ impl Fold<Rows<'_>> for Count<'_> {
     type Answer = u64;
 
     fn kept(&self, kept: &RowKept) -> Option<u64> {
-        let Some((from, to)) = self.asked.kept_range(kept.stream) else { return Some(0) };
-        (kept.exact && kept.first_at >= from && kept.last_at <= to).then_some(kept.count)
+        self.asked.kept_range(kept.stream).map_or(Some(0), |_| counts_alone(self.asked, kept).then_some(kept.count))
     }
 
     fn fold(&self, piece: RowPiece) -> Result<u64> {
@@ -309,10 +379,10 @@ impl Fold<Rows<'_>> for InSpans<'_> {
     type Answer = ();
 
     fn kept(&self, kept: &RowKept) -> Option<Vec<(i64, u64)>> {
-        let Some((from, to)) = self.asked.kept_range(kept.stream) else { return Some(Vec::new()) };
-        let (begins, ends) = (self.span_of)(kept.first_at);
-        let whole = kept.exact && kept.first_at >= from && kept.last_at <= to && kept.last_at < ends;
-        whole.then(|| vec![(begins, kept.count)])
+        self.asked.kept_range(kept.stream).map_or(Some(Vec::new()), |_| {
+            let (begins, ends) = (self.span_of)(kept.first_at);
+            (counts_alone(self.asked, kept) && kept.last_at < ends).then(|| vec![(begins, kept.count)])
+        })
     }
 
     fn fold(&self, piece: RowPiece) -> Result<Vec<(i64, u64)>> {
@@ -546,10 +616,14 @@ impl List {
         let Some(asked) = self.asked()? else { return Ok(Counted::default()) };
         let records = self.records();
         let message = keys.iter().any(|key| key == "message");
-        let (schemas, codec) = (RefCell::new(HashMap::new()), RefCell::new(Codec::default()));
-        let fold = Each { list: self, asked: &asked, keys, message, schemas, codec, each };
         let rows = Rows { records, asked: &asked, with_segments: true, names: self.names_asked() };
-        run(&rows, fold, ROOM, &records.memory, "records: a count").map(|((), counted)| counted)
+        in_windows(rows, &|_, _| true, &mut |rows, room| {
+            // a segment's row is kept for one snapshot: a merge writes another under its id
+            let (schemas, codec) = (RefCell::new(HashMap::new()), RefCell::new(Codec::default()));
+            let fold = Each { list: self, asked: rows.asked, keys, message, schemas, codec, each: &mut *each };
+            let read = run_in_one(&rows, fold, room, &records.memory, "records: a count")?;
+            Ok(read.map(|((), counted)| counted))
+        })
     }
 
     /// Gives `into` how many events each span of time holds, of a read that
@@ -561,9 +635,13 @@ impl List {
     ) -> Result<Counted> {
         let Some(asked) = self.asked()? else { return Ok(Counted::default()) };
         let records = self.records();
-        let fold = InSpans { records, asked: &asked, span_of, into };
-        let (rows, memory) = (Rows { records, asked: &asked, with_segments: false, names: &[] }, &records.memory);
-        run(&rows, fold, ROOM, memory, "records: an aggregate").map(|((), counted)| counted)
+        let rows = Rows { records, asked: &asked, with_segments: false, names: &[] };
+        let reads = |asked: &Asked, row: &RowKept| !counts_alone(asked, row) || row.last_at >= span_of(row.first_at).1;
+        in_windows(rows, &reads, &mut |rows, room| {
+            let fold = InSpans { records, asked: rows.asked, span_of, into: &mut *into };
+            let read = run_in_one(&rows, fold, room, &records.memory, "records: an aggregate")?;
+            Ok(read.map(|((), counted)| counted))
+        })
     }
 
     /// How many events a read that asks a range alone finds, from its rows,
@@ -571,9 +649,17 @@ impl List {
     pub(super) fn count_by_rows(&self) -> Result<(u64, Counted)> {
         let Some(asked) = self.asked()? else { return Ok((0, Counted::default())) };
         let records = self.records();
-        let count = Count { records, asked: &asked, events: 0 };
         let rows = Rows { records, asked: &asked, with_segments: false, names: &[] };
-        run(&rows, count, ROOM, &records.memory, "records: a count")
+        let mut events = 0;
+        let counted = in_windows(rows, &|asked, row| !counts_alone(asked, row), &mut |rows, room| {
+            let count = Count { records, asked: rows.asked, events: 0 };
+            let read = run_in_one(&rows, count, room, &records.memory, "records: a count")?;
+            Ok(read.map(|(found, counted)| {
+                events += found;
+                counted
+            }))
+        })?;
+        Ok((events, counted))
     }
 }
 

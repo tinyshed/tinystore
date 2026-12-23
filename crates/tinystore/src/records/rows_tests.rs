@@ -11,6 +11,7 @@ use super::super::events::Events;
 use super::super::fixture::{DAY, Fixture, SECOND, blocks, fixture, released, write_as};
 use super::super::maintain::maintain;
 use super::super::read::List;
+use super::Seen;
 use crate::records::{NewEvent, Not};
 use crate::sqlite::sql_error;
 use crate::{Calendar, ErrorKind};
@@ -327,4 +328,45 @@ fn an_aggregate_from_rows_counts_each_stream_from_where_it_keeps_its_events() {
     let edges = [base, base + SECOND * 1500, fixture.now()];
     aggregates_as_counted(&short.list(), &edges);
     aggregates_as_counted(&fixture.store.all_events().unwrap().list(), &edges);
+}
+
+// contract: REC-06, REC-24
+#[test]
+fn a_merge_while_a_count_reads_changes_nothing_it_finds() {
+    const SEGMENTS: u64 = 32;
+    const EVENTS: u64 = 300;
+    let fixture = fixture();
+    let api = fixture.events("api");
+    let base = fixture.now();
+    // Messages zstd makes little of, so that a count reads them in several snapshots.
+    let mut random = 1_u64;
+    let mut noise = || {
+        let word = || {
+            random = random.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            format!("{:016x}", random ^ (random >> 32))
+        };
+        std::iter::repeat_with(word).take(64).collect::<String>()
+    };
+    let records = fixture.records();
+    for segment in 0..SEGMENTS {
+        let at = |n: u64| base + Duration::from_millis((segment * EVENTS + n) * 100);
+        api.append_all((0..EVENTS).map(|n| NewEvent::new("line").at(at(n)).message(&noise()))).unwrap();
+        fixture.pass(2 * HOUR);
+        records.pack(crate::unix_nanos(fixture.now())).unwrap();
+    }
+    assert_eq!(fixture.rows("segments"), SEGMENTS as i64, "packed and not merged");
+
+    let (mut found, mut merged) = (0, 0);
+    let list = api.list().names(["line"]);
+    let count = &mut |_: &Seen<'_>| {
+        if found == 0 {
+            merged = records.merge(records.every_stream().into_iter().map(|stream| stream.id))?;
+        }
+        found += 1;
+        Ok(())
+    };
+    let cost = list.each_seen(&[], count).unwrap();
+    assert!(merged > 0 && cost.snapshots > 1, "a merge between two snapshots: {merged}, {cost:?}");
+    assert_eq!(found, SEGMENTS * EVENTS, "each event once");
+    assert_eq!(list.count().unwrap(), SEGMENTS * EVENTS);
 }

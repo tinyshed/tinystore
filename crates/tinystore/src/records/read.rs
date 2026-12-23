@@ -668,7 +668,7 @@ impl Asked {
     }
 
     /// The same read over `first` to `last`, both in it.
-    fn narrowed(&self, (first, last): (i64, i64)) -> Asked {
+    pub(super) fn narrowed(&self, (first, last): (i64, i64)) -> Asked {
         Asked { first, last, ..self.clone() }
     }
 
