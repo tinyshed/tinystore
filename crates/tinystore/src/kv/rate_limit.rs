@@ -173,7 +173,8 @@ impl RateLimit {
     fn decide(&self, due: i64, now: SystemTime, n: i64) -> (Allowance, i64) {
         let nanos = unix_nanos(now);
         let start = due.max(nanos);
-        let (next, limit) = (start + n * self.interval, nanos + self.burst * self.interval);
+        // `due` is what the file holds, and a damaged one may be any number
+        let (next, limit) = (start.saturating_add(n * self.interval), nanos + self.burst * self.interval);
         if next > limit {
             let wait = Duration::from_nanos((next - limit).unsigned_abs());
             // `due` past the limit, a rate changed between opens or a clock moved back, leaves none.

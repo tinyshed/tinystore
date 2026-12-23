@@ -130,3 +130,11 @@ fn a_key_due_past_a_smaller_burst_has_none_left() {
     assert!(!refused.ok);
     assert_eq!(refused.left, 0, "a key due past the burst has no spare capacity");
 }
+
+#[test]
+fn a_damaged_time_lets_nothing_through() {
+    let f = fixture();
+    let api = f.store.rate_limit("api").rate(1, SECOND).burst(5).open().unwrap();
+    let (allowance, due) = api.decide(i64::MAX - 1, f.store.now(), 1);
+    assert_eq!((allowance.ok, allowance.left, due), (false, 0, i64::MAX - 1));
+}
