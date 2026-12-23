@@ -9,7 +9,6 @@ struct Db { priv raw: u64 }
 struct Stmt { priv raw: u64 }
 
 fn Db.none() -> Db { Db { raw: 0 } }
-fn Stmt.none() -> Stmt { Stmt { raw: 0 } }
 
 pub shareable extern service Lib {
     fn open(path: std.ffi.CStr, mut db: Db, flags: i32, vfs: Option<std.ffi.CStr>) -> i32 = "sqlite3_open_v2"
@@ -20,9 +19,9 @@ pub shareable extern service Lib {
     fn last_rowid(db: Db) -> i64 = "sqlite3_last_insert_rowid"
     fn message(db: Db, mut into: [u8]) -> std.ffi.CSize = "ts_message_copy"
     fn watch_wal(db: Db) -> i32 = "ts_watch_wal"
-    fn wal_frames(db: Db) -> i32 = "ts_wal_frames"
+    fn take_wal_frames(db: Db) -> i32 = "ts_take_wal_frames"
 
-    fn prepare(db: Db, sql: std.ffi.CStr, len: i32, flags: u32, mut statement: Stmt, tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v3"
+    fn prepare(db: Db, sql: std.ffi.CStr, flags: u32, mut statement: u64) -> i32 = "ts_prepare"
     /// Runs every statement of a text, ignoring rows.
     fn exec(db: Db, sql: std.ffi.CStr, callback: Option<std.ffi.Ptr<u8>>, context: Option<std.ffi.Ptr<u8>>, message: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec"
     fn step(statement: Stmt) -> i32 = "sqlite3_step"

@@ -34,6 +34,9 @@ pub linear struct Connection {
     priv db: Db
     /// Compiled queries, by their SQL.
     priv statements: Map<str, Statement>
+    /// A rollback failed, so a half-done transaction is stuck here. Close the
+    /// connection: SQLite then undoes it.
+    priv broken: bool = false
 }
 
 /// Opens the file and applies all settings. SQLite forgets them when a
@@ -42,7 +45,7 @@ pub fn Connection.open(path: str, role: Role, config: Config) -> Connection need
     let db = open_file(path, role)?
     let connection = Connection { db, statements: Map.new() }
     errdefer connection.close()
-    checked(db, Lib.busy_timeout(db, 5000), path)?
+    checked(db, Lib.busy_timeout(db, BUSY_MS), path)?
     match role {
         .Writer => configure_writer(mut connection, config)?
         .Reader => connection.batch("pragma query_only = on")?
@@ -56,13 +59,14 @@ pub fn Connection.open(path: str, role: Role, config: Config) -> Connection need
 
 /// Closes the queries first: SQLite keeps the file open while any is left.
 pub fn Connection.close(move connection: Connection) needs { Lib } {
-    let Connection { db, statements } = move connection
+    let Connection { db, statements, .. } = move connection
     for statement in statements.values_view() { let _ = Lib.finalize(statement.raw) }
     let _ = Lib.close(db)
 }
 
 /// Compiles a query, or returns the one compiled before. Use it for anything
-/// that runs more than once.
+/// that runs more than once. Finish with one use of it before the next: there
+/// is one query per text, and starting over loses the rows still unread.
 pub fn Connection.statement(mut c: Connection, sql: str) -> Statement needs { Lib } fails { base.Error } {
     if c.statements.get_view(sql) is .Some(kept) { return kept.to_owned() }
     let statement = Statement { db: c.db, raw: compile(c.db, sql, PERSISTENT)? }
@@ -70,7 +74,8 @@ pub fn Connection.statement(mut c: Connection, sql: str) -> Statement needs { Li
     statement
 }
 
-/// Runs a one-off statement such as a pragma or `create table`.
+/// Runs one statement once, such as a pragma or `create table`. For a text of
+/// several use `script`: this fails on it.
 pub fn Connection.batch(c: Connection, sql: str) needs { Lib } fails { base.Error } {
     let raw = compile(c.db, sql, 0)?
     defer finalize(raw)
@@ -90,8 +95,15 @@ pub fn Connection.last_rowid(c: Connection) -> i64 needs { Lib } { Lib.last_rowi
 /// SQLite can cancel the whole transaction by itself.
 fn Connection.is_idle(c: Connection) -> bool needs { Lib } { Lib.autocommit(c.db) != 0 }
 
-/// How long the WAL was after the last commit.
-fn Connection.wal_pages(c: Connection) -> u32 needs { Lib } { Lib.wal_frames(c.db).to_u32() }
+/// How many frames the WAL has since the last commit, or 0 if it failed. A
+/// frame is one page written once. Asking again gives 0.
+fn Connection.take_wal_frames(c: Connection) -> u32 needs { Lib } { Lib.take_wal_frames(c.db).to_u32() }
+
+/// Can this connection be used again?
+fn Connection.is_clean(c: Connection) -> bool needs { Lib } { !c.broken && c.is_idle() }
+
+/// How long to wait for another program's lock on the file.
+priv const BUSY_MS: i32 = 5000
 
 /// A hint to SQLite that we keep the query around.
 priv const PERSISTENT: u32 = 1
@@ -113,10 +125,12 @@ priv fn open_file(path: str, role: Role) -> Db needs { Lib } fails { base.Error 
 }
 
 priv fn compile(db: Db, sql: str, flags: u32) -> Stmt needs { Lib } fails { base.Error } {
-    let raw = Stmt.none()
-    let code = provide { std.mem.Arena } { Lib.prepare(db, c_text(sql)?, -1, flags, mut raw, .None) }
+    // A plain number, because Blood traps if a call leaves a handle at 0, and
+    // that is what happens when the SQL has a mistake.
+    let raw: u64 = 0
+    let code = provide { std.mem.Arena } { Lib.prepare(db, c_text(sql)?, flags, mut raw) }
     checked(db, code, sql)?
-    raw
+    Stmt { raw }
 }
 
 priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { base.Error } {
@@ -128,7 +142,7 @@ priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { base.E
 /// The order matters: page size and auto_vacuum do nothing once a table exists.
 priv fn configure_writer(mut c: Connection, config: Config) needs { Lib } fails { base.Error } {
     c.batch("pragma page_size = ${config.page_size}")?
-    if config.incremental_vacuum { c.batch("pragma auto_vacuum = incremental")? }
+    if config.incremental_vacuum && is_new(mut c)? { c.batch("pragma auto_vacuum = incremental")? }
     let mode = c.statement("pragma journal_mode = wal")?
     let _ = mode.step("the journal mode")?
     let wal = mode.text_at(0)?
@@ -145,13 +159,55 @@ fn Connection.begin(mut c: Connection) needs { Lib } fails { base.Error } {
     let _ = c.statement("begin immediate")?.run("a transaction")?
 }
 
+/// If this fails, nobody can tell whether the data is on the disk, so the error
+/// is always `OutcomeUnknown`.
 fn Connection.commit(mut c: Connection) needs { Lib } fails { base.Error } {
-    let _ = c.statement("commit")?.run("a commit")?
+    if c.broken { fail base.Error.new(.OutcomeUnknown, "a commit after a failed rollback") }
+    let _ = c.statement("commit")?.run("commit") catch {
+        error => fail base.Error.new(.OutcomeUnknown, "a commit").because(error.cause)
+    }
 }
 
 /// Does nothing if SQLite already cancelled the transaction.
 fn Connection.roll_back(mut c: Connection) needs { Lib } {
-    if !c.is_idle() { c.batch("rollback") ?? () }
+    if c.is_idle() { return }
+    c.batch("rollback") ?? ()
+    if !c.is_idle() { c.broken = true }
 }
 
-fn Connection.end_read(mut c: Connection) needs { Lib } { c.roll_back() }
+priv fn is_new(mut c: Connection) -> bool needs { Lib } fails { base.Error } {
+    let pages = c.statement("pragma page_count")?
+    defer pages.reset()
+    let _ = pages.step("the file's size")?
+    pages.int_at(0) == 0
+}
+
+/// False if SQLite cancelled the transaction, or if undoing it failed.
+fn Connection.in_transaction(c: Connection) -> bool needs { Lib } { !c.broken && !c.is_idle() }
+
+/// A savepoint lets us undo one write and keep the ones before it.
+fn Connection.savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("savepoint one")?.run("a savepoint")?
+}
+
+fn Connection.keep_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("release one")?.run("a savepoint kept")?
+}
+
+fn Connection.undo_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("rollback to one")?.run("a write undone")?
+    let _ = c.statement("release one")?.run("a write undone")?
+}
+
+/// Moves the whole WAL into the file. Returns false if a read was still in the
+/// way after `patience_ms`.
+fn Connection.restart_wal(mut c: Connection, patience_ms: i32) -> bool needs { Lib } fails { base.Error } {
+    checked(c.db, Lib.busy_timeout(c.db, patience_ms), "a checkpoint")?
+    defer c.wait_as_usual()
+    let restart = c.statement("pragma wal_checkpoint(restart)")?
+    defer restart.reset()
+    // The first column says whether something was in the way.
+    restart.step("a checkpoint")? && restart.int_at(0) == 0
+}
+
+priv fn Connection.wait_as_usual(c: Connection) needs { Lib } { let _ = Lib.busy_timeout(c.db, BUSY_MS) }

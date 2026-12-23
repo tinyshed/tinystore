@@ -9,7 +9,7 @@ namespace sqlite
 
 /// The most writes that go into one commit.
 priv const MOST_WRITES: u64 = 1024
-/// The most bytes. A bigger write still goes through, in a commit of its own.
+/// A commit takes no more writes once it holds this many bytes.
 priv const MOST_BYTES: u64 = 8_388_608
 
 /// A write in line, and where to send its answer.
@@ -49,6 +49,10 @@ fn Line.try_lead<W: std.Portable + std.Storable, R: std.Portable + std.Storable>
     !line.led.swap(true, .SeqCst)
 }
 
+fn Line.is_led<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>) -> bool { line.led.load(.SeqCst) }
+
+fn Line.len<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>) -> u64 { line.waiting.len() }
+
 /// Gets in line and waits. Returns when your write is saved, or when it is
 /// your turn to lead.
 fn Line.wait<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, move write: W, bytes: u64) -> Turn<W, R> fails { base.Error } {
@@ -60,7 +64,9 @@ fn Line.wait<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(lin
     }
     // The last leader may have left just before we got in line.
     if line.try_lead() { line.pass_lead() }
-    news.recv() catch { std.sync.ChannelClosed { .. } => fail base.Error.new(.Closed, "a write") }
+    // Closed means our task was cancelled. The write is in line already, so
+    // someone may still save it.
+    news.recv() catch { std.sync.ChannelClosed { .. } => fail base.Error.new(.OutcomeUnknown, "a cancelled write") }
 }
 
 /// Starts a batch with the leader's own write and adds those in line.
@@ -71,7 +77,7 @@ fn Line.batch<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(li
     while batch.writes.len() < MOST_WRITES && total < MOST_BYTES {
         let .Ok(next) = line.waiting.try_recv() else { break }
         let Waiting { write, bytes: size, caller } = move next
-        total += size
+        total = std.u64.saturating_add(total, size)
         batch.writes.push(move write)
         batch.callers.push(move caller)
     }
@@ -83,12 +89,14 @@ fn Line.pass_lead<W: std.Portable + std.Storable, R: std.Portable + std.Storable
     while true {
         if line.waiting.try_recv() is .Ok(next) {
             let Waiting { write, bytes, caller } = move next
-            tell(move caller, .Lead { own: move write, bytes })
-            return
+            if tell(move caller, .Lead { own: move write, bytes }) { return }
+            // That caller was cancelled and is gone. Try the next one, or
+            // everybody after it would wait forever.
+            continue
         }
         line.led.store(false, .SeqCst)
         // Someone may have got in line just before we let go.
-        if line.waiting.len() == 0 || !line.try_lead() { return }
+        if line.len() == 0 || !line.try_lead() { return }
     }
 }
 
@@ -116,7 +124,7 @@ fn answer_all<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
     move answers: Vec<Result<R, base.Error>>,
 ) -> Result<R, base.Error> {
     while callers.try_pop() is .Some(caller) {
-        tell(move caller, .Done(answers.try_pop() ?? missing()))
+        let _ = tell(move caller, .Done(answers.try_pop() ?? missing()))
     }
     Vec.drain_with(move callers) { move caller => caller.release() }
     answers.try_pop() ?? missing()
@@ -124,8 +132,9 @@ fn answer_all<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
 
 priv fn missing<R>() -> Result<R, base.Error> { .Err(base.Error.new(.Internal, "a write without an answer")) }
 
-/// The caller is waiting for exactly this message, so there is always room.
-priv fn tell<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(move caller: std.sync.Sink<Turn<W, R>>, move turn: Turn<W, R>) {
-    let _ = caller.try_send(move turn)
+/// Returns false if the caller is no longer there.
+priv fn tell<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(move caller: std.sync.Sink<Turn<W, R>>, move turn: Turn<W, R>) -> bool {
+    let heard = caller.try_send(move turn).is_ok()
     caller.release()
+    heard
 }

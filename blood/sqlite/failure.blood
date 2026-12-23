@@ -19,7 +19,8 @@ priv fn kind_of(code: i32) -> base.Kind {
     // The low byte is the basic code, the rest is detail.
     match code & 0xff {
         5 | 6 => .Unavailable
-        8 | 19 => .Invalid
+        // 21 is ours too: a text with several statements where one was wanted.
+        8 | 19 | 21 => .Invalid
         9 => .Cancelled
         11 | 26 => .Corrupt
         13 | 18 => .Limit

@@ -42,7 +42,28 @@ int ts_watch_wal(sqlite3 *db) {
     return sqlite3_set_clientdata(db, "tinystore wal", frames, free);
 }
 
-int ts_wal_frames(sqlite3 *db) {
-    const int *frames = sqlite3_get_clientdata(db, "tinystore wal");
-    return frames ? *frames : 0;
+/* How long the last commit left the WAL. Asking resets it, so a commit that
+ * failed says 0 rather than the length of the one before. */
+int ts_take_wal_frames(sqlite3 *db) {
+    int *kept = sqlite3_get_clientdata(db, "tinystore wal");
+    if (!kept) return 0;
+    int frames = *kept;
+    *kept = 0;
+    return frames;
+}
+
+/* Compiles exactly one statement. SQLite itself compiles the first one and
+ * silently skips the rest of the text, so we refuse a text with more. */
+int ts_prepare(sqlite3 *db, const char *sql, unsigned flags, sqlite3_stmt **statement) {
+    const char *rest = NULL;
+    sqlite3_stmt *compiled = NULL;
+    int code = sqlite3_prepare_v3(db, sql, -1, flags, &compiled, &rest);
+    if (code != SQLITE_OK) return code;
+    while (*rest == ' ' || *rest == '\n' || *rest == '\r' || *rest == '\t' || *rest == ';') rest++;
+    if (*rest != 0 || compiled == NULL) {
+        sqlite3_finalize(compiled);
+        return SQLITE_MISUSE;
+    }
+    *statement = compiled;
+    return SQLITE_OK;
 }

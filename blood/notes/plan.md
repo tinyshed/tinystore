@@ -44,13 +44,33 @@ PowerShell on their way to `sh`.
 - [x] the container, the skills, the rules, SQLite as a library (a test after an edit: 0.29 s)
 - [x] `base`: the error
 - [x] `sqlite`: connections and statements
-- [ ] `sqlite`: the shared writer, readers, checkpoints, migrations
-- [ ] `store`: the directory and its lock, the clock, files opened for an engine
-- [ ] bandage in `tools/check.sh`, the first commit of the branch
-- [ ] by about 03:00: briefs, then an agent each for kv, records, metrics; search fourth, the first to go if time is short
+- [x] `sqlite`: the shared writer, readers, checkpoints, migrations (10 tests)
+- [x] `store`: the directory and its lock, the clock (2 tests)
+- [x] `tools/check.sh`: check, tests, lint and bandage; a lane a package (`tools/b`)
+- [x] 01:45: four agents started, briefs in `notes/briefs/`
+- [ ] the review of `sqlite` by Helium: `notes/reviews/sqlite-helium.md`; check
+      each finding with a test
+- [ ] the benchmark programs, Rust and Blood, over the same scenes
+- [ ] as slices land: read the code, Helium on files, Neon once on a whole engine
 - [ ] files read both ways, Rust and Blood
-- [ ] by about 07:30: agents stopped, the lead reads the code
+- [ ] 06:45: agents stop, the lead reads the code
 - [ ] benchmarks, the tables, the report to the owner
+
+## The agents
+
+Started at 01:45 with `delegate_task`, Claude Opus 5.6, effort high. A task's
+end wakes the lead; do not poll. Message one with `t3_thread_send` to its
+thread. Thread ids are `thread:` + `delegated-task:command%3Amcp%3A4043ddd2-7bbe-4b4e-8ff0-bd63d440af24%3Adelegate-task%3A` + this:
+
+| Engine              | The id's end                           |
+|---------------------|----------------------------------------|
+| kv                  | `188fa14b-598a-486b-9e76-4b764f6124ff` |
+| metrics, `compress` | `6327044b-9bbe-4efc-be9e-e6d01afb8fa0` |
+| records             | `c658480d-8b25-4fb5-a7b3-28ae4d87c00a` |
+| search              | `1f61a02d-b69d-4370-8305-2e03889bdfe2` |
+
+Reviews go to HOME, provider `antigravity`, project tinystore there:
+`1a6d6164-7187-4a3f-8fd6-7827e896f7db`.
 
 ## Decisions
 

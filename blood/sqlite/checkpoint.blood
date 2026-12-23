@@ -3,42 +3,47 @@
 /// Left alone, SQLite does this inside some unlucky commit, and every waiting
 /// write waits with it. We do it on a separate connection instead, right after
 /// a commit, while other writes go on.
+///
+/// The WAL's length is counted in frames: one page written once.
 namespace sqlite
 
-/// WAL length, in pages, at which we start a checkpoint.
+/// At this length we start a checkpoint on the side.
 priv const SOON: u32 = 1000
 /// At this length writes stop and wait, or the WAL would grow without end.
 priv const NOW: u32 = 32_000
+/// How long writes wait for a long read that is in the way.
+priv const PATIENCE_MS: i32 = 100
 
 struct Checkpoints {
-    /// The WAL's length when a commit asked for a checkpoint, or 0.
-    priv due: Atomic<u32>
+    priv due: Atomic<bool>
     /// The connection we checkpoint on. Empty until the first checkpoint.
     priv own: Mutex<Vec<Connection>>
+    /// After waiting for a read in vain, don't stop writes again before the WAL
+    /// has this many frames.
+    priv not_before: Atomic<u32>
 }
 
 fn Checkpoints.new() -> Checkpoints {
-    Checkpoints { due: Atomic.new(0), own: Mutex.new(Vec.new_linear()) }
+    Checkpoints { due: Atomic.new(false), own: Mutex.new(Vec.new_linear()), not_before: Atomic.new(0) }
 }
 
-/// Call it after a commit with the length of the WAL.
-fn Checkpoints.after_commit(checkpoints: Checkpoints, pages: u32) {
-    if pages >= SOON { checkpoints.due.store(pages, .Release) }
+/// Call it after a commit, while the writer is still yours.
+fn Checkpoints.after_commit(checkpoints: Checkpoints, mut writer: Connection) needs { Lib } {
+    let frames = writer.take_wal_frames()
+    if frames >= NOW && frames >= checkpoints.not_before.load(.Relaxed) {
+        checkpoints.empty_wal(mut writer, frames)
+    } else if frames >= SOON {
+        checkpoints.due.store(true, .Release)
+    }
 }
 
 /// Runs a checkpoint if one is due and nobody runs it yet. Call it without the
-/// writer lock. If it fails the WAL just stays long, and the next commit asks
-/// again.
-///
-/// Returns true when the WAL is so long that the writer itself must do it.
-fn Checkpoints.run_due(checkpoints: Checkpoints, path: str, config: Config) -> bool needs { Lib } {
-    if checkpoints.due.load(.Acquire) == 0 { return false }
-    let pages = checkpoints.due.swap(0, .AcqRel)
-    if pages >= NOW { return true }
-    if pages > 0 {
-        let _ = checkpoints.own.try_with { mut own => checkpoint(mut own, path, config) ?? () }
+/// writer. If it fails the WAL just stays long, and the next commit asks again.
+fn Checkpoints.run_due(checkpoints: Checkpoints, path: str, config: Config) needs { Lib } {
+    if !checkpoints.due.load(.Acquire) { return }
+    let _ = checkpoints.own.try_with { mut own =>
+        if checkpoints.due.swap(false, .AcqRel) { checkpoint(mut own, path, config) ?? () }
     }
-    false
 }
 
 fn Checkpoints.close(move checkpoints: Checkpoints) needs { Lib } {
@@ -49,4 +54,13 @@ fn Checkpoints.close(move checkpoints: Checkpoints) needs { Lib } {
 priv fn checkpoint(mut own: Vec<Connection>, path: str, config: Config) needs { Lib } fails { base.Error } {
     if own.is_empty() { own.push(Connection.open(path, .Reader, config)?) }
     own[0].batch("pragma wal_checkpoint(passive)")?
+}
+
+/// Moves everything, so that the next write starts the WAL from the beginning.
+/// A read that began earlier can prevent that. Then we try again only when the
+/// WAL has grown a lot more, or every commit would wait.
+priv fn Checkpoints.empty_wal(checkpoints: Checkpoints, mut writer: Connection, frames: u32) needs { Lib } {
+    let emptied = writer.restart_wal(PATIENCE_MS) ?? false
+    let more = std.num.max(frames - NOW, SOON)
+    checkpoints.not_before.store(if emptied { 0 } else { frames + more }, .Relaxed)
 }

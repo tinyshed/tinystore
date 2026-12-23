@@ -30,7 +30,7 @@ fn Readers.read<T>(
     let c = readers.take(path, config)?
     defer readers.give_back(move c)
     let _ = c.statement("begin")?.run("a read")?
-    defer c.end_read()
+    defer c.roll_back()
     body(mut c)?
 }
 
@@ -44,6 +44,12 @@ priv fn Readers.take(readers: Readers, path: str, config: Config) -> Connection 
     Connection.open(path, .Reader, config)?
 }
 
-priv fn Readers.give_back(readers: Readers, move c: Connection) {
+/// A reader stuck in its transaction is closed: it would fail every read after
+/// and keep the WAL from shrinking.
+priv fn Readers.give_back(readers: Readers, move c: Connection) needs { Lib } {
+    if !c.is_clean() {
+        c.close()
+        return
+    }
     readers.idle.with { mut idle => idle.push_linear(move c) }
 }

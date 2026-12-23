@@ -56,3 +56,36 @@ test "a reader writes nothing" {
 priv fn refused(c: Connection, sql: str) -> Option<base.Kind> needs { Lib } {
     try { c.batch(sql)?; .None } catch { base.Error { kind, .. } => .Some(kind) }
 }
+
+test "a text of two statements is refused, not cut short" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer c.close()
+        c.batch("create table t (v integer) strict;\n")?
+        assert refused(c, "insert into t values (1); insert into t values (2)") == .Some(base.Kind.Invalid)
+        c.script("insert into t values (1); insert into t values (2)")?
+        let count = c.statement("select count(*) from t")?
+        defer count.reset()
+        assert count.step("a count")?
+        assert count.int_at(0) == 2
+    }
+}
+
+test "a mistake in the SQL is an error, not a crash" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer c.close()
+        assert refused(c, "selec 1").is_some()
+        assert refused(c, "select * from nowhere").is_some()
+        assert refused(c, "").is_some()
+        let nowhere = dir.join("no/such/folder/a.db")?
+        match try Connection.open(nowhere, .Writer, Config {}) {
+            .Ok(opened) => { opened.close(); assert false }
+            .Err(error) => { assert error.kind == .Io }
+        }
+    }
+}

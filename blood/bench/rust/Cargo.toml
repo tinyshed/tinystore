@@ -1,0 +1,19 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "bench"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tinystore = { path = "../../../crates/tinystore", default-features = false, features = ["kv", "records", "metrics", "search"] }
+
+# not a member of the library's workspace
+[workspace]
+
+[profile.release]
+strip = true

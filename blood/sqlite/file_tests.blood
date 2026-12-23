@@ -106,3 +106,70 @@ test "a write inside its own transaction fails instead of waiting forever" {
         assert count(file)? == 1
     }
 }
+
+test "a cancelled caller does not leave the others waiting" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let saved = Atomic.new(0u64)
+        let gone = Atomic.new(false)
+        // One holds the writer, one leads and waits for it, one gives up while
+        // in line, and one gets in line after that.
+        std.tasks.par_for([0u64, 1, 2, 3]) { role =>
+            match role {
+                0 => hold_the_writer(file, gone)
+                1 => { until({ => file.writing.load(.Acquire) != 0 }); count_saved(file, saved) }
+                2 => { until({ => file.line.is_led() }); give_up_soon(file); gone.store(true, .Release) }
+                _ => { until({ => gone.load(.Acquire) }); count_saved(file, saved) }
+            }
+        }
+        assert saved.load(.Relaxed) == 2
+        // and the lead was not lost on the way
+        let _ = put(file, .Add(9))?
+    }
+}
+
+/// Until the one who gave up and the one after it are both in line.
+priv fn hold_the_writer(file: File<Put, i64>, gone: Atomic<bool>) needs { Lib, std.sys.Clock } {
+    file.transaction { _ => { until({ => gone.load(.Acquire) && file.line.len() == 2 }); .Ok(()) } } ?? ()
+}
+
+priv fn until(ready: () -> bool) needs { std.sys.Clock } {
+    while !ready() { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+priv fn give_up_soon(file: File<Put, i64>) needs { Lib, std.tasks.Tasks } {
+    let _ = with_timeout(std.time.millis(50)) { put(file, .Add(2)) ?? 0 } catch { std.tasks.Timeout { .. } => 0 }
+}
+
+priv fn count_saved(file: File<Put, i64>, saved: Atomic<u64>) needs { Lib } {
+    if (try put(file, .Add(1))).is_ok() { let _ = saved.fetch_add(1, .Relaxed) }
+}
+
+test "a write from inside a write fails instead of waiting forever" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let answer = try file.write(Put.Add(1), 8, { _, _ => try put(file, .Add(2)) }, { _ => .Ok(()) })
+        assert answer is .Err(error) && error.kind == .Invalid
+        assert count(file)? == 0
+    }
+}
+
+test "when finish fails nothing is saved" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let answer = try file.write(Put.Add(1), 8, { mut c, one => try apply(mut c, one) }, { _ => .Err(base.Error.new(.Limit, "asked to fail")) })
+        assert answer is .Err(error) && error.kind == .Limit
+        assert count(file)? == 0
+        let _ = put(file, .Add(1))?
+        assert count(file)? == 1
+    }
+}

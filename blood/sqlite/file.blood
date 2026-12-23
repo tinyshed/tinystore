@@ -12,9 +12,9 @@ pub struct File<W, R> {
     /// The writing connection. Take it out to write and put it back after:
     /// while it is out, everybody else waits.
     priv writer: std.sync.Channel<Connection>
-    /// The thread that runs a transaction now, or 0. This is how we notice a
-    /// call from inside it.
-    priv in_transaction: Atomic<u64>
+    /// The thread that has the writer now, or 0. This is how we notice a call
+    /// from inside a transaction or a write.
+    priv writing: Atomic<u64>
     priv readers: Readers
     priv checkpoints: Checkpoints
 }
@@ -28,7 +28,7 @@ pub fn File.open<W: std.Portable + std.Storable, R: std.Portable + std.Storable>
         config
         line: Line.new()
         writer
-        in_transaction: Atomic.new(0)
+        writing: Atomic.new(0)
         readers: Readers.new(config.readers)
         checkpoints: Checkpoints.new()
     }
@@ -47,9 +47,12 @@ pub fn File.close<W: std.Portable + std.Storable, R: std.Portable + std.Storable
 /// with other writes that arrive at the same time, so many small writes from
 /// many callers are cheap.
 ///
-/// `apply` may run on another caller's thread and carry out their write, so
-/// always pass the same one for a file. `finish` runs once per commit, after
-/// all its writes.
+/// One caller commits for all, so your `apply` and `finish` also carry out other
+/// callers' writes. Always pass the same two for a file. `finish` runs once per
+/// commit, after all its writes, and if it fails none of them is saved.
+///
+/// `bytes` is roughly how much the write adds to the file. It keeps one commit
+/// from growing too big.
 pub fn File.write<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
     file: File<W, R>,
     move write: W,
@@ -64,7 +67,7 @@ pub fn File.write<W: std.Portable + std.Storable, R: std.Portable + std.Storable
             .Done(answer) => answer
         }
     }
-    file.checkpoint_if_due()
+    file.checkpoints.run_due(file.path, file.config)
     match move answer {
         .Ok(value) => value
         .Err(error) => fail error.within(file.path)
@@ -82,9 +85,8 @@ pub fn File.transaction<W: std.Portable + std.Storable, R: std.Portable + std.St
     body: (mut Connection) -> Result<T, base.Error> from {},
 ) -> T needs { Lib } fails { base.Error } {
     file.refuse_inside_a_transaction("a transaction")?
-    let (done, pages) = file.run_alone(body)
-    file.checkpoints.after_commit(pages)
-    file.checkpoint_if_due()
+    let done = file.run_alone(body)?
+    file.checkpoints.run_due(file.path, file.config)
     match move done {
         .Ok(value) => value
         .Err(error) => fail error.within(file.path)
@@ -112,9 +114,8 @@ priv fn File.lead<W: std.Portable + std.Storable, R: std.Portable + std.Storable
     // The writer first: more writes get in line while we wait for it.
     let c = file.take_writer() catch { error => { file.line.pass_lead(); fail error } }
     let Batch { writes, callers } = file.line.batch(move own, bytes)
-    let (answers, pages) = commit_batch(mut c, writes, apply, finish)
+    let answers = commit_batch(mut c, writes, apply, finish)
     file.put_back(move c)
-    file.checkpoints.after_commit(pages)
     file.line.pass_lead()
     answer_all(move callers, move answers)
 }
@@ -122,43 +123,41 @@ priv fn File.lead<W: std.Portable + std.Storable, R: std.Portable + std.Storable
 priv fn File.run_alone<W: std.Portable + std.Storable, R: std.Portable + std.Storable, T>(
     file: File<W, R>,
     body: (mut Connection) -> Result<T, base.Error> from {},
-) -> (Result<T, base.Error>, u32) from {} needs { Lib } {
-    match try file.take_writer() {
-        .Err(error) => (.Err(error), 0)
-        .Ok(c) => {
-            file.in_transaction.store(std.perf.thread_id(), .Release)
-            let done = run_transaction(mut c, body)
-            file.in_transaction.store(0, .Release)
-            file.put_back(move c)
-            done
-        }
-    }
+) -> Result<T, base.Error> from {} needs { Lib } fails { base.Error } {
+    let c = file.take_writer()?
+    let done = run_transaction(mut c, body)
+    file.put_back(move c)
+    done
 }
 
 /// Waits until nobody else is writing.
 priv fn File.take_writer<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>) -> Connection fails { base.Error } {
-    file.writer.recv() catch { std.sync.ChannelClosed { .. } => fail base.Error.new(.Closed, "a write") }
+    let c = file.writer.recv() catch { std.sync.ChannelClosed { .. } => fail base.Error.new(.Closed, "a write") }
+    file.writing.store(std.perf.thread_id(), .Release)
+    c
 }
 
+/// If a failed rollback left the connection stuck, the next one gets a new
+/// connection. If even that can't be opened, writes fail as `Closed`.
 priv fn File.put_back<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>, move c: Connection) needs { Lib } {
-    hand_over(file.writer, move c)
-}
-
-/// Inside a transaction the writer is already ours: waiting for it again would
-/// never end, and a read would not see what the transaction wrote.
-priv fn File.refuse_inside_a_transaction<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>, what: str) fails { base.Error } {
-    if file.in_transaction.load(.Acquire) == std.perf.thread_id() {
-        fail base.Error.new(.Invalid, "${file.path}: $what inside its own transaction")
+    file.checkpoints.after_commit(mut c)
+    file.writing.store(0, .Release)
+    if c.is_clean() {
+        hand_over(file.writer, move c)
+        return
+    }
+    c.close()
+    match try Connection.open(file.path, .Writer, file.config) {
+        .Ok(fresh) => hand_over(file.writer, move fresh)
+        .Err(_) => file.writer.close()
     }
 }
 
-/// A long WAL is moved on a connection of its own while others write. If it
-/// got far too long, writers wait for it instead.
-priv fn File.checkpoint_if_due<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>) needs { Lib } {
-    if !file.checkpoints.run_due(file.path, file.config) { return }
-    if (try file.take_writer()) is .Ok(c) {
-        c.batch("pragma wal_checkpoint(restart)") ?? ()
-        file.put_back(move c)
+/// We already have the writer: waiting for it again would never end, and a read
+/// would not see what we just wrote.
+priv fn File.refuse_inside_a_transaction<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>, what: str) fails { base.Error } {
+    if file.writing.load(.Acquire) == std.perf.thread_id() {
+        fail base.Error.new(.Invalid, "${file.path}: $what inside its own transaction")
     }
 }
 

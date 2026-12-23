@@ -4,53 +4,48 @@
 /// still get saved. That is what the savepoints are for.
 namespace sqlite
 
-/// Runs every write of the batch. Returns their answers in order, and how many
-/// pages the WAL has now.
+/// Runs every write of the batch and returns their answers in order.
 fn commit_batch<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
     mut c: Connection,
     writes: Vec<W>,
     apply: (mut Connection, W) -> Result<R, base.Error> from {},
     finish: (mut Connection) -> Result<(), base.Error> from {},
-) -> (Vec<Result<R, base.Error>>, u32) from {} needs { Lib } {
+) -> Vec<Result<R, base.Error>> from {} needs { Lib } {
     let answers: Vec<Result<R, base.Error>> = []
     // Usually one round. A second one runs if SQLite cancelled the first
     // transaction halfway, for the writes that had not run yet.
     while answers.len() < writes.len() {
-        let from = answers.len()
-        match try commit_from(mut c, writes, from, apply, finish) {
-            .Ok(part) => answers.append_move(move part)
-            .Err(error) => answers.append_move(same_error(error, writes.len() - from))
-        }
+        answers.append_move(commit_from(mut c, writes, answers.len(), apply, finish))
     }
-    (answers, c.wal_pages())
+    answers
 }
 
-/// One transaction over the writes from `from` on. Fails only if none of them
-/// was saved. Returns at least one answer.
+/// One transaction over the writes from `from` on. Returns at least one answer.
 priv fn commit_from<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
     mut c: Connection,
     writes: Vec<W>,
     from: u64,
     apply: (mut Connection, W) -> Result<R, base.Error> from {},
     finish: (mut Connection) -> Result<(), base.Error> from {},
-) -> Vec<Result<R, base.Error>> needs { Lib } fails { base.Error } {
-    c.begin()?
-    errdefer c.roll_back()
+) -> Vec<Result<R, base.Error>> needs { Lib } {
+    if (try c.begin()) is .Err(error) { return same_error(error, writes.len() - from) }
+    defer c.roll_back()
     let alone = writes.len() - from == 1
     let answers: Vec<Result<R, base.Error>> = []
     for i in from..writes.len() {
-        let answer = if alone { apply(mut c, writes[i]) } else { apply_one(mut c, writes[i], apply) }
-        let cancelled = c.is_idle()
-        answers.push(move answer)
-        if cancelled { return all_cancelled(move answers) }
+        answers.push(if alone { apply(mut c, writes[i]) } else { apply_one(mut c, writes[i], apply) })
+        if !c.in_transaction() { return cancelled_by_last(move answers) }
     }
-    if alone && answers[0].is_err() {
-        c.roll_back()
-        return answers
+    // Nothing to save, and `defer` undoes what the write left.
+    if alone && answers[0].is_err() { return answers }
+    let saved = try {
+        finish(mut c)?
+        c.commit()?
     }
-    finish(mut c)?
-    try { c.commit()? } catch { error => { c.roll_back(); return unknown(move answers, error) } }
-    answers
+    match move saved {
+        .Ok(_) => answers
+        .Err(error) => not_saved(move answers, error)
+    }
 }
 
 /// Runs one write so that its failure undoes only itself.
@@ -59,44 +54,39 @@ priv fn apply_one<W, R>(
     write: W,
     apply: (mut Connection, W) -> Result<R, base.Error> from {},
 ) -> Result<R, base.Error> needs { Lib } {
-    try {
-        let _ = c.statement("savepoint one")?.run("a savepoint")?
-        let done = apply(mut c, write)
-        if done.is_err() && !c.is_idle() {
-            let _ = c.statement("rollback to one")?.run("a write undone")?
-        }
-        if !c.is_idle() { let _ = c.statement("release one")?.run("a savepoint")? }
-        done?
+    if (try c.savepoint()) is .Err(error) { return .Err(error.clone()) }
+    let done = apply(mut c, write)
+    if !c.in_transaction() { return done }
+    let ended = if done.is_ok() { try c.keep_savepoint() } else { try c.undo_savepoint() }
+    if ended is .Err(error) {
+        // Half of the write may still be there. Cancel everything rather than
+        // save it by accident.
+        c.roll_back()
+        return .Err(error.clone())
     }
+    done
 }
 
-/// SQLite cancelled the whole transaction because of the last write. The ones
-/// before it did nothing wrong, so their callers may try again.
-priv fn all_cancelled<R>(move answers: Vec<Result<R, base.Error>>) -> Vec<Result<R, base.Error>> {
+/// The last write took the whole transaction down. The ones before it did
+/// nothing wrong, so their callers may try again.
+priv fn cancelled_by_last<R>(move answers: Vec<Result<R, base.Error>>) -> Vec<Result<R, base.Error>> {
     let last = answers.try_pop()
-    let told: Vec<Result<R, base.Error>> = []
-    for answer in move answers {
-        told.push(match move answer {
-            .Ok(_) => .Err(base.Error.new(.Unavailable, "another write in the same commit cancelled it, try again"))
-            .Err(error) => .Err(error)
-        })
-    }
+    let told = not_saved(move answers, base.Error.new(.Unavailable, "another write in the same commit cancelled it, try again"))
     if move last is .Some(last) {
-        told.push(match move last {
-            .Ok(_) => .Err(base.Error.new(.Internal, "the transaction ended inside a write"))
-            .Err(error) => .Err(error)
-        })
+        let one: Vec<Result<R, base.Error>> = [move last]
+        told.append_move(not_saved(move one, base.Error.new(.Internal, "the transaction ended inside a write")))
     }
     told
 }
 
-/// The commit itself failed, so nobody can say if the data is on the disk.
-priv fn unknown<R>(move answers: Vec<Result<R, base.Error>>, cause: base.Error) -> Vec<Result<R, base.Error>> {
+/// Those who thought their write went well hear `why` it was not saved. The
+/// others keep the error they had.
+priv fn not_saved<R>(move answers: Vec<Result<R, base.Error>>, why: base.Error) -> Vec<Result<R, base.Error>> {
     let told: Vec<Result<R, base.Error>> = []
     for answer in move answers {
         told.push(match move answer {
-            .Ok(_) => .Err(base.Error.new(.OutcomeUnknown, "a commit").because("$cause"))
-            .Err(error) => .Err(error)
+            .Ok(_) => .Err(why.clone())
+            .Err(own) => .Err(own)
         })
     }
     told
@@ -106,18 +96,16 @@ priv fn same_error<R>(error: base.Error, count: u64) -> Vec<Result<R, base.Error
     [Result<R, base.Error>.Err(error.clone()) for _ in 0..count]
 }
 
-/// Runs `body` in a transaction of its own and commits if it succeeds. Also
-/// returns how many pages the WAL has now.
+/// Runs `body` in a transaction of its own and commits if it succeeds.
 fn run_transaction<T>(
     mut c: Connection,
     body: (mut Connection) -> Result<T, base.Error> from {},
-) -> (Result<T, base.Error>, u32) from {} needs { Lib } {
-    let done = try {
+) -> Result<T, base.Error> from {} needs { Lib } {
+    try {
         c.begin()?
         defer c.roll_back()
         let value = body(mut c)?
         c.commit()?
         value
     }
-    (move done, c.wal_pages())
 }
