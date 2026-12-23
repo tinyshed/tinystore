@@ -1,0 +1,10 @@
+# each may use only the ones after it: an engine never names another engine
+layers = ["store", "sqlite", "base"]
+
+[[boundary]]
+to = "std.Unsafe"
+only_from = ["sqlite"]
+reason = "C's pointers live in one package"
+
+[complexity]
+max = 20

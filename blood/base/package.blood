@@ -1,0 +1,2 @@
+/// Shared by every package. For now it is just the error type.
+Package { name: "base" }

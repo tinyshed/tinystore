@@ -1,0 +1,35 @@
+/// Turns SQLite's error codes into our `base.Error`.
+namespace sqlite
+
+/// Does nothing on success, otherwise fails with SQLite's own message.
+/// `what` says what we were doing.
+fn checked(db: Db, code: i32, what: str) needs { Lib } fails { base.Error } {
+    if code != OK && code != ROW && code != DONE { fail failure(db, code, what) }
+}
+
+fn failure(db: Db, code: i32, what: str) -> base.Error needs { Lib } {
+    base.Error.new(kind_of(code), what.clone()).because(message(db))
+}
+
+/// A duplicate key is a `Conflict`, since the caller may want to retry. Any
+/// other broken constraint is a mistake in the data, so `Invalid`.
+priv fn kind_of(code: i32) -> base.Kind {
+    // SQLITE_CONSTRAINT_PRIMARYKEY, _UNIQUE and _ROWID
+    if code == 1555 || code == 2067 || code == 2579 { return .Conflict }
+    // The low byte is the basic code, the rest is detail.
+    match code & 0xff {
+        5 | 6 => .Unavailable
+        8 | 19 => .Invalid
+        9 => .Cancelled
+        11 | 26 => .Corrupt
+        13 | 18 => .Limit
+        3 | 10 | 14 => .Io
+        _ => .Internal
+    }
+}
+
+priv fn message(db: Db) -> str needs { Lib } {
+    let bytes = std.bytes.Bytes.zeroed(512)
+    let len = std.ffi.CSize.to_u64(Lib.message(db, mut bytes.slice_mut(0, 512)))
+    std.text.from_utf8_lossy(bytes.view_of()[..len])
+}

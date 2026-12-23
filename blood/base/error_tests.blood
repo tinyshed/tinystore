@@ -1,0 +1,12 @@
+namespace base
+
+test "an error reads from the outside in" {
+    let error = Error.new(.NotFound, "key \"a\"").within("kv bucket sessions")
+    assert "$error" == "kv bucket sessions: key \"a\": not found"
+    assert error.kind == .NotFound
+}
+
+test "an error says its cause last" {
+    let error = Error.new(.Io, "store /data: LOCK").because("permission denied")
+    assert "$error" == "store /data: LOCK: io: permission denied"
+}

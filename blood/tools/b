@@ -1,0 +1,7 @@
+#!/bin/sh
+# blood for one lane: `b kv test kv` keeps its store in /work/store/kv, since a
+# store on the checkout's Windows mount made a run three times as long, and two
+# agents in one store would wait on each other.
+lane=$1
+shift
+cd /src/blood && mkdir -p /work/store && exec blood --db "/work/store/$lane" "$@"

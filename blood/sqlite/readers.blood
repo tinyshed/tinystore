@@ -1,0 +1,49 @@
+/// The connections used for reading. They open when needed, up to a limit, and
+/// are reused, most recent first.
+namespace sqlite
+
+/// How long a read waits when all readers are busy.
+priv const PATIENCE: std.time.Duration = std.time.seconds(10)
+
+struct Readers {
+    priv idle: Mutex<Vec<Connection>>
+    /// One permit for each reader that may still be taken.
+    priv free: std.sync.Semaphore
+}
+
+fn Readers.new(most: u64) -> Readers {
+    Readers { idle: Mutex.new(Vec.new_linear()), free: std.sync.Semaphore.new(most) }
+}
+
+/// Runs `body` on a reader. Everything it reads comes from one moment in time,
+/// even if writes go on meanwhile.
+fn Readers.read<T>(
+    readers: Readers,
+    path: str,
+    config: Config,
+    body: (mut Connection) -> Result<T, base.Error> from {},
+) -> T needs { Lib } fails { base.Error } {
+    if !readers.free.acquire_timeout(1, PATIENCE) {
+        fail base.Error.new(.Unavailable, "$path: all ${config.readers} readers are busy")
+    }
+    defer readers.free.release(1)
+    let c = readers.take(path, config)?
+    defer readers.give_back(move c)
+    let _ = c.statement("begin")?.run("a read")?
+    defer c.end_read()
+    body(mut c)?
+}
+
+fn Readers.close(move readers: Readers) needs { Lib } {
+    let Readers { idle, .. } = move readers
+    Vec.drain_with(Mutex.into_inner(move idle)) { move c => c.close() }
+}
+
+priv fn Readers.take(readers: Readers, path: str, config: Config) -> Connection needs { Lib } fails { base.Error } {
+    if readers.idle.with({ mut idle => idle.try_pop() }) is .Some(c) { return c }
+    Connection.open(path, .Reader, config)?
+}
+
+priv fn Readers.give_back(readers: Readers, move c: Connection) {
+    readers.idle.with { mut idle => idle.push_linear(move c) }
+}

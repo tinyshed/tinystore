@@ -1,0 +1,15 @@
+/// Everything that touches SQLite. The C library is built by tools/vendor.sh:
+/// run it once before the first build.
+Package {
+    name: "sqlite"
+    deps: [Dep { name: "base" }]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "ts_*"]
+        common: Link {
+            // Don't list sqlite3.c in c_sources: Blood then compiles all nine
+            // megabytes of it on every test run, about 30 s each time.
+            libs: ["tssqlite"]
+            lib_dirs: ["vendor"]
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// The error every engine returns.
+///
+/// `kind` is for code: match on it to decide what to do. `what` is for people
+/// and goes from the big thing to the small one:
+/// `kv bucket sessions: key "42": conflict`.
+namespace base
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Invalid
+    NotFound
+    Conflict
+    TooOld
+    TooNew
+    Limit
+    Closed
+    Corrupt
+    InUse
+    Suspended
+    Unavailable
+    Cancelled
+    /// The commit failed halfway: the data may or may not be saved.
+    OutcomeUnknown
+    Io
+    Internal
+}
+
+pub fn Kind.name(kind: Kind) -> str {
+    match kind {
+        .Invalid => "invalid"
+        .NotFound => "not found"
+        .Conflict => "conflict"
+        .TooOld => "too old"
+        .TooNew => "too new"
+        .Limit => "limit"
+        .Closed => "closed"
+        .Corrupt => "corrupt"
+        .InUse => "in use"
+        .Suspended => "suspended"
+        .Unavailable => "unavailable"
+        .Cancelled => "cancelled"
+        .OutcomeUnknown => "outcome unknown"
+        .Io => "io"
+        .Internal => "internal"
+    }
+}
+
+pub struct Error {
+    pub kind: Kind
+    pub what: str
+    /// The original message, from SQLite or the system.
+    pub cause: str = ""
+}
+
+pub fn Error.new(kind: Kind, move what: str) -> Error { Error { kind, what } }
+
+pub fn Error.because(move error: Error, move cause: str) -> Error { Error { cause, ..error } }
+
+/// Adds where it happened in front: `key "a"` becomes `kv bucket x: key "a"`.
+pub fn Error.within(move error: Error, outer: str) -> Error {
+    let what = if error.what.is_empty() { outer.clone() } else { "$outer: ${error.what}" }
+    Error { what, ..error }
+}
+
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
+        if !error.what.is_empty() { out.push("${error.what}: ") }
+        out.push(error.kind.name())
+        if !error.cause.is_empty() { out.push(": ${error.cause}") }
+    }
+}

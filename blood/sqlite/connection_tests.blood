@@ -1,0 +1,58 @@
+namespace sqlite
+
+test "a value written is read back whole" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer c.close()
+        c.batch("create table t (id integer primary key, v any) strict")?
+        let put = c.statement("insert into t (id, v) values (?1, ?2)")?
+        put.int(1, 7)?
+        put.blob(2, b"\x00\x01\xff")?
+        assert put.run("a put")? == 1
+        put.int(1, 8)?
+        put.blob(2, [])?
+        let _ = put.run("a put")?
+        let get = c.statement("select v from t order by id")?
+        defer get.reset()
+        assert get.step("a get")?
+        assert get.bytes_at(0) == [0, 1, 255]
+        assert get.step("a get")?
+        assert !get.is_null(0)
+        assert get.bytes_at(0).is_empty()
+        assert !get.step("a get")?
+    }
+}
+
+test "only a key already held is a conflict" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer c.close()
+        c.batch("create table t (id integer primary key, v integer not null check (v > 0)) strict")?
+        c.batch("insert into t values (1, 1)")?
+        assert refused(c, "insert into t values (1, 2)") == .Some(base.Kind.Conflict)
+        assert refused(c, "insert into t values (2, 0)") == .Some(base.Kind.Invalid)
+        assert refused(c, "insert into t values (2, null)") == .Some(base.Kind.Invalid)
+        assert refused(c, "insert into t values (2, 2)") == .None
+    }
+}
+
+test "a reader writes nothing" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let writer = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer writer.close()
+        writer.batch("create table t (id integer primary key) strict")?
+        let reader = Connection.open(dir.join("a.db"), .Reader, Config {})?
+        defer reader.close()
+        assert refused(reader, "insert into t values (1)") == .Some(base.Kind.Invalid)
+    }
+}
+
+priv fn refused(c: Connection, sql: str) -> Option<base.Kind> needs { Lib } {
+    try { c.batch(sql)?; .None } catch { base.Error { kind, .. } => .Some(kind) }
+}

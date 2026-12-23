@@ -1,0 +1,52 @@
+/// Checkpoints: moving saved data from the WAL into the main file.
+///
+/// Left alone, SQLite does this inside some unlucky commit, and every waiting
+/// write waits with it. We do it on a separate connection instead, right after
+/// a commit, while other writes go on.
+namespace sqlite
+
+/// WAL length, in pages, at which we start a checkpoint.
+priv const SOON: u32 = 1000
+/// At this length writes stop and wait, or the WAL would grow without end.
+priv const NOW: u32 = 32_000
+
+struct Checkpoints {
+    /// The WAL's length when a commit asked for a checkpoint, or 0.
+    priv due: Atomic<u32>
+    /// The connection we checkpoint on. Empty until the first checkpoint.
+    priv own: Mutex<Vec<Connection>>
+}
+
+fn Checkpoints.new() -> Checkpoints {
+    Checkpoints { due: Atomic.new(0), own: Mutex.new(Vec.new_linear()) }
+}
+
+/// Call it after a commit with the length of the WAL.
+fn Checkpoints.after_commit(checkpoints: Checkpoints, pages: u32) {
+    if pages >= SOON { checkpoints.due.store(pages, .Release) }
+}
+
+/// Runs a checkpoint if one is due and nobody runs it yet. Call it without the
+/// writer lock. If it fails the WAL just stays long, and the next commit asks
+/// again.
+///
+/// Returns true when the WAL is so long that the writer itself must do it.
+fn Checkpoints.run_due(checkpoints: Checkpoints, path: str, config: Config) -> bool needs { Lib } {
+    if checkpoints.due.load(.Acquire) == 0 { return false }
+    let pages = checkpoints.due.swap(0, .AcqRel)
+    if pages >= NOW { return true }
+    if pages > 0 {
+        let _ = checkpoints.own.try_with { mut own => checkpoint(mut own, path, config) ?? () }
+    }
+    false
+}
+
+fn Checkpoints.close(move checkpoints: Checkpoints) needs { Lib } {
+    let Checkpoints { own, .. } = move checkpoints
+    Vec.drain_with(Mutex.into_inner(move own)) { move c => c.close() }
+}
+
+priv fn checkpoint(mut own: Vec<Connection>, path: str, config: Config) needs { Lib } fails { base.Error } {
+    if own.is_empty() { own.push(Connection.open(path, .Reader, config)?) }
+    own[0].batch("pragma wal_checkpoint(passive)")?
+}

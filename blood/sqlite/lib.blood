@@ -1,0 +1,45 @@
+/// The raw C functions. Only this package calls them: use `Connection` and
+/// `Statement` instead.
+namespace sqlite
+
+@derive(Copy) @repr(transparent)
+struct Db { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+struct Stmt { priv raw: u64 }
+
+fn Db.none() -> Db { Db { raw: 0 } }
+fn Stmt.none() -> Stmt { Stmt { raw: 0 } }
+
+pub shareable extern service Lib {
+    fn open(path: std.ffi.CStr, mut db: Db, flags: i32, vfs: Option<std.ffi.CStr>) -> i32 = "sqlite3_open_v2"
+    fn close(db: Db) -> i32 = "sqlite3_close_v2"
+    fn busy_timeout(db: Db, millis: i32) -> i32 = "sqlite3_busy_timeout"
+    fn autocommit(db: Db) -> i32 = "sqlite3_get_autocommit"
+    fn changes(db: Db) -> i64 = "sqlite3_changes64"
+    fn last_rowid(db: Db) -> i64 = "sqlite3_last_insert_rowid"
+    fn message(db: Db, mut into: [u8]) -> std.ffi.CSize = "ts_message_copy"
+    fn watch_wal(db: Db) -> i32 = "ts_watch_wal"
+    fn wal_frames(db: Db) -> i32 = "ts_wal_frames"
+
+    fn prepare(db: Db, sql: std.ffi.CStr, len: i32, flags: u32, mut statement: Stmt, tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v3"
+    /// Runs every statement of a text, ignoring rows.
+    fn exec(db: Db, sql: std.ffi.CStr, callback: Option<std.ffi.Ptr<u8>>, context: Option<std.ffi.Ptr<u8>>, message: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec"
+    fn step(statement: Stmt) -> i32 = "sqlite3_step"
+    fn reset(statement: Stmt) -> i32 = "sqlite3_reset"
+    fn finalize(statement: Stmt) -> i32 = "sqlite3_finalize"
+    fn bind_int(statement: Stmt, at: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_double(statement: Stmt, at: i32, value: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_null(statement: Stmt, at: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_blob(statement: Stmt, at: i32, bytes: [u8]) -> i32 = "ts_bind_blob"
+    fn bind_text(statement: Stmt, at: i32, text: [u8]) -> i32 = "ts_bind_text"
+    fn column_type(statement: Stmt, at: i32) -> i32 = "sqlite3_column_type"
+    fn column_int(statement: Stmt, at: i32) -> i64 = "sqlite3_column_int64"
+    fn column_double(statement: Stmt, at: i32) -> f64 = "sqlite3_column_double"
+    fn column_bytes(statement: Stmt, at: i32) -> i32 = "sqlite3_column_bytes"
+    fn column_copy(statement: Stmt, at: i32, mut into: [u8]) = "ts_column_copy"
+}
+
+const OK: i32 = 0
+const ROW: i32 = 100
+const DONE: i32 = 101

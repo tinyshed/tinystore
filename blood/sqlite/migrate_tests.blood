@@ -1,0 +1,56 @@
+namespace sqlite
+
+priv fn step(name: str, sql: str) -> Migration { Migration { name: name.clone(), sql: sql.clone() } }
+
+test "migrations run once, and only the new ones" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("migrate")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file: File<u64, u64> = File.open(dir.join("a.db"), Config {})?
+        defer file.close()
+        let first = step("0001_a.sql", "create table a (v integer) strict; insert into a values (1);")
+        let second = step("0002_b.sql", "insert into a values (2);")
+        file.migrate("test", [first.clone()])?
+        file.migrate("test", [first.clone()])?
+        file.migrate("test", [first.clone(), second.clone()])?
+        assert rows_of_a(file)? == 2
+    }
+}
+
+test "a step the program does not know, or changed, is refused" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("migrate")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file: File<u64, u64> = File.open(dir.join("a.db"), Config {})?
+        defer file.close()
+        let first = step("0001_a.sql", "create table a (v integer) strict;\n")
+        file.migrate("test", [first.clone()])?
+        assert (try file.migrate("test", [])).is_err()
+        assert (try file.migrate("test", [step("0001_a.sql", "create table a (w integer) strict;\n")])).is_err()
+        assert (try file.migrate("test", [step("0001_b.sql", "create table a (v integer) strict;\n")])).is_err()
+        assert (try file.migrate("test", [step("0001_a.sql", "create table a (v integer) strict;\r\n")])).is_ok()
+    }
+}
+
+test "a step that fails leaves nothing behind" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("migrate")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file: File<u64, u64> = File.open(dir.join("a.db"), Config {})?
+        defer file.close()
+        assert (try file.migrate("test", [step("0001_a.sql", "create table a (v integer) strict; nonsense;")])).is_err()
+        file.migrate("test", [step("0001_a.sql", "create table a (v integer) strict;")])?
+        assert rows_of_a(file)? == 0
+    }
+}
+
+priv fn rows_of_a(file: File<u64, u64>) -> i64 needs { Lib } fails { base.Error } {
+    file.read { mut c => try count_a(mut c) }?
+}
+
+priv fn count_a(mut c: Connection) -> i64 needs { Lib } fails { base.Error } {
+    let select = c.statement("select count(*) from a")?
+    defer select.reset()
+    let _ = select.step("a count")?
+    select.int_at(0)
+}

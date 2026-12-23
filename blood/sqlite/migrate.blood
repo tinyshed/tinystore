@@ -1,0 +1,82 @@
+/// Bringing a file's tables up to date.
+///
+/// Each engine has a numbered list of SQL steps. The file remembers which steps
+/// it has seen, so opening it runs only the new ones. The table and its format
+/// are the same as in the Rust, so both can open one file.
+namespace sqlite
+
+pub struct Migration {
+    /// The file name, such as `0001_schema.sql`. Shown in errors.
+    pub name: str
+    pub sql: str
+}
+
+priv struct Applied {
+    version: i64
+    name: str
+    sql: str
+}
+
+/// Runs the steps this file has not seen, all or none. `history` is the
+/// engine's name, since several engines can share one file.
+///
+/// Fails if the file has steps we don't know: a newer program was here.
+pub fn File.migrate<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    file: File<W, R>,
+    history: str,
+    steps: [Migration],
+) needs { Lib } fails { base.Error } {
+    file.transaction { mut c => try apply_steps(mut c, history, steps) }?
+}
+
+priv fn apply_steps(mut c: Connection, history: str, steps: [Migration]) needs { Lib } fails { base.Error } {
+    c.batch("create table if not exists _tinystore_migrations (
+    history text not null,
+    version integer not null,
+    name text not null,
+    sql text not null,
+    primary key (history, version)
+) strict, without rowid")?
+    let applied = applied_steps(mut c, history)?
+    for i in 0..applied.len() {
+        if i >= steps.len() {
+            fail base.Error.new(.Invalid, "$history: the file has ${applied[i].name}, which this program does not know: a newer one was here")
+        }
+        check_unchanged(history, applied[i], steps[i])?
+    }
+    for i in applied.len()..steps.len() {
+        c.script(steps[i].sql)?
+        remember(mut c, history, i.to_i64() + 1, steps[i])?
+    }
+}
+
+priv fn applied_steps(mut c: Connection, history: str) -> Vec<Applied> needs { Lib } fails { base.Error } {
+    let select = c.statement("select version, name, sql from _tinystore_migrations where history = ?1 order by version")?
+    defer select.reset()
+    select.text(1, history)?
+    let applied: Vec<Applied> = []
+    while select.step("the applied migrations")? {
+        applied.push(Applied { version: select.int_at(0), name: select.text_at(1)?, sql: select.text_at(2)? })
+    }
+    applied
+}
+
+/// Editing a step that already ran would leave old files different from new ones.
+priv fn check_unchanged(history: str, applied: Applied, step: Migration) fails { base.Error } {
+    if applied.name != step.name {
+        fail base.Error.new(.Invalid, "$history: step ${applied.version} in the file is ${applied.name}, but here it is ${step.name}")
+    }
+    // A checkout on Windows may have other line ends.
+    if applied.sql.replace("\r\n", "\n") != step.sql.replace("\r\n", "\n") {
+        fail base.Error.new(.Invalid, "$history: ${step.name} was changed after it ran: add a new step instead")
+    }
+}
+
+priv fn remember(mut c: Connection, history: str, version: i64, step: Migration) needs { Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_migrations (history, version, name, sql) values (?1, ?2, ?3, ?4)")?
+    insert.text(1, history)?
+    insert.int(2, version)?
+    insert.text(3, step.name)?
+    insert.text(4, step.sql)?
+    let _ = insert.run("a migration remembered")?
+}

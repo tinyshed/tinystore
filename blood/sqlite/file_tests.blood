@@ -1,0 +1,108 @@
+namespace sqlite
+
+/// The writes these tests make. An engine has a list like this of its own.
+@derive(Copy)
+enum Put {
+    Add { value: i64 }
+    AddThenFail { value: i64 }
+}
+
+priv fn apply(mut c: Connection, put: Put) -> i64 needs { Lib } fails { base.Error } {
+    let value = match put { .Add(value) => value, .AddThenFail(value) => value }
+    let insert = c.statement("insert into t (v) values (?1)")?
+    insert.int(1, value)?
+    let _ = insert.run("an insert")?
+    if put is .AddThenFail(_) { fail base.Error.new(.Invalid, "asked to fail") }
+    c.last_rowid()
+}
+
+priv fn put(file: File<Put, i64>, move put: Put) -> i64 needs { Lib } fails { base.Error } {
+    file.write(move put, 8, { mut c, put => try apply(mut c, put) }, { _ => .Ok(()) })?
+}
+
+priv fn open(dir: std.r#test.TempDir) -> File<Put, i64> needs { Lib } fails { base.Error, std.sys.IoError } {
+    let file: File<Put, i64> = File.open(dir.join("a.db"), Config {})?
+    errdefer file.close()
+    file.transaction { mut c => try c.batch("create table t (id integer primary key, v integer not null) strict") }?
+    file
+}
+
+priv fn count(file: File<Put, i64>) -> i64 needs { Lib } fails { base.Error } {
+    file.read { mut c => try count_rows(mut c) }?
+}
+
+priv fn count_rows(mut c: Connection) -> i64 needs { Lib } fails { base.Error } {
+    let select = c.statement("select count(*) from t")?
+    defer select.reset()
+    let _ = select.step("a count")?
+    select.int_at(0)
+}
+
+test "writes from many threads are all there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let callers: Vec<i64> = [0, 1, 2, 3, 4, 5, 6, 7]
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for(callers) { caller =>
+            for i in 0..50 {
+                try { let _ = put(file, .Add(caller))? } catch { base.Error { .. } => { let _ = failed.fetch_add(1, .Relaxed) } }
+            }
+        }
+        assert failed.load(.Relaxed) == 0
+        assert count(file)? == 400
+    }
+}
+
+test "a failing write rolls back alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let callers: Vec<i64> = [0, 1, 2, 3, 4, 5, 6, 7]
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for(callers) { caller =>
+            for i in 0..50 {
+                let one = if caller % 2 == 0 { Put.Add(caller) } else { Put.AddThenFail(caller) }
+                try { let _ = put(file, move one)? } catch { base.Error { .. } => { let _ = failed.fetch_add(1, .Relaxed) } }
+            }
+        }
+        assert failed.load(.Relaxed) == 200
+        assert count(file)? == 200
+    }
+}
+
+test "a transaction keeps its writes only when it succeeds" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let refused = try file.transaction<Put, i64, i64>({ mut c =>
+            try { let _ = apply(mut c, .Add(1))?; apply(mut c, .AddThenFail(2))? }
+        })
+        assert refused.is_err()
+        assert count(file)? == 0
+        let _ = file.transaction { mut c => try apply(mut c, .Add(1)) }?
+        assert count(file)? == 1
+    }
+}
+
+test "a write inside its own transaction fails instead of waiting forever" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = open(dir)?
+        defer file.close()
+        let kind = file.transaction { _ =>
+            .Ok(match try put(file, .Add(1)) { .Ok(_) => Option<base.Kind>.None, .Err(error) => Option<base.Kind>.Some(error.kind) })
+        }?
+        assert kind == .Some(base.Kind.Invalid)
+        // and the file still works after
+        let _ = put(file, .Add(1))?
+        assert count(file)? == 1
+    }
+}
