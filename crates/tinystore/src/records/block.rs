@@ -507,8 +507,8 @@ impl<'s> Columns<'s> {
         let (_, whole) = of(&|shape| shape.has(WHOLE_FIELDS));
         let (_, named) = of(&|shape| shape.has(HAS_ID));
         let mut values = Vec::with_capacity(schema.columns);
-        for column in 0..schema.columns {
-            if !takes.values[column] {
+        for (column, taken) in takes.values.iter().enumerate() {
+            if !taken {
                 values.push(Vec::new().into_iter());
                 continue;
             }

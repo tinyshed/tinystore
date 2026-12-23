@@ -22,7 +22,7 @@ export GOWORK := "off"
 
 # the Linux the container recipes run in; named volumes keep cargo's registry
 # and the build between runs, so a second run compiles only what changed
-rust_image := "rust:1.99"
+rust_image := "rust:1.100"
 rust_caches := "-v tinystore-cargo:/usr/local/cargo/registry -v tinystore-target:/target -e CARGO_TARGET_DIR=/target"
 
 # list the recipes

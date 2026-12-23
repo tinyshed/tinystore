@@ -255,8 +255,8 @@ impl RiceCost {
             let length = (64 - value.leading_zeros()) as usize;
             cost.counts[length] += 1;
             cost.longest = cost.longest.max(length);
-            for above in 1..=length.min(5) {
-                cost.quotients[length][above] += value >> (length - above);
+            for (above, sum) in cost.quotients[length].iter_mut().enumerate().take(length + 1).skip(1) {
+                *sum += value >> (length - above);
             }
         }
         cost
