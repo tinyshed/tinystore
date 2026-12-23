@@ -1,7 +1,7 @@
 namespace kv
 
 test "a counter adds up from zero and is zero when gone" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let hits = f.kv.counters("hits")?
@@ -17,7 +17,7 @@ test "a counter adds up from zero and is zero when gone" {
 }
 
 test "a counters window starts at its first add and does not slide" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let attempts = f.kv.counters("attempts", .Some(minutes(15)))?.under("ip")?
@@ -32,21 +32,21 @@ test "a counters window starts at its first add and does not slide" {
 
 // contract: KV-04
 test "an overflowing counter is refused rather than rounded" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let big = f.kv.counters("big")?
         let _ = big.add("up", std.i64.MAX - 1)?
-        assert kind_of_error(try big.add("up", 2)) == .Some(base.Kind.Limit)
+        assert testing.kind_of(try big.add("up", 2)) == .Some(base.Kind.Limit)
         assert big.get("up")? == std.i64.MAX - 1
         let _ = big.add("down", std.i64.MIN)?
-        assert kind_of_error(try big.add("down", -1)) == .Some(base.Kind.Limit)
+        assert testing.kind_of(try big.add("down", -1)) == .Some(base.Kind.Limit)
         assert big.get("down")? == std.i64.MIN
     }
 }
 
 test "adds from many threads each count once" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let hits = f.kv.counters("hits")?
@@ -62,7 +62,7 @@ test "adds from many threads each count once" {
 }
 
 test "a name holding counters opens as nothing else" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let _ = f.kv.counters("hits")?.add("x", 1)?
@@ -73,7 +73,7 @@ test "a name holding counters opens as nothing else" {
 
 // contract: KV-03, KV-06
 test "a cleared counter starts again from zero" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let hits = f.kv.counters("hits")?

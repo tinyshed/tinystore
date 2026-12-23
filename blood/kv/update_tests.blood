@@ -2,7 +2,7 @@ namespace kv
 
 // contract: KV-14
 test "updates racing on a key keep both changes" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let visits: Bucket<i64> = f.kv.bucket("visits")?
@@ -33,7 +33,7 @@ priv fn race_two(visits: Bucket<i64>, key: str) -> u64 needs { sqlite.Lib, std.s
 
 // contract: KV-14
 test "updates racing on a key keep every change" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let visits: Bucket<i64> = f.kv.bucket("visits")?
@@ -52,7 +52,7 @@ test "updates racing on a key keep every change" {
 
 // contract: KV-14
 test "an update whose change returns none writes nothing" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let pinned: Bucket<i64> = f.kv.bucket("pinned")?
@@ -67,7 +67,7 @@ test "an update whose change returns none writes nothing" {
 
 // contract: KV-14
 test "an update creates a key not there and keeps the expiry of one there" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let visits: Bucket<i64> = f.kv.bucket("visits", .Ttl(MINUTE))?
@@ -81,7 +81,7 @@ test "an update creates a key not there and keeps the expiry of one there" {
 
 // contract: KV-14
 test "an update another write comes before each try gives up as a conflict" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let visits: Bucket<i64> = f.kv.bucket("visits")?

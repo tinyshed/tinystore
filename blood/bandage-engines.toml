@@ -21,3 +21,8 @@ reason = "engines don't know about each other"
 to = "search"
 only_from = ["search", "bench"]
 reason = "engines don't know about each other"
+
+[[boundary]]
+to = "testing"
+only_from = ["testing", "kv", "records", "metrics", "search"]
+reason = "for the engines' tests, never in a program"

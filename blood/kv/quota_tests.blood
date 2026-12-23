@@ -12,7 +12,7 @@ priv fn stands(allowance: Allowance, ok: bool, left: u64, used: Vec<u64>) -> boo
 
 // contract: KV-10
 test "a use counts in every window or in none" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let ai = f.kv.quota("ai", [window("session", 3, hours(5)), window("weekly", 5, hours(7 * 24))])?
@@ -34,7 +34,7 @@ test "a use counts in every window or in none" {
 
 // contract: KV-10
 test "a window of the largest limit refuses a use past it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let all = f.kv.quota("all", [window("ever", std.u64.MAX, hours(7 * 24))])?
@@ -45,7 +45,7 @@ test "a window of the largest limit refuses a use past it" {
 }
 
 test "a window starts at the first use after the last ended" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let ai = f.kv.quota("ai", [window("session", 100, hours(5))])?
@@ -59,7 +59,7 @@ test "a window starts at the first use after the last ended" {
 }
 
 test "a window too long for a time to end never resets" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let trial = f.kv.quota("trial", [window("ever", 2, std.time.nanos(std.u64.MAX))])?
@@ -71,7 +71,7 @@ test "a window too long for a time to end never resets" {
 
 // contract: KV-10
 test "peek counts nothing and a refund never goes below nothing" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let tokens = f.kv.quota("tokens", [window("hour", 1000, hours(1)), window("day", 5000, hours(24))])?
@@ -85,7 +85,7 @@ test "peek counts nothing and a refund never goes below nothing" {
         tokens.refund("user-1", 300)?
         tokens.refund("user-1", 600)?
         assert stands(tokens.peek("user-1")?, true, 1000, [0, 0])
-        assert kind_of_error(try tokens.allow("user-1", 1001)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try tokens.allow("user-1", 1001)) == .Some(base.Kind.Invalid)
         tokens.reset("user-1")?
         assert stands(tokens.peek("user-1")?, true, 1000, [0, 0])
     }
@@ -93,7 +93,7 @@ test "peek counts nothing and a refund never goes below nothing" {
 
 // contract: KV-10
 test "a quotas windows outlive a restart and follow its new windows" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         let used = try { f.kv.quota("tokens", [window("hour", 1000, hours(1)), window("day", 5000, hours(24))])?.allow("user-1", 900)? }
         let again = f.reopen()?
@@ -108,7 +108,7 @@ test "a quotas windows outlive a restart and follow its new windows" {
 
 // contract: KV-10
 test "uses racing for a key pass no more than its limit" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let ai = f.kv.quota("ai", [window("hour", 10, hours(1)), window("day", 25, hours(24))])?
@@ -123,25 +123,25 @@ test "uses racing for a key pass no more than its limit" {
 }
 
 test "a quota that cannot count does not open" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let hour = hours(1)
-        assert kind_of_error(try f.kv.quota("bad", [])) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.quota("bad", [window("Session", 1, hour)])) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.quota("bad", [window("session", 0, hour)])) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.quota("bad", [window("session", 1, std.time.nanos(1000))])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", [])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", [window("Session", 1, hour)])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", [window("session", 0, hour)])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", [window("session", 1, std.time.nanos(1000))])) == .Some(base.Kind.Invalid)
         let twice: Vec<Window> = [window("session", 1, hour), window("session", 2, hours(2))]
-        assert kind_of_error(try f.kv.quota("bad", twice)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", twice)) == .Some(base.Kind.Invalid)
         let nine: Vec<Window> = [window("w$n", 1, hour) for n in 0u64..9]
-        assert kind_of_error(try f.kv.quota("bad", nine)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("bad", nine)) == .Some(base.Kind.Invalid)
         let _ = f.kv.bucket<str>("values")?
-        assert kind_of_error(try f.kv.quota("values", [window("hour", 1, hour)])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.quota("values", [window("hour", 1, hour)])) == .Some(base.Kind.Invalid)
     }
 }
 
 test "a sign in admits no more password checks than its quotas" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let attempts = f.kv.quota("signin-attempts", [window("burst", 5, minutes(15)), window("day", 50, hours(24))])?

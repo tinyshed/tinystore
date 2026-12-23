@@ -1,0 +1,61 @@
+/// A store in a folder of its own, on a clock that moves only when the test
+/// says so.
+///
+///     provide { testing.Services } {
+///         let home = testing.TempStore.new("kv")?
+///         defer home.close()
+///         let kv = kv.Kv.open(home.store)?
+///         ..
+///     }
+namespace testing
+
+/// Everything an engine needs in a test.
+pub bundle Services = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, sqlite.Lib, std.tasks.PoolTasks }
+
+/// When every test begins: 15 January 2027, 08:00.
+pub const START: i64 = 1_800_000_000_000
+
+pub linear struct TempStore {
+    priv dir: std.r#test.TempDir
+    pub store: store.Store
+}
+
+pub fn TempStore.new(prefix: str) -> TempStore needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc } fails { base.Error, std.sys.IoError } {
+    std.sys.Clock.Test.advance(std.time.millis(START))
+    open_in(std.r#test.TempDir.with_prefix(prefix)?)?
+}
+
+/// Close the engine first.
+pub fn TempStore.close(move home: TempStore) needs { std.sys.Fs } {
+    let TempStore { dir, store } = move home
+    store.close()
+    std.r#test.TempDir.close_quiet(move dir)
+}
+
+/// Closes the store and opens it again, as a restart does. Close the engine
+/// first.
+pub fn TempStore.reopen(move home: TempStore) -> TempStore needs { std.sys.Fs, std.os.Libc } fails { base.Error } {
+    let TempStore { dir, store } = move home
+    store.close()
+    open_in(move dir)?
+}
+
+/// Not waiting for the disk makes the tests several times faster.
+priv fn open_in(move dir: std.r#test.TempDir) -> TempStore needs { std.sys.Fs, std.os.Libc } fails { base.Error } {
+    errdefer std.r#test.TempDir.close_quiet(move dir)
+    let store = store.Store.open(dir.path(), store.Options { durability: .Os })?
+    TempStore { dir, store }
+}
+
+/// The number that a query returns.
+pub fn number(mut c: sqlite.Connection, sql: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(sql)?
+    defer select.reset()
+    let _ = select.step(sql)?
+    select.int_at(0)
+}
+
+/// The kind of error a call failed with, or nothing if it worked.
+pub fn kind_of<T>(result: Result<T, base.Error>) -> Option<base.Kind> {
+    match result { .Ok(_) => .None, .Err(error) => .Some(error.kind) }
+}

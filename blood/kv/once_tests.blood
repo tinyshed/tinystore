@@ -19,7 +19,7 @@ priv fn callers_waiting(kv: Kv) -> u64 {
 
 // contract: KV-11
 test "a run keeps its answer and runs a key once" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let charges: Once<str> = f.kv.once("charges")?
@@ -38,13 +38,13 @@ test "a run keeps its answer and runs a key once" {
         let branch = charges.under("tenant-7")?
         assert branch.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 4"
         assert branch.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 4"
-        assert kind_of_error(try f.kv.bucket<str>("charges")) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.bucket<str>("charges")) == .Some(base.Kind.Invalid)
     }
 }
 
 // contract: KV-11
 test "an error keeps nothing" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let imports: Once<i64> = f.kv.once("imports")?
@@ -57,7 +57,7 @@ test "an error keeps nothing" {
 
 // contract: KV-11
 test "a run waits for the run of its key and takes its answer" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let imports: Once<i64> = f.kv.once("imports")?
@@ -77,7 +77,7 @@ test "a run waits for the run of its key and takes its answer" {
 
 // contract: KV-11
 test "an answer too large to keep still reaches the runs that waited for it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let panels: Once<str> = f.kv.once("panels")?
@@ -100,7 +100,7 @@ test "an answer too large to keep still reaches the runs that waited for it" {
 
 // contract: KV-11
 test "a run after one that failed runs its own function" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let imports: Once<i64> = f.kv.once("imports")?
@@ -121,19 +121,19 @@ test "a run after one that failed runs its own function" {
 
 // contract: DUR-07
 test "a run of a key inside its own run fails rather than waits" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let imports: Once<i64> = f.kv.once("imports")?
         let inner = try imports.run("file-1", { => try imports.run("file-1", { => .Ok(1) }) })
-        assert kind_of_error(inner) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(inner) == .Some(base.Kind.Invalid)
         assert imports.run("file-1", { => .Ok(2) })? == 2
     }
 }
 
 // contract: KV-19
 test "a clear forgets the answers of its branch and of those under it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let books: Once<i64> = f.kv.once("books")?
@@ -150,7 +150,7 @@ test "a clear forgets the answers of its branch and of those under it" {
 
 // contract: KV-18
 test "an answer says its age" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let books: Once<i64> = f.kv.once("books", minutes(60))?

@@ -2,7 +2,7 @@ namespace kv
 
 // contract: KV-13
 test "a branch reads in pages in the order of its keys" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let items: Bucket<i64> = f.kv.bucket("items")?
@@ -25,7 +25,7 @@ test "a branch reads in pages in the order of its keys" {
 
 // contract: KV-13
 test "a page ends before the value that passes its bytes" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let files: Bucket<Vec<u8>> = f.kv.bucket("files")?
@@ -42,7 +42,7 @@ test "a page ends before the value that passes its bytes" {
 
 // contract: KV-15
 test "a count is the keys all walks and never an expired or a cleared one" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let sessions: Bucket<i64> = f.kv.bucket("sessions")?
@@ -73,7 +73,7 @@ test "a count is the keys all walks and never an expired or a cleared one" {
 
 // contract: KV-15
 test "a count of a branch past one read goes on and counts none a large clear hid" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let big = f.kv.bucket<i64>("items")?.under("big")?

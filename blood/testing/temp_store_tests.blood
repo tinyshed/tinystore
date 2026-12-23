@@ -1,0 +1,14 @@
+namespace testing
+
+test "a store that opens again is in the same folder and at the same time" {
+    provide { Services } {
+        let home = TempStore.new("testing")?
+        let written = try std.sys.write_text("${home.dir.path()}/left", "here")
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        let again = home.reopen()?
+        defer again.close()
+        written?
+        assert std.sys.Fs.read_text(again.dir.join("left")?)? == "here"
+        assert store.now_millis() == START + 5
+    }
+}

@@ -1,0 +1,7 @@
+/// What the tests of every engine share. An engine has it in `test_deps`, so
+/// no program ever contains it.
+Package {
+    name: "testing"
+    deps: [Dep { name: "base" }, Dep { name: "sqlite", allow_ffi: true }, Dep { name: "store", allow_ffi: true }]
+    ffi: Ffi {}
+}

@@ -120,6 +120,11 @@ paragraph of this skill. The lead makes it once for everyone and tells the
 others. Do not copy it a fourth time, and do not write a shared helper of your
 own that a neighbour cannot see.
 
+What is there already: `testing.TempStore`, a store in a folder of its own on a
+clock the test moves, with `testing.Services` to `provide`, `testing.number` for
+a query's number and `testing.kind_of` for the error a call failed with. An
+engine names the package in `test_deps`; `kv/fixture_tests.blood` shows the use.
+
 ## What Blood is like
 
 Keep `blood/notes/impressions/<package>.md` as you go, not from memory at the

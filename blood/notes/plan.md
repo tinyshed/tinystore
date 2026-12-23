@@ -54,6 +54,7 @@ PowerShell on their way to `sh`.
       built by `bench/build-rust.sh`, every scene ran
 - [ ] the Blood side, `bench/*.blood`: kv done (`tools/b bench-kv`, `bench/quick-kv.sh`), the others as they get their API
 - [x] kv: read, committed, 99 tests; Neon reads the whole of it (`notes/reviews/kv-neon.md`)
+- [x] `testing`: the store every engine's tests open, once; kv uses it, the others were told
 - [ ] as slices land: read the code, Helium on files, Neon once on a whole engine
 - [ ] files read both ways: kv does (`bench/swap.sh kv`, both print the same after each has written); the others are to do
 - [ ] 06:45: agents stop, the lead reads the code

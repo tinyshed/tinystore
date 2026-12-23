@@ -2,7 +2,7 @@ namespace kv
 
 // contract: DUR-02
 test "a transaction commits what it wrote or nothing" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let accounts: Bucket<i64> = f.kv.bucket("accounts")?
@@ -18,13 +18,13 @@ test "a transaction commits what it wrote or nothing" {
             log.set_in(mut tx, "2", "moved a")?
             fail base.Error.new(.Invalid, "changed its mind")
         } })
-        assert kind_of_error(refused) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(refused) == .Some(base.Kind.Invalid)
         assert !log.has("2")?
     }
 }
 
 test "a transaction reads its own writes" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let notes: Bucket<str> = f.kv.bucket("notes")?
@@ -40,7 +40,7 @@ test "a transaction reads its own writes" {
 
 // contract: KV-12
 test "of two transactions taking the last item one gets it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let stock: Bucket<i64> = f.kv.bucket("stock")?
@@ -71,19 +71,19 @@ priv fn buy(mut tx: sqlite.Connection, stock: Bucket<i64>, orders: Bucket<str>, 
 
 // contract: DUR-07
 test "a call made around a transaction from inside it fails rather than waits" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let notes: Bucket<str> = f.kv.bucket("notes")?
-        assert kind_of_error(try f.kv.transaction({ _ => try notes.set("a", "outside") })) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.transaction({ _ => try notes.get("a") })) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.transaction({ _ => try notes.set("a", "outside") })) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.transaction({ _ => try notes.get("a") })) == .Some(base.Kind.Invalid)
         let nested = try f.kv.transaction({ _ => try f.kv.transaction({ _ => .Ok(1i64) }) })
-        assert kind_of_error(nested) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(nested) == .Some(base.Kind.Invalid)
     }
 }
 
 test "a take that fails inside a transaction keeps its value and the rest goes on" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let texts: Bucket<str> = f.kv.bucket("mixed")?
@@ -91,7 +91,7 @@ test "a take that fails inside a transaction keeps its value and the rest goes o
         let numbers: Bucket<i64> = f.kv.bucket("mixed")?
         let notes: Bucket<str> = f.kv.bucket("notes")?
         let kind = f.kv.transaction { mut tx => try {
-            let taken = kind_of_error(try numbers.take_in(mut tx, "a"))
+            let taken = testing.kind_of(try numbers.take_in(mut tx, "a"))
             notes.set_in(mut tx, "after", "kept")?
             taken
         } }?
@@ -102,7 +102,7 @@ test "a take that fails inside a transaction keeps its value and the rest goes o
 }
 
 test "counters join a transaction" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let hits = f.kv.counters("hits")?
@@ -119,20 +119,20 @@ test "counters join a transaction" {
 }
 
 test "a handle of another store is refused" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let other = fixture()?
         defer other.close()
         let elsewhere: Bucket<i64> = other.kv.bucket("notes")?
         let refused = try f.kv.transaction({ mut tx => try elsewhere.set_in(mut tx, "a", 1) })
-        assert kind_of_error(refused) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(refused) == .Some(base.Kind.Invalid)
     }
 }
 
 // contract: DUR-02
 test "a key call inside a transaction commits with it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let notes: Bucket<str> = f.kv.bucket("notes")?
@@ -144,7 +144,7 @@ test "a key call inside a transaction commits with it" {
             notes.set_in(mut tx, "a", "two", at_seen)?
             notes.set_in(mut tx, "a", "three", at_seen)?
         } })
-        assert kind_of_error(stale) == .Some(base.Kind.Conflict)
+        assert testing.kind_of(stale) == .Some(base.Kind.Conflict)
         assert notes.get("a")? == .Some("one")
         assert !notes.has("b")?
     }
@@ -152,7 +152,7 @@ test "a key call inside a transaction commits with it" {
 
 // contract: KV-05
 test "a version taken in a transaction is not taken again" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let notes: Bucket<i64> = f.kv.bucket("notes")?
@@ -164,7 +164,7 @@ test "a version taken in a transaction is not taken again" {
 
 // contract: KV-07
 test "a read of an idle key in a transaction renews it" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?

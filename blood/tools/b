@@ -17,10 +17,11 @@ case $lane in
     sqlite) packages="base sqlite" ;;
     store) packages="base sqlite store" ;;
     compress) packages="base compress" ;;
-    kv) packages="base sqlite store kv" ;;
-    records | metrics | search) packages="base sqlite store compress $lane" ;;
-    bench-kv) packages="base sqlite store kv bench" ;;
-    all) packages="base sqlite store compress kv records metrics search bench" ;;
+    testing) packages="base sqlite store testing" ;;
+    kv) packages="base sqlite store testing kv" ;;
+    records | metrics | search) packages="base sqlite store testing compress $lane" ;;
+    bench-kv) packages="base sqlite store testing kv bench" ;;
+    all) packages="base sqlite store testing compress kv records metrics search bench" ;;
     *) echo "b: no lane $lane" >&2; exit 2 ;;
 esac
 from=/src/blood

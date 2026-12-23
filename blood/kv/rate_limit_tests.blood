@@ -7,7 +7,7 @@ priv fn says(allowance: Allowance, ok: bool, left: u64) -> bool {
 
 // contract: KV-09
 test "a rate limit lets a burst through then its rate" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let api = f.kv.rate_limit("api", 3, std.time.seconds(3))?.under("tenant-7")?
@@ -27,7 +27,7 @@ test "a rate limit lets a burst through then its rate" {
 
 // contract: KV-09
 test "requests asked together pass together or not at all" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let uploads = f.kv.rate_limit("uploads", 10, SECOND)?
@@ -36,13 +36,13 @@ test "requests asked together pass together or not at all" {
         assert says(refused, false, 3)
         assert refused.retry_at == .Some(store.now_millis() + 100)
         assert says(uploads.allow("k", 3)?, true, 0)
-        assert kind_of_error(try uploads.allow("k", 11)) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try uploads.allow("k", 0)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try uploads.allow("k", 11)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try uploads.allow("k", 0)) == .Some(base.Kind.Invalid)
     }
 }
 
 test "a rate limits times outlive a restart" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         let used = try { f.kv.rate_limit("login", 2, MINUTE)?.allow("ip", 2)? }
         let again = f.reopen()?
@@ -55,7 +55,7 @@ test "a rate limits times outlive a restart" {
 }
 
 test "a quiet key is forgotten once its time has come" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let api = f.kv.rate_limit("api", 1, SECOND, .Some(5))?
@@ -71,7 +71,7 @@ test "a quiet key is forgotten once its time has come" {
 
 // contract: KV-09
 test "requests racing for a key pass no more than the burst" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let race = f.kv.rate_limit("race", 50, minutes(60))?
@@ -86,23 +86,23 @@ test "requests racing for a key pass no more than the burst" {
 }
 
 test "a rate limit without a rate does not open" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let none = std.time.seconds(0)
-        assert kind_of_error(try f.kv.rate_limit("bad", 0, SECOND)) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.rate_limit("bad", 5, none)) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.rate_limit("bad", 2, std.time.nanos(1))) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.rate_limit("bad", 1, SECOND, .Some(0))) == .Some(base.Kind.Invalid)
-        assert kind_of_error(try f.kv.rate_limit("bad", 1, minutes(100 * 365 * 24 * 60))) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("bad", 0, SECOND)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("bad", 5, none)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("bad", 2, std.time.nanos(1))) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("bad", 1, SECOND, .Some(0))) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("bad", 1, minutes(100 * 365 * 24 * 60))) == .Some(base.Kind.Invalid)
         let _ = f.kv.bucket<i64>("taken")?
-        assert kind_of_error(try f.kv.rate_limit("taken", 1, SECOND)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.kv.rate_limit("taken", 1, SECOND)) == .Some(base.Kind.Invalid)
     }
 }
 
 // contract: KV-09
 test "peek uses nothing and reset gives a key its whole burst" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         let login = f.kv.rate_limit("login", 3, MINUTE)?
@@ -116,7 +116,7 @@ test "peek uses nothing and reset gives a key its whole burst" {
 }
 
 test "a key due past a smaller burst has none left" {
-    provide { Testing } {
+    provide { testing.Services } {
         let f = fixture()?
         defer f.close()
         assert f.kv.rate_limit("api", 1, SECOND, .Some(5))?.allow("k", 5)?.ok
