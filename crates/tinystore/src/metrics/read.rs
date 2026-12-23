@@ -160,12 +160,11 @@ fn in_order(points: &[Point]) -> Result<()> {
 /// A series' samples in its window, before where a page stopped taking it;
 /// none when it has none there.
 fn within(series: &Taken, points: &[Point]) -> Option<Series> {
-    let from = series.window.from;
-    let within: Vec<Sample> = points
-        .iter()
-        .filter(|point| point.at >= from && point.at < series.until)
-        .map(|point| Sample { at: from_unix_millis(point.at), value: point.value })
-        .collect();
+    // The points are in order, so a search finds the window and its samples are allocated once.
+    let first = points.partition_point(|point| point.at < series.window.from);
+    let past = first + points[first..].partition_point(|point| point.at < series.until);
+    let sample = |point: &Point| Sample { at: from_unix_millis(point.at), value: point.value };
+    let within: Vec<Sample> = points[first..past].iter().map(sample).collect();
     if within.is_empty() {
         return None;
     }
