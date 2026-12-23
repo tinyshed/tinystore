@@ -55,3 +55,25 @@ uninitialized or already-moved slot" at `finish`.
 **Way round:** put the call with the closure in a function of its own.
 **Worth knowing:** a green `check` is not enough, the refusal comes from the
 step after it.
+
+## A function that returns views and also changes a parameter
+
+    fn narrowed(shared: Shared, body: [u8], mut expander: Expander) -> Block { … }
+
+    let block = narrowed(shared, body, mut expander)?
+    block.events(mut expander)?
+
+`Block` holds views of `shared` and `body` only, and the checker sees that. The
+lowering believes it also borrows `expander` and refuses the second line with
+"LenderKilled". `from { shared, body }` on the function does not help.
+
+**Way round:** a function that returns views takes nothing `mut`. Open the block
+in one function and change the expander in the next.
+
+## A test that reads the real clock may be refused
+
+`std.perf.now_ns` in a test ends with "a foreign call answers only a program
+run, not compile-time evaluation", whatever the test provides, `std.sys.Host`
+included. The checker decides by itself where a test runs, and one without
+tasks or C runs in its own machine. **Way round:** have such a test start tasks,
+or give the time as an argument.
