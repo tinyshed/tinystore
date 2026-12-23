@@ -140,3 +140,47 @@ above and of memory:
   expiry: they need the pages given back.
 - `a file this release wrote is refused by the steps v0 3 0 knows`: about older
   releases of the Rust.
+
+## records
+
+Left out by the brief: loggers, other programs' lines, outboxes, polls and tails,
+sessions, repair, delete. And besides:
+
+- **Aggregates, `largest`, `all()`**, the lists of streams and of fields. Instead of
+  `all()` ask for pages with `after`.
+- **REC-14**: segments packed before the Rust's v0.6 have no counts of their keys,
+  and nobody adds them here. Nothing we have shows these counts yet.
+- **REC-22**: a condition from an SQL statement.
+- **REC-27**: `top` holds every different value in memory without a limit. There is
+  no memory budget here at all, so packing does not make smaller segments when
+  memory is short either.
+- **REC-26**: `top` counts `1.0` and `1.00` apart, and so objects with their keys in
+  another order. The Rust reads the values first.
+- **Reading ahead** on several threads. A page is read by the caller alone.
+- **Free pages** are not given back to the disk after packing.
+- **Damaged rows** are passed over silently until the next start. No log, no list.
+  A damaged head row also makes its stream pack at every `maintain`, not once an
+  hour, so its segments come out small.
+- **Maintenance does not run by itself**: call `Records.maintain`.
+- **Durability** is the store's, `Full` by default. The Rust's records use `Os`
+  unless told otherwise. Set it before you compare the speed of an append.
+- **Cancelling a read.**
+- **A level out of range** in a damaged block is cut to 32 bits, not refused. In a
+  head row it is refused.
+
+Tests of the Rust with no test of the same name here, besides those of the parts
+above and of memory:
+
+- `a block of version 3 …` and `… version 4 …`: one test, `blocks of versions 3 and 4
+  read as they were written`.
+- `a file v0.1.0 wrote reads and polls …`: the reading half. That v0.1.0 refuses the
+  file afterwards needs v0.1.0.
+- `a late segment merges after one that ends at its time and a poll …`: without the
+  poll. `appends of one id at once …`: without the tail.
+- `what a read looks for is found in a block as in a head`: many tests here read
+  everything twice, waiting and packed.
+- `conditions compare by their values`: conditions are not compared here.
+- `byte strings come back whatever bytes they hold`: only texts are stored so here.
+- `a line's level …` and `a colour marks …`: about other programs' lines.
+- `three reads of a packed corpus`, `a corpus by its columns`, `one small event under
+  zstd`, `a thousand lines …`, `what a stream leaves in its file`: measurements.

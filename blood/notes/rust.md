@@ -1,5 +1,28 @@
 # What the Rust could do better
 
+## search: a purge can damage a large index. **A bug, in every release since 0.10.0**
+
+`search/purge.rs`, `take_out_of_run`: `written.len() as u16`. Taking a document
+out widens the gap between its neighbours, and a block packs every gap as wide as
+its widest, so blocks grow: 128 documents in a row take 3 bytes, and 19 once one
+of them is gone. A run of 32 KiB may grow past 64 KiB, and then a block's place
+no longer fits and is cut without a word. From then on every search of that word
+fails as corrupt.
+
+**Reproduced** on `3b8989dd`, release build: 230,000 documents that share a word,
+3594 of them deleted, one `maintain`. Before it 230,000 are found, after it:
+
+    index notes: key 1: block at document 167681: run 4294967296: a piece's
+    directory: a block placed past the next or past its run's end: corrupt
+
+It takes a large index, a word that almost every document has, and deletes or
+changes spread over it. The documents themselves stay whole, so rebuilding the
+index repairs it.
+
+Neon found it while reviewing the port, which had copied it. Fixed on the branch
+`kv-finds` with a test that fails without the fix: the run is cut in two, as a
+merge does it. The bytes of the file keep their layout.
+
 ## kv: a set in a bucket with a ttl could be one statement
 
 `kv/bucket.rs`, `PutCell::write`. A `set` in a bucket with a ttl reads the cell
