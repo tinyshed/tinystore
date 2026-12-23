@@ -1,0 +1,24 @@
+/// What a rate limit or a quota answers.
+namespace kv
+
+pub struct Allowance {
+    /// Whether the request may go on.
+    pub ok: bool
+    /// How many more would pass now.
+    pub left: u64
+    /// When to try again, in milliseconds since 1970. Nothing if it passed.
+    pub retry_at: Option<i64>
+    /// The windows of a quota, in the order you gave them. Empty for a rate
+    /// limit.
+    pub windows: Vec<WindowUse>
+}
+
+/// How much of one window of a quota is used.
+pub struct WindowUse {
+    pub name: str
+    pub used: u64
+    pub limit: u64
+    pub left: u64
+    /// When it starts again from 0. Nothing if it has not started.
+    pub resets_at: Option<i64>
+}

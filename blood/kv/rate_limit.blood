@@ -1,0 +1,109 @@
+/// Lets requests through at a steady rate, with room for a burst.
+///
+///     let api = kv.rate_limit("api", 100, std.time.seconds(1))?
+///     if !api.allow(user)?.ok { .. }
+///
+/// For each key we keep one number: the time at which its next request is due.
+/// So there are no windows with edges, where twice the rate could slip through.
+/// (The books call this the generic cell rate algorithm.)
+namespace kv
+
+pub struct RateLimit {
+    priv scope: Scope
+    priv rate: Rate
+}
+
+@derive(Copy)
+struct Rate {
+    /// Nanoseconds from one request to the next.
+    interval: i64
+    burst: i64
+}
+
+/// Lets `count` requests of a key through every `per`. `burst` is how many may
+/// come at once: `count`, unless you say otherwise.
+pub fn Kv.rate_limit(
+    kv: Kv,
+    name: str,
+    count: u64,
+    per: std.time.Duration,
+    burst: Option<u64> = .None,
+) -> RateLimit needs { sqlite.Lib } fails { base.Error } {
+    let rate = new_rate(count, per, burst ?? count) catch { error => fail error.within("kv rate limit $name") }
+    RateLimit { scope: Scope.open(kv, name, .RateLimit)?, rate }
+}
+
+/// The same limit, but `owner` has keys of its own.
+pub fn RateLimit.under(limit: RateLimit, owner: str) -> RateLimit fails { base.Error } {
+    RateLimit { scope: limit.scope.under(owner)?, rate: limit.rate }
+}
+
+/// Asks for `n` requests at once: all of them pass or none. Asking for more
+/// than the burst is `Invalid`, since that would never pass.
+pub fn RateLimit.allow(limit: RateLimit, key: str, n: u64 = 1) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    if n == 0 || n > limit.rate.burst.to_u64() {
+        let error = base.Error.new(.Invalid, "$n requests at once: ask for 1 to ${limit.rate.burst}, the burst")
+        fail limit.scope.at_key(key, error)
+    }
+    let write = Write.Allow { target: limit.scope.target(key)?, rate: limit.rate, n: n.to_i64(), nanos: store.now_nanos() }
+    limit.scope.write(key, move write)?.allowance()?
+}
+
+/// Whether one request would pass now. Uses nothing.
+pub fn RateLimit.peek(limit: RateLimit, key: str) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let found = limit.scope.look(key, store.now_millis())?
+    let due = number_in(found) catch { error => fail limit.scope.at_key(key, error) }
+    let (allowance, _) = limit.rate.decide(due, store.now_nanos(), 1)
+    allowance
+}
+
+/// Gives the key its whole burst back.
+pub fn RateLimit.reset(limit: RateLimit, key: str) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = limit.scope.delete(key)?
+}
+
+/// Carries out `Write.Allow`. A refused request changes nothing, so it does
+/// not wait for the disk.
+fn allow(mut c: sqlite.Connection, revision: Revision, target: Target, rate: Rate, n: i64, nanos: i64) -> Allowance needs { sqlite.Lib } fails { base.Error } {
+    let due = number_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let (allowance, next) = rate.decide(due, nanos, n)
+    if allowance.ok {
+        // Once its next request is due, a key is like one never seen.
+        put_at(mut c, revision, target, .Int(next), round_up_to_millis(next))?
+    }
+    allowance
+}
+
+/// The algorithm. `due` is when the key's next request is due, 0 if we have
+/// not seen it. Returns the answer and the new `due`.
+///
+///     interval 10 ms, burst 3
+///     now 0, due 0:      next is 10 ms, not past 30 ms: ok, 2 left
+///     now 0, due 30 ms:  next is 40 ms, past 30 ms: try again in 10 ms
+fn Rate.decide(rate: Rate, due: i64, now: i64, n: i64) -> (Allowance, i64) {
+    let start = std.num.max(due, now)
+    // Saturating, because `due` comes from the file and could be anything.
+    let next = start.saturating_add(n * rate.interval)
+    let most = now + rate.burst * rate.interval
+    if next <= most {
+        let left = ((most - next) / rate.interval).to_u64()
+        return (Allowance { ok: true, left, retry_at: .None, windows: [] }, next)
+    }
+    // `start` is past `most` if the burst was bigger before, or the clock went back.
+    let left = (std.num.max(most - start, 0) / rate.interval).to_u64()
+    let retry_at = round_up_to_millis(now.saturating_add(next - most))
+    (Allowance { ok: false, left, retry_at: .Some(retry_at), windows: [] }, due)
+}
+
+/// Refuses rates that make no sense, and bursts so long that times would not
+/// fit a number.
+priv fn new_rate(count: u64, per: std.time.Duration, burst: u64) -> Rate fails { base.Error } {
+    if count == 0 || per.ns <= 0 { fail base.Error.new(.Invalid, "a rate is at least one request in some time") }
+    if count > per.ns.to_u64() { fail base.Error.new(.Invalid, "a rate of more than one request a nanosecond") }
+    if burst == 0 { fail base.Error.new(.Invalid, "a burst of 0") }
+    let interval = per.ns / count.to_i64()
+    if burst > (std.i64.MAX / 4 / interval).to_u64() {
+        fail base.Error.new(.Invalid, "a burst of $burst, one every $interval ns, is longer than we can count")
+    }
+    Rate { interval, burst: burst.to_i64() }
+}

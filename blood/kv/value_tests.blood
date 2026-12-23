@@ -1,0 +1,106 @@
+namespace kv
+
+@derive(Copy, Eq, std.Json)
+enum Plan {
+    Free
+    Paid { seats: u32 }
+}
+
+/// Writes a value, checks its row, and reads it back.
+priv fn comes_back<V: Value + Eq>(value: V, row: Row) -> bool fails { base.Error } {
+    let kept = Value.to_row(value)?
+    let back: V = Value.from_row(kept)?
+    kept == row && back == value
+}
+
+priv fn why_not<V: Value>(row: Row) -> str {
+    match try Value.from_row<V>(row) {
+        .Ok(_) => "it was read"
+        .Err(error) => "$error"
+    }
+}
+
+test "a primitive is kept as its row" {
+    assert Value.to_row(())? == .Nothing
+    let _: () = Value.from_row(.Nothing)?
+    assert comes_back(true, .Int(1))?
+    assert comes_back(-7i64, .Int(-7))?
+    assert comes_back(std.u32.MAX, .Int(4_294_967_295))?
+    assert comes_back(1u64 << 63, .Bytes(b"\x05\x80\x00\x00\x00\x00\x00\x00\x00"))?
+    assert comes_back("hé", .Bytes(b"\x01\x68\xc3\xa9"))?
+    assert comes_back("", .Bytes(b"\x01"))?
+    let bytes: Vec<u8> = b"\x00\x01\xff"
+    assert comes_back(bytes, .Bytes(b"\x02\x00\x01\xff"))?
+    assert comes_back(Option<i64>.None, .Nothing)?
+    assert comes_back(Option<i64>.Some(5), .Int(5))?
+}
+
+// contract: KV-01
+test "a some that holds nothing is refused rather than read back as none" {
+    let nested: Option<Option<i64>> = .Some(.None)
+    assert (try Value.to_row(nested)).is_err()
+    let unit: Option<()> = .Some(())
+    assert (try Value.to_row(unit)).is_err()
+    let full: Option<Option<i64>> = .Some(.Some(5))
+    assert comes_back(full, .Int(5))?
+}
+
+// contract: KV-01
+test "a float keeps its bits" {
+    assert Value.to_row(-0.0f64)? == .Bytes(b"\x04\x80\x00\x00\x00\x00\x00\x00\x00")
+    assert comes_back(std.f64.INFINITY, .Bytes(b"\x04\x7f\xf0\x00\x00\x00\x00\x00\x00"))?
+    assert comes_back(1.5f32, .Bytes(b"\x06\x3f\xc0\x00\x00"))?
+    let quiet_nan_with_payload = std.f64.from_bits(0x7ff8_0000_0000_0001)
+    let kept: f64 = Value.from_row(Value.to_row(quiet_nan_with_payload)?)?
+    assert kept.to_bits() == 0x7ff8_0000_0000_0001
+}
+
+test "a compound value is kept as json" {
+    assert Value.to_row(session(42))? == .Bytes(b"\x03{\"user\":42,\"device\":\"phone\"}")
+    let back: Json<Session> = Value.from_row(Value.to_row(session(42))?)?
+    assert back.value == session(42).value
+    assert Value.to_row(Json { value: Plan.Free })? == .Bytes(b"\x03\"Free\"")
+    assert Value.to_row(Json { value: Plan.Paid(3) })? == .Bytes(b"\x03{\"Paid\":{\"seats\":3}}")
+}
+
+test "a row that is not the type says what it holds" {
+    assert why_not<str>(.Int(3)).contains("text from a row of an integer")
+    assert why_not<f64>(.Bytes(b"\x04\x01\x02")).contains("an f64 from 2 bytes rather than 8")
+    assert why_not<bool>(.Int(2)).contains("a bool from the integer 2")
+    assert why_not<u32>(.Int(-1)).contains("the integer -1")
+    assert why_not<i64>(.Bytes(b"")).contains("no bytes")
+}
+
+// contract: ERR-03, KV-01
+test "a value read as another kind than it was written is refused not guessed" {
+    let kept = Value.to_row(session(1))?
+    assert why_not<str>(kept).contains("text from a row of JSON")
+    assert why_not<Vec<u8>>(kept).contains("bytes from a row of JSON")
+    let text = Value.to_row("{\"user\":1,\"device\":\"a\"}")?
+    assert why_not<Json<Session>>(text).contains("JSON from a row of text")
+    assert why_not<Vec<u8>>(text).contains("bytes from a row of text")
+    assert why_not<u64>(Value.to_row(1.0f64)?).contains("a u64 from a row of an f64")
+}
+
+test "json with anything after the value is refused" {
+    assert why_not<Json<Session>>(.Bytes(b"\x03{\"user\":1,\"device\":\"a\"} x")) != "it was read"
+}
+
+/// The rows of testdata/kv/values.json, which every language is tested with.
+// contract: KV-02
+test "every language writes and reads the same rows" {
+    assert comes_back("hé", .Bytes(b"\x01\x68\xc3\xa9"))?
+    let bytes: Vec<u8> = b"\x00\xff"
+    assert comes_back(bytes, .Bytes(b"\x02\x00\xff"))?
+    assert comes_back(1.5f64, .Bytes(b"\x04\x3f\xf8\x00\x00\x00\x00\x00\x00"))?
+    assert comes_back(-2.25f64, .Bytes(b"\x04\xc0\x02\x00\x00\x00\x00\x00\x00"))?
+    assert comes_back(5u64, .Bytes(b"\x05\x00\x00\x00\x00\x00\x00\x00\x05"))?
+    assert comes_back(std.u64.MAX, .Bytes(b"\x05\xff\xff\xff\xff\xff\xff\xff\xff"))?
+    assert comes_back(1.0f32, .Bytes(b"\x06\x3f\x80\x00\x00"))?
+    assert comes_back(-2.25f32, .Bytes(b"\x06\xc0\x10\x00\x00"))?
+    assert why_not<str>(.Bytes(b"\x03\"x\"")).contains("text from a row of JSON")
+    assert why_not<Json<Session>>(.Bytes(b"\x01{\"user\":42}")).contains("JSON from a row of text")
+    assert why_not<Vec<u8>>(.Bytes(b"\x01ab")).contains("bytes from a row of text")
+    assert why_not<f64>(.Bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00\x00")).contains("from a row of bytes")
+    assert why_not<f32>(.Bytes(b"\x05\x00\x00\x00\x00\x00\x00\x00\x05")).contains("an f32 from a row of a u64")
+}

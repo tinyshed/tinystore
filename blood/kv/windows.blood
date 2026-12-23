@@ -1,0 +1,95 @@
+/// How a quota counts, and how a key's row looks:
+///
+///     {"session":[37,1800018000000],"weekly":[120,1800604800000]}
+///
+/// The names are in order, and each has its uses and when it ends.
+namespace kv
+
+/// What a key used of one window.
+struct Used {
+    name: str
+    count: u64
+    /// When the window ends, in milliseconds since 1970. 0 if it has not
+    /// started.
+    resets: i64
+}
+
+/// Whether `n` more fit in every window, and what is used after that. With `n`
+/// of 0 it only says whether one more would fit.
+///
+/// Windows the key has but the quota no longer does are dropped.
+fn decide_use(windows: Vec<Window>, used: Vec<Used>, now: i64, n: u64) -> (Allowance, Vec<Used>) {
+    let asked = std.num.max(n, 1)
+    let next: Vec<Used> = [current_use(used, window.name, now) for window in windows]
+    let retry_at: Option<i64> = .None
+    for i in 0..windows.len() {
+        if !has_room(windows[i].limit, next[i].count, asked) {
+            retry_at = .Some(std.num.max(retry_at ?? 0, next[i].resets))
+        }
+    }
+    let ok = retry_at.is_none()
+    if ok && n > 0 {
+        for i in 0..windows.len() { count_use(mut next[i], windows[i], now, n) }
+    }
+    let shown = [shown_use(windows[i], next[i]) for i in 0..windows.len()]
+    let left = std.u64.MAX
+    for one in shown { left = std.num.min(left, one.left) }
+    (Allowance { ok, left, retry_at, windows: shown }, next)
+}
+
+/// Gives back `n` uses in every window that has not ended.
+fn refunded(used: Vec<Used>, now: i64, n: u64) -> Vec<Used> {
+    [Used { name: one.name.clone(), count: one.count.saturating_sub(n), resets: one.resets } for one in used if one.resets > now]
+}
+
+/// A window that has ended is like one that never started.
+priv fn current_use(used: Vec<Used>, name: str, now: i64) -> Used {
+    for one in used {
+        if one.name == name && one.resets > now { return one.clone() }
+    }
+    Used { name: name.clone(), count: 0, resets: 0 }
+}
+
+/// Written so that it cannot overflow: a limit may be the biggest number.
+priv fn has_room(limit: u64, count: u64, asked: u64) -> bool { asked <= limit && count <= limit - asked }
+
+priv fn count_use(mut used: Used, window: Window, now: i64, n: u64) {
+    used.count += n
+    if used.resets == 0 { used.resets = after(now, window.span) }
+}
+
+priv fn shown_use(window: Window, used: Used) -> WindowUse {
+    WindowUse {
+        name: window.name.clone()
+        used: used.count
+        limit: window.limit
+        left: window.limit.saturating_sub(used.count)
+        resets_at: if used.resets == 0 { .None } else { .Some(used.resets) }
+    }
+}
+
+/// The names need no escaping: they are letters, digits and `_`.
+fn used_to_json(used: Vec<Used>) -> Vec<u8> {
+    let sorted = used.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let json = "{"
+    for i in 0..sorted.len() {
+        if i > 0 { json.push(",") }
+        json.push("\"${sorted[i].name}\":[${sorted[i].count},${sorted[i].resets}]")
+    }
+    json.push("}")
+    std.bytes.of_str(json)
+}
+
+fn used_from_json(json: [u8]) -> Vec<Used> fails { base.Error } {
+    try {
+        let used: Vec<Used> = []
+        let fields = std.json.Cursor.new(json)
+        while fields.next_field()? is .Some(field) {
+            let count = field.value.index(0)?.as_u64()?
+            let resets = field.value.index(1)?.as_i64()?
+            used.push(Used { name: std.text.from_utf8_slice(field.key_raw)?, count, resets })
+        }
+        used
+    } catch { std.json.Bad { .. } | std.Malformed { .. } => fail base.Error.new(.Corrupt, "its row holds no windows") }
+}

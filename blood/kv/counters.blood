@@ -1,0 +1,71 @@
+/// Numbers by key that add up: hits, attempts, uses.
+///
+///     let attempts = kv.counters("attempts", .Some(std.time.seconds(900)))?
+///     if attempts.under("ip")?.add("10.0.0.1", 1)? > 5 { .. }
+namespace kv
+
+/// A counter that is not there holds 0.
+pub struct Counters {
+    priv scope: Scope
+    priv ttl: Option<std.time.Duration>
+}
+
+/// Opens counters. With a `ttl` each one starts again from 0 that long after
+/// its first add. Later adds do not move the end.
+pub fn Kv.counters(kv: Kv, name: str, ttl: Option<std.time.Duration> = .None) -> Counters needs { sqlite.Lib } fails { base.Error } {
+    if ttl is .Some(span) {
+        check_expiry(.Ttl(span)) catch { error => fail error.within("kv counters $name") }
+    }
+    Counters { scope: Scope.open(kv, name, .Counters)?, ttl }
+}
+
+/// The same counters, but only those of `owner`.
+pub fn Counters.under(counters: Counters, owner: str) -> Counters fails { base.Error } {
+    Counters { scope: counters.scope.under(owner)?, ttl: counters.ttl }
+}
+
+/// Adds `n`, which may be negative, and returns the new number. If that does
+/// not fit an `i64` it fails with `Limit`, and the counter stays as it was.
+pub fn Counters.add(counters: Counters, key: str, n: i64) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    counters.scope.write(key, counters.add_write(key, n)?)?.sum()?
+}
+
+pub fn Counters.get(counters: Counters, key: str) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let found = counters.scope.look(key, store.now_millis())?
+    number_in(found) catch { error => fail counters.scope.at_key(key, error) }
+}
+
+/// Returns whether the counter was there.
+pub fn Counters.delete(counters: Counters, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    counters.scope.delete(key)?
+}
+
+/// Deletes every counter of this branch and of those below it.
+pub fn Counters.clear(counters: Counters) needs { sqlite.Lib } fails { base.Error } {
+    counters.scope.clear()?
+}
+
+fn Counters.add_write(counters: Counters, key: str, n: i64) -> Write needs { std.sys.Clock } fails { base.Error } {
+    let target = counters.scope.target(key)?
+    let expires: Option<i64> = if counters.ttl is .Some(ttl) { .Some(after(target.now, ttl)) } else { .None }
+    .Add { target, n, expires }
+}
+
+/// The number a cell holds, 0 if there is none.
+fn number_in(found: Option<Cell>) -> i64 fails { base.Error } {
+    match found {
+        .None => 0
+        .Some(cell) => match cell.row {
+            .Int(value) => value
+            _ => fail base.Error.new(.Corrupt, "its row holds no integer")
+        }
+    }
+}
+
+/// Carries out `Write.Add`.
+fn add(mut c: sqlite.Connection, revision: Revision, target: Target, n: i64, expires: Option<i64>) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let .Some(sum) = add_to_cell(mut c, target, revision.next(), expires, n)? else {
+        fail base.Error.new(.Limit, "adding $n does not fit an i64")
+    }
+    sum
+}

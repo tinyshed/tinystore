@@ -1,0 +1,166 @@
+/// Every change kv can make to its file, and how each is made.
+///
+/// A write is a value because many callers share one commit: whoever commits
+/// runs the writes of the others too. So a write carries all it needs, the
+/// time included.
+namespace kv
+
+enum Write {
+    Put(Put)
+    Delete(Target)
+    Expire { target: Target, expires: i64 }
+    Renew(Renewal)
+    /// Adds to a counter. A new one starts at 0 and gets `expires`.
+    Add { target: Target, n: i64, expires: Option<i64> }
+    /// Asks a rate limit for `n` requests.
+    Allow { target: Target, rate: Rate, n: i64, nanos: i64 }
+    /// Asks a quota for `n` uses.
+    Use { target: Target, windows: Vec<Window>, n: u64 }
+    Refund { target: Target, n: u64 }
+    Clear { bucket: i64, prefix: Vec<u8> }
+    DeleteExpired { now: i64, most: u64 }
+    DeleteHidden { mark: Mark, most: u64 }
+}
+
+enum Answer {
+    Done
+    /// Whether it happened: a key was there, or a new one was written.
+    Bool(bool)
+    /// How many keys were deleted.
+    Count(u64)
+    /// What a counter holds now.
+    Sum(i64)
+    Allowance(Allowance)
+}
+
+/// One key, and what must be true of it.
+struct Target {
+    bucket: i64
+    path: Vec<u8>
+    now: i64
+    /// Only if the key is still at this version, otherwise `Conflict`.
+    if_version: Option<Version> = .None
+}
+
+/// A longer life for a key that was read. It says which cell was read, so that
+/// a key written again meanwhile keeps the expiry it got.
+struct Renewal {
+    bucket: i64
+    path: Vec<u8>
+    now: i64
+    version: i64
+    /// The expiry the cell had.
+    seen: i64
+    expires: i64
+}
+
+/// Carries one write out. The only place that knows them all.
+fn apply(mut c: sqlite.Connection, revision: Revision, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    match write {
+        .Put(put) => .Bool(put.apply(mut c, revision)?)
+        .Delete(target) => .Bool(delete(mut c, target)?)
+        .Expire { target, expires } => .Bool(expire(mut c, target, expires)?)
+        .Renew(renewal) => .Bool(renew_cell(mut c, renewal)?)
+        .Add { target, n, expires } => .Sum(add(mut c, revision, target, n, expires)?)
+        .Allow { target, rate, n, nanos } => .Allowance(allow(mut c, revision, target, rate, n, nanos)?)
+        .Use { target, windows, n } => .Allowance(use_quota(mut c, revision, target, windows, n)?)
+        .Refund { target, n } => {
+            refund_quota(mut c, revision, target, n)?
+            .Done
+        }
+        .Clear { bucket, prefix } => {
+            clear(mut c, revision, bucket, prefix)?
+            .Done
+        }
+        .DeleteExpired { now, most } => .Count(delete_expired(mut c, now, most)?)
+        .DeleteHidden { mark, most } => .Count(delete_hidden(mut c, mark, most)?)
+    }
+}
+
+/// About how many bytes the write adds to its commit.
+fn Write.size(write: Write) -> u64 {
+    match write {
+        .Put(put) => put.row.size()
+        _ => 0
+    }
+}
+
+fn Answer.bool(answer: Answer) -> bool fails { base.Error } {
+    match answer {
+        .Bool(value) => value
+        _ => fail wrong_answer()
+    }
+}
+
+fn Answer.count(answer: Answer) -> u64 fails { base.Error } {
+    match answer {
+        .Count(value) => value
+        _ => fail wrong_answer()
+    }
+}
+
+fn Answer.sum(answer: Answer) -> i64 fails { base.Error } {
+    match answer {
+        .Sum(value) => value
+        _ => fail wrong_answer()
+    }
+}
+
+fn Answer.allowance(move answer: Answer) -> Allowance fails { base.Error } {
+    match move answer {
+        .Allowance(value) => value
+        _ => fail wrong_answer()
+    }
+}
+
+priv fn wrong_answer() -> base.Error { base.Error.new(.Internal, "a write answered as another one") }
+
+/// The key's cell, if it is there and at the version asked for.
+fn live_target(mut c: sqlite.Connection, target: Target) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
+    let live = only_live(current_cell(mut c, target.bucket, target.path, target.now)?)
+    check_version(version_of(live), target.if_version)?
+    live
+}
+
+/// The row of a key that expired or was cleared may still be there.
+fn only_live(current: Option<Current>) -> Option<Current> {
+    if current is .Some(found) && found.live { current } else { .None }
+}
+
+fn version_of(live: Option<Current>) -> Option<i64> { if live is .Some(found) { .Some(found.version) } else { .None } }
+
+/// `found` is the version the key has now, if it is there.
+fn check_version(found: Option<i64>, wanted: Option<Version>) fails { base.Error } {
+    let .Some(asked) = wanted else { return }
+    let .Some(at) = found else {
+        fail base.Error.new(.Conflict, "not there at version ${asked.revision}")
+    }
+    if at != asked.revision {
+        fail base.Error.new(.Conflict, "at version $at, not ${asked.revision}")
+    }
+}
+
+priv fn delete(mut c: sqlite.Connection, target: Target) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let .Some(live) = live_target(mut c, target)? else { return false }
+    remove_cell(mut c, target.bucket, target.path, live.big)?
+    true
+}
+
+priv fn expire(mut c: sqlite.Connection, target: Target, expires: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    if live_target(mut c, target)?.is_none() { return false }
+    set_expires(mut c, target.bucket, target.path, expires)?
+    true
+}
+
+/// How many keys a clear deletes itself. More than this would keep the writer
+/// busy for too long, so a bigger branch is only marked as cleared: its keys
+/// are gone for every reader at once, and maintenance deletes them later.
+priv const MOST_CLEARED_NOW: u64 = 10_000
+
+priv fn clear(mut c: sqlite.Connection, revision: Revision, bucket: i64, prefix: Vec<u8>) needs { sqlite.Lib } fails { base.Error } {
+    if count_cells(mut c, bucket, prefix, MOST_CLEARED_NOW + 1)? <= MOST_CLEARED_NOW {
+        delete_cells(mut c, bucket, prefix)?
+    } else {
+        mark_cleared(mut c, bucket, prefix, revision.next())?
+    }
+}

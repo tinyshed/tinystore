@@ -1,0 +1,33 @@
+/// The SQL for the names in the file and for its revision.
+namespace kv
+
+/// The id of a name and what it is used for, if it was ever opened.
+fn find_name(mut c: sqlite.Connection, name: str) -> Option<(i64, str)> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, role from _tinystore_kv_buckets where name = ?1")?
+    defer select.reset()
+    select.text(1, name)?
+    if !select.step("a name")? { return .None }
+    .Some((select.int_at(0), select.text_at(1)?))
+}
+
+fn find_or_add_name(mut c: sqlite.Connection, name: str, role: str) -> (i64, str) needs { sqlite.Lib } fails { base.Error } {
+    if find_name(mut c, name)? is .Some(found) { return found }
+    let insert = c.statement("insert into _tinystore_kv_buckets (name, role) values (?1, ?2)")?
+    insert.text(1, name)?
+    insert.text(2, role)?
+    let _ = insert.run("a new name")?
+    (c.last_rowid(), role.clone())
+}
+
+fn last_revision(mut c: sqlite.Connection) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select value from _tinystore_kv_meta where name = 'revision'")?
+    defer select.reset()
+    let _ = select.step("the revision")?
+    select.int_at(0)
+}
+
+fn save_revision(mut c: sqlite.Connection, revision: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_kv_meta set value = ?1 where name = 'revision' and value < ?1")?
+    update.int(1, revision)?
+    let _ = update.run("the revision")?
+}

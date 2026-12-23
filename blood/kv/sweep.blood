@@ -1,0 +1,104 @@
+/// The SQL for clearing branches, and for deleting what nobody can see any
+/// more: expired cells and cells that a big clear hid.
+namespace kv
+
+/// How many cells a branch has, with everything below it, counting no more
+/// than `most`. Includes the ones that expired.
+fn count_cells(mut c: sqlite.Connection, bucket: i64, prefix: [u8], most: u64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select count(*) from (select 1 from _tinystore_kv_cells
+    where bucket = ?1 and path >= ?2 and path < ?3 limit cast(?4 as integer))")?
+    defer select.reset()
+    bind_branch(select, bucket, prefix)?
+    select.int(4, most.to_i64())?
+    let _ = select.step("a clear: its size")?
+    select.int_at(0).to_u64()
+}
+
+fn delete_cells(mut c: sqlite.Connection, bucket: i64, prefix: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_cells
+    where bucket = ?1 and path >= ?2 and path < ?3 returning spill")?
+    bind_branch(delete, bucket, prefix)?
+    let _ = run_and_delete_big(mut c, delete, "a clear")?
+}
+
+/// Hides everything in the branch that was written up to version `cleared`.
+/// `max` because an older mark must not show again what a newer one hid.
+fn mark_cleared(mut c: sqlite.Connection, bucket: i64, prefix: [u8], cleared: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_kv_branches (bucket, prefix, cleared) values (?1, ?2, ?3)
+    on conflict (bucket, prefix) do update set cleared = max(cleared, excluded.cleared)")?
+    bind_key(insert, bucket, prefix)?
+    insert.int(3, cleared)?
+    let _ = insert.run("a clear: its mark")?
+}
+
+/// Deletes up to `most` expired cells, the oldest first.
+fn delete_expired(mut c: sqlite.Connection, now: i64, most: u64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_cells where (bucket, path) in (
+    select bucket, path from _tinystore_kv_cells where expires <= ?1 order by expires limit cast(?2 as integer)
+) returning spill")?
+    delete.int(1, now)?
+    delete.int(2, most.to_i64())?
+    run_and_delete_big(mut c, delete, "expired keys")?
+}
+
+/// A branch that a big clear hid.
+struct Mark {
+    bucket: i64
+    prefix: Vec<u8>
+    /// Everything up to this version is gone.
+    cleared: i64
+}
+
+fn all_marks(mut c: sqlite.Connection) -> Vec<Mark> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select bucket, prefix, cleared from _tinystore_kv_branches")?
+    defer select.reset()
+    let marks: Vec<Mark> = []
+    while select.step("the cleared branches")? {
+        marks.push(Mark { bucket: select.int_at(0), prefix: select.bytes_at(1), cleared: select.int_at(2) })
+    }
+    marks
+}
+
+/// Deletes up to `most` cells that the mark hides, and the mark itself once
+/// none is left.
+fn delete_hidden(mut c: sqlite.Connection, mark: Mark, most: u64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_cells where (bucket, path) in (
+    select bucket, path from _tinystore_kv_cells
+    where bucket = ?1 and path >= ?2 and path < ?3 and version <= ?4 limit cast(?5 as integer)
+) returning spill")?
+    bind_branch(delete, mark.bucket, mark.prefix)?
+    delete.int(4, mark.cleared)?
+    delete.int(5, most.to_i64())?
+    let deleted = run_and_delete_big(mut c, delete, "cleared keys")?
+    if deleted < most { unmark(mut c, mark)? }
+    deleted
+}
+
+/// `cleared` is compared too: a newer clear may have moved the mark on.
+priv fn unmark(mut c: sqlite.Connection, mark: Mark) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_branches where bucket = ?1 and prefix = ?2 and cleared = ?3")?
+    bind_key(delete, mark.bucket, mark.prefix)?
+    delete.int(3, mark.cleared)?
+    let _ = delete.run("a clear: its mark")?
+}
+
+priv fn bind_branch(statement: sqlite.Statement, bucket: i64, prefix: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    bind_key(statement, bucket, prefix)?
+    statement.blob(3, past(prefix))?
+}
+
+/// Runs a delete that returns where the big values were, and deletes those
+/// too. Returns how many cells it deleted.
+priv fn run_and_delete_big(mut c: sqlite.Connection, delete: sqlite.Statement, what: str) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let count: u64 = 0
+    let big: Vec<i64> = []
+    {
+        defer delete.reset()
+        while delete.step(what)? {
+            count += 1
+            if delete.int_or_null_at(0) is .Some(id) { big.push(id) }
+        }
+    }
+    for id in big { delete_big(mut c, id)? }
+    count
+}

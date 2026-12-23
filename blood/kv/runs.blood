@@ -1,0 +1,94 @@
+/// Which keys somebody works on right now, and who waits for them.
+///
+/// This lives in memory only. After a restart nobody works on anything.
+namespace kv
+
+/// A list, not a map, because a map cannot hold channels. It is short: no more
+/// than there are callers.
+struct Runs { priv running: Mutex<Vec<Run>> }
+
+/// One caller at work, and the others who want the same key.
+struct Run {
+    key: Vec<u8>
+    /// The caller's thread. It must not wait for itself.
+    thread: u64
+    waiting: Vec<std.sync.Sink<Ended>>
+}
+
+/// What the waiting callers hear when the work is over.
+enum Ended {
+    /// Look in the file: the answer is there, or the work failed.
+    Look
+    /// The answer could not be saved. Here it is.
+    Unsaved(Row)
+}
+
+/// What `claim` says.
+enum Claim {
+    /// The key is yours. Call `release` when you are done, whatever happens.
+    Yours
+    Ended(Ended)
+}
+
+fn Runs.new() -> Runs { Runs { running: Mutex.new(Vec.new_linear()) } }
+
+/// Takes the key, or waits until the caller who has it is done.
+fn Runs.claim(runs: Runs, key: Vec<u8>) -> Claim fails { base.Error } {
+    let news: std.sync.Channel<Ended> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move news)
+    let me = std.perf.thread_id()
+    let place = runs.running.with { mut running => take_place(mut running, key, me, news) }
+    match place {
+        .First => .Yours
+        .Behind => .Ended(news.recv() catch {
+            std.sync.ChannelClosed { .. } => fail base.Error.new(.Cancelled, "a wait for another run of the key")
+        })
+        .Inside => fail base.Error.new(.Invalid, "a run of a key inside its own run would wait for itself")
+    }
+}
+
+/// Lets the key go and tells everybody who waits. `unsaved` is the answer if
+/// it could not be saved.
+fn Runs.release(runs: Runs, key: Vec<u8>, unsaved: Option<Row>) {
+    let ended = runs.running.with { mut running => take_run(mut running, key) }
+    // Outside the lock: the others wake up and take it at once.
+    if move ended is .Some(run) { tell_all(move run, unsaved) }
+}
+
+/// Call it when nobody can be at work any more.
+fn Runs.close(move runs: Runs) {
+    let Runs { running } = move runs
+    Vec.drain_with(Mutex.into_inner(move running)) { move run => tell_all(move run, .None) }
+}
+
+@derive(Copy)
+priv enum Place { First, Behind, Inside }
+
+priv fn take_place(mut running: Vec<Run>, key: Vec<u8>, me: u64, news: std.sync.Channel<Ended>) -> Place {
+    for i in 0..running.len() {
+        if running[i].key != key { continue }
+        if running[i].thread == me { return .Inside }
+        running[i].waiting.push_linear(news.sink())
+        return .Behind
+    }
+    running.push_linear(Run { key: key.clone(), thread: me, waiting: Vec.new_linear() })
+    .First
+}
+
+priv fn take_run(mut running: Vec<Run>, key: Vec<u8>) -> Option<Run> {
+    for i in 0..running.len() {
+        if running[i].key == key {
+            running.swap(i, running.len() - 1)
+            return running.try_pop()
+        }
+    }
+    .None
+}
+
+priv fn tell_all(move run: Run, unsaved: Option<Row>) {
+    let Run { waiting, .. } = move run
+    Vec.drain_with(move waiting) { move sink =>
+        let _ = sink.try_send(if unsaved is .Some(row) { .Unsaved(row.clone()) } else { .Look })
+        sink.release()
+    }
+}

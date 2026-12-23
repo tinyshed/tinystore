@@ -1,0 +1,49 @@
+/// When keys expire. All times are milliseconds since 1970.
+namespace kv
+
+/// A write gives a key its expiry. What the caller asks for comes first, then
+/// what the bucket says.
+fn new_expiry(bucket: Expiry, options: WriteOptions, now: i64) -> NewExpiry fails { base.Error } {
+    if options.ttl is .Some(ttl) {
+        if to_millis(ttl) <= 0 { fail base.Error.new(.Invalid, "a ttl of zero, which writes a key already gone") }
+        return .Set(.Some(after(now, ttl)))
+    }
+    if options.expires_at.is_some() { return .Set(options.expires_at) }
+    match bucket {
+        .Never => .Keep(.None)
+        .Ttl(ttl) => .Keep(.Some(after(now, ttl)))
+        // A write counts as using the key.
+        .Idle(term) => .Set(.Some(after(now, term)))
+    }
+}
+
+fn check_expiry(expiry: Expiry) fails { base.Error } {
+    match expiry {
+        .Never => {}
+        .Ttl(span) | .Idle(span) => {
+            if to_millis(span) <= 0 { fail base.Error.new(.Invalid, "an expiry of zero") }
+        }
+    }
+}
+
+/// An idle key gets a new expiry only after this part of its term has passed.
+/// Otherwise every read would be a write.
+priv const RENEWALS_PER_TERM: i64 = 30
+
+/// The expiry the key has now, if a read should move it on.
+fn renewal_due(cell: Cell, term: std.time.Duration, now: i64) -> Option<i64> {
+    let .Some(expires) = cell.expires else { return .None }
+    let whole = to_millis(term)
+    if expires - now > whole - whole / RENEWALS_PER_TERM { .None } else { .Some(expires) }
+}
+
+/// A span so long that the sum has no room means the end of time.
+fn after(now: i64, span: std.time.Duration) -> i64 {
+    now.saturating_add(to_millis(span))
+}
+
+/// Rounds up, so that a short span never becomes none at all.
+fn to_millis(span: std.time.Duration) -> i64 { round_up_to_millis(span.ns) }
+
+/// Adding before dividing would overflow for the longest spans.
+fn round_up_to_millis(nanos: i64) -> i64 { nanos / 1_000_000 + if nanos % 1_000_000 > 0 { 1 } else { 0 } }

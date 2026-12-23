@@ -1,0 +1,79 @@
+/// What the tests share: a store in a temporary directory, on a clock that
+/// moves only when the test says so.
+namespace kv
+
+bundle Testing = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, sqlite.Lib, std.tasks.PoolTasks }
+
+priv const SECOND: std.time.Duration = std.time.seconds(1)
+priv const MINUTE: std.time.Duration = std.time.seconds(60)
+
+priv fn minutes(n: i64) -> std.time.Duration { std.time.seconds(60 * n) }
+
+linear struct Fixture {
+    dir: std.r#test.TempDir
+    store: store.Store
+    kv: Kv
+}
+
+priv fn fixture() -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    std.sys.Clock.Test.advance(std.time.seconds(1_800_000_000))
+    open_in(std.r#test.TempDir.with_prefix("kv")?)?
+}
+
+priv fn open_in(move dir: std.r#test.TempDir) -> Fixture needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    errdefer std.r#test.TempDir.close_quiet(move dir)
+    let opened = store.Store.open(dir.path(), store.Options { durability: .Os })?
+    errdefer opened.close()
+    let kv = Kv.open(opened)?
+    Fixture { dir, store: opened, kv }
+}
+
+fn Fixture.close(move f: Fixture) needs { std.sys.Fs, sqlite.Lib } {
+    let Fixture { dir, store, kv } = move f
+    kv.close()
+    store.close()
+    std.r#test.TempDir.close_quiet(move dir)
+}
+
+/// Closes everything and opens it again, as a restart does.
+fn Fixture.reopen(move f: Fixture) -> Fixture needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    let Fixture { dir, store, kv } = move f
+    kv.close()
+    store.close()
+    open_in(move dir)?
+}
+
+/// How many rows a table has, hidden and expired ones included.
+fn Fixture.rows(f: Fixture, table: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    f.kv.read { mut c => try first_int(mut c, "select count(*) from _tinystore_kv_$table") }?
+}
+
+priv fn first_int(mut c: sqlite.Connection, sql: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(sql)?
+    defer select.reset()
+    let _ = select.step(sql)?
+    select.int_at(0)
+}
+
+/// Writes keys `0`, `1`, `2` .. in one transaction, for tests that need many.
+fn Fixture.fill<V: Value>(f: Fixture, bucket: Bucket<V>, count: u64, expires: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+    f.kv.file.transaction { mut c => try fill(mut c, f.kv.revision, bucket.scope, count, expires) }?
+}
+
+priv fn fill(mut c: sqlite.Connection, revision: Revision, scope: Scope, count: u64, expires: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+    for n in 0..count { write_cell(mut c, scope.id, scope.path("$n")?, revision.next(), expires, .Int(1))? }
+    revision.keep(mut c)?
+}
+
+@derive(Eq, std.Json)
+struct Session {
+    user: i64
+    device: str
+}
+
+priv fn session(user: i64) -> Json<Session> { Json { value: Session { user, device: "phone" } } }
+
+/// The kind of error a call failed with.
+priv fn kind_of_error<T>(result: Result<T, base.Error>) -> Option<base.Kind> {
+    match result { .Ok(_) => .None, .Err(error) => .Some(error.kind) }
+}

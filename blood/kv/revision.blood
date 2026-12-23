@@ -1,0 +1,33 @@
+/// Where versions come from: one number for the whole file that only grows.
+///
+/// A version is never used twice, not even after a delete or a restart. That
+/// is what makes "write only if nobody else did" safe.
+namespace kv
+
+/// Which write a value comes from. Compare it with another, nothing else.
+@derive(Copy, Eq)
+pub struct Version { priv revision: i64 }
+
+struct Revision {
+    /// The last number given out.
+    priv taken: Atomic<i64>
+    /// The last number we saved in the file.
+    priv kept: Atomic<i64>
+}
+
+fn Revision.after(last: i64) -> Revision { Revision { taken: Atomic.new(last), kept: Atomic.new(last) } }
+
+/// The next number. Call it only while holding the writer. A write that then
+/// fails leaves a gap, which is fine.
+fn Revision.next(revision: Revision) -> i64 { revision.taken.fetch_add(1, .SeqCst) + 1 }
+
+/// Saves the last number given out. Runs once at the end of a commit, however
+/// many writes are in it.
+fn Revision.keep(revision: Revision, mut c: sqlite.Connection) needs { sqlite.Lib } fails { base.Error } {
+    let taken = revision.taken.load(.SeqCst)
+    if taken <= revision.kept.load(.SeqCst) { return }
+    save_revision(mut c, taken)?
+    // If the commit now fails, `kept` is ahead of the file. No harm: nothing
+    // was saved with these numbers, and the next write saves a higher one.
+    revision.kept.store(taken, .SeqCst)
+}

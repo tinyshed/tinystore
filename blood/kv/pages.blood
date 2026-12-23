@@ -1,0 +1,85 @@
+/// Going through the keys of a branch.
+///
+/// The keys come in order, a page at a time. Between pages we hold nothing
+/// open, so a slow reader is in nobody's way. The price: keys written
+/// meanwhile may be seen or not.
+namespace kv
+
+/// The most keys in one page.
+pub const PAGE_KEYS: u64 = 1000
+/// A page also ends before its values take more memory than this.
+priv const PAGE_BYTES: u64 = 8_388_608
+/// How many keys `count` reads at once.
+priv const COUNT_KEYS: u64 = 65_536
+
+pub struct Page<V> {
+    pub entries: Vec<Entry<V>>
+    /// Give it to the next `list` as `after`. Nothing if this was the end.
+    pub next: Option<str>
+}
+
+/// One page of the branch's own keys, without those of the branches below it.
+/// `limit` is cut to 1..PAGE_KEYS.
+pub fn Bucket.list<V: Value>(bucket: Bucket<V>, limit: u64, after: Option<str> = .None) -> Page<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let scope = bucket.scope
+    let most = std.num.clamp(limit, 1, PAGE_KEYS)
+    let range = scope.branch.own_keys(after)
+    let now = store.now_millis()
+    let found = scope.kv.read({ mut c => try page_of_cells(mut c, scope.id, range, now, most, PAGE_BYTES) }) catch {
+        error => fail scope.at_branch(error)
+    }
+    let entries: Vec<Entry<V>> = Vec.with_capacity(found.cells.len())
+    for one in found.cells {
+        let key = scope.branch.key_of(one.path) catch { error => fail scope.at_branch(error) }
+        entries.push(bucket.entry_of(key, one.cell)?)
+    }
+    let next: Option<str> = .None
+    if found.more && !entries.is_empty() { next = .Some(entries[entries.len() - 1].key.clone()) }
+    Page { entries, next }
+}
+
+/// Every key of the branch, one after another:
+///
+///     let all = sessions.all()
+///     while all.next()? is .Some(entry) { .. }
+pub struct All<V> {
+    priv bucket: Bucket<V>
+    priv page: Vec<Entry<V>>
+    /// Where the next page starts, unless this one is the last.
+    priv after: Option<str>
+    priv done: bool
+}
+
+pub fn Bucket.all<V: Value>(bucket: Bucket<V>) -> All<V> {
+    let copy: Bucket<V> = Bucket { scope: bucket.scope.clone(), expiry: bucket.expiry }
+    All { bucket: copy, page: [], after: .None, done: false }
+}
+
+pub fn All.next<V: Value>(mut all: All<V>) -> Option<Entry<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    if all.page.is_empty() && !all.done {
+        let Page { entries, next } = all.bucket.list(PAGE_KEYS, all.after)?
+        // We hand out from the end of the vector, which is cheap.
+        entries.reverse()
+        all.page = entries
+        all.done = next.is_none()
+        all.after = next
+    }
+    all.page.try_pop()
+}
+
+/// How many keys `all` would give. An idle key is counted, not used.
+pub fn Bucket.count<V: Value>(bucket: Bucket<V>) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let scope = bucket.scope
+    let now = store.now_millis()
+    let range = scope.branch.own_keys(.None)
+    let total: u64 = 0
+    while true {
+        let (keys, last) = scope.kv.read({ mut c => try count_live(mut c, scope.id, range, now, COUNT_KEYS) }) catch {
+            error => fail scope.at_branch(error)
+        }
+        total += keys
+        if keys < COUNT_KEYS { break }
+        range.from = last
+    }
+    total
+}

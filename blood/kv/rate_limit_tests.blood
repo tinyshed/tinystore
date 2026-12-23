@@ -1,0 +1,132 @@
+namespace kv
+
+/// Whether a request passed and how many more would.
+priv fn says(allowance: Allowance, ok: bool, left: u64) -> bool {
+    allowance.ok == ok && allowance.left == left && allowance.retry_at.is_none() == ok
+}
+
+// contract: KV-09
+test "a rate limit lets a burst through then its rate" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.kv.rate_limit("api", 3, std.time.seconds(3))?.under("tenant-7")?
+        assert says(api.allow("user-1")?, true, 2)
+        assert says(api.allow("user-1")?, true, 1)
+        assert says(api.allow("user-1")?, true, 0)
+        let refused = api.allow("user-1")?
+        assert says(refused, false, 0)
+        assert refused.retry_at == .Some(store.now_millis() + 1000)
+        assert api.allow("user-2")?.ok
+
+        std.sys.Clock.Test.advance(SECOND)
+        assert says(api.allow("user-1")?, true, 0)
+        assert !api.allow("user-1")?.ok
+    }
+}
+
+// contract: KV-09
+test "requests asked together pass together or not at all" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let uploads = f.kv.rate_limit("uploads", 10, SECOND)?
+        assert says(uploads.allow("k", 7)?, true, 3)
+        let refused = uploads.allow("k", 4)?
+        assert says(refused, false, 3)
+        assert refused.retry_at == .Some(store.now_millis() + 100)
+        assert says(uploads.allow("k", 3)?, true, 0)
+        assert kind_of_error(try uploads.allow("k", 11)) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try uploads.allow("k", 0)) == .Some(base.Kind.Invalid)
+    }
+}
+
+test "a rate limits times outlive a restart" {
+    provide { Testing } {
+        let f = fixture()?
+        let used = try { f.kv.rate_limit("login", 2, MINUTE)?.allow("ip", 2)? }
+        let again = f.reopen()?
+        defer again.close()
+        assert (used?).ok
+        let refused = again.kv.rate_limit("login", 2, MINUTE)?.allow("ip")?
+        assert says(refused, false, 0)
+        assert refused.retry_at == .Some(store.now_millis() + 30_000)
+    }
+}
+
+test "a quiet key is forgotten once its time has come" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.kv.rate_limit("api", 1, SECOND, .Some(5))?
+        let _ = api.allow("k", 5)?
+        let _ = f.kv.maintain()?
+        assert f.rows("cells")? == 1
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        let _ = f.kv.maintain()?
+        assert f.rows("cells")? == 0
+        assert says(api.allow("k")?, true, 4)
+    }
+}
+
+// contract: KV-09
+test "requests racing for a key pass no more than the burst" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let race = f.kv.rate_limit("race", 50, minutes(60))?
+        let passed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            for _ in 0..20 {
+                if (try race.allow("k")) is .Ok(answer) && answer.ok { let _ = passed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert passed.load(.Relaxed) == 50
+    }
+}
+
+test "a rate limit without a rate does not open" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let none = std.time.seconds(0)
+        assert kind_of_error(try f.kv.rate_limit("bad", 0, SECOND)) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.rate_limit("bad", 5, none)) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.rate_limit("bad", 2, std.time.nanos(1))) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.rate_limit("bad", 1, SECOND, .Some(0))) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.rate_limit("bad", 1, minutes(100 * 365 * 24 * 60))) == .Some(base.Kind.Invalid)
+        let _ = f.kv.bucket<i64>("taken")?
+        assert kind_of_error(try f.kv.rate_limit("taken", 1, SECOND)) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: KV-09
+test "peek uses nothing and reset gives a key its whole burst" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let login = f.kv.rate_limit("login", 3, MINUTE)?
+        assert says(login.peek("ip")?, true, 2)
+        assert says(login.peek("ip")?, true, 2)
+        let _ = login.allow("ip", 3)?
+        assert !login.peek("ip")?.ok
+        login.reset("ip")?
+        assert says(login.allow("ip")?, true, 2)
+    }
+}
+
+test "a key due past a smaller burst has none left" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        assert f.kv.rate_limit("api", 1, SECOND, .Some(5))?.allow("k", 5)?.ok
+        let refused = f.kv.rate_limit("api", 1, SECOND, .Some(2))?.allow("k")?
+        assert says(refused, false, 0)
+    }
+}
+
+test "a time from a damaged file does not stop the program" {
+    let (refused, _) = Rate { interval: 10, burst: 3 }.decide(std.i64.MAX, 0, 1)
+    assert !refused.ok
+    assert refused.left == 0
+}

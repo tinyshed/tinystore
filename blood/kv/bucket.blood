@@ -1,0 +1,195 @@
+/// Values of one type by key.
+///
+///     let sessions = kv.bucket<kv.Json<Session>>("sessions", .Idle(std.time.seconds(1800)))?
+///     sessions.under(user).set(token, session)?
+///     sessions.under(user).clear()?      // signs the user out everywhere
+namespace kv
+
+/// The biggest value a key can hold.
+pub const MOST_VALUE_BYTES: u64 = 1_048_576
+
+/// When the keys of a bucket expire, unless a write says otherwise.
+@derive(Copy)
+pub enum Expiry {
+    Never
+    /// This long after the key was first written.
+    Ttl(std.time.Duration)
+    /// This long after the key was last read or written.
+    Idle(std.time.Duration)
+}
+
+/// Small and cheap to make. It borrows the `Kv`, so drop it before you close.
+pub struct Bucket<V> {
+    priv scope: Scope
+    priv expiry: Expiry
+}
+
+/// What a write may ask for besides the value.
+@derive(Copy)
+pub struct WriteOptions {
+    /// Expire this long from now.
+    pub ttl: Option<std.time.Duration> = .None
+    /// Expire at this time, in milliseconds since 1970. In the past is fine:
+    /// the key is then gone at once.
+    pub expires_at: Option<i64> = .None
+    /// Write only if the key is still at this version, else fail `Conflict`.
+    pub if_version: Option<Version> = .None
+}
+
+/// A value with everything known about it.
+pub struct Entry<V> {
+    pub key: str
+    pub value: V
+    /// Give it to `if_version` to write only if nobody else did.
+    pub version: Version
+    /// Milliseconds since 1970.
+    pub expires_at: Option<i64>
+}
+
+/// Opens a bucket, or makes it the first time. A name keeps its use: a name
+/// that has counters is refused here.
+pub fn Kv.bucket<V: Value>(kv: Kv, name: str, expiry: Expiry = .Never) -> Bucket<V> needs { sqlite.Lib } fails { base.Error } {
+    check_expiry(expiry) catch { error => fail error.within("kv bucket $name") }
+    Bucket { scope: Scope.open(kv, name, .Values)?, expiry }
+}
+
+/// The same bucket, but only the keys of `owner`. Branches can be nested, and
+/// `clear` on one takes all below it.
+pub fn Bucket.under<V: Value>(bucket: Bucket<V>, owner: str) -> Bucket<V> fails { base.Error } {
+    Bucket { scope: bucket.scope.under(owner)?, expiry: bucket.expiry }
+}
+
+pub fn Bucket.get<V: Value>(bucket: Bucket<V>, key: str) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(cell) = bucket.read(key)? else { return .None }
+    .Some(bucket.decode(key, cell.row)?)
+}
+
+/// The value with its version and expiry.
+pub fn Bucket.entry<V: Value>(bucket: Bucket<V>, key: str) -> Option<Entry<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(cell) = bucket.read(key)? else { return .None }
+    .Some(bucket.entry_of(key.clone(), cell)?)
+}
+
+pub fn Bucket.has<V: Value>(bucket: Bucket<V>, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    // Asking for an idle key counts as using it.
+    if bucket.expiry is .Idle(_) { return bucket.read(key)?.is_some() }
+    let path = bucket.scope.path(key)?
+    let now = store.now_millis()
+    bucket.scope.kv.read({ mut c => try has_cell(mut c, bucket.scope.id, path, now) }) catch {
+        error => fail bucket.scope.at_key(key, error)
+    }
+}
+
+/// Writes a value. A key that is there keeps its expiry, unless the bucket is
+/// `Idle` or `options` say otherwise.
+pub fn Bucket.set<V: Value>(bucket: Bucket<V>, key: str, value: V, options: WriteOptions = WriteOptions {}) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = bucket.scope.write(key, bucket.put_write(key, value, options, false)?)?
+}
+
+/// Writes a value only if the key is not there. Returns whether it did.
+pub fn Bucket.create<V: Value>(bucket: Bucket<V>, key: str, value: V, options: WriteOptions = WriteOptions {}) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write(key, bucket.put_write(key, value, options, true)?)?.bool()?
+}
+
+/// Returns whether the key was there.
+pub fn Bucket.delete<V: Value>(bucket: Bucket<V>, key: str, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.delete(key, if_version)?
+}
+
+/// Reads a key and deletes it. If several callers try, one of them gets the
+/// value. A value of the wrong type is an error and stays.
+pub fn Bucket.take<V: Value>(bucket: Bucket<V>, key: str, if_version: Option<Version> = .None) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    // We read first and delete only what we read. If somebody else came in
+    // between, look again: that costs nothing when there is nothing to take.
+    loop {
+        let found = bucket.scope.look(key, store.now_millis())?
+        let version: Option<i64> = if found is .Some(cell) { .Some(cell.version) } else { .None }
+        check_version(version, if_version) catch { error => fail bucket.scope.at_key(key, error) }
+        let .Some(cell) = found else { return .None }
+        let value = bucket.decode(key, cell.row)?
+        let taken = try bucket.delete(key, .Some(Version { revision: cell.version }))
+        if taken is .Err(error) && error.kind == .Conflict { continue }
+        let _ = taken?
+        return .Some(value)
+    }
+}
+
+/// Makes a key expire `ttl` from now. Returns whether the key was there.
+pub fn Bucket.expire<V: Value>(bucket: Bucket<V>, key: str, ttl: std.time.Duration, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write(key, bucket.expire_write(key, ttl, if_version)?)?.bool()?
+}
+
+/// Deletes every key of this branch and of those below it. All of them are gone
+/// at once, however many there are.
+pub fn Bucket.clear<V: Value>(bucket: Bucket<V>) needs { sqlite.Lib } fails { base.Error } {
+    bucket.scope.clear()?
+}
+
+/// The write that `set` and `create` make.
+fn Bucket.put_write<V: Value>(bucket: Bucket<V>, key: str, value: V, options: WriteOptions, only_new: bool) -> Write needs { std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let path = bucket.scope.path(key)?
+    let put = try {
+        let row = Value.to_row(value)?
+        check_size(row)?
+        Put {
+            bucket: bucket.scope.id
+            path
+            row
+            now
+            only_new
+            if_version: options.if_version
+            expires: new_expiry(bucket.expiry, options, now)?
+        }
+    } catch { error => fail bucket.scope.at_key(key, error) }
+    .Put(put)
+}
+
+fn Bucket.expire_write<V: Value>(bucket: Bucket<V>, key: str, ttl: std.time.Duration, if_version: Option<Version>) -> Write needs { std.sys.Clock } fails { base.Error } {
+    let target = bucket.scope.target(key, if_version)?
+    let expires = after(target.now, ttl)
+    .Expire { target, expires }
+}
+
+/// Reads a live key. Reading an idle key makes it live longer.
+priv fn Bucket.read<V: Value>(bucket: Bucket<V>, key: str) -> Option<Cell> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let .Some(cell) = bucket.scope.look(key, now)? else { return .None }
+    if bucket.renewal_of(key, cell, now)? is .Some(renewal) {
+        let expires = renewal.expires
+        // The value is read already, so a renewal that fails is not worth an
+        // error: the next read tries again.
+        let renewed = try { bucket.scope.write(key, .Renew(renewal))?.bool()? } catch { base.Error { .. } => false }
+        if renewed { cell.expires = .Some(expires) }
+    }
+    .Some(cell)
+}
+
+/// What to write if reading this cell should make it live longer.
+fn Bucket.renewal_of<V: Value>(bucket: Bucket<V>, key: str, cell: Cell, now: i64) -> Option<Renewal> fails { base.Error } {
+    let .Idle(term) = bucket.expiry else { return .None }
+    let .Some(seen) = renewal_due(cell, term, now) else { return .None }
+    .Some(Renewal {
+        bucket: bucket.scope.id
+        path: bucket.scope.path(key)?
+        now
+        version: cell.version
+        seen
+        expires: after(now, term)
+    })
+}
+
+fn Bucket.decode<V: Value>(bucket: Bucket<V>, key: str, row: Row) -> V fails { base.Error } {
+    Value.from_row(row) catch { error => fail bucket.scope.at_key(key, error) }
+}
+
+fn Bucket.entry_of<V: Value>(bucket: Bucket<V>, move key: str, cell: Cell) -> Entry<V> fails { base.Error } {
+    let value = bucket.decode(key, cell.row)?
+    Entry { key, value, version: Version { revision: cell.version }, expires_at: cell.expires }
+}
+
+priv fn check_size(row: Row) fails { base.Error } {
+    if row.size() > MOST_VALUE_BYTES {
+        fail base.Error.new(.Limit, "a value of ${row.size()} bytes, the most is $MOST_VALUE_BYTES")
+    }
+}

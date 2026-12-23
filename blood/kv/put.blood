@@ -1,0 +1,68 @@
+/// Writing one value.
+namespace kv
+
+struct Put {
+    bucket: i64
+    path: Vec<u8>
+    row: Row
+    now: i64
+    /// Write only if the key is not there.
+    only_new: bool
+    if_version: Option<Version>
+    expires: NewExpiry
+}
+
+/// When the key should expire after the write.
+@derive(Copy)
+enum NewExpiry {
+    /// At this time, or never.
+    Set(Option<i64>)
+    /// A key that is there keeps the expiry it has. A new one takes this.
+    Keep { or: Option<i64> }
+}
+
+/// Returns false if `only_new` found the key there, and nothing was written.
+fn Put.apply(put: Put, mut c: sqlite.Connection, revision: Revision) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let unconditional = !put.only_new && put.if_version.is_none()
+    if unconditional && !is_big(put.row) && put.write_at_once(mut c, revision)? { return true }
+    put.read_then_write(mut c, revision)?
+}
+
+/// One statement instead of two, for the common case. Returns false if the old
+/// value was a big one: its row must be deleted too, so we have to read first.
+priv fn Put.write_at_once(put: Put, mut c: sqlite.Connection, revision: Revision) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let version = revision.next()
+    match put.expires {
+        .Set(expires) => replace_cell(mut c, put.bucket, put.path, version, expires, put.row)?
+        .Keep(fallback) => replace_value(mut c, put.bucket, put.path, version, fallback, put.row, put.now)?
+    }
+}
+
+priv fn Put.read_then_write(put: Put, mut c: sqlite.Connection, revision: Revision) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let current = current_cell(mut c, put.bucket, put.path, put.now)?
+    let live = only_live(current)
+    if put.only_new && live.is_some() { return false }
+    check_version(version_of(live), put.if_version)?
+    let expires = match put.expires {
+        .Set(expires) => expires
+        .Keep(fallback) => match live { .Some(found) => found.expires, .None => fallback }
+    }
+    if current is .Some(old) && old.big is .Some(id) { delete_big(mut c, id)? }
+    write_cell(mut c, put.bucket, put.path, revision.next(), expires, put.row)?
+    true
+}
+
+/// Writes a row that expires at `expires`, whatever was there. For rate limits
+/// and quotas, which have read the old one already.
+fn put_at(mut c: sqlite.Connection, revision: Revision, target: Target, row: Row, expires: i64) needs { sqlite.Lib } fails { base.Error } {
+    let put = Put {
+        bucket: target.bucket
+        path: target.path.clone()
+        row: row.clone()
+        now: target.now
+        only_new: false
+        if_version: .None
+        expires: .Set(.Some(expires))
+    }
+    let _ = put.apply(mut c, revision)?
+}

@@ -2,4 +2,6 @@
 Package {
     name: "kv"
     deps: [Dep { name: "base" }, Dep { name: "sqlite", allow_ffi: true }, Dep { name: "store", allow_ffi: true }]
+    // Only the tests need it, to open a real store.
+    ffi: Ffi {}
 }

@@ -1,0 +1,98 @@
+namespace kv
+
+// contract: KV-14
+test "updates racing on a key keep both changes" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let visits: Bucket<i64> = f.kv.bucket("visits")?
+        visits.set("there", 0)?
+        // The one written second starts again: three runs for two changes.
+        // For a new key the same goes for the one that is created second.
+        for key in ["there", "new"] {
+            assert race_two(visits, key) == 3
+            assert visits.get(key)? == .Some(11)
+        }
+    }
+}
+
+/// Two updates of one key that both read it before either writes. Returns how
+/// often the changes ran.
+priv fn race_two(visits: Bucket<i64>, key: str) -> u64 needs { sqlite.Lib, std.sys.Clock, std.tasks.Tasks } {
+    let runs = Atomic.new(0u64)
+    std.tasks.par_for([1i64, 10]) { amount =>
+        let _ = try visits.update(key, { move count =>
+            let _ = runs.fetch_add(1, .SeqCst)
+            let start = std.perf.now_ns()
+            while runs.load(.SeqCst) < 2 && std.perf.now_ns() - start < 10_000_000_000 {}
+            .Some((count ?? 0) + amount)
+        })
+    }
+    runs.load(.SeqCst)
+}
+
+// contract: KV-14
+test "updates racing on a key keep every change" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let visits: Bucket<i64> = f.kv.bucket("visits")?
+        let done = Atomic.new(0i64)
+        std.tasks.par_for([0u64, 1, 2, 3]) { _ =>
+            for _ in 0..20 {
+                // Losing eight times in a row is allowed. A lost change is not.
+                let updated = try visits.update("ann", { move count => .Some((count ?? 0) + 1) })
+                if updated.is_ok() { let _ = done.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert visits.get("ann")? == .Some(done.load(.Relaxed))
+        assert done.load(.Relaxed) >= 20
+    }
+}
+
+// contract: KV-14
+test "an update whose change returns none writes nothing" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let pinned: Bucket<i64> = f.kv.bucket("pinned")?
+        pinned.set("a", 1)?
+        let .Some(before) = pinned.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+        assert pinned.update("a", { move _ => .None })? == .Some(1)
+        assert pinned.entry("a")? is .Some(entry) && entry.version == before.version
+        assert pinned.update("b", { move _ => .None })?.is_none()
+        assert !pinned.has("b")?
+    }
+}
+
+// contract: KV-14
+test "an update creates a key not there and keeps the expiry of one there" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let visits: Bucket<i64> = f.kv.bucket("visits", .Ttl(MINUTE))?
+        visits.set("ann", 1, WriteOptions { ttl: .Some(minutes(30)) })?
+        assert visits.update("ann", { move count => .Some((count ?? 0) + 1) })? == .Some(2)
+        assert visits.entry("ann")? is .Some(entry) && entry.expires_at == .Some(store.now_millis() + 1_800_000)
+        assert visits.update("bob", { move count => .Some((count ?? 0) + 1) })? == .Some(1)
+        assert visits.entry("bob")? is .Some(entry) && entry.expires_at == .Some(store.now_millis() + 60_000)
+    }
+}
+
+// contract: KV-14
+test "an update another write comes before each try gives up as a conflict" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let visits: Bucket<i64> = f.kv.bucket("visits")?
+        let runs = Atomic.new(0i64)
+        let raced = try visits.update("ann", { move count =>
+            let run = runs.fetch_add(1, .Relaxed) + 1
+            visits.set("ann", -run) ?? ()
+            .Some((count ?? 0) + 1)
+        })
+        assert runs.load(.Relaxed) == 8
+        assert raced is .Err(error) && "$error" == "kv bucket visits: key \"ann\": other writes came first each time it was tried: conflict"
+        assert visits.get("ann")? == .Some(-8)
+    }
+}

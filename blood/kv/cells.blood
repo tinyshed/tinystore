@@ -1,0 +1,307 @@
+/// The SQL for keys and values: one small function for each statement.
+///
+/// The parameters mean the same everywhere: ?1 is the bucket and ?2 the path.
+namespace kv
+
+/// A bigger value goes into a table of its own. Then a page of the main table
+/// holds many keys, and listing keys does not read every big value.
+priv const BIG: u64 = 512
+
+/// True for a cell that a big clear hid but maintenance has not deleted yet.
+/// The marks sit in _tinystore_kv_branches. After the prefix comes 01 or 02,
+/// otherwise the path belongs to a branch whose name only starts the same.
+priv const HIDDEN: str = "exists (select 1 from _tinystore_kv_branches as m
+    where m.bucket = c.bucket and m.cleared >= c.version
+    and substr(c.path, 1, length(m.prefix)) = m.prefix
+    and substr(c.path, length(m.prefix) + 1, 1) in (x'01', x'02'))"
+
+/// What a read finds under a key.
+struct Cell {
+    version: i64
+    expires: Option<i64>
+    row: Row
+}
+
+/// What a write needs to know about the old value.
+@derive(Copy)
+struct Current {
+    version: i64
+    expires: Option<i64>
+    /// Where its big value is, if it has one.
+    big: Option<i64>
+    /// False if it expired or was cleared: then only the row is left.
+    live: bool
+}
+
+fn is_big(row: Row) -> bool { row.size() > BIG }
+
+priv const SELECT_LIVE: str = "select c.version, c.expires, c.value, b.value from _tinystore_kv_cells as c
+    left join _tinystore_kv_spilled as b on b.id = c.spill
+    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
+
+fn live_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(SELECT_LIVE)?
+    defer select.reset()
+    bind_key(select, bucket, path)?
+    select.int(3, now)?
+    if !select.step("a read")? { return .None }
+    .Some(Cell { version: select.int_at(0), expires: select.int_or_null_at(1), row: row_at(select, 2) })
+}
+
+priv const SELECT_HAS: str = "select 1 from _tinystore_kv_cells as c
+    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
+
+fn has_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(SELECT_HAS)?
+    defer select.reset()
+    bind_key(select, bucket, path)?
+    select.int(3, now)?
+    select.step("a read")?
+}
+
+priv const SELECT_CURRENT: str = "select c.version, c.expires, c.spill,
+    (c.expires is null or c.expires > ?3) and not $HIDDEN
+    from _tinystore_kv_cells as c where c.bucket = ?1 and c.path = ?2"
+
+fn current_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(SELECT_CURRENT)?
+    defer select.reset()
+    bind_key(select, bucket, path)?
+    select.int(3, now)?
+    if !select.step("the key's old value")? { return .None }
+    .Some(Current {
+        version: select.int_at(0)
+        expires: select.int_or_null_at(1)
+        big: select.int_or_null_at(2)
+        live: select.int_at(3) != 0
+    })
+}
+
+priv const REPLACE_CELL: str = "insert into _tinystore_kv_cells as c (bucket, path, version, expires, value)
+    values (?1, ?2, ?3, ?4, ?5)
+    on conflict (bucket, path) do update set
+        version = excluded.version, expires = excluded.expires, value = excluded.value
+    where c.spill is null"
+
+/// Writes a small value without looking at the old one. Returns false and does
+/// nothing if the old one is big.
+fn replace_cell(
+    mut c: sqlite.Connection,
+    bucket: i64,
+    path: [u8],
+    version: i64,
+    expires: Option<i64>,
+    row: Row,
+) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement(REPLACE_CELL)?
+    bind_cell(insert, bucket, path, version, expires, row)?
+    insert.run("a write")? > 0
+}
+
+/// The first test is there for speed: most keys never expire, and then the
+/// marks need no look.
+priv const REPLACE_VALUE: str = "insert into _tinystore_kv_cells as c (bucket, path, version, expires, value)
+    values (?1, ?2, ?3, ?4, ?5)
+    on conflict (bucket, path) do update set
+        version = excluded.version, value = excluded.value,
+        expires = case
+            when c.expires is excluded.expires then c.expires
+            when c.expires <= ?6 or $HIDDEN then excluded.expires
+            else c.expires end
+    where c.spill is null"
+
+/// Like `replace_cell`, but a key that is there keeps its expiry, and only a
+/// new one takes `expires`.
+fn replace_value(
+    mut c: sqlite.Connection,
+    bucket: i64,
+    path: [u8],
+    version: i64,
+    expires: Option<i64>,
+    row: Row,
+    now: i64,
+) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement(REPLACE_VALUE)?
+    bind_cell(insert, bucket, path, version, expires, row)?
+    insert.int(6, now)?
+    insert.run("a write")? > 0
+}
+
+priv const WRITE_CELL: str = "insert into _tinystore_kv_cells (bucket, path, version, expires, value, spill)
+    values (?1, ?2, ?3, ?4, ?5, ?6)
+    on conflict (bucket, path) do update set
+        version = excluded.version, expires = excluded.expires, value = excluded.value, spill = excluded.spill"
+
+/// Writes a value of any size. Delete the old big value first, if there was one.
+fn write_cell(
+    mut c: sqlite.Connection,
+    bucket: i64,
+    path: [u8],
+    version: i64,
+    expires: Option<i64>,
+    row: Row,
+) needs { sqlite.Lib } fails { base.Error } {
+    let big = add_if_big(mut c, row)?
+    let insert = c.statement(WRITE_CELL)?
+    bind_cell(insert, bucket, path, version, expires, if big.is_some() { Row.Nothing } else { row.clone() })?
+    insert.int_or_null(6, big)?
+    let _ = insert.run("a write")?
+}
+
+fn remove_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], big: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_cells where bucket = ?1 and path = ?2")?
+    bind_key(delete, bucket, path)?
+    let _ = delete.run("a delete")?
+    if big is .Some(id) { delete_big(mut c, id)? }
+}
+
+fn set_expires(mut c: sqlite.Connection, bucket: i64, path: [u8], expires: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_kv_cells set expires = ?3 where bucket = ?1 and path = ?2")?
+    bind_key(update, bucket, path)?
+    update.int(3, expires)?
+    let _ = update.run("an expiry")?
+}
+
+/// The new number is worked out inside SQLite, so one statement is enough. If
+/// it does not fit an integer, nothing changes and no row comes back: SQLite
+/// would turn it into a float and lose digits.
+priv const ADD: str = "insert into _tinystore_kv_cells as c (bucket, path, version, expires, value)
+    values (?1, ?2, ?3, ?4, ?5)
+    on conflict (bucket, path) do update set
+        value = iif($GONE, excluded.value, c.value + excluded.value),
+        expires = iif($GONE, excluded.expires, c.expires),
+        version = excluded.version
+    where $GONE or typeof(c.value + excluded.value) = 'integer'
+    returning value"
+
+/// True for the cell of a key that expired or was cleared.
+priv const GONE: str = "(c.expires <= ?6 or $HIDDEN)"
+
+/// Adds to a counter and returns the new number, or nothing if it is too big.
+fn add_to_cell(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, n: i64) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement(ADD)?
+    defer insert.reset()
+    bind_cell(insert, target.bucket, target.path, version, expires, .Int(n))?
+    insert.int(6, target.now)?
+    if insert.step("an add")? { .Some(insert.int_at(0)) } else { .None }
+}
+
+/// Moves the expiry on, but only if nobody wrote the key since we read it and
+/// it is still alive. Returns whether it did.
+fn renew_cell(mut c: sqlite.Connection, renewal: Renewal) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_kv_cells set expires = ?5
+    where bucket = ?1 and path = ?2 and version = ?3 and expires = ?4 and expires > ?6")?
+    bind_key(update, renewal.bucket, renewal.path)?
+    update.int(3, renewal.version)?
+    update.int(4, renewal.seen)?
+    update.int(5, renewal.expires)?
+    update.int(6, renewal.now)?
+    update.run("a renewal")? > 0
+}
+
+priv const SELECT_PAGE: str = "select c.path, c.version, c.expires, c.value, b.value from _tinystore_kv_cells as c
+    left join _tinystore_kv_spilled as b on b.id = c.spill
+    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and not $HIDDEN
+    order by c.path limit cast(?5 as integer)"
+
+struct FoundCell {
+    path: Vec<u8>
+    cell: Cell
+}
+
+struct FoundPage {
+    cells: Vec<FoundCell>
+    /// More may follow the last cell.
+    more: bool
+}
+
+/// The live cells of a range in order. Stops at `most` of them, or before the
+/// one whose value would not fit into `most_bytes`. The first always fits.
+fn page_of_cells(
+    mut c: sqlite.Connection,
+    bucket: i64,
+    range: Range,
+    now: i64,
+    most: u64,
+    most_bytes: u64,
+) -> FoundPage needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(SELECT_PAGE)?
+    defer select.reset()
+    bind_range(select, bucket, range, now, most)?
+    let cells: Vec<FoundCell> = []
+    let bytes: u64 = 0
+    while select.step("a page")? {
+        let cell = Cell { version: select.int_at(1), expires: select.int_or_null_at(2), row: row_at(select, 3) }
+        bytes += cell.row.size()
+        if bytes > most_bytes && !cells.is_empty() { return FoundPage { cells, more: true } }
+        cells.push(FoundCell { path: select.bytes_at(0), cell })
+    }
+    FoundPage { more: cells.len() == most, cells }
+}
+
+priv const COUNT_LIVE: str = "select count(*), max(path) from (select c.path as path from _tinystore_kv_cells as c
+    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and not $HIDDEN
+    order by c.path limit cast(?5 as integer))"
+
+/// How many live cells a range has, counting no more than `most`, and the path
+/// of the last one counted.
+fn count_live(mut c: sqlite.Connection, bucket: i64, range: Range, now: i64, most: u64) -> (u64, Vec<u8>) needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement(COUNT_LIVE)?
+    defer select.reset()
+    bind_range(select, bucket, range, now, most)?
+    let _ = select.step("a count")?
+    (select.int_at(0).to_u64(), select.bytes_at(1))
+}
+
+priv fn add_if_big(mut c: sqlite.Connection, row: Row) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let .Bytes(bytes) = row else { return .None }
+    if !is_big(row) { return .None }
+    let insert = c.statement("insert into _tinystore_kv_spilled (value) values (?1)")?
+    insert.blob(1, bytes)?
+    let _ = insert.run("a big value")?
+    .Some(c.last_rowid())
+}
+
+fn delete_big(mut c: sqlite.Connection, id: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_kv_spilled where id = ?1")?
+    delete.int(1, id)?
+    let _ = delete.run("an old big value")?
+}
+
+fn bind_key(statement: sqlite.Statement, bucket: i64, path: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    statement.int(1, bucket)?
+    statement.blob(2, path)?
+}
+
+priv fn bind_cell(
+    statement: sqlite.Statement,
+    bucket: i64,
+    path: [u8],
+    version: i64,
+    expires: Option<i64>,
+    row: Row,
+) needs { sqlite.Lib } fails { base.Error } {
+    bind_key(statement, bucket, path)?
+    statement.int(3, version)?
+    statement.int_or_null(4, expires)?
+    match row {
+        .Nothing => statement.null(5)?
+        .Int(value) => statement.int(5, value)?
+        .Bytes(bytes) => statement.blob(5, bytes)?
+    }
+}
+
+priv fn bind_range(statement: sqlite.Statement, bucket: i64, range: Range, now: i64, most: u64) needs { sqlite.Lib } fails { base.Error } {
+    bind_key(statement, bucket, range.from)?
+    statement.blob(3, range.past)?
+    statement.int(4, now)?
+    statement.int(5, most.to_i64())?
+}
+
+/// The value in column `at`, or in the one after it if it was a big one.
+priv fn row_at(select: sqlite.Statement, at: i32) -> Row needs { sqlite.Lib } {
+    if select.is_int(at) { return .Int(select.int_at(at)) }
+    if !select.is_null(at) { return .Bytes(select.bytes_at(at)) }
+    if !select.is_null(at + 1) { return .Bytes(select.bytes_at(at + 1)) }
+    .Nothing
+}

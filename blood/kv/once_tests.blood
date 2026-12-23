@@ -1,0 +1,163 @@
+namespace kv
+
+/// Work that counts how often it was done and answers with the count.
+priv fn receipt(runs: Atomic<i64>) -> str { "receipt ${runs.fetch_add(1, .SeqCst) + 1}" }
+
+/// Returns once `count` callers wait for somebody's work, or after ten seconds.
+priv fn until_waiting(kv: Kv, count: u64) {
+    let start = std.perf.now_ns()
+    while callers_waiting(kv) < count && std.perf.now_ns() - start < 10_000_000_000 {}
+}
+
+priv fn callers_waiting(kv: Kv) -> u64 {
+    kv.runs.running.with { mut running =>
+        let count: u64 = 0
+        for run in running { count += run.waiting.len() }
+        count
+    }
+}
+
+// contract: KV-11
+test "a run keeps its answer and runs a key once" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let charges: Once<str> = f.kv.once("charges")?
+        let runs = Atomic.new(0i64)
+        assert charges.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 1"
+        assert charges.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 1"
+        assert charges.get("req-7")? == .Some("receipt 1")
+
+        std.sys.Clock.Test.advance(std.time.millis(86_400_000 - 1))
+        assert charges.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 1"
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        assert charges.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 2"
+
+        assert charges.delete("req-7")?
+        assert charges.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 3"
+        let branch = charges.under("tenant-7")?
+        assert branch.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 4"
+        assert branch.run("req-7", { => .Ok(receipt(runs)) })? == "receipt 4"
+        assert kind_of_error(try f.kv.bucket<str>("charges")) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: KV-11
+test "an error keeps nothing" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let imports: Once<i64> = f.kv.once("imports")?
+        let declined = try imports.run("file-1", { => .Err(base.Error.new(.Invalid, "the provider said no")) })
+        assert declined is .Err(error) && "$error" == "the provider said no: invalid"
+        assert imports.get("file-1")?.is_none()
+        assert imports.run("file-1", { => .Ok(7) })? == 7
+    }
+}
+
+// contract: KV-11
+test "a run waits for the run of its key and takes its answer" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let imports: Once<i64> = f.kv.once("imports")?
+        let runs = Atomic.new(0i64)
+        let right = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            let answer = try imports.run("file-1", { =>
+                until_waiting(f.kv, 7)
+                .Ok(runs.fetch_add(1, .SeqCst) + 7)
+            })
+            if answer is .Ok(value) && value == 7 { let _ = right.fetch_add(1, .Relaxed) }
+        }
+        assert runs.load(.SeqCst) == 1
+        assert right.load(.Relaxed) == 8
+    }
+}
+
+// contract: KV-11
+test "an answer too large to keep still reaches the runs that waited for it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let panels: Once<str> = f.kv.once("panels")?
+        let runs = Atomic.new(0i64)
+        let right = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3]) { _ =>
+            let answer = try panels.fetch("panel-7", { =>
+                let _ = runs.fetch_add(1, .SeqCst)
+                until_waiting(f.kv, 3)
+                .Ok(std.text.repeat("x", 2_097_152))
+            })
+            if answer is .Ok(table) && table.value.len() == 2_097_152 && !table.kept { let _ = right.fetch_add(1, .Relaxed) }
+        }
+        assert runs.load(.SeqCst) == 1
+        assert right.load(.Relaxed) == 4
+        // nothing was kept, so the next one does the work
+        assert panels.run("panel-7", { => .Ok("small") })? == "small"
+    }
+}
+
+// contract: KV-11
+test "a run after one that failed runs its own function" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let imports: Once<i64> = f.kv.once("imports")?
+        let tries = Atomic.new(0i64)
+        let right = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3]) { _ =>
+            let answer = try imports.run("file-3", { =>
+                let first = tries.fetch_add(1, .SeqCst) == 0
+                if first { until_waiting(f.kv, 3) }
+                if first { .Err(base.Error.new(.NotFound, "the file is gone")) } else { .Ok(8) }
+            })
+            if answer is .Ok(value) && value == 8 { let _ = right.fetch_add(1, .Relaxed) }
+        }
+        assert tries.load(.SeqCst) == 2
+        assert right.load(.Relaxed) == 3
+    }
+}
+
+// contract: DUR-07
+test "a run of a key inside its own run fails rather than waits" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let imports: Once<i64> = f.kv.once("imports")?
+        let inner = try imports.run("file-1", { => try imports.run("file-1", { => .Ok(1) }) })
+        assert kind_of_error(inner) == .Some(base.Kind.Invalid)
+        assert imports.run("file-1", { => .Ok(2) })? == 2
+    }
+}
+
+// contract: KV-19
+test "a clear forgets the answers of its branch and of those under it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let books: Once<i64> = f.kv.once("books")?
+        let a = books.under("a")?
+        let _ = a.run("x", { => .Ok(1) })?
+        let _ = a.under("deeper")?.run("y", { => .Ok(1) })?
+        let _ = books.run("z", { => .Ok(1) })?
+        a.clear()?
+        assert a.get("x")?.is_none()
+        assert a.under("deeper")?.get("y")?.is_none()
+        assert books.get("z")? == .Some(1)
+    }
+}
+
+// contract: KV-18
+test "an answer says its age" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let books: Once<i64> = f.kv.once("books", minutes(60))?
+        assert books.fetch("x", { => .Ok(1) })?.age == std.time.seconds(0)
+        std.sys.Clock.Test.advance(minutes(7))
+        let kept = books.fetch("x", { => .Ok(2) })?
+        assert kept.value == 1
+        assert kept.age == minutes(7)
+    }
+}

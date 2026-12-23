@@ -1,0 +1,485 @@
+namespace kv
+
+// contract: KV-01
+test "a value comes back as its type" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<Json<Session>> = f.kv.bucket("sessions")?
+        sessions.set("token", session(42))?
+        assert sessions.get("token")? is .Some(found) && found.value == session(42).value
+        assert sessions.has("token")?
+        assert sessions.get("other")?.is_none()
+
+        let prices: Bucket<f64> = f.kv.bucket("prices")?
+        prices.set("zero", -0.0)?
+        assert (prices.get("zero")? ?? 1.0).to_bits() == (-0.0f64).to_bits()
+    }
+}
+
+// contract: KV-01, ERR-03
+test "a nested option that holds nothing is refused when it is written" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let maybe: Bucket<Option<i64>> = f.kv.bucket("maybe")?
+        maybe.set("k", .Some(7))?
+        assert maybe.get("k")? == .Some(Option<i64>.Some(7))
+        let nested: Bucket<Option<Option<i64>>> = f.kv.bucket("nested")?
+        assert kind_of_error(try nested.set("k", .Some(.None))) == .Some(base.Kind.Invalid)
+        assert !nested.has("k")?
+    }
+}
+
+test "delete removes a key and says whether it was there" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<Json<Session>> = f.kv.bucket("sessions")?
+        sessions.set("token", session(1))?
+        assert sessions.delete("token")?
+        assert !sessions.delete("token")?
+        assert !sessions.has("token")?
+    }
+}
+
+test "create writes only a key that is not there" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let seen: Bucket<()> = f.kv.bucket("stripe-events", .Ttl(MINUTE))?
+        assert seen.create("evt_1", ())?
+        assert !seen.create("evt_1", ())?
+        std.sys.Clock.Test.advance(minutes(2))
+        assert seen.create("evt_1", ())?
+    }
+}
+
+test "of two takes of one key one gets the value" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("login-codes")?
+        codes.set("code", 42)?
+        let got = Atomic.new(0i64)
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            match try codes.take("code") {
+                .Ok(taken) => { let _ = got.fetch_add(taken ?? 0, .Relaxed) }
+                .Err(_) => { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert got.load(.Relaxed) == 42
+        assert failed.load(.Relaxed) == 0
+        assert codes.get("code")?.is_none()
+    }
+}
+
+// contract: KV-05
+test "a write at a stale version is a conflict naming its key" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let settings: Bucket<str> = f.kv.bucket("settings")?
+        settings.set("home", "a")?
+        let .Some(seen) = settings.entry("home")? else { fail base.Error.new(.NotFound, "home") }
+        settings.set("home", "b")?
+        let refused = try settings.set("home", "c", WriteOptions { if_version: .Some(seen.version) })
+        assert refused is .Err(error) && error.kind == .Conflict
+        assert refused is .Err(error) && error.what.starts_with("kv bucket settings: key \"home\": ")
+        assert settings.get("home")? == .Some("b")
+
+        let .Some(current) = settings.entry("home")? else { fail base.Error.new(.NotFound, "home") }
+        settings.set("home", "c", WriteOptions { if_version: .Some(current.version) })?
+        assert settings.get("home")? == .Some("c")
+    }
+}
+
+// contract: KV-05
+test "a version never repeats across a delete and a reopen" {
+    provide { Testing } {
+        let f = fixture()?
+        // `reopen` takes the fixture, so an error has to wait until after it.
+        let first = try version_after_set(f.kv)
+        let again = f.reopen()?
+        defer again.close()
+        assert version_after_set(again.kv)? != first?
+    }
+}
+
+priv fn version_after_set(kv: Kv) -> Version needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let settings: Bucket<i64> = kv.bucket("settings")?
+    settings.set("a", 1)?
+    let .Some(entry) = settings.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+    let _ = settings.delete("a")?
+    entry.version
+}
+
+// contract: KV-05
+test "a commit of many sets keeps the highest version they took" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let settings: Bucket<i64> = f.kv.bucket("settings")?
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { caller =>
+            for n in 0i64..20 {
+                if (try settings.set("$caller-$n", n)).is_err() { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert failed.load(.Relaxed) == 0
+        let kept = f.kv.read { mut c => try last_revision(mut c) }?
+        let highest = f.kv.read { mut c => try first_int(mut c, "select max(version) from _tinystore_kv_cells") }?
+        assert kept == highest
+        assert f.rows("cells")? == 160
+    }
+}
+
+// contract: KV-03
+test "a set keeps the expiry of a live key unless it gives one and a key gone takes its buckets" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let plain: Bucket<i64> = f.kv.bucket("plain")?
+        let ttl: Bucket<i64> = f.kv.bucket("ttl", .Ttl(minutes(10)))?
+        let idle: Bucket<i64> = f.kv.bucket("idle", .Idle(minutes(30)))?
+        let a_minute = WriteOptions { ttl: .Some(MINUTE) }
+        let start = store.now_millis()
+        // the time in minutes since the start, -1 for a key that never expires
+        assert set_and_see(plain, "a", WriteOptions {}, start)? == -1
+        assert set_and_see(plain, "b", a_minute, start)? == 1
+        assert set_and_see(plain, "b", WriteOptions {}, start)? == 1
+        assert set_and_see(ttl, "c", WriteOptions {}, start)? == 10
+        std.sys.Clock.Test.advance(minutes(2))
+        assert set_and_see(plain, "b", WriteOptions {}, start)? == -1
+        assert set_and_see(ttl, "c", WriteOptions {}, start)? == 10
+        assert set_and_see(ttl, "c", a_minute, start)? == 3
+        assert set_and_see(idle, "d", WriteOptions {}, start)? == 32
+        std.sys.Clock.Test.advance(minutes(2))
+        assert set_and_see(ttl, "c", WriteOptions {}, start)? == 14
+        assert set_and_see(idle, "d", WriteOptions {}, start)? == 34
+    }
+}
+
+priv fn set_and_see(bucket: Bucket<i64>, key: str, options: WriteOptions, start: i64) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.set(key, 1, options)?
+    let .Some(entry) = bucket.entry(key)? else { fail base.Error.new(.NotFound, key.clone()) }
+    if entry.expires_at is .Some(at) { (at - start) / 60_000 } else { -1 }
+}
+
+// contract: KV-03
+test "a set of a key a large clear hid keeps nothing of the cell it writes over" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let items: Bucket<i64> = f.kv.bucket("items")?
+        let big = items.under("big")?
+        f.fill(big, MOST_CLEARED_NOW + 1, .Some(store.now_millis() + 60_000))?
+        big.clear()?
+        assert f.rows("branches")? == 1
+        big.set("7", 1)?
+        assert big.entry("7")? is .Some(entry) && entry.expires_at.is_none()
+        assert big.get("8")?.is_none()
+    }
+}
+
+test "a set keeps the expiry a live key has and expire gives a new one" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes", .Ttl(minutes(10)))?
+        codes.set("code", 1)?
+        std.sys.Clock.Test.advance(MINUTE)
+        assert codes.expire("code", MINUTE)?
+        std.sys.Clock.Test.advance(minutes(2))
+        assert codes.get("code")?.is_none()
+        assert !codes.expire("code", MINUTE)?
+    }
+}
+
+// contract: ERR-03, ERR-06, KV-03
+test "a write with a ttl of zero is refused and one at a time past is gone at once" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes")?
+        let none = std.time.seconds(0)
+        assert kind_of_error(try codes.set("a", 1, WriteOptions { ttl: .Some(none) })) == .Some(base.Kind.Invalid)
+        assert f.rows("cells")? == 0
+        assert kind_of_error(try f.kv.bucket<i64>("never", .Ttl(none))) == .Some(base.Kind.Invalid)
+
+        codes.set("a", 1, WriteOptions { expires_at: .Some(store.now_millis() - 60_000) })?
+        assert codes.create("b", 2, WriteOptions { expires_at: .Some(store.now_millis()) })?
+        assert codes.get("a")?.is_none()
+        assert !codes.has("b")?
+
+        codes.set("c", 3)?
+        assert codes.expire("c", none)?
+        assert codes.get("c")?.is_none()
+        assert !codes.expire("c", none)?
+    }
+}
+
+// contract: KV-07
+test "an idle key lives on while it is read" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<Json<Session>> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", session(1))?
+        for _ in 0..4 {
+            std.sys.Clock.Test.advance(minutes(20))
+            assert sessions.has("token")?
+        }
+        std.sys.Clock.Test.advance(minutes(31))
+        assert !sessions.has("token")?
+    }
+}
+
+// contract: KV-07
+test "an idle key read in its last minute is renewed before the read returns" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", 1)?
+        std.sys.Clock.Test.advance(std.time.seconds(29 * 60 + 30))
+        assert sessions.entry("token")? is .Some(entry) && entry.expires_at == .Some(store.now_millis() + 1_800_000)
+        std.sys.Clock.Test.advance(minutes(2))
+        assert sessions.has("token")?
+    }
+}
+
+// contract: KV-03
+test "a renewal written after its key expired leaves it expired" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", 1)?
+        let .Some(cell) = sessions.scope.look("token", store.now_millis())? else { fail base.Error.new(.NotFound, "token") }
+        std.sys.Clock.Test.advance(minutes(31))
+        // what a read would write that started in time and was then held up
+        let .Some(late) = sessions.renewal_of("token", cell, store.now_millis())? else { fail base.Error.new(.NotFound, "a renewal") }
+        assert !f.kv.write(.Renew(late))?.bool()?
+        assert !sessions.has("token")?
+    }
+}
+
+test "an idle key read again soon is not written again" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<Json<Session>> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", session(1))?
+        let .Some(first) = sessions.entry("token")? else { fail base.Error.new(.NotFound, "token") }
+        std.sys.Clock.Test.advance(std.time.seconds(59))
+        assert sessions.entry("token")? is .Some(entry) && entry.expires_at == first.expires_at
+        std.sys.Clock.Test.advance(SECOND)
+        assert sessions.entry("token")? is .Some(entry) && entry.expires_at != first.expires_at
+    }
+}
+
+// contract: KV-07
+test "a renewal never extends a key written again since its read" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<Json<Session>> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", session(1))?
+        let .Some(seen) = sessions.entry("token")? else { fail base.Error.new(.NotFound, "token") }
+        assert sessions.delete("token")?
+        assert sessions.create("token", session(2), WriteOptions { ttl: .Some(MINUTE) })?
+        let renewal = Renewal {
+            bucket: sessions.scope.id
+            path: sessions.scope.path("token")?
+            now: store.now_millis()
+            version: seen.version.revision
+            seen: seen.expires_at ?? 0
+            expires: std.i64.MAX
+        }
+        let renewed = f.kv.write(.Renew(renewal))?.bool()?
+        assert !renewed
+        std.sys.Clock.Test.advance(minutes(2))
+        assert !sessions.has("token")?
+    }
+}
+
+test "a write of an idle key is a use and a ttl key keeps its expiry" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", 1)?
+        std.sys.Clock.Test.advance(minutes(20))
+        sessions.set("token", 2)?
+        std.sys.Clock.Test.advance(minutes(20))
+        assert sessions.get("token")? == .Some(2)
+
+        let codes: Bucket<i64> = f.kv.bucket("codes", .Ttl(minutes(30)))?
+        codes.set("code", 1)?
+        std.sys.Clock.Test.advance(minutes(20))
+        codes.set("code", 2)?
+        std.sys.Clock.Test.advance(minutes(20))
+        assert !codes.has("code")?
+    }
+}
+
+test "a take whose value no longer reads keeps it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let texts: Bucket<str> = f.kv.bucket("mixed")?
+        texts.set("a", "text")?
+        let numbers: Bucket<i64> = f.kv.bucket("mixed")?
+        assert kind_of_error(try numbers.get("a")) == .Some(base.Kind.Corrupt)
+        assert kind_of_error(try numbers.take("a")) == .Some(base.Kind.Corrupt)
+        assert texts.get("a")? == .Some("text")
+    }
+}
+
+// contract: KV-06
+test "clearing a branch removes the branches under it and no other" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions")?
+        let first = sessions.under("1")?
+        first.set("phone", 1)?
+        first.under("old")?.set("tablet", 1)?
+        sessions.under("2")?.set("phone", 2)?
+        sessions.under("1\0x")?.set("laptop", 3)?
+
+        first.clear()?
+        assert !first.has("phone")?
+        assert !first.under("old")?.has("tablet")?
+        assert sessions.under("2")?.has("phone")?
+        assert sessions.under("1\0x")?.has("laptop")?
+    }
+}
+
+test "a large value lives in a row of its own until it is replaced" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let files: Bucket<Vec<u8>> = f.kv.bucket("files")?
+        let big: Vec<u8> = [7 for _ in 0..10_000]
+        files.set("a", big)?
+        assert f.rows("spilled")? == 1
+        assert files.get("a")? is .Some(found) && found == big
+        files.set("a", [1, 2])?
+        assert f.rows("spilled")? == 0
+        files.set("b", [9 for _ in 0..600])?
+        files.set("b", [8 for _ in 0..600])?
+        assert f.rows("spilled")? == 1
+        assert files.delete("b")?
+        files.set("c", big)?
+        files.clear()?
+        assert f.rows("spilled")? == 0
+    }
+}
+
+test "a value over a mebibyte is refused" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let files: Bucket<Vec<u8>> = f.kv.bucket("files")?
+        let huge: Vec<u8> = [0 for _ in 0..MOST_VALUE_BYTES + 1]
+        assert kind_of_error(try files.set("a", huge)) == .Some(base.Kind.Limit)
+    }
+}
+
+test "a bad name or key is refused" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        assert kind_of_error(try f.kv.bucket<i64>("Sessions")) == .Some(base.Kind.Invalid)
+        let items: Bucket<i64> = f.kv.bucket("items")?
+        assert kind_of_error(try items.set("", 1)) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try items.under("")) == .Some(base.Kind.Invalid)
+    }
+}
+
+test "values outlive the store that wrote them" {
+    provide { Testing } {
+        let f = fixture()?
+        let written = try { f.kv.bucket<i64>("sessions")?.under("5")?.set("t", 5)? }
+        let again = f.reopen()?
+        defer again.close()
+        written?
+        assert again.kv.bucket<i64>("sessions")?.under("5")?.get("t")? == .Some(5)
+    }
+}
+
+// contract: KV-05
+test "a key call says its expiry and version before its last step" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<str> = f.kv.bucket("notes")?
+        notes.set("a", "one", WriteOptions { ttl: .Some(MINUTE) })?
+        let .Some(seen) = notes.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+        assert seen.expires_at == .Some(store.now_millis() + 60_000)
+        assert notes.take("a", .Some(seen.version))? == .Some("one")
+        assert kind_of_error(try notes.delete("a", .Some(seen.version))) == .Some(base.Kind.Conflict)
+        assert kind_of_error(try notes.take("a", .Some(seen.version))) == .Some(base.Kind.Conflict)
+    }
+}
+
+// contract: KV-03
+test "an expired key is absent to every call" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes", .Ttl(MINUTE))?
+        codes.set("gone", 1)?
+        let .Some(seen) = codes.entry("gone")? else { fail base.Error.new(.NotFound, "gone") }
+        std.sys.Clock.Test.advance(MINUTE)
+        assert codes.get("gone")?.is_none()
+        assert codes.entry("gone")?.is_none()
+        assert !codes.has("gone")?
+        assert codes.list(10)?.entries.is_empty()
+        assert codes.count()? == 0
+        assert codes.take("gone")?.is_none()
+        assert !codes.delete("gone")?
+        assert !codes.expire("gone", MINUTE)?
+        let stale = try codes.set("gone", 2, WriteOptions { if_version: .Some(seen.version) })
+        assert kind_of_error(stale) == .Some(base.Kind.Conflict)
+        assert codes.create("gone", 3)?
+        assert codes.get("gone")? == .Some(3)
+    }
+}
+
+// contract: DUR-01
+test "kv db commits as far as its store says and syncs each commit unless told" {
+    provide { Testing } {
+        // SQLite's own numbers: 2 waits for the disk at every commit, 1 does not.
+        assert synchronous(store.Options {})? == 2
+        assert synchronous(store.Options { durability: .Os })? == 1
+    }
+}
+
+priv fn synchronous(options: store.Options) -> i64 needs { std.sys.Fs, std.sys.Env, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("kv")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let opened = store.Store.open(dir.path(), options)?
+    defer opened.close()
+    let kv = Kv.open(opened)?
+    defer kv.close()
+    kv.file.transaction { mut c => try first_int(mut c, "pragma synchronous") }?
+}
+
+/// One for the path, one for the bytes of the row, one for the text in it.
+test "a read allocates no more than it must" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let texts: Bucket<str> = f.kv.bucket("texts")?
+        texts.set("a", "a text longer than what fits in the string itself")?
+        // The first read opens a connection and compiles the query.
+        let _ = texts.get("a")?
+        let before = std.perf.heap_allocs()
+        let _ = texts.get("a")?
+        assert std.perf.heap_allocs() - before <= 3
+    }
+}

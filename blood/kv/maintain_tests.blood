@@ -1,0 +1,72 @@
+namespace kv
+
+test "a key expires on the stores clock and maintenance deletes its row" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes", .Ttl(minutes(15)))?
+        codes.set("code", 42)?
+        std.sys.Clock.Test.advance(minutes(14))
+        assert codes.get("code")? == .Some(42)
+        std.sys.Clock.Test.advance(minutes(2))
+        assert codes.get("code")?.is_none()
+        assert f.rows("cells")? == 1
+        assert f.kv.maintain()? == Maintenance { expired: 1, cleared: 0 }
+        assert f.rows("cells")? == 0
+    }
+}
+
+test "an expired big value takes its row with it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let files: Bucket<Vec<u8>> = f.kv.bucket("files", .Ttl(MINUTE))?
+        files.set("a", [7 for _ in 0..10_000])?
+        std.sys.Clock.Test.advance(MINUTE)
+        assert f.kv.maintain()?.expired == 1
+        assert f.rows("spilled")? == 0
+    }
+}
+
+// contract: KV-06
+test "a large clear hides its keys at once and maintenance deletes them" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let items: Bucket<i64> = f.kv.bucket("items")?
+        let big = items.under("big")?
+        let small = items.under("small")?
+        f.fill(big, MOST_CLEARED_NOW + 5, .None)?
+        small.set("a", 1)?
+
+        big.clear()?
+        assert big.get("7")?.is_none()
+        assert f.rows("branches")? == 1
+        big.set("7", 2)?
+        assert big.get("7")? == .Some(2)
+
+        // every hidden row but the one written again
+        assert f.kv.maintain()?.cleared == MOST_CLEARED_NOW + 4
+        assert f.rows("branches")? == 0
+        assert big.get("7")? == .Some(2)
+        assert small.has("a")?
+    }
+}
+
+// contract: KV-03
+test "a clear marked again at an earlier version keeps hidden what the later mark hid" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let big = f.kv.bucket<i64>("items")?.under("big")?
+        let marks = f.kv.file.transaction { mut c => try mark_twice(mut c, big.scope) }?
+        assert marks.len() == 1
+        assert marks[0].cleared == 40
+    }
+}
+
+priv fn mark_twice(mut c: sqlite.Connection, scope: Scope) -> Vec<Mark> needs { sqlite.Lib } fails { base.Error } {
+    mark_cleared(mut c, scope.id, scope.branch.prefix, 40)?
+    mark_cleared(mut c, scope.id, scope.branch.prefix, 20)?
+    all_marks(mut c)?
+}

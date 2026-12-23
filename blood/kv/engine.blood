@@ -1,0 +1,63 @@
+/// Small values by key, in the store's `kv.db`.
+///
+///     let kv = kv.Kv.open(store)?
+///     defer kv.close()
+///     let codes = kv.bucket<i64>("login-codes", .Ttl(std.time.seconds(900)))?
+///     codes.set("481-205", 42)?
+///     codes.take("481-205")?      // .Some(42), and only once
+namespace kv
+
+/// One for the whole program: open it once and lend it to everybody.
+pub linear struct Kv {
+    priv file: sqlite.File<Write, Answer>
+    priv revision: Revision
+    /// The work `once` does right now.
+    priv runs: Runs
+    /// The thread that runs `transaction` now, or 0.
+    priv transaction_on: Atomic<u64>
+}
+
+pub fn Kv.open(store: store.Store) -> Kv needs { sqlite.Lib } fails { base.Error } {
+    let file: sqlite.File<Write, Answer> = store.open_file("kv.db", sqlite.Config {})?
+    errdefer file.close()
+    file.migrate("kv", migrations())?
+    let last = file.read { mut c => try last_revision(mut c) }?
+    Kv { file, revision: Revision.after(last), runs: Runs.new(), transaction_on: Atomic.new(0) }
+}
+
+pub fn Kv.close(move kv: Kv) needs { sqlite.Lib } {
+    let Kv { file, runs, .. } = move kv
+    runs.close()
+    file.close()
+}
+
+/// Saves one write, together with others that arrive at the same time.
+fn Kv.write(kv: Kv, move write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    let bytes = write.size()
+    kv.file.write(
+        move write,
+        bytes,
+        { mut c, write => try apply(mut c, kv.revision, write) },
+        { mut c => try kv.revision.keep(mut c) },
+    )?
+}
+
+/// Everything `body` reads comes from one moment.
+fn Kv.read<T>(kv: Kv, body: (mut sqlite.Connection) -> Result<T, base.Error> from {}) -> T needs { sqlite.Lib } fails { base.Error } {
+    kv.file.read(body)?
+}
+
+/// The id of `name`, which is given out the first time the name is opened. A
+/// name stays what it was: one with counters never opens as a bucket.
+fn Kv.id_of(kv: Kv, name: str, kind: Kind) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    // Most names exist already, so look first: a read waits for nobody.
+    let known = kv.read { mut c => try find_name(mut c, name) }?
+    let (id, role) = match move known {
+        .Some(known) => known
+        .None => kv.file.transaction { mut c => try find_or_add_name(mut c, name, kind.role()) }?
+    }
+    if role != kind.role() {
+        fail base.Error.new(.Invalid, "the name holds $role, not ${kind.role()}")
+    }
+    id
+}

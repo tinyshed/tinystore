@@ -1,0 +1,117 @@
+/// Work done once per key, and its answer kept: a charge, an import, the
+/// effect of a webhook. If the same request comes again, it gets the first
+/// one's answer.
+///
+///     let charges = kv.once<str>("charges")?
+///     let receipt = charges.run(request) { try charge_card() }?
+namespace kv
+
+/// How long an answer is kept if you don't say.
+pub const ONE_DAY: std.time.Duration = std.time.seconds(86_400)
+
+pub struct Once<V> {
+    priv answers: Bucket<V>
+    priv keep: std.time.Duration
+}
+
+@derive(Copy)
+pub struct Fetched<V> {
+    pub value: V
+    /// How long ago the work was done.
+    pub age: std.time.Duration
+    /// False if the answer could not be saved, for example because it is too
+    /// big. Then the next call does the work again.
+    pub kept: bool
+}
+
+/// Opens the answers. Each is kept for `keep` after the work was done.
+pub fn Kv.once<V: Value>(kv: Kv, name: str, keep: std.time.Duration = ONE_DAY) -> Once<V> needs { sqlite.Lib } fails { base.Error } {
+    check_expiry(.Ttl(keep)) catch { error => fail error.within("kv once $name") }
+    let answers: Bucket<V> = Bucket { scope: Scope.open(kv, name, .Once)?, expiry: .Ttl(keep) }
+    Once { answers, keep }
+}
+
+/// The same work, but `owner` has keys of its own.
+pub fn Once.under<V: Value>(once: Once<V>, owner: str) -> Once<V> fails { base.Error } {
+    Once { answers: once.answers.under(owner)?, keep: once.keep }
+}
+
+/// The kept answer, or else the answer of `work`, which is then kept.
+///
+/// If somebody already does the work for this key, we wait and get their
+/// answer. An error is not kept: the next caller tries again. So if "card
+/// declined" should stay, return it as a value.
+///
+/// If the answer cannot be saved, you and those who waited still get it.
+/// `fetch` tells you when that happens.
+pub fn Once.run<V: Value>(once: Once<V>, key: str, work: () -> Result<V, base.Error> from {}) -> V needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let Fetched { value, .. } = once.fetch(key, work)?
+    value
+}
+
+/// Like `run`, and says how old the answer is.
+pub fn Once.fetch<V: Value>(once: Once<V>, key: str, work: () -> Result<V, base.Error> from {}) -> Fetched<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let place = once.place(key)?
+    loop {
+        if once.kept(key)? is .Some(answer) { return answer }
+        let claim = once.answers.scope.kv.runs.claim(place) catch { error => fail once.answers.scope.at_key(key, error) }
+        match claim {
+            .Yours => break
+            .Ended(.Look) => continue
+            .Ended(.Unsaved(row)) => return just_done(once.answers.decode(key, row)?, false)
+        }
+    }
+    let unsaved: Option<Row> = .None
+    defer once.answers.scope.kv.runs.release(place, unsaved)
+    // Somebody may have finished between our look and our claim.
+    if once.kept(key)? is .Some(answer) { return answer }
+    let value = work()?
+    unsaved = once.save(key, value)
+    just_done(value, unsaved.is_none())
+}
+
+/// The kept answer, without doing any work.
+pub fn Once.get<V: Value>(once: Once<V>, key: str) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    once.answers.get(key)?
+}
+
+/// Forgets an answer, so the work is done again. Returns whether there was one.
+pub fn Once.delete<V: Value>(once: Once<V>, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    once.answers.delete(key)?
+}
+
+/// Forgets every answer of this branch and of those below it. Work that is
+/// going on now still keeps its answer when it ends.
+pub fn Once.clear<V: Value>(once: Once<V>) needs { sqlite.Lib } fails { base.Error } {
+    once.answers.clear()?
+}
+
+priv fn Once.kept<V: Value>(once: Once<V>, key: str) -> Option<Fetched<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(entry) = once.answers.entry(key)? else { return .None }
+    let Entry { value, expires_at, .. } = move entry
+    .Some(Fetched { value, age: age_of(expires_at, once.keep, store.now_millis()), kept: true })
+}
+
+/// The file has when an answer ends, not when it was made, so we count back.
+priv fn age_of(expires_at: Option<i64>, keep: std.time.Duration, now: i64) -> std.time.Duration {
+    let whole = to_millis(keep)
+    let left = (expires_at ?? now.saturating_add(whole)) - now
+    std.time.millis(std.num.clamp(whole - left, 0, whole))
+}
+
+/// Returns the row if it could not be saved, for those who wait for it. The
+/// work is done, so failing now would only make somebody do it twice.
+priv fn Once.save<V: Value>(once: Once<V>, key: str, value: V) -> Option<Row> needs { sqlite.Lib, std.sys.Clock } {
+    if (try once.answers.set(key, value)).is_ok() { return .None }
+    (try Value.to_row(value)).ok()
+}
+
+/// The key among all names and branches.
+priv fn Once.place<V: Value>(once: Once<V>, key: str) -> Vec<u8> fails { base.Error } {
+    let scope = once.answers.scope
+    let place = scope.path(key)?
+    place.push_u64_be(scope.id.to_u64())
+    place
+}
+
+priv fn just_done<V>(move value: V, kept: bool) -> Fetched<V> { Fetched { value, age: std.time.millis(0), kept } }

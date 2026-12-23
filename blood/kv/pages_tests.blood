@@ -1,0 +1,88 @@
+namespace kv
+
+// contract: KV-13
+test "a branch reads in pages in the order of its keys" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let items: Bucket<i64> = f.kv.bucket("items")?
+        let list = items.under("list")?
+        f.fill(list, 2500, .None)?
+        list.under("deeper")?.set("x", -1)?
+
+        let first = list.list(1000)?
+        assert first.entries.len() == 1000
+        assert first.entries[0].key == "0"
+        let second = list.list(1000, first.next)?
+        assert second.entries[0].key > first.entries[999].key
+
+        let all = list.all()
+        let sum: i64 = 0
+        while all.next()? is .Some(entry) { sum += entry.value }
+        assert sum == 2500
+    }
+}
+
+// contract: KV-13
+test "a page ends before the value that passes its bytes" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let files: Bucket<Vec<u8>> = f.kv.bucket("files")?
+        let big: Vec<u8> = [7 for _ in 0..1_000_000]
+        for n in 0..12 { files.set("${n + 10}", big)? }
+        let first = files.list(1000)?
+        assert first.entries.len() == 8
+        assert first.next == .Some("17")
+        let rest = files.list(1000, first.next)?
+        assert rest.entries.len() == 4
+        assert rest.next.is_none()
+    }
+}
+
+// contract: KV-15
+test "a count is the keys all walks and never an expired or a cleared one" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions")?
+        assert sessions.count()? == 0
+        sessions.set("a", 1)?
+        sessions.set("b", 2)?
+        sessions.set("short", 3, WriteOptions { ttl: .Some(SECOND) })?
+        let branch = sessions.under("42")?
+        branch.set("phone", 4)?
+        branch.under("old")?.set("tablet", 5)?
+        assert sessions.count()? == 3
+        assert branch.count()? == 1
+
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert f.rows("cells")? == 5
+        assert sessions.count()? == 2
+        branch.clear()?
+        assert branch.count()? == 0
+
+        let idle: Bucket<i64> = f.kv.bucket("idle", .Idle(MINUTE))?
+        idle.set("a", 1)?
+        std.sys.Clock.Test.advance(std.time.seconds(59))
+        assert idle.count()? == 1
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert idle.count()? == 0
+    }
+}
+
+// contract: KV-15
+test "a count of a branch past one read goes on and counts none a large clear hid" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let big = f.kv.bucket<i64>("items")?.under("big")?
+        f.fill(big, COUNT_KEYS + 3, .None)?
+        assert big.count()? == COUNT_KEYS + 3
+        big.clear()?
+        assert f.rows("branches")? == 1
+        assert big.count()? == 0
+        big.set("7", 2)?
+        assert big.count()? == 1
+    }
+}

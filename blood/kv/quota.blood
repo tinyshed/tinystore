@@ -1,0 +1,129 @@
+/// Uses per key in windows, such as 100 messages in five hours and 300 in a
+/// week.
+///
+///     let ai = kv.quota("ai", [
+///         kv.Window { name: "session", limit: 100, span: std.time.seconds(5 * 3600) },
+///         kv.Window { name: "weekly", limit: 300, span: std.time.seconds(7 * 86_400) },
+///     ])?
+///     if !ai.allow(user)?.ok { .. }
+///
+/// A window starts with a key's first use after the last one ended. A use
+/// counts in every window or in none.
+namespace kv
+
+pub struct Window {
+    /// A lowercase letter, then up to 31 of them, digits and `_`.
+    pub name: str
+    pub limit: u64
+    pub span: std.time.Duration
+}
+
+pub struct Quota {
+    priv scope: Scope
+    priv windows: Vec<Window>
+}
+
+priv const MOST_WINDOWS: u64 = 8
+
+pub fn Kv.quota(kv: Kv, name: str, move windows: Vec<Window>) -> Quota needs { sqlite.Lib } fails { base.Error } {
+    check_windows(windows) catch { error => fail error.within("kv quota $name") }
+    Quota { scope: Scope.open(kv, name, .Quota)?, windows }
+}
+
+/// The same quota, but `owner` has keys of its own.
+pub fn Quota.under(quota: Quota, owner: str) -> Quota fails { base.Error } {
+    Quota { scope: quota.scope.under(owner)?, windows: quota.windows.clone() }
+}
+
+/// Uses `n` in every window, or nothing if one of them has no room. Asking for
+/// more than the smallest limit is `Invalid`, since that would never pass.
+pub fn Quota.allow(quota: Quota, key: str, n: u64 = 1) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let most = quota.smallest_limit()
+    if n == 0 || n > most {
+        fail quota.scope.at_key(key, base.Error.new(.Invalid, "$n at once: ask for 1 to $most, the smallest limit"))
+    }
+    let write = Write.Use { target: quota.scope.target(key)?, windows: quota.windows.clone(), n }
+    quota.scope.write(key, move write)?.allowance()?
+}
+
+/// Whether one more use would pass now. Uses nothing.
+pub fn Quota.peek(quota: Quota, key: str) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let found = quota.scope.look(key, now)?
+    let used = used_in(found) catch { error => fail quota.scope.at_key(key, error) }
+    let (allowance, _) = decide_use(quota.windows, used, now, 0)
+    allowance
+}
+
+/// Gives `n` uses back, but never more than were used. A window that has ended
+/// since stays as it is.
+pub fn Quota.refund(quota: Quota, key: str, n: u64 = 1) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = quota.scope.write(key, .Refund { target: quota.scope.target(key)?, n })?
+}
+
+/// Forgets what the key used.
+pub fn Quota.reset(quota: Quota, key: str) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = quota.scope.delete(key)?
+}
+
+/// Carries out `Write.Use`.
+fn use_quota(mut c: sqlite.Connection, revision: Revision, target: Target, windows: Vec<Window>, n: u64) -> Allowance needs { sqlite.Lib } fails { base.Error } {
+    let used = used_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let (allowance, next) = decide_use(windows, used, target.now, n)
+    if allowance.ok { save_used(mut c, revision, target, next)? }
+    allowance
+}
+
+/// Carries out `Write.Refund`.
+fn refund_quota(mut c: sqlite.Connection, revision: Revision, target: Target, n: u64) needs { sqlite.Lib } fails { base.Error } {
+    let used = used_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let next = refunded(used, target.now, n)
+    if !next.is_empty() { save_used(mut c, revision, target, next)? }
+}
+
+/// The row goes away by itself when the last window ends.
+priv fn save_used(mut c: sqlite.Connection, revision: Revision, target: Target, used: Vec<Used>) needs { sqlite.Lib } fails { base.Error } {
+    let last: i64 = 0
+    for one in used { last = std.num.max(last, one.resets) }
+    put_at(mut c, revision, target, .Bytes(used_to_json(used)), last)?
+}
+
+priv fn used_in(found: Option<Cell>) -> Vec<Used> fails { base.Error } {
+    let .Some(cell) = found else { return [] }
+    let .Bytes(json) = cell.row else { fail base.Error.new(.Corrupt, "its row holds no windows") }
+    used_from_json(json)?
+}
+
+priv fn Quota.smallest_limit(quota: Quota) -> u64 {
+    let least = std.u64.MAX
+    for window in quota.windows { least = std.num.min(least, window.limit) }
+    least
+}
+
+priv fn check_windows(windows: Vec<Window>) fails { base.Error } {
+    if windows.is_empty() || windows.len() > MOST_WINDOWS {
+        fail base.Error.new(.Invalid, "${windows.len()} windows, not 1 to $MOST_WINDOWS")
+    }
+    for i in 0..windows.len() {
+        check_window(windows[i])?
+        for j in 0..i {
+            if windows[j].name == windows[i].name { fail base.Error.new(.Invalid, "two windows named \"${windows[i].name}\"") }
+        }
+    }
+}
+
+priv fn check_window(window: Window) fails { base.Error } {
+    let bytes: [u8] = window.name
+    let fine = bytes.len() > 0 && bytes.len() <= 32 && bytes[0] >= 'a' && bytes[0] <= 'z'
+    for byte in bytes {
+        let letter = byte >= 'a' && byte <= 'z'
+        let digit = byte >= '0' && byte <= '9'
+        if !letter && !digit && byte != '_' { fine = false }
+    }
+    if !fine {
+        fail base.Error.new(.Invalid, "the window \"${window.name}\": a name is a lowercase letter, then up to 31 of them, digits and _")
+    }
+    if window.limit == 0 || window.span.ns < 1_000_000 {
+        fail base.Error.new(.Invalid, "the window \"${window.name}\" needs a limit of at least 1 and a span of at least a millisecond")
+    }
+}

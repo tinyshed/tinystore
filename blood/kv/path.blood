@@ -1,0 +1,129 @@
+/// Where a key lives in the table: the branches above it and the key, as one
+/// string of bytes.
+///
+/// All keys of a branch start with the same bytes, so a branch is one range of
+/// the table, and clearing it takes everything below it too.
+///
+///     under("tenant-7").under("42"), key "iPhone"
+///     01 tenant-7 00 | 01 42 00 | 02 iPhone
+///
+/// A zero byte inside a name is written as `00 FF`, so names cannot run into
+/// each other.
+namespace kv
+
+/// The longest path the file takes.
+priv const MAX_PATH: u64 = 1024
+
+priv const OWNER: u8 = 0x01
+priv const KEY: u8 = 0x02
+/// Bigger than both marks: everything of a branch sorts before prefix + PAST.
+priv const PAST: u8 = 0x03
+priv const END: u8 = 0x00
+priv const ESCAPE: u8 = 0xff
+
+/// A part of a bucket: the bytes its keys start with, and its name in errors.
+struct Branch {
+    prefix: Vec<u8> = []
+    /// `tenant-7/42/`, or empty for the whole bucket.
+    priv names: str = ""
+}
+
+/// Paths from `from` up to but not including `past`.
+struct Range {
+    from: Vec<u8>
+    past: Vec<u8>
+}
+
+/// The branch `owner` below this one.
+fn Branch.under(branch: Branch, owner: str) -> Branch fails { base.Error } {
+    if owner.is_empty() { fail base.Error.new(.Invalid, "${branch.shown()}: an empty owner") }
+    let prefix: Vec<u8> = Vec.with_capacity(branch.prefix.len() + owner.len() + 2)
+    prefix.push_bytes(branch.prefix)
+    prefix.push(OWNER)
+    push_escaped(mut prefix, owner)
+    prefix.push(END)
+    branch.check_length(prefix.len())?
+    Branch { prefix, names: "${branch.names}$owner/" }
+}
+
+/// The path of one of the branch's own keys.
+fn Branch.path(branch: Branch, key: str) -> Vec<u8> fails { base.Error } {
+    if key.is_empty() { fail base.Error.new(.Invalid, "${branch.shown()}: an empty key") }
+    let path = branch.start_of_keys(key.len())
+    push_escaped(mut path, key)
+    branch.check_length(path.len())?
+    path
+}
+
+/// The key a path holds: `path` undone.
+fn Branch.key_of(branch: Branch, path: [u8]) -> str fails { base.Error } {
+    let start = branch.prefix.len() + 1
+    if path.len() < start || !path[..start - 1].eq(branch.prefix) || path[start - 1] != KEY {
+        fail base.Error.new(.Corrupt, "${branch.shown()}: a path outside its branch")
+    }
+    let key: Vec<u8> = Vec.with_capacity(path.len() - start)
+    let at = start
+    while at < path.len() {
+        key.push(path[at])
+        if path[at] == END {
+            at += 1
+            if at == path.len() || path[at] != ESCAPE {
+                fail base.Error.new(.Corrupt, "${branch.shown()}: a key with a zero byte that is not escaped")
+            }
+        }
+        at += 1
+    }
+    std.text.from_utf8(key) catch {
+        std.Malformed { .. } => fail base.Error.new(.Corrupt, "${branch.shown()}: a key that is not UTF-8")
+    }
+}
+
+/// Everything in the branch, the branches below it included.
+fn Branch.everything(branch: Branch) -> Range {
+    Range { from: branch.prefix.clone(), past: past(branch.prefix) }
+}
+
+/// The branch's own keys after the key `after`, or all of them. Leave
+/// `range.from` itself out: it is `after`, or no key at all.
+fn Branch.own_keys(branch: Branch, after: Option<str>) -> Range {
+    let from = branch.start_of_keys(0)
+    if after is .Some(key) { push_escaped(mut from, key) }
+    Range { from, past: past(branch.prefix) }
+}
+
+/// The first path after everything that starts with `prefix`.
+fn past(prefix: [u8]) -> Vec<u8> {
+    let past: Vec<u8> = prefix.to_vec()
+    past.push(PAST)
+    past
+}
+
+/// The branch in an error.
+fn Branch.shown(branch: Branch) -> str {
+    if branch.names.is_empty() { return "its root" }
+    "branch \"${branch.names[..branch.names.len() - 1]}\""
+}
+
+/// A key in an error: `key "tenant-7/42/iPhone"`.
+fn Branch.shown_key(branch: Branch, key: str) -> str { "key \"${branch.names}$key\"" }
+
+priv fn Branch.start_of_keys(branch: Branch, room: u64) -> Vec<u8> {
+    let path: Vec<u8> = Vec.with_capacity(branch.prefix.len() + 1 + room)
+    path.push_bytes(branch.prefix)
+    path.push(KEY)
+    path
+}
+
+priv fn Branch.check_length(branch: Branch, length: u64) fails { base.Error } {
+    if length > MAX_PATH {
+        fail base.Error.new(.Invalid, "${branch.shown()}: a path of $length bytes, the most is $MAX_PATH")
+    }
+}
+
+priv fn push_escaped(mut path: Vec<u8>, name: [u8]) {
+    if name.find_byte(0, name.len(), END) == name.len() { return path.push_bytes(name) }
+    for byte in name {
+        path.push(byte)
+        if byte == END { path.push(ESCAPE) }
+    }
+}

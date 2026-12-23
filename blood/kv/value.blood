@@ -1,0 +1,215 @@
+/// How a value is kept in its row.
+///
+/// | Type                      | Row                      | Example               |
+/// |---------------------------|--------------------------|-----------------------|
+/// | `()`, `.None`             | nothing                  | a member of a set     |
+/// | `bool`, `i64`, `i32`, `u32` | an integer             | `true` is `1`         |
+/// | `str`                     | `01`, the text           | `"hé"` is `01 68 c3 a9` |
+/// | `Vec<u8>`                 | `02`, the bytes          | `02 07`               |
+/// | `Json<T>`                 | `03`, the value as JSON  | `03 {"user":42}`      |
+/// | `f64`                     | `04`, its bits           | `04 80 00 .. 00`      |
+/// | `u64`                     | `05`, the number         | `05 80 00 .. 00`      |
+/// | `f32`                     | `06`, its bits           | `06 3f 80 00 00`      |
+///
+/// Numbers are big-endian. The first byte says what wrote the row, so reading
+/// it as another type is an error and never a wrong value. The other languages
+/// write the same bytes and read ours.
+namespace kv
+
+priv const TEXT: u8 = 1
+priv const BYTES: u8 = 2
+priv const JSON: u8 = 3
+priv const F64: u8 = 4
+priv const U64: u8 = 5
+priv const F32: u8 = 6
+
+/// What SQLite keeps for one value.
+@derive(Eq)
+pub enum Row {
+    Nothing
+    Int(i64)
+    Bytes(Vec<u8>)
+}
+
+/// A type a bucket can hold. For a struct of your own use `Json<T>`.
+pub trait Value {
+    fn to_row(value: Self) -> Row fails { base.Error };
+    fn from_row(row: Row) -> Self from {} fails { base.Error };
+}
+
+/// Keeps any type that has `@derive(std.Json)`.
+@derive(Copy)
+pub struct Json<T> { pub value: T }
+
+/// How much of a commit the row takes.
+fn Row.size(row: Row) -> u64 {
+    match row {
+        .Nothing => 0
+        .Int(_) => 8
+        .Bytes(bytes) => bytes.len()
+    }
+}
+
+impl Value for () {
+    fn to_row(value: ()) -> Row fails { base.Error } { .Nothing }
+    fn from_row(row: Row) fails { base.Error } {
+        if !(row is .Nothing) { fail mismatch("nothing", row) }
+    }
+}
+
+impl Value for bool {
+    fn to_row(value: bool) -> Row fails { base.Error } { .Int(if value { 1 } else { 0 }) }
+    fn from_row(row: Row) -> bool fails { base.Error } {
+        match int(row, "a bool")? {
+            0 => false
+            1 => true
+            other => fail unreadable("a bool from the integer $other")
+        }
+    }
+}
+
+impl Value for i64 {
+    fn to_row(value: i64) -> Row fails { base.Error } { .Int(value) }
+    fn from_row(row: Row) -> i64 fails { base.Error } { int(row, "an integer")? }
+}
+
+impl Value for i32 {
+    fn to_row(value: i32) -> Row fails { base.Error } { .Int(value.to_i64()) }
+    fn from_row(row: Row) -> i32 fails { base.Error } {
+        int_between(row, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())?.to_i32()
+    }
+}
+
+impl Value for u32 {
+    fn to_row(value: u32) -> Row fails { base.Error } { .Int(value.to_i64()) }
+    fn from_row(row: Row) -> u32 fails { base.Error } { int_between(row, 0, std.u32.MAX.to_i64())?.to_u32() }
+}
+
+impl Value for u64 {
+    fn to_row(value: u64) -> Row fails { base.Error } { eight_bytes(U64, value) }
+    fn from_row(row: Row) -> u64 fails { base.Error } {
+        std.bytes.load_u64_be(sized(row, U64, "a u64", 8)?, 0)
+    }
+}
+
+impl Value for f64 {
+    fn to_row(value: f64) -> Row fails { base.Error } { eight_bytes(F64, value.to_bits()) }
+    fn from_row(row: Row) -> f64 fails { base.Error } {
+        std.f64.from_bits(std.bytes.load_u64_be(sized(row, F64, "an f64", 8)?, 0))
+    }
+}
+
+impl Value for f32 {
+    fn to_row(value: f32) -> Row fails { base.Error } {
+        let bytes: Vec<u8> = [F32]
+        bytes.push_u32_be(value.to_bits())
+        .Bytes(bytes)
+    }
+    fn from_row(row: Row) -> f32 fails { base.Error } {
+        std.f32.from_bits(std.bytes.load_u32_be(sized(row, F32, "an f32", 4)?, 0))
+    }
+}
+
+impl Value for str {
+    fn to_row(value: str) -> Row fails { base.Error } { tagged(TEXT, value) }
+    fn from_row(row: Row) -> str fails { base.Error } {
+        let text = body(row, TEXT, "text")?
+        std.text.from_utf8_slice(text) catch {
+            std.Malformed { .. } => fail unreadable("text that is not UTF-8")
+        }
+    }
+}
+
+impl Value for Vec<u8> {
+    fn to_row(value: Vec<u8>) -> Row fails { base.Error } { tagged(BYTES, value) }
+    fn from_row(row: Row) -> Vec<u8> fails { base.Error } { body(row, BYTES, "bytes")?.to_vec() }
+}
+
+impl<T: std.Json> Value for Json<T> {
+    fn to_row(value: Json<T>) -> Row fails { base.Error } { tagged(JSON, std.json.encode(value.value)) }
+    fn from_row(row: Row) -> Json<T> fails { base.Error } {
+        let text = body(row, JSON, "JSON")?
+        Json { value: std.json.decode_bytes<T>(text) catch { error => fail unreadable("$error") } }
+    }
+}
+
+/// `.Some(x)` is kept as `x`. A `.Some` of nothing would read back as `.None`,
+/// so it is refused.
+impl<T: Value> Value for Option<T> {
+    fn to_row(value: Option<T>) -> Row fails { base.Error } {
+        let .Some(inner) = value else { return .Nothing }
+        let row = Value.to_row(inner)?
+        if row is .Nothing {
+            fail base.Error.new(.Invalid, "a value it cannot keep: a Some of nothing, which no row tells from None")
+        }
+        row
+    }
+    fn from_row(row: Row) -> Option<T> fails { base.Error } {
+        if row is .Nothing { .None } else { .Some(Value.from_row(row)?) }
+    }
+}
+
+priv fn tagged(tag: u8, body: [u8]) -> Row {
+    let bytes: Vec<u8> = Vec.with_capacity(body.len() + 1)
+    bytes.push(tag)
+    bytes.push_bytes(body)
+    .Bytes(bytes)
+}
+
+priv fn eight_bytes(tag: u8, bits: u64) -> Row {
+    let bytes: Vec<u8> = Vec.with_capacity(9)
+    bytes.push(tag)
+    bytes.push_u64_be(bits)
+    .Bytes(bytes)
+}
+
+priv fn int(row: Row, wanted: str) -> i64 fails { base.Error } {
+    match row {
+        .Int(value) => value
+        _ => fail mismatch(wanted, row)
+    }
+}
+
+priv fn int_between(row: Row, least: i64, most: i64) -> i64 fails { base.Error } {
+    let value = int(row, "an integer")?
+    if value < least || value > most { fail unreadable("the integer $value, which is not in $least..$most") }
+    value
+}
+
+/// The bytes after the tag, if the row was written as `tag`.
+priv fn body(row: Row, tag: u8, wanted: str) -> [u8] fails { base.Error } {
+    let .Bytes(bytes) = row else { fail mismatch(wanted, row) }
+    if bytes.is_empty() || bytes[0] != tag { fail mismatch(wanted, row) }
+    bytes[1..]
+}
+
+priv fn sized(row: Row, tag: u8, wanted: str, size: u64) -> [u8] fails { base.Error } {
+    let bytes = body(row, tag, wanted)?
+    if bytes.len() != size { fail unreadable("$wanted from ${bytes.len()} bytes rather than $size") }
+    bytes
+}
+
+priv fn mismatch(wanted: str, row: Row) -> base.Error {
+    let held = match row {
+        .Nothing => "nothing"
+        .Int(_) => "an integer"
+        .Bytes(bytes) => if bytes.is_empty() { "no bytes" } else { kind_of(bytes[0]) }
+    }
+    unreadable("$wanted from a row of $held")
+}
+
+priv fn unreadable(what: str) -> base.Error {
+    base.Error.new(.Corrupt, "its value does not read as the bucket's type: $what")
+}
+
+priv fn kind_of(tag: u8) -> str {
+    match tag {
+        TEXT => "text"
+        BYTES => "bytes"
+        JSON => "JSON"
+        F64 => "an f64"
+        U64 => "a u64"
+        F32 => "an f32"
+        _ => "bytes of no kind"
+    }
+}

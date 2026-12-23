@@ -1,0 +1,172 @@
+namespace kv
+
+priv fn hours(n: i64) -> std.time.Duration { minutes(60 * n) }
+
+priv fn window(name: str, limit: u64, span: std.time.Duration) -> Window { Window { name: name.clone(), limit, span } }
+
+/// Whether a use passed, how many more would, and the uses in each window.
+priv fn stands(allowance: Allowance, ok: bool, left: u64, used: Vec<u64>) -> bool {
+    let uses: Vec<u64> = [one.used for one in allowance.windows]
+    allowance.ok == ok && allowance.left == left && uses == used
+}
+
+// contract: KV-10
+test "a use counts in every window or in none" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let ai = f.kv.quota("ai", [window("session", 3, hours(5)), window("weekly", 5, hours(7 * 24))])?
+        for used in 1u64..=3 { assert stands(ai.allow("user-1")?, true, 3 - used, [used, used]) }
+        let refused = ai.allow("user-1")?
+        assert stands(refused, false, 0, [3, 3])
+        assert refused.retry_at == .Some(store.now_millis() + 5 * 3_600_000)
+
+        std.sys.Clock.Test.advance(hours(5))
+        for used in 1u64..=2 { assert stands(ai.allow("user-1")?, true, 2 - used, [used, used + 3]) }
+        let refused_by_week = ai.allow("user-1")?
+        assert stands(refused_by_week, false, 0, [2, 5])
+        assert refused_by_week.retry_at == .Some(store.now_millis() + (7 * 24 - 5) * 3_600_000)
+
+        assert ai.allow("user-2")?.ok
+        assert ai.under("tenant-7")?.allow("user-1")?.ok
+    }
+}
+
+// contract: KV-10
+test "a window of the largest limit refuses a use past it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let all = f.kv.quota("all", [window("ever", std.u64.MAX, hours(7 * 24))])?
+        assert stands(all.allow("user-1", std.u64.MAX)?, true, 0, [std.u64.MAX])
+        assert stands(all.allow("user-1")?, false, 0, [std.u64.MAX])
+        assert !all.peek("user-1")?.ok
+    }
+}
+
+test "a window starts at the first use after the last ended" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let ai = f.kv.quota("ai", [window("session", 100, hours(5))])?
+        let start = store.now_millis()
+        assert ai.allow("user-1")?.windows[0].resets_at == .Some(start + 5 * 3_600_000)
+        std.sys.Clock.Test.advance(minutes(5 * 60 + 25))
+        let next = ai.allow("user-1")?
+        assert next.windows[0].used == 1
+        assert next.windows[0].resets_at == .Some(start + (10 * 60 + 25) * 60_000)
+    }
+}
+
+test "a window too long for a time to end never resets" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let trial = f.kv.quota("trial", [window("ever", 2, std.time.nanos(std.u64.MAX))])?
+        assert stands(trial.allow("user-1", 2)?, true, 0, [2])
+        std.sys.Clock.Test.advance(hours(1000 * 24))
+        assert stands(trial.allow("user-1")?, false, 0, [2])
+    }
+}
+
+// contract: KV-10
+test "peek counts nothing and a refund never goes below nothing" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let tokens = f.kv.quota("tokens", [window("hour", 1000, hours(1)), window("day", 5000, hours(24))])?
+        let never_used = tokens.peek("user-1")?
+        assert stands(never_used, true, 1000, [0, 0])
+        assert never_used.windows[0].resets_at.is_none()
+
+        assert stands(tokens.allow("user-1", 800)?, true, 200, [800, 800])
+        assert stands(tokens.allow("user-1", 300)?, false, 200, [800, 800])
+        assert stands(tokens.peek("user-1")?, true, 200, [800, 800])
+        tokens.refund("user-1", 300)?
+        tokens.refund("user-1", 600)?
+        assert stands(tokens.peek("user-1")?, true, 1000, [0, 0])
+        assert kind_of_error(try tokens.allow("user-1", 1001)) == .Some(base.Kind.Invalid)
+        tokens.reset("user-1")?
+        assert stands(tokens.peek("user-1")?, true, 1000, [0, 0])
+    }
+}
+
+// contract: KV-10
+test "a quotas windows outlive a restart and follow its new windows" {
+    provide { Testing } {
+        let f = fixture()?
+        let used = try { f.kv.quota("tokens", [window("hour", 1000, hours(1)), window("day", 5000, hours(24))])?.allow("user-1", 900)? }
+        let again = f.reopen()?
+        defer again.close()
+        assert (used?).ok
+        let tokens = again.kv.quota("tokens", [window("hour", 2000, hours(1)), window("week", 9000, hours(7 * 24))])?
+        assert stands(tokens.peek("user-1")?, true, 1100, [900, 0])
+        tokens.reset("user-1")?
+        assert stands(tokens.peek("user-1")?, true, 2000, [0, 0])
+    }
+}
+
+// contract: KV-10
+test "uses racing for a key pass no more than its limit" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let ai = f.kv.quota("ai", [window("hour", 10, hours(1)), window("day", 25, hours(24))])?
+        let passed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            for _ in 0..5 {
+                if (try ai.allow("user-1")) is .Ok(answer) && answer.ok { let _ = passed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert passed.load(.Relaxed) == 10
+    }
+}
+
+test "a quota that cannot count does not open" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let hour = hours(1)
+        assert kind_of_error(try f.kv.quota("bad", [])) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.quota("bad", [window("Session", 1, hour)])) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.quota("bad", [window("session", 0, hour)])) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.quota("bad", [window("session", 1, std.time.nanos(1000))])) == .Some(base.Kind.Invalid)
+        let twice: Vec<Window> = [window("session", 1, hour), window("session", 2, hours(2))]
+        assert kind_of_error(try f.kv.quota("bad", twice)) == .Some(base.Kind.Invalid)
+        let nine: Vec<Window> = [window("w$n", 1, hour) for n in 0u64..9]
+        assert kind_of_error(try f.kv.quota("bad", nine)) == .Some(base.Kind.Invalid)
+        let _ = f.kv.bucket<str>("values")?
+        assert kind_of_error(try f.kv.quota("values", [window("hour", 1, hour)])) == .Some(base.Kind.Invalid)
+    }
+}
+
+test "a sign in admits no more password checks than its quotas" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let attempts = f.kv.quota("signin-attempts", [window("burst", 5, minutes(15)), window("day", 50, hours(24))])?
+        let login = attempts.under("login")?
+        let address = attempts.under("address")?
+        let checked = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            for _ in 0..3 {
+                let admitted = try { login.allow("ann")?.ok && address.allow("192.0.2.1")?.ok }
+                if admitted is .Ok(yes) && yes { let _ = checked.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert checked.load(.Relaxed) == 5
+    }
+}
+
+/// The bytes the Rust writes: names in order, numbers as they are.
+// contract: KV-02
+test "a quotas row is json with its windows in order" {
+    let used: Vec<Used> = [Used { name: "weekly", count: 5, resets: 200 }, Used { name: "session", count: std.u64.MAX, resets: 100 }]
+    let json = used_to_json(used)
+    assert json.view_of().eq(b"{\"session\":[18446744073709551615,100],\"weekly\":[5,200]}")
+    let back = used_from_json(json)?
+    assert back.len() == 2 && back[0].name == "session" && back[0].count == std.u64.MAX && back[1].resets == 200
+    assert used_from_json(b"{}")?.is_empty()
+    assert (try used_from_json(b"[1]")).is_err()
+    assert (try used_from_json(b"{\"a\":[1]}")).is_err()
+}

@@ -1,0 +1,61 @@
+namespace kv
+
+priv fn branch(owners: Vec<str>) -> Branch fails { base.Error } {
+    let branch = Branch {}
+    for owner in owners { branch = branch.under(owner)? }
+    branch
+}
+
+test "a path keeps its names apart" {
+    let branch = branch(["tenant-7", "42"])?
+    let path = branch.path("iPhone")?
+    assert path.view_of().eq(b"\x01tenant-7\x00\x0142\x00\x02iPhone")
+    assert branch.key_of(path)? == "iPhone"
+}
+
+test "a zero byte inside a name is escaped and read back" {
+    let branch = branch(["a\0b"])?
+    let path = branch.path("c\0d")?
+    assert path.view_of().eq(b"\x01a\x00\xffb\x00\x02c\x00\xffd")
+    assert branch.key_of(path)? == "c\0d"
+}
+
+test "an owner that starts like another is not under it" {
+    let range = branch(["a"])?.everything()
+    let path = branch(["a\0"])?.path("k")?
+    assert path.view_of().starts_with(range.from)
+    assert std.bytes.cmp(path, range.past) == .Greater
+}
+
+test "a path is under its branches and no other" {
+    let a = branch(["a"])?
+    let range = a.everything()
+    for path in [a.path("k")?, branch(["a", "b"])?.path("k")?] {
+        assert std.bytes.cmp(path, range.from) == .Greater && std.bytes.cmp(path, range.past) == .Less
+    }
+    let deeper = branch(["a", "b"])?.path("k")?
+    assert (try a.key_of(deeper)).is_err()
+}
+
+test "an empty or too long key is refused" {
+    let root = Branch {}
+    assert (try root.path("")).is_err()
+    assert (try root.under("")).is_err()
+    assert (try root.path(std.text.repeat("k", MAX_PATH))).is_err()
+    assert (try root.path(std.text.repeat("k", MAX_PATH - 1))).is_ok()
+}
+
+test "an error names the owners and the key" {
+    let branch = branch(["user-1"])?
+    assert branch.shown_key("token") == "key \"user-1/token\""
+    assert branch.shown() == "branch \"user-1\""
+    assert Branch {}.shown() == "its root"
+}
+
+test "a path that was damaged is corrupt" {
+    let root = Branch {}
+    assert (try root.key_of(b"\x02a\x00")).is_err()
+    assert (try root.key_of(b"\x02a\x00b")).is_err()
+    assert (try root.key_of(b"\x02\xff")).is_err()
+    assert (try root.key_of(b"")).is_err()
+}

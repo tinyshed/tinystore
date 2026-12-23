@@ -1,0 +1,92 @@
+namespace kv
+
+test "a counter adds up from zero and is zero when gone" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let hits = f.kv.counters("hits")?
+        assert hits.get("page")? == 0
+        assert hits.add("page", 1)? == 1
+        assert hits.add("page", 4)? == 5
+        assert hits.add("page", -2)? == 3
+        assert hits.under("tenant-7")?.get("page")? == 0
+        assert hits.delete("page")?
+        assert !hits.delete("page")?
+        assert hits.get("page")? == 0
+    }
+}
+
+test "a counters window starts at its first add and does not slide" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let attempts = f.kv.counters("attempts", .Some(minutes(15)))?.under("ip")?
+        for want in 1i64..=3 {
+            assert attempts.add("10.0.0.1", 1)? == want
+            std.sys.Clock.Test.advance(minutes(5))
+        }
+        assert attempts.get("10.0.0.1")? == 0
+        assert attempts.add("10.0.0.1", 1)? == 1
+    }
+}
+
+// contract: KV-04
+test "an overflowing counter is refused rather than rounded" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let big = f.kv.counters("big")?
+        let _ = big.add("up", std.i64.MAX - 1)?
+        assert kind_of_error(try big.add("up", 2)) == .Some(base.Kind.Limit)
+        assert big.get("up")? == std.i64.MAX - 1
+        let _ = big.add("down", std.i64.MIN)?
+        assert kind_of_error(try big.add("down", -1)) == .Some(base.Kind.Limit)
+        assert big.get("down")? == std.i64.MIN
+    }
+}
+
+test "adds from many threads each count once" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let hits = f.kv.counters("hits")?
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { _ =>
+            for _ in 0..40 {
+                if (try hits.add("page", 1)).is_err() { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert failed.load(.Relaxed) == 0
+        assert hits.get("page")? == 320
+    }
+}
+
+test "a name holding counters opens as nothing else" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.kv.counters("hits")?.add("x", 1)?
+        let refused = try f.kv.bucket<i64>("hits")
+        assert refused is .Err(error) && "$error" == "kv bucket hits: the name holds counters, not values: invalid"
+    }
+}
+
+// contract: KV-03, KV-06
+test "a cleared counter starts again from zero" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let hits = f.kv.counters("hits")?
+        let a = hits.under("a")?
+        let _ = a.under("deeper")?.add("y", 1)?
+        let _ = hits.under("b")?.add("z", 1)?
+        // enough of them that the clear only hides them
+        f.kv.file.transaction { mut c => try fill(mut c, f.kv.revision, a.scope, MOST_CLEARED_NOW + 1, .None) }?
+        a.clear()?
+        assert f.rows("branches")? == 1
+        assert a.get("7")? == 0
+        assert a.under("deeper")?.get("y")? == 0
+        assert hits.under("b")?.get("z")? == 1
+        assert a.add("7", 5)? == 5
+    }
+}

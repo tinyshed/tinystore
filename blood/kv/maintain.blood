@@ -1,0 +1,39 @@
+/// Deleting the rows nobody can see any more. Reads skip them already, so this
+/// only gives the space back.
+namespace kv
+
+/// How many cells one commit deletes. Other writes get their turn in between.
+priv const BATCH: u64 = 10_000
+/// How many such commits one call makes for each thing it cleans. The next
+/// call goes on from there.
+priv const MOST_BATCHES: u64 = 10
+
+@derive(Copy, Eq)
+pub struct Maintenance {
+    /// Keys deleted because they expired.
+    pub expired: u64
+    /// Keys deleted because a big `clear` had hidden them.
+    pub cleared: u64
+}
+
+/// Call it every minute or so. Nothing runs by itself.
+pub fn Kv.maintain(kv: Kv) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let expired = kv.sweep(.DeleteExpired { now, most: BATCH })?
+    let cleared: u64 = 0
+    for mark in kv.read({ mut c => try all_marks(mut c) })? {
+        cleared += kv.sweep(.DeleteHidden { mark: mark.clone(), most: BATCH })?
+    }
+    Maintenance { expired, cleared }
+}
+
+/// Repeats a write that deletes a batch until it finds less than a full one.
+priv fn Kv.sweep(kv: Kv, write: Write) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let total: u64 = 0
+    for _ in 0..MOST_BATCHES {
+        let deleted = kv.write(write.clone())?.count()?
+        total += deleted
+        if deleted < BATCH { break }
+    }
+    total
+}

@@ -1,0 +1,177 @@
+namespace kv
+
+// contract: DUR-02
+test "a transaction commits what it wrote or nothing" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let accounts: Bucket<i64> = f.kv.bucket("accounts")?
+        let log: Bucket<str> = f.kv.bucket("log")?
+        f.kv.transaction { mut tx => try {
+            accounts.set_in(mut tx, "a", 10)?
+            log.set_in(mut tx, "1", "opened a")?
+        } }?
+        assert accounts.get("a")? == .Some(10)
+        assert log.get("1")? == .Some("opened a")
+
+        let refused = try f.kv.transaction<()>({ mut tx => try {
+            log.set_in(mut tx, "2", "moved a")?
+            fail base.Error.new(.Invalid, "changed its mind")
+        } })
+        assert kind_of_error(refused) == .Some(base.Kind.Invalid)
+        assert !log.has("2")?
+    }
+}
+
+test "a transaction reads its own writes" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<str> = f.kv.bucket("notes")?
+        let seen = f.kv.transaction { mut tx => try {
+            notes.set_in(mut tx, "b", "written")?
+            let written = notes.get_in(mut tx, "b")?
+            let deleted = notes.delete_in(mut tx, "b")?
+            written == .Some("written") && deleted && !notes.has_in(mut tx, "b")?
+        } }?
+        assert seen
+    }
+}
+
+// contract: KV-12
+test "of two transactions taking the last item one gets it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let stock: Bucket<i64> = f.kv.bucket("stock")?
+        let orders: Bucket<str> = f.kv.bucket("orders")?
+        stock.set("sku", 1)?
+        let placed = Atomic.new(0u64)
+        let failed = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { buyer =>
+            match try f.kv.transaction({ mut tx => try buy(mut tx, stock, orders, "$buyer") }) {
+                .Ok(bought) => if bought { let _ = placed.fetch_add(1, .Relaxed) }
+                .Err(_) => { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert failed.load(.Relaxed) == 0
+        assert placed.load(.Relaxed) == 1
+        assert stock.get("sku")? == .Some(0)
+        assert orders.count()? == 1
+    }
+}
+
+priv fn buy(mut tx: sqlite.Connection, stock: Bucket<i64>, orders: Bucket<str>, buyer: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let left = stock.get_in(mut tx, "sku")? ?? 0
+    if left < 1 { return false }
+    stock.set_in(mut tx, "sku", left - 1)?
+    orders.set_in(mut tx, buyer, "sku")?
+    true
+}
+
+// contract: DUR-07
+test "a call made around a transaction from inside it fails rather than waits" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<str> = f.kv.bucket("notes")?
+        assert kind_of_error(try f.kv.transaction({ _ => try notes.set("a", "outside") })) == .Some(base.Kind.Invalid)
+        assert kind_of_error(try f.kv.transaction({ _ => try notes.get("a") })) == .Some(base.Kind.Invalid)
+        let nested = try f.kv.transaction({ _ => try f.kv.transaction({ _ => .Ok(1i64) }) })
+        assert kind_of_error(nested) == .Some(base.Kind.Invalid)
+    }
+}
+
+test "a take that fails inside a transaction keeps its value and the rest goes on" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let texts: Bucket<str> = f.kv.bucket("mixed")?
+        texts.set("a", "text")?
+        let numbers: Bucket<i64> = f.kv.bucket("mixed")?
+        let notes: Bucket<str> = f.kv.bucket("notes")?
+        let kind = f.kv.transaction { mut tx => try {
+            let taken = kind_of_error(try numbers.take_in(mut tx, "a"))
+            notes.set_in(mut tx, "after", "kept")?
+            taken
+        } }?
+        assert kind == .Some(base.Kind.Corrupt)
+        assert texts.get("a")? == .Some("text")
+        assert notes.get("after")? == .Some("kept")
+    }
+}
+
+test "counters join a transaction" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let hits = f.kv.counters("hits")?
+        let sums = Atomic.new(0i64)
+        let refused = try f.kv.transaction<()>({ mut tx => try {
+            let _ = sums.fetch_add(hits.add_in(mut tx, "k", 5)?, .Relaxed)
+            let _ = sums.fetch_add(hits.get_in(mut tx, "k")?, .Relaxed)
+            fail base.Error.new(.Invalid, "rolled back")
+        } })
+        assert refused.is_err()
+        assert sums.load(.Relaxed) == 10
+        assert hits.get("k")? == 0
+    }
+}
+
+test "a handle of another store is refused" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let other = fixture()?
+        defer other.close()
+        let elsewhere: Bucket<i64> = other.kv.bucket("notes")?
+        let refused = try f.kv.transaction({ mut tx => try elsewhere.set_in(mut tx, "a", 1) })
+        assert kind_of_error(refused) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: DUR-02
+test "a key call inside a transaction commits with it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<str> = f.kv.bucket("notes")?
+        notes.set("a", "one")?
+        let .Some(seen) = notes.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+        let at_seen = WriteOptions { if_version: .Some(seen.version) }
+        let stale = try f.kv.transaction({ mut tx => try {
+            notes.set_in(mut tx, "b", "new", WriteOptions { ttl: .Some(MINUTE) })?
+            notes.set_in(mut tx, "a", "two", at_seen)?
+            notes.set_in(mut tx, "a", "three", at_seen)?
+        } })
+        assert kind_of_error(stale) == .Some(base.Kind.Conflict)
+        assert notes.get("a")? == .Some("one")
+        assert !notes.has("b")?
+    }
+}
+
+// contract: KV-05
+test "a version taken in a transaction is not taken again" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<i64> = f.kv.bucket("notes")?
+        f.kv.transaction { mut tx => try notes.set_in(mut tx, "a", 1) }?
+        let .Some(entry) = notes.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+        assert f.kv.read({ mut c => try last_revision(mut c) })? == entry.version.revision
+    }
+}
+
+// contract: KV-07
+test "a read of an idle key in a transaction renews it" {
+    provide { Testing } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", 1)?
+        std.sys.Clock.Test.advance(minutes(20))
+        assert f.kv.transaction({ mut tx => try sessions.has_in(mut tx, "token") })?
+        std.sys.Clock.Test.advance(minutes(20))
+        assert sessions.has("token")?
+    }
+}

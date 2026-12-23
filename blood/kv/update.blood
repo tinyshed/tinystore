@@ -1,0 +1,44 @@
+/// Changing a value without losing what somebody else wrote meanwhile.
+namespace kv
+
+/// How often an update starts again before it gives up.
+priv const MOST_TRIES: u64 = 8
+
+/// Writes what `change` makes of the value under `key`. `change` gets nothing
+/// if there is no value, and nothing is written if it returns nothing. Returns
+/// the value the key has now.
+///
+/// If somebody writes the key in between, `change` runs again on the new
+/// value, so it must not do anything else. After eight tries: `Conflict`.
+///
+///     visits.update("ann") { move count => .Some((count ?? 0) + 1) }?
+pub fn Bucket.update<V: Value>(
+    bucket: Bucket<V>,
+    key: str,
+    change: (move Option<V>) -> Option<V> from {},
+) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    for _ in 0..MOST_TRIES {
+        let found = bucket.entry(key)?
+        let version: Option<Version> = if found is .Some(entry) { .Some(entry.version) } else { .None }
+        let value: Option<V> = match move found {
+            .Some(entry) => {
+                let Entry { value, .. } = move entry
+                .Some(value)
+            }
+            .None => .None
+        }
+        let .Some(changed) = change(move value) else { return bucket.get(key)? }
+        if bucket.write_over(key, changed, version)? { return .Some(changed) }
+    }
+    fail bucket.scope.at_key(key, base.Error.new(.Conflict, "other writes came first each time it was tried"))
+}
+
+/// Writes over the value we read, or creates the key if there was none.
+/// Returns false if somebody else was faster.
+priv fn Bucket.write_over<V: Value>(bucket: Bucket<V>, key: str, value: V, version: Option<Version>) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    if version.is_none() { return bucket.create(key, value)? }
+    let written = try bucket.set(key, value, WriteOptions { if_version: version })
+    if written is .Err(error) && error.kind == .Conflict { return false }
+    written?
+    true
+}

@@ -1,0 +1,130 @@
+/// Several calls that are saved together or not at all.
+///
+///     kv.transaction { mut tx => try buy(mut tx, stock, orders) }?
+///
+///     fn buy(mut tx: sqlite.Connection, stock: kv.Bucket<i64>, ..) {
+///         let left = stock.get_in(mut tx, "sku")? ?? 0
+///         stock.set_in(mut tx, "sku", left - 1)?
+///         ..
+///
+/// The calls that take `tx` end in `_in`. The others are refused inside a
+/// transaction: they would wait for it to end, and it would wait for them.
+///
+/// If one call fails, only that call is undone. You may catch the error and go
+/// on, or pass it up, which undoes everything.
+namespace kv
+
+/// Runs `body` while nobody else writes, so what it reads stays true until it
+/// is done. Everybody else waits meanwhile: keep it short.
+pub fn Kv.transaction<T>(
+    kv: Kv,
+    body: (mut sqlite.Connection) -> Result<T, base.Error> from {},
+) -> T needs { sqlite.Lib } fails { base.Error } {
+    kv.file.transaction { mut tx => kv.run_transaction(mut tx, body) }?
+}
+
+priv fn Kv.run_transaction<T>(
+    kv: Kv,
+    mut tx: sqlite.Connection,
+    body: (mut sqlite.Connection) -> Result<T, base.Error> from {},
+) -> Result<T, base.Error> from {} needs { sqlite.Lib } {
+    kv.transaction_on.store(std.perf.thread_id(), .Release)
+    defer kv.transaction_on.store(0, .Release)
+    try {
+        let value = body(mut tx)?
+        kv.revision.keep(mut tx)?
+        value
+    }
+}
+
+pub fn Bucket.get_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(cell) = bucket.read_in(mut tx, key)? else { return .None }
+    .Some(bucket.decode(key, cell.row)?)
+}
+
+pub fn Bucket.entry_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str) -> Option<Entry<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(cell) = bucket.read_in(mut tx, key)? else { return .None }
+    .Some(bucket.entry_of(key.clone(), cell)?)
+}
+
+pub fn Bucket.has_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.read_in(mut tx, key)?.is_some()
+}
+
+pub fn Bucket.set_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str, value: V, options: WriteOptions = WriteOptions {}) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = bucket.scope.write_in(mut tx, key, bucket.put_write(key, value, options, false)?)?
+}
+
+pub fn Bucket.create_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str, value: V, options: WriteOptions = WriteOptions {}) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write_in(mut tx, key, bucket.put_write(key, value, options, true)?)?.bool()?
+}
+
+pub fn Bucket.delete_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write_in(mut tx, key, .Delete(bucket.scope.target(key, if_version)?))?.bool()?
+}
+
+/// A value of the wrong type is an error and stays.
+pub fn Bucket.take_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let value = bucket.get_in(mut tx, key)?
+    if value.is_some() { let _ = bucket.delete_in(mut tx, key)? }
+    value
+}
+
+pub fn Bucket.expire_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str, ttl: std.time.Duration, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write_in(mut tx, key, bucket.expire_write(key, ttl, if_version)?)?.bool()?
+}
+
+pub fn Bucket.clear_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection) needs { sqlite.Lib } fails { base.Error } {
+    let scope = bucket.scope
+    let _ = scope.kv.write_in(mut tx, scope.clear_write()) catch { error => fail scope.at_branch(error) }
+}
+
+pub fn Counters.add_in(counters: Counters, mut tx: sqlite.Connection, key: str, n: i64) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    counters.scope.write_in(mut tx, key, counters.add_write(key, n)?)?.sum()?
+}
+
+pub fn Counters.get_in(counters: Counters, mut tx: sqlite.Connection, key: str) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let found = counters.scope.look_in(mut tx, key, store.now_millis())?
+    number_in(found) catch { error => fail counters.scope.at_key(key, error) }
+}
+
+pub fn Counters.delete_in(counters: Counters, mut tx: sqlite.Connection, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    counters.scope.write_in(mut tx, key, .Delete(counters.scope.target(key)?))?.bool()?
+}
+
+/// Reads a live key. Reading an idle key makes it live longer.
+priv fn Bucket.read_in<V: Value>(bucket: Bucket<V>, mut tx: sqlite.Connection, key: str) -> Option<Cell> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let .Some(cell) = bucket.scope.look_in(mut tx, key, now)? else { return .None }
+    if bucket.renewal_of(key, cell, now)? is .Some(renewal) {
+        let expires = renewal.expires
+        if bucket.scope.write_in(mut tx, key, .Renew(renewal))?.bool()? { cell.expires = .Some(expires) }
+    }
+    .Some(cell)
+}
+
+priv fn Scope.look_in(scope: Scope, mut tx: sqlite.Connection, key: str, now: i64) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
+    let path = scope.path(key)?
+    try {
+        scope.kv.check_transaction()?
+        live_cell(mut tx, scope.id, path, now)?
+    } catch { error => fail scope.at_key(key, error) }
+}
+
+priv fn Scope.write_in(scope: Scope, mut tx: sqlite.Connection, key: str, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    scope.kv.write_in(mut tx, write) catch { error => fail scope.at_key(key, error) }
+}
+
+/// Carries out one write, and undoes it if it fails. Without that, half of it
+/// could be saved if you catch the error and go on.
+priv fn Kv.write_in(kv: Kv, mut tx: sqlite.Connection, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    kv.check_transaction()?
+    tx.nested({ mut c => try apply(mut c, kv.revision, write) })?
+}
+
+/// Refuses a handle of another store: it would write its keys into this one.
+priv fn Kv.check_transaction(kv: Kv) fails { base.Error } {
+    if kv.transaction_on.load(.Acquire) != std.perf.thread_id() {
+        fail base.Error.new(.Invalid, "a call in a transaction of another store")
+    }
+}
