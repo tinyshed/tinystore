@@ -1,0 +1,51 @@
+/// Finding documents by their words, by a filter or by a vector, in the store's
+/// `search.db`.
+///
+///     let search = search.Search.open(store)?
+///     defer search.close()
+///     let articles = search.index<Article>("articles", Options {
+///         fields: [Field { path: "title", weight: 2.0 }, Field { path: "body" }]
+///     })?
+///     articles.set("a-17", article)?
+///     for hit in articles.search("как испечь хлеб", Query {})?.hits { … }
+namespace search
+
+/// One for the whole program: open it once and lend it to everybody.
+pub linear struct Search {
+    priv file: sqlite.File<Write, Answer>
+    /// Lengths of documents, kept for the next searches.
+    norms: NormCache
+    /// Keys of words, kept for the next sets.
+    keys: KeyCache
+    /// Dictionaries for misspelt words.
+    words: IndexWordsCache
+    /// One permit: only one caller maintains at a time. A purge beside a merge
+    /// could forget a deleted document that the merge then writes again.
+    maintaining: std.sync.Semaphore
+}
+
+pub fn Search.open(store: store.Store) -> Search needs { sqlite.Lib } fails { base.Error } {
+    let file: sqlite.File<Write, Answer> = store.open_file("search.db", sqlite.Config {})?
+    errdefer file.close()
+    file.migrate("search", migrations())?
+    Search { file, norms: NormCache.new(), keys: KeyCache.new(), words: IndexWordsCache.new(), maintaining: std.sync.Semaphore.new(1) }
+}
+
+pub fn Search.close(move search: Search) needs { sqlite.Lib } {
+    let Search { file, norms, keys, words, .. } = move search
+    norms.close()
+    keys.close()
+    words.close()
+    file.close()
+}
+
+/// Saves one write, together with others that arrive at the same time.
+fn Search.write(search: Search, move write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    let size = write.size()
+    search.file.write(move write, size, { mut c, write => try apply(mut c, search.keys, write) }, { _ => .Ok(()) })?
+}
+
+/// Everything `body` reads comes from one moment.
+fn Search.read<T>(search: Search, body: (mut sqlite.Connection) -> Result<T, base.Error> from {}) -> T needs { sqlite.Lib } fails { base.Error } {
+    search.file.read(body)?
+}

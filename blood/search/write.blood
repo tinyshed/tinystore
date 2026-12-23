@@ -1,0 +1,56 @@
+/// Every change search can make to its file, and how each is made.
+///
+/// A write is a value because many callers share one commit: whoever commits
+/// runs the writes of the others too.
+namespace search
+
+enum Write {
+    Set(Batch)
+    Delete { index: i64, id: str }
+    BeginMerge { index: i64, everything: bool }
+    MergeStep(MergeStep)
+    PurgeKeys { index: i64, keys: Vec<KeyWithGone> }
+    ForgetGone { index: i64, docs: Vec<u32> }
+}
+
+enum Answer {
+    Done
+    /// The keys of the batch's words, to remember once this is saved.
+    Saved(LearnedKeys)
+    /// Whether there was a document to delete.
+    Deleted(bool)
+    /// Whether a merge is under way now.
+    Merging(bool)
+}
+
+/// Carries one write out. The only place that knows them all.
+fn apply(mut c: sqlite.Connection, cache: KeyCache, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    match write {
+        .Set(batch) => .Saved(set_batch(mut c, cache, batch)?)
+        .Delete { index, id } => .Deleted(delete_by_id(mut c, index, id)?)
+        .BeginMerge { index, everything } => .Merging(begin_merge(mut c, index, everything)?)
+        .MergeStep(step) => {
+            write_merge_step(mut c, step)?
+            .Done
+        }
+        .PurgeKeys { index, keys } => {
+            // it deletes the keys that no document has any more
+            cache.clear()
+            purge_keys(mut c, index, keys)?
+            .Done
+        }
+        .ForgetGone { index, docs } => {
+            forget_gone(mut c, index, docs)?
+            .Done
+        }
+    }
+}
+
+/// About how many bytes the write adds to its commit.
+fn Write.size(write: Write) -> u64 {
+    match write {
+        .Set(batch) => batch.size()
+        .MergeStep(step) => step.size()
+        _ => 0
+    }
+}

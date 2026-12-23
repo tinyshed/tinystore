@@ -1,0 +1,147 @@
+/// The row of each index, and the words each part of it has in total.
+namespace search
+
+struct IndexRow {
+    id: i64
+    settings: str
+    /// How many it holds now.
+    documents: u64
+}
+
+fn find_index(mut c: sqlite.Connection, name: str) -> Option<IndexRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, settings, documents, filling from _tinystore_search_indexes where name = ?1")?
+    defer select.reset()
+    select.text(1, name)?
+    if !select.step("an index")? { return .None }
+    if select.int_at(3) != 0 { fail base.Error.new(.Invalid, "the index still reads its table, which only the Rust version can do") }
+    .Some(IndexRow { id: select.int_at(0), settings: select.text_at(1)?, documents: select.int_at(2).to_u64() })
+}
+
+fn insert_index(mut c: sqlite.Connection, name: str, settings: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_search_indexes (name, settings) values (?1, ?2)")?
+    insert.text(1, name)?
+    insert.text(2, settings)?
+    let _ = insert.run("an index added")?
+    c.last_rowid()
+}
+
+fn update_settings(mut c: sqlite.Connection, index: i64, settings: str) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_indexes set settings = ?2 where id = ?1")?
+    update.int(1, index)?
+    update.text(2, settings)?
+    let _ = update.run("an index's settings")?
+}
+
+/// Notes when a program last opened the index.
+fn note_opened(mut c: sqlite.Connection, index: i64, now: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_indexes set opened_at = ?2 where id = ?1")?
+    update.int(1, index)?
+    update.int(2, now)?
+    let _ = update.run("an index opened")?
+}
+
+/// True if the Rust version is reading the index again into new rows. A delete
+/// would have to reach those too, so we leave the index alone until then.
+fn is_being_rebuilt(mut c: sqlite.Connection, index: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select 1 from _tinystore_search_indexes where beside_of = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    select.step("an index")?
+}
+
+/// The ids of all indexes, to maintain them.
+fn all_indexes(mut c: sqlite.Connection) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id from _tinystore_search_indexes where dropping = 0 order by id")?
+    defer select.reset()
+    let ids: Vec<i64> = []
+    while select.step("the indexes")? { ids.push(select.int_at(0)) }
+    ids
+}
+
+/// The number the next document gets. Numbers only grow, so a document set
+/// again gets a new one.
+fn next_document(mut c: sqlite.Connection, index: i64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select next_doc from _tinystore_search_indexes where id = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    // rows of a dropped index are gone while a handle may still be there
+    if !select.step("an index")? { fail base.Error.new(.Invalid, "the index was dropped") }
+    select.int_at(0)
+}
+
+/// What a set or a delete changes in an index's row.
+@derive(Copy)
+struct IndexChange {
+    documents: i64 = 0
+    vectors: i64 = 0
+    /// Words came or went, so what we know for misspelt words is out of date.
+    words_changed: bool = false
+    /// More documents wait to be purged.
+    gone_changed: bool = false
+}
+
+fn change_index(mut c: sqlite.Connection, index: i64, change: IndexChange) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_indexes set documents = documents + ?2, vectors = vectors + ?3,
+    words_version = words_version + ?4, gone_version = gone_version + ?5 where id = ?1")?
+    update.int(1, index)?
+    update.int(2, change.documents)?
+    update.int(3, change.vectors)?
+    update.int(4, if change.words_changed { 1 } else { 0 })?
+    update.int(5, if change.gone_changed { 1 } else { 0 })?
+    let _ = update.run("an index's counts")?
+}
+
+fn set_next_document(mut c: sqlite.Connection, index: i64, next: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_indexes set next_doc = ?2 where id = ?1")?
+    update.int(1, index)?
+    update.int(2, next)?
+    let _ = update.run("the next document's number")?
+}
+
+/// Adds to the number of words all documents have in a part, or takes away.
+fn add_part_words(mut c: sqlite.Connection, index: i64, part: Part, words: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_search_parts (index_id, part, tokens) values (?1, ?2, ?3)
+    on conflict (index_id, part) do update set tokens = tokens + excluded.tokens")?
+    insert.int(1, index)?
+    insert.int(2, part.number.to_i64())?
+    insert.int(3, words)?
+    let _ = insert.run("a part's words")?
+}
+
+/// How many words all documents have in each part.
+fn part_words(mut c: sqlite.Connection, index: i64) -> Vec<(Part, u64)> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select part, tokens from _tinystore_search_parts where index_id = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    let words: Vec<(Part, u64)> = []
+    while select.step("the parts' words")? {
+        words.push((Part { number: select.int_at(0).to_u32() }, std.num.max(select.int_at(1), 0).to_u64()))
+    }
+    words
+}
+
+fn count_documents(mut c: sqlite.Connection, index: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select documents from _tinystore_search_indexes where id = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    if select.step("an index")? { select.int_at(0).to_u64() } else { 0 }
+}
+
+/// Grows whenever a word comes to the index or leaves it.
+fn words_version(mut c: sqlite.Connection, index: i64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select words_version from _tinystore_search_indexes where id = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    if select.step("an index")? { select.int_at(0) } else { 0 }
+}
+
+/// True if the file has lists that an old Rust release wrote and a newer one has
+/// not yet rewritten as segments. We don't read them, and a search would find
+/// too little.
+fn has_old_lists(mut c: sqlite.Connection, index: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select exists (select 1 from _tinystore_search_head where index_id = ?1)
+    or exists (select 1 from _tinystore_search_lists as l join _tinystore_search_keys as k on k.id = l.key where k.index_id = ?1)")?
+    defer select.reset()
+    select.int(1, index)?
+    select.step("old lists")? && select.int_at(0) != 0
+}

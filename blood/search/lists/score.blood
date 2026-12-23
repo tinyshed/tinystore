@@ -1,0 +1,70 @@
+/// How well a document fits a search: BM25.
+///
+/// A word counts more if few documents have it, if the document has it often,
+/// and if the document is short. The scores of all words are added up.
+///
+/// We add whole numbers, points, and not fractions: a sum of fractions depends
+/// on their order, and then merging segments could change the answer.
+namespace search
+
+priv const K1: f64 = 1.2
+priv const B: f64 = 0.75
+/// The points of a score of 1.
+priv const POINT: f64 = 4294967296.0
+/// A match by its stem is worth this much of a match by the word as written.
+const STEM_WEIGHT: f64 = 0.75
+
+/// How rare a word is: `holding` of all `documents` have it.
+fn rarity(documents: u64, holding: u64) -> f64 {
+    let all = documents.to_f64()
+    let with = holding.to_f64()
+    (1.0 + (all - with + 0.5) / (with + 0.5)).ln()
+}
+
+/// What a word adds if a document of `length` words has it `times` times,
+/// before weights. More times help less and less, up to 2.2.
+@inline
+fn saturation(times: u32, length: u32, average: f64) -> f64 {
+    let often = times.to_f64()
+    often * (K1 + 1.0) / (often + K1 * (1.0 - B + B * length.to_f64() / average))
+}
+
+/// The same with the word's weight, as points.
+@inline
+fn points(scale: f64, times: u32, length: u32, average: f64) -> u64 {
+    (scale * saturation(times, length, average) * POINT + 0.5).to_u64()
+}
+
+/// The most points a posting of a block can get. `bound` is the block's best
+/// saturation, computed for documents of `packed_for` words on average. If the
+/// average is longer now, saturations can have grown at most as much.
+///
+/// It must never be too low, or a search would skip a document it should have
+/// found. So we round up.
+fn most_points(scale: f64, bound: f32, packed_for: u16, average: f64) -> u64 {
+    let grown = (average / packed_for.to_f64()).max(1.0)
+    (scale * bound.to_f64() * grown * POINT * (1.0 + 1e-9)).to_u64() + 2
+}
+
+fn score_of(points: u64) -> f64 { points.to_f64() / POINT }
+
+/// Words a document has on average in a part, at least 1.
+fn average_length(words: u64, documents: u64) -> f64 {
+    (words.to_f64() / std.num.max(documents, 1).to_f64()).max(1.0)
+}
+
+/// An average as a block's row keeps it.
+fn rounded_average(average: f64) -> u16 { average.round().max(1.0).min(65535.0).to_u16() }
+
+/// The best saturation in a block, rounded up.
+fn bound_of(block: [Posting], average: u16) -> f32 {
+    let most: f64 = 0.0
+    for posting in block { most = most.max(saturation(posting.times, posting.length, average.to_f64())) }
+    rounded_up(most)
+}
+
+/// The nearest f32 that is not below the value.
+fn rounded_up(value: f64) -> f32 {
+    let near = value.to_f32()
+    if near.to_f64() >= value { near } else { std.f32.from_bits(near.to_bits() + 1) }
+}

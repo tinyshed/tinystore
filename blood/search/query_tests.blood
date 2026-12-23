@@ -1,0 +1,63 @@
+namespace search
+
+test "a search finds documents by any of its words the best first" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("Sourdough bread", "flour, water and salt"))?
+        articles.set("b", article("Rye", "bread from rye flour"))?
+        articles.set("c", article("Butter", "milk and cream"))?
+        let found = articles.search("bread salt")?
+        assert found.ids() == ["a", "b"]
+        assert found.hits[0].score > found.hits[1].score
+        assert found.hits[0].value == article("Sourdough bread", "flour, water and salt")
+        assert articles.search("")?.hits.is_empty()
+    }
+}
+
+test "a word is found as written and by its stem in any script" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Index<str> = f.search.index("notes", Options {})?
+        notes.set("1", "Кошки спят на печи")?
+        notes.set("2", "東京タワーの夜景")?
+        notes.set("3", "Running in the CAFÉ")?
+        assert notes.search("кошка")?.ids() == ["1"]
+        assert notes.search("кошкам")?.ids() == ["1"]
+        assert notes.search("東京")?.ids() == ["2"]
+        assert notes.search("cafe running")?.ids() == ["3"]
+        // English is not stemmed
+        assert notes.search("run")?.hits.is_empty()
+    }
+}
+
+test "pages of a search join into its whole ranking" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        for n in 0..40 { articles.set("$n", article("bread ".repeat(n % 7 + 1), "loaf $n"))? }
+        let whole = articles.search("bread loaf", Query { limit: 40 })?.ids()
+        let paged: Vec<str> = []
+        for page in 0..4 { paged.append_move(articles.search("bread loaf", Query { offset: page * 10 })?.ids()) }
+        assert whole.len() == 40
+        assert paged == whole
+        assert told(try articles.search("bread", Query { offset: 1990 })) == "index articles: a search 2000 hits deep, past 1000: limit"
+    }
+}
+
+test "of equal scores the lower document comes first" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let same = [Document { id: "d$n", value: article("bread", "salt") } for n in 0..300]
+        articles.set_many(same)?
+        for packed in [false, true] {
+            if packed { f.search.optimize()? }
+            assert articles.search("bread salt", Query { limit: 3 })?.ids() == ["d0", "d1", "d2"]
+        }
+    }
+}

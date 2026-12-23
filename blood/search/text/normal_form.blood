@@ -1,0 +1,103 @@
+/// Unicode's normal form NFKC, which gives one spelling to letters that can be
+/// written several ways: `e` and a separate accent become `é`, `ﬁ` becomes `fi`.
+namespace search
+
+/// Korean syllables are built by arithmetic instead of a table.
+priv const HANGUL: u32 = 0xAC00
+priv const HANGUL_COUNT: u32 = 11172
+priv const LEADS: u32 = 0x1100
+priv const VOWELS: u32 = 0x1161
+/// One before the first tail, because having no tail counts as tail 0.
+priv const TAILS: u32 = 0x11A7
+priv const VOWEL_COUNT: u32 = 21
+priv const TAIL_COUNT: u32 = 28
+
+/// Normalizes a few characters that belong together, in place.
+fn compose(mut piece: Vec<u32>) {
+    let parts: Vec<u32> = []
+    for c in piece { push_parts(c, mut parts) }
+    order_marks(mut parts)
+    piece.clear()
+    // the letter that marks after it may join, and the class of the last
+    // mark that did not
+    let letter: Option<u64> = .None
+    let skipped: u32 = 0
+    for c in parts {
+        let class = mark_class(c)
+        if letter is .Some(at) {
+            let blocked = if skipped == 0 { piece.len() > at + 1 } else { skipped >= class }
+            if !blocked && joined(piece[at], c) is .Some(both) {
+                piece[at] = both
+                continue
+            }
+        }
+        if class == 0 { letter = .Some(piece.len()) }
+        skipped = class
+        piece.push(c)
+    }
+}
+
+priv fn push_parts(c: u32, mut parts: Vec<u32>) {
+    if c >= HANGUL && c < HANGUL + HANGUL_COUNT {
+        let syllable = c - HANGUL
+        parts.push(LEADS + syllable / (VOWEL_COUNT * TAIL_COUNT))
+        parts.push(VOWELS + syllable / TAIL_COUNT % VOWEL_COUNT)
+        if syllable % TAIL_COUNT != 0 { parts.push(TAILS + syllable % TAIL_COUNT) }
+        return
+    }
+    let entry = last_at_most(DECOMPOSED, (c.to_u64() << 32) | 0xFFFF_FFFF) ?? NOTHING
+    if entry >> 32 != c.to_u64() {
+        parts.push(c)
+        return
+    }
+    let from = (entry >> 8) & 0xFF_FFFF
+    for i in from..from + (entry & 255) { parts.push(PARTS[i]) }
+}
+
+/// Marks on one letter go by their class. Those of one class stay as written.
+priv fn order_marks(mut parts: Vec<u32>) {
+    for i in 1..parts.len() {
+        let c = parts[i]
+        let class = mark_class(c)
+        if class == 0 { continue }
+        let to = i
+        while to > 0 && mark_class(parts[to - 1]) > class {
+            parts[to] = parts[to - 1]
+            to -= 1
+        }
+        parts[to] = c
+    }
+}
+
+priv fn mark_class(c: u32) -> u32 {
+    if c < 0x300 { return 0 }
+    let .Some(run) = last_at_most(MARK_CLASSES, (c.to_u64() << 32) | 0xFFFF_FFFF) else { return 0 }
+    let inside = c.to_u64() - (run >> 32) < (run >> 8) & 0xFF_FFFF
+    if inside { (run & 255).to_u32() } else { 0 }
+}
+
+/// The one character that two make together, if there is one.
+priv fn joined(a: u32, b: u32) -> Option<u32> {
+    if a >= LEADS && a < LEADS + 19 && b >= VOWELS && b < VOWELS + VOWEL_COUNT {
+        return .Some(HANGUL + ((a - LEADS) * VOWEL_COUNT + b - VOWELS) * TAIL_COUNT)
+    }
+    let is_open_syllable = a >= HANGUL && a < HANGUL + HANGUL_COUNT && (a - HANGUL) % TAIL_COUNT == 0
+    if is_open_syllable && b > TAILS && b < TAILS + TAIL_COUNT { return .Some(a + b - TAILS) }
+    let pair = (a.to_u64() << 21) | b.to_u64()
+    let entry = last_at_most(COMPOSED, (pair << 21) | 0x1F_FFFF) ?? NOTHING
+    if entry >> 21 == pair { .Some((entry & 0x1F_FFFF).to_u32()) } else { .None }
+}
+
+/// Matches no character, since those end at U+10FFFF.
+priv const NOTHING: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// The last entry of a sorted table that is not above `key`.
+priv fn last_at_most(table: [u64], key: u64) -> Option<u64> {
+    let from: u64 = 0
+    let to = table.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if table[middle] <= key { from = middle + 1 } else { to = middle }
+    }
+    if from == 0 { .None } else { .Some(table[from - 1]) }
+}

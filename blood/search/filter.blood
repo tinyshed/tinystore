@@ -1,0 +1,78 @@
+/// Keeping a search to some documents, by the fields given as `filters` when the
+/// index was opened.
+///
+///     Query { filter: .Some(.And([
+///         .Eq { path: "category", value: .Text("shoes") }
+///         .Range { path: "price", bounds: Bounds { at_least: .Some(10.0), below: .Some(100.0) } }
+///     ])) }
+namespace search
+
+pub enum Filter {
+    /// Has this value, or a list with it in. Case and type must match: the text
+    /// "50" is not the number 50.
+    Eq { path: str, value: Value }
+    /// Has one of these values. An empty list lets nothing through.
+    In { path: str, values: Vec<Value> }
+    /// Has no such field, or null, or an empty list there.
+    Missing { path: str }
+    /// Has a number inside the bounds.
+    Range { path: str, bounds: Bounds }
+    Or(Vec<Filter>)
+    And(Vec<Filter>)
+}
+
+/// The ends of a range, each may be left out. Whole numbers above 2⁵³ are
+/// compared as the nearest f64.
+@derive(Copy)
+pub struct Bounds {
+    pub at_least: Option<f64> = .None
+    pub above: Option<f64> = .None
+    pub at_most: Option<f64> = .None
+    pub below: Option<f64> = .None
+}
+
+priv const MOST_CONDITIONS: u64 = 8
+priv const MOST_VALUES: u64 = 1000
+
+fn Filter.check(filter: Filter) fails { base.Error } {
+    let (conditions, values) = filter.size()
+    if conditions > MOST_CONDITIONS { fail base.Error.new(.Limit, "a filter of $conditions conditions, past $MOST_CONDITIONS") }
+    if values > MOST_VALUES { fail base.Error.new(.Limit, "a filter of $values values, past $MOST_VALUES") }
+}
+
+/// How many conditions and how many values it has, those inside `Or` and `And`
+/// included.
+priv fn Filter.size(filter: Filter) -> (u64, u64) {
+    match filter {
+        .Eq { .. } => (1, 1)
+        .In { values, .. } => (1, values.len())
+        .Missing { .. } | .Range { .. } => (1, 0)
+        .Or(parts) | .And(parts) => {
+            let conditions: u64 = 0
+            let values: u64 = 0
+            for part in parts {
+                let (more, more_values) = part.size()
+                conditions += more
+                values += more_values
+            }
+            (conditions, values)
+        }
+    }
+}
+
+/// The words of the filter's part that stand for the numbers in the bounds.
+fn Bounds.terms(bounds: Bounds, path: str) -> Vec<str> fails { base.Error } {
+    let low: u64 = 0
+    let high = std.u64.MAX
+    // `sortable` numbers have neighbours, so "above" is "at least the next"
+    if bounds.at_least is .Some(number) { low = std.num.max(low, finite(number, path)?) }
+    if bounds.above is .Some(number) { low = std.num.max(low, finite(number, path)? + 1) }
+    if bounds.at_most is .Some(number) { high = std.num.min(high, finite(number, path)?) }
+    if bounds.below is .Some(number) { high = std.num.min(high, finite(number, path)? - 1) }
+    range_terms(low, high)
+}
+
+priv fn finite(number: f64, path: str) -> u64 fails { base.Error } {
+    if !number.is_finite() { fail base.Error.new(.Invalid, "filter $path: a range is of numbers, not $number") }
+    sortable(number)
+}

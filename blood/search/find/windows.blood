@@ -1,0 +1,179 @@
+/// Finds the best documents without scoring all of them.
+///
+/// We go through the documents in windows of 4096. In each window we know the
+/// most points every word can add there. Words that even together can't lift a
+/// document over the worst of the best so far are helpers: we don't go through
+/// their postings. We go through those of the other words, add up their points,
+/// and ask the helpers only about the documents that came up, and only while it
+/// can still change something.
+///
+/// The answer is the same as if every document were scored. The tests compare
+/// the two.
+namespace search
+
+priv const WINDOW: u32 = 4096
+priv const MARK_WORDS: u64 = 64
+
+priv struct Windows {
+    best: Best
+    /// Points of each document of the window, and a bit for each that has any.
+    sums: Vec<u64>
+    marked: Vec<u64>
+    /// The lists, the one that adds least first, and the most each can add.
+    order: Vec<u64>
+    most: Vec<u64>
+    /// The most that a helper and all before it can add together.
+    together: Vec<u64>
+    /// Where each helper looks for the next document's block.
+    blocks: Vec<u64>
+}
+
+/// The `most` best documents that pass the filter, the best first.
+fn best_documents(mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, most: u64, passing: Option<Vec<u32>>) -> Vec<Scored> needs { sqlite.Lib } fails { base.Error } {
+    if most == 0 { return [] }
+    let windows = Windows {
+        best: Best.new(most, sure_floor(lists, most, passing))
+        sums: Vec.filled(WINDOW.to_u64(), 0)
+        marked: Vec.filled(MARK_WORDS, 0)
+        order: []
+        most: []
+        together: []
+        blocks: []
+    }
+    let start = next_window(mut lists, 0, passing)
+    while start != END {
+        windows.go_through(mut c, s, mut lists, start, passing)?
+        start = next_window(mut lists, start.saturating_add(WINDOW), passing)
+    }
+    windows.best.found
+}
+
+/// The same for a filter that lets few documents through: it is faster to ask
+/// for each of them than to go through everything.
+fn best_among(mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, most: u64, docs: [u32]) -> Vec<Scored> needs { sqlite.Lib } fails { base.Error } {
+    let best = Best.new(most, 0)
+    let blocks = Vec.filled<u64>(lists.len(), 0)
+    for doc in docs {
+        let points: u64 = 0
+        for i in 0..lists.len() {
+            if lists[i].most_at(mut blocks[i], doc) == 0 { continue }
+            if lists[i].seek(mut c, s, doc)? == doc { points += lists[i].points_here(mut c, s)? }
+        }
+        if points > 0 { best.offer(Scored { points, doc }) }
+    }
+    best.found
+}
+
+/// Where the next window starts, or `END`: at a document that some word may
+/// have, with one that passes the filter not far behind.
+priv fn next_window(mut lists: Vec<List>, from: u32, passing: Option<Vec<u32>>) -> u32 {
+    let start = next_possible(mut lists, from)
+    let .Some(docs) = passing else { return start }
+    while start != END {
+        let next = first_from(docs, start)
+        if next == END { return END }
+        if next < start.saturating_add(WINDOW) { return start }
+        start = next_possible(mut lists, next)
+    }
+    END
+}
+
+priv fn next_possible(mut lists: Vec<List>, from: u32) -> u32 {
+    let next = END
+    for list in mut lists { next = std.num.min(next, list.next_possible(from)) }
+    next
+}
+
+/// The first of some sorted documents that is not before `from`, or `END`.
+priv fn first_from(docs: [u32], from: u32) -> u32 {
+    let low: u64 = 0
+    let high = docs.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if docs[middle] < from { low = middle + 1 } else { high = middle }
+    }
+    if low == docs.len() { END } else { docs[low] }
+}
+
+priv fn Windows.go_through(mut w: Windows, mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, start: u32, passing: Option<Vec<u32>>) needs { sqlite.Lib } fails { base.Error } {
+    let end = start.saturating_add(WINDOW)
+    w.order_lists(mut lists, start, end)
+    let helpers = w.count_helpers()
+    if helpers == lists.len() { return }
+    for i in helpers..lists.len() { add_window(mut c, s, mut lists[w.order[i]], start, end, mut w.sums, mut w.marked)? }
+    w.prepare_helpers(lists, helpers)
+    for word in 0..MARK_WORDS {
+        let bits = std.mem.replace(mut w.marked[word], 0)
+        while bits != 0 {
+            let slot = word * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            let points = std.mem.replace(mut w.sums[slot], 0)
+            let doc = start + slot.to_u32()
+            if passes(passing, doc) { w.finish_document(mut c, s, mut lists, helpers, Scored { points, doc })? }
+        }
+    }
+}
+
+/// All points of one word in a window.
+priv fn add_window(mut c: sqlite.Connection, s: Snapshot, mut list: List, start: u32, end: u32, mut sums: [u64], mut marked: [u64]) needs { sqlite.Lib } fails { base.Error } {
+    let doc = list.seek(mut c, s, start)?
+    while doc < end {
+        list.add_points(mut c, s, start, end, mut sums, mut marked)?
+        doc = list.doc(mut c, s)?
+    }
+}
+
+priv fn Windows.order_lists(mut w: Windows, mut lists: Vec<List>, start: u32, end: u32) {
+    w.most.clear()
+    w.order.clear()
+    for list in mut lists {
+        w.order.push(w.most.len())
+        w.most.push(list.most_between(start, end))
+    }
+    sort_by_most(mut w.order, w.most)
+}
+
+priv fn sort_by_most(mut order: Vec<u64>, most: [u64]) { order.sort_by_key { list => most[list] } }
+
+/// How many lists, from the one that adds least, can't lift a document into
+/// the best on their own.
+priv fn Windows.count_helpers(w: Windows) -> u64 {
+    if !w.best.can_skip() { return 0 }
+    let threshold = w.best.threshold()
+    let sum: u64 = 0
+    for i in 0..w.order.len() {
+        sum += w.most[w.order[i]]
+        if sum > threshold { return i }
+    }
+    w.order.len()
+}
+
+priv fn Windows.prepare_helpers(mut w: Windows, lists: [List], helpers: u64) {
+    w.together.clear()
+    w.blocks.clear()
+    let sum: u64 = 0
+    for i in 0..helpers {
+        sum += w.most[w.order[i]]
+        w.together.push(sum)
+        w.blocks.push(lists[w.order[i]].block)
+    }
+}
+
+/// Adds what the helpers have for a document, the strongest first. Stops as
+/// soon as the document can't get into the best any more.
+priv fn Windows.finish_document(mut w: Windows, mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, helpers: u64, scored: Scored) needs { sqlite.Lib } fails { base.Error } {
+    let points = scored.points
+    let skips = w.best.can_skip()
+    let threshold = w.best.threshold()
+    let left = helpers
+    while left > 0 {
+        if skips && points + w.together[left - 1] <= threshold { return }
+        left -= 1
+        let list = w.order[left]
+        let most = lists[list].most_at(mut w.blocks[left], scored.doc)
+        let others = if left > 0 { w.together[left - 1] } else { 0 }
+        if skips && points + most + others <= threshold { return }
+        if most > 0 && lists[list].seek(mut c, s, scored.doc)? == scored.doc { points += lists[list].points_here(mut c, s)? }
+    }
+    w.best.offer(Scored { points, doc: scored.doc })
+}

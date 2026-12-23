@@ -1,0 +1,65 @@
+/// A document's vector as it is stored: the numbers as given, and a short code
+/// of them, one byte a number, which a search reads first.
+///
+///     code    scale f32, error f32, then a level from −127 to 127 a dimension
+///
+/// `scale × level` is roughly the number, for a vector shortened to length 1.
+/// `error` is the length of all that the levels miss, so a search knows how
+/// wrong the code can be.
+namespace search
+
+const CODE_HEADER: u64 = 8
+priv const CODE_LEVELS: f64 = 127.0
+
+struct Vector {
+    /// The numbers, each an f32 with its lowest byte first.
+    numbers: Vec<u8>
+    length: f64
+    code: Vec<u8>
+}
+
+fn Vector.of(numbers: [f32], dimensions: u64) -> Vector fails { base.Error } {
+    let length = checked_length(numbers, dimensions)?
+    let bytes = Vec.with_capacity<u8>(numbers.len() * 4)
+    for number in numbers { bytes.push_u32_le(number.to_bits()) }
+    Vector { numbers: bytes, length, code: code_of(numbers, length) }
+}
+
+/// The length of a vector. Refuses one that can't be compared with others.
+fn checked_length(numbers: [f32], dimensions: u64) -> f64 fails { base.Error } {
+    if numbers.len() != dimensions {
+        fail base.Error.new(.Invalid, "a vector of ${numbers.len()} dimensions where the index holds $dimensions")
+    }
+    let squares: f64 = 0.0
+    for i in 0..numbers.len() {
+        let number = numbers[i].to_f64()
+        if !number.is_finite() { fail base.Error.new(.Invalid, "a vector holding ${numbers[i]} at $i") }
+        squares += number * number
+    }
+    if squares == 0.0 { fail base.Error.new(.Invalid, "a vector of zeros, which has no direction to compare") }
+    squares.sqrt()
+}
+
+/// The largest number of a vector shortened to length 1, its sign dropped.
+fn largest_part(numbers: [f32], length: f64) -> f64 {
+    let most: f64 = 0.0
+    for number in numbers { most = most.max((number.to_f64() / length).abs()) }
+    most
+}
+
+priv fn code_of(numbers: [f32], length: f64) -> Vec<u8> {
+    let scale = (largest_part(numbers, length) / CODE_LEVELS).to_f32()
+    let step = scale.to_f64()
+    let code = Vec.with_capacity<u8>(CODE_HEADER + numbers.len())
+    code.push_u32_le(scale.to_bits())
+    code.push_u32_le(0)
+    let missed: f64 = 0.0
+    for number in numbers {
+        let part = number.to_f64() / length
+        let level = (part / step).round().clamp(-CODE_LEVELS, CODE_LEVELS)
+        code.push(level.to_i8().to_u8())
+        missed += (part - step * level) * (part - step * level)
+    }
+    code.put_u32_le(4, rounded_up(missed.sqrt()).to_bits())
+    code
+}

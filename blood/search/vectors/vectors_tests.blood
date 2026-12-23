@@ -1,0 +1,211 @@
+namespace search
+
+/// A vector of a shape that is hard for a code: even, almost all in one number,
+/// mostly zeros, all the same, tiny or huge.
+priv fn hard_vector(mut random: Random, dimensions: u64) -> Vec<f32> {
+    let shape = random.below(6)
+    let numbers: Vec<f32> = []
+    for _ in 0..dimensions {
+        let even = (uniform(mut random) + uniform(mut random) + uniform(mut random)).to_f32()
+        numbers.push(if shape == 2 && random.below(8) != 0 { 0.0 } else if shape == 3 { 1.0 } else { even })
+    }
+    let one = random.below(dimensions)
+    if shape == 1 { numbers[one] *= 100.0 }
+    if shape == 4 { for number in mut numbers { number *= 1e-30 } }
+    if shape == 5 { for number in mut numbers { number *= 1e30 } }
+    if numbers.all({ number => number == 0.0 }) { numbers[one] = 1.0 }
+    numbers
+}
+
+/// From −1 to 1.
+priv fn uniform(mut random: Random) -> f64 { (random.next() >> 11).to_f64() / (1u64 << 53).to_f64() * 2.0 - 1.0 }
+
+test "a codes range holds the cosine of every vector" {
+    let random = Random.new(1)
+    for round in 0..1200 {
+        let dimensions = match round % 4 {
+            0 => 1 + random.below(4)
+            1 => 1 + random.below(64)
+            2 => 1 + random.below(1024)
+            _ => MOST_DIMENSIONS.to_u64()
+        }
+        let question = Question.of(hard_vector(mut random, dimensions), dimensions)?
+        let kept = Vector.of(hard_vector(mut random, dimensions), dimensions)?
+        let range = question.range(kept.code)?
+        let cosine = question.cosine(StoredVector { numbers: kept.numbers, length: kept.length })?
+        assert range.low <= cosine && cosine <= range.high
+    }
+}
+
+test "a dot product of levels is exact at its extremes" {
+    let levels = Vec.filled<i16>(4096, 4095)
+    let code = Vec.filled<u8>(4096, 128)
+    assert dot(levels, code).to_i64() == -4096 * 4095 * 128
+    assert dot([3, -2, 7], [2, 255, 1]) == 15
+}
+
+test "a vector of another length not finite or of zeros is refused" {
+    assert told(try Vector.of([1.0, 2.0], 3)) == "a vector of 2 dimensions where the index holds 3: invalid"
+    assert (try Vector.of([1.0, std.f32.NAN, 2.0], 3)).is_err()
+    assert (try Vector.of([1.0, std.f32.INFINITY, 2.0], 3)).is_err()
+    assert (try Vector.of([0.0, -0.0, 0.0], 3)).is_err()
+    assert (try Question.of([0.0, 0.0], 2)).is_err()
+}
+
+priv fn note(id: str, vector: Vec<f32>) -> Document<str> {
+    Document { id: id.clone(), value: "note", vector: .Given(vector.clone()) }
+}
+
+priv fn notes(f: Fixture, dimensions: u32) -> Index<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    f.search.index("notes", Options { dimensions: .Some(dimensions), typo_tolerance: false })?
+}
+
+test "a search by a vector answers the nearest by their cosine" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes = notes(f, 3)?
+        notes.set_many([note("a", [1.0, 0.0, 0.0]), note("b", [0.0, 1.0, 0.0]), note("c", [2.0, 0.5, 0.0])])?
+        notes.set("d", "note", .Absent)?
+        let nearest = notes.nearest([1.0, 0.0, 0.0])?
+        // a document without a vector is found by its words alone
+        assert nearest.ids() == ["a", "c", "b"]
+        assert [hit.score for hit in nearest.hits] == [1.0, 2.0 / 4.25f64.sqrt(), 0.0]
+        assert notes.search("note")?.hits.len() == 4
+        // of equal cosines the one set first comes first
+        notes.set_many([note("e", [1.0, 2.0, 3.0]), note("f", [3.0, 2.0, 1.0]), note("g", [1.0, 2.0, 3.0])])?
+        assert notes.nearest([3.0, 2.0, 1.0], Query { limit: 20 })?.ids() == ["f", "c", "a", "e", "g", "b"]
+        assert notes.delete("f")?
+        assert notes.nearest([3.0, 2.0, 1.0], Query { limit: 1 })?.ids() == ["c"]
+    }
+}
+
+test "an index with vectors asks each set for one and refuses a vector it cannot compare" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes = notes(f, 2)?
+        assert told(try notes.set("p", "shoes")).starts_with("index notes: id \"p\": the index keeps vectors")
+        assert testing.kind_of(try notes.set("p", "shoes", .Given([1.0]))) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try notes.set("p", "shoes", .Given([0.0, 0.0]))) == .Some(base.Kind.Invalid)
+        assert notes.get("p")? == .None
+        assert testing.kind_of(try notes.nearest([1.0])) == .Some(base.Kind.Invalid)
+        let words = f.articles("articles")?
+        assert testing.kind_of(try words.set("a", article("bread"), .Given([1.0]))) == .Some(base.Kind.Invalid)
+        words.set("a", article("bread"), .Absent)?
+        assert testing.kind_of(try words.nearest([1.0])) == .Some(base.Kind.Invalid)
+    }
+}
+
+test "vectors added leave the documents held without and other dimensions are refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let before: Index<str> = f.search.index("notes", Options {})?
+        before.set("old", "bread")?
+        let with = notes(f, 2)?
+        with.set("new", "bread", .Given([1.0, 0.0]))?
+        assert with.nearest([1.0, 1.0])?.ids() == ["new"]
+        assert with.search("bread")?.ids() == ["old", "new"]
+        assert (try notes(f, 3)) is .Err(error) && error.kind == .Invalid
+        // the store can't make the vectors again, so they are not dropped
+        let without: Result<Index<str>, base.Error> = try f.search.index("notes", Options {})
+        assert without is .Err(error) && error.kind == .Invalid
+    }
+}
+
+/// Some vectors are copies, some twice as long, some a little off: equal and
+/// nearly equal cosines, which only the vectors themselves can put in order.
+priv fn near_one_of(mut random: Random, pool: [Vec<f32>]) -> Vec<f32> {
+    let numbers = pool[random.below(pool.len())].clone()
+    match random.below(4) {
+        0 => { for number in mut numbers { number *= 2.0 } }
+        1 => {
+            let at = random.below(numbers.len())
+            numbers[at] = std.f32.from_bits(numbers[at].to_bits() ^ 1)
+        }
+        _ => ()
+    }
+    if numbers.all({ number => number == 0.0 }) { numbers[0] = 1.0 }
+    numbers
+}
+
+/// The nearest by comparing the question with every vector.
+priv fn nearest_of_all(question: Question, vectors: Map<str, Vec<f32>>, keep: u64 -> bool, most: u64) -> Vec<(str, f64)> fails { base.Error } {
+    let all: Vec<(u64, f64)> = []
+    for i in 0..vectors.len() {
+        let numbers = vectors.values_view()[i]
+        if !keep(i) { continue }
+        let kept = Vector.of(numbers, numbers.len())?
+        all.push((i, question.cosine(StoredVector { numbers: kept.numbers, length: kept.length })?))
+    }
+    all.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { a.0.cmp(b.0) } }
+    all.truncate(most)
+    [("d${each.0}", each.1) for each in all]
+}
+
+// contract: SRCH-02, SRCH-03
+test "the best by codes are the best by every vector bit for bit of all or of those a filter passes" (seed: u64) {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let random = Random.new(seed)
+        let dimensions = [1u64, 3, 16, 64, 300][random.below(5)]
+        let options = Options { fields: [Field { path: "title" }], filters: ["price"], dimensions: .Some(dimensions.to_u32()) }
+        let index: Index<Article> = f.search.index("mix", options)?
+        let pool: Vec<Vec<f32>> = [hard_vector(mut random, dimensions) for _ in 0..1 + random.below(30)]
+        let vectors: Map<str, Vec<f32>> = Map.new()
+        let documents: Vec<Document<Article>> = []
+        for i in 0..random.below(900) + 1 {
+            let vector = if random.below(2) == 0 { near_one_of(mut random, pool) } else { hard_vector(mut random, dimensions) }
+            vectors.insert("d$i", vector.clone())
+            let value = Article { price: .Some((i % 10).to_i64()), ..article("x") }
+            documents.push(Document { id: "d$i", value, vector: .Given(vector) })
+        }
+        index.set_many(documents)?
+        for _ in 0..8 {
+            let numbers = if random.below(2) == 0 { near_one_of(mut random, pool) } else { hard_vector(mut random, dimensions) }
+            let question = Question.of(numbers, dimensions)?
+            let limit = 1 + random.below(60)
+            // all, half of them, or so few that they are read one by one
+            let below = [10u64, 5, 1][random.below(3)]
+            let filter: Option<Filter> = if below == 10 { .None } else {
+                .Some(.Range { path: "price", bounds: Bounds { below: .Some(below.to_f64()) } })
+            }
+            let found = index.nearest(numbers, Query { limit, filter })?
+            assert [(hit.id.clone(), hit.score) for hit in found.hits] == nearest_of_all(question, vectors, { i => i % 10 < below }, limit)?
+        }
+    }
+}
+
+test "a code that no longer reads is named" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes = notes(f, 3)?
+        notes.set("a", "note", .Given([1.0, 2.0, 3.0]))?
+        f.search.file.transaction { mut c => try c.batch("update _tinystore_search_codes set code = x'0102'") }?
+        assert told(try notes.nearest([1.0, 0.0, 0.0])).contains("document 1: a code of 2 bytes, not 11: corrupt")
+    }
+}
+
+test "codes rule out most vectors" {
+    let random = Random.new(5)
+    let spread: Vec<Vec<f32>> = [even_vector(mut random) for _ in 0..1020]
+    let kept: Vec<Vector> = []
+    for numbers in spread[20..] { kept.push(Vector.of(numbers, 256)?) }
+    let left: u64 = 0
+    for numbers in spread[..20] {
+        let question = Question.of(numbers, 256)?
+        let candidates = Candidates { most: 10, lows: [], left: [] }
+        for i in 0..kept.len() { candidates.offer(question, i.to_u32(), kept[i].code)? }
+        candidates.drop_beaten()
+        left += candidates.left.len()
+    }
+    // of a thousand vectors only a few must be read
+    assert left / 20 < 60
+}
+
+priv fn even_vector(mut random: Random) -> Vec<f32> {
+    [(uniform(mut random) + uniform(mut random) + uniform(mut random)).to_f32() for _ in 0..256]
+}

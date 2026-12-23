@@ -1,0 +1,135 @@
+/// Packs all postings of one word for one segment, given one after another.
+///
+/// Up to 16 of them make a short piece. More go into blocks of 128, the blocks
+/// into runs, and the piece itself keeps the directory and its best postings.
+namespace search
+
+/// A run takes blocks until it has this many bytes. One more block always fits
+/// under 64 KiB, so a block's place in its run fits in two bytes.
+priv const RUN_BYTES: u64 = 32 << 10
+/// How many of the best postings a piece remembers, and from how many blocks
+/// on. A search scores these first and then skips more of the rest.
+const BEST: u64 = 10
+priv const BEST_FROM_BLOCKS: u64 = 2
+
+/// What a piece's row holds.
+enum Piece {
+    Short { postings: Vec<Posting> }
+    Long { directory: Directory, best: Vec<Posting> }
+}
+
+/// A run's row, ready to write.
+struct PackedRun { id: i64, blocks: Vec<u8> }
+
+struct PackedPiece {
+    count: u64
+    /// None if there was nothing to pack.
+    piece: Option<Piece>
+    runs: Vec<PackedRun>
+    /// The id for the next piece's first run.
+    next_run: i64
+}
+
+struct PieceWriter {
+    /// Where the segment's documents start. No posting may be before.
+    priv first: u32
+    /// Words a document of this part has on average, for the blocks' bounds.
+    priv average: u16
+    priv next_run: i64
+    priv count: u64
+    /// Not in a block yet.
+    priv waiting: Vec<Posting>
+    priv last_doc: u32
+    priv directory: Directory
+    priv run: Vec<u8>
+    priv runs: Vec<PackedRun>
+    priv best: Vec<Ranked>
+}
+
+@derive(Copy)
+priv struct Ranked { saturation: f64, posting: Posting }
+
+/// `next_run` is the id for the first run it writes, the others follow.
+fn PieceWriter.new(first: u32, average: u16, next_run: i64) -> PieceWriter {
+    PieceWriter {
+        first
+        average
+        next_run
+        count: 0
+        waiting: Vec.with_capacity(BLOCK)
+        last_doc: 0
+        directory: Directory.new()
+        run: []
+        runs: []
+        best: []
+    }
+}
+
+/// Documents must come in order. If they don't, the piece we read them from is
+/// damaged, and packing them would hide that.
+fn PieceWriter.push(mut writer: PieceWriter, posting: Posting) fails { base.Error } {
+    if posting.doc < writer.first || (writer.count > 0 && posting.doc <= writer.last_doc) {
+        fail base.Error.new(.Corrupt, "document ${posting.doc}: a key's postings out of their segment's order")
+    }
+    if posting.times == 0 { fail base.Error.new(.Corrupt, "document ${posting.doc}: a posting of no occurrences") }
+    writer.count += 1
+    writer.last_doc = posting.doc
+    writer.waiting.push(posting)
+    if writer.waiting.len() == BLOCK { writer.end_block() }
+}
+
+fn PieceWriter.finish(move writer: PieceWriter) -> PackedPiece {
+    let count = writer.count
+    if count <= SHORT {
+        let piece: Option<Piece> = if count == 0 { .None } else { .Some(Piece.Short { postings: writer.waiting }) }
+        return PackedPiece { count, piece, runs: [], next_run: writer.next_run }
+    }
+    if writer.waiting.len() > 0 { writer.end_block() }
+    writer.end_run()
+    let next_run = writer.next_run
+    let best = if writer.directory.blocks.len() >= BEST_FROM_BLOCKS { writer.best_by_document() } else { [] }
+    let PieceWriter { directory, runs, .. } = move writer
+    PackedPiece { count, piece: .Some(Piece.Long { directory, best }), runs, next_run }
+}
+
+priv fn PieceWriter.end_block(mut writer: PieceWriter) {
+    if writer.directory.runs.is_empty() || writer.run.len() >= RUN_BYTES {
+        writer.end_run()
+        writer.directory.runs.push(Run { id: writer.next_run, first_block: writer.directory.blocks.len().to_u32() })
+        writer.next_run += 1
+    }
+    writer.directory.blocks.push(Entry {
+        first: writer.waiting[0].doc
+        last: writer.last_doc
+        bound: bound_of(writer.waiting, writer.average)
+        average: writer.average
+        place: writer.run.len().to_u16()
+    })
+    pack_block(mut writer.run, writer.waiting)
+    writer.keep_best()
+    writer.waiting.clear()
+}
+
+priv fn PieceWriter.end_run(mut writer: PieceWriter) {
+    let runs = writer.directory.runs.len()
+    if runs == 0 { return }
+    writer.runs.push(PackedRun { id: writer.directory.runs[runs - 1].id, blocks: std.mem.take(mut writer.run) })
+}
+
+/// Keeps the ten postings with the highest saturation, the best first. Of
+/// equal ones the earlier document wins.
+priv fn PieceWriter.keep_best(mut writer: PieceWriter) {
+    let average = writer.average.to_f64()
+    for posting in writer.waiting {
+        let saturation = saturation(posting.times, posting.length, average)
+        // documents come in order, so one that only ties is never better
+        if writer.best.len() == BEST && saturation <= writer.best[BEST - 1].saturation { continue }
+        writer.best.insert_top_k(Ranked { saturation, posting }, BEST) { a, b => a.saturation > b.saturation }
+    }
+}
+
+priv fn PieceWriter.best_by_document(writer: PieceWriter) -> Vec<Posting> {
+    let best = [ranked.posting for ranked in writer.best]
+    best.sort_by_key { posting => posting.doc }
+    best
+}

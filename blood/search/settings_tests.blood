@@ -1,0 +1,70 @@
+namespace search
+
+priv fn with_fields(fields: Vec<Field>) -> Options { Options { fields: fields.clone() } }
+
+test "settings read back as written" {
+    let options = shop()
+    options.dimensions = .Some(1024)
+    let settings = Settings.new(options)
+    assert Settings.from_json(settings.to_json())? == settings
+    // the keys the Rust has only if they are used
+    assert !settings.to_json().contains("synonyms")
+}
+
+test "settings of a part that is not ported are refused" {
+    let text = Settings.new(shop()).to_json().replace("\"table\":null", "\"table\":{\"name\":\"a\",\"key\":\"id\",\"vector\":null}")
+    assert told(try Settings.from_json(text)) == "the index follows a table, which only the Rust version can do: invalid"
+    assert testing.kind_of(try Settings.from_json("{}")) == .Some(base.Kind.Corrupt)
+}
+
+test "a field added takes a new number at once to an empty index and is refused by one that holds documents" {
+    let kept = Settings.new(with_fields(title_and_body()))
+    let wanted = with_fields([Field { path: "body" }, Field { path: "tags" }])
+    let changed = kept.changed(wanted, 0)?
+    assert [(field.path.clone(), field.number) for field in changed.fields] == [("body", 1), ("tags", 2)]
+    assert changed.next_field == 3
+    assert told(try kept.changed(wanted, 5)).starts_with("field tags is new")
+}
+
+test "a weight and a field removed change at once" {
+    let kept = Settings.new(with_fields(title_and_body()))
+    let changed = kept.changed(with_fields([Field { path: "title", weight: 5.0 }]), 100)?
+    assert changed.fields.len() == 1
+    assert changed.weight_of(Part.written(0)) == 5.0
+    assert changed.weight_of(Part.stems(0)) == 3.75
+    // its words are still in the index, but count nothing
+    assert changed.weight_of(Part.written(1)) == 0.0
+}
+
+test "a filter removed leaves at once and one added waits for an empty index as a field does" {
+    let kept = Settings.new(shop())
+    let fewer = Options { fields: title_and_body(), filters: ["price"] }
+    assert kept.changed(fewer, 9)?.filter_part("price") == .Some(Part.filter(1))
+    assert kept.changed(fewer, 9)?.filter_part("tags") == .None
+    let more = Options { fields: title_and_body(), filters: ["price", "color"] }
+    assert testing.kind_of(try kept.changed(more, 9)) == .Some(base.Kind.Invalid)
+    assert kept.changed(more, 0)?.filter_part("color") == .Some(Part.filter(3))
+}
+
+test "a weight is above zero and a path names a field" {
+    let kind = testing.kind_of(try with_fields([Field { path: "a", weight: -1.0 }]).check())
+    assert kind == .Some(base.Kind.Invalid)
+    for path in ["", "a.", ".a", "a..b"] {
+        assert testing.kind_of(try with_fields([Field { path: path.clone() }]).check()) == .Some(base.Kind.Invalid)
+    }
+    assert testing.kind_of(try with_fields([Field { path: "a" }, Field { path: "a" }]).check()) == .Some(base.Kind.Invalid)
+    with_fields([Field { path: "author.name", weight: 1000.0 }]).check()?
+}
+
+test "an index that names no unicode was read by what the releases before the key were built with" {
+    let text = "{\"analysis\":1,\"fields\":[],\"filters\":[],\"next_field\":0,\"next_filter\":0,\"typo_tolerance\":true}"
+    assert Settings.from_json(text)?.unicode == Unicode { words: [16, 0, 0], nfkc: [17, 0, 0], letters: [17, 0, 0] }
+}
+
+test "vectors added change at once and other dimensions or none are refused" {
+    let without = Settings.new(Options {})
+    let with = without.changed(Options { dimensions: .Some(3) }, 7)?
+    assert with.vectors is .Some(vectors) && vectors.dimensions == 3
+    assert testing.kind_of(try with.changed(Options { dimensions: .Some(4) }, 7)) == .Some(base.Kind.Invalid)
+    assert testing.kind_of(try with.changed(Options {}, 0)) == .Some(base.Kind.Invalid)
+}

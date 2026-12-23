@@ -1,0 +1,95 @@
+/// What the analyzer knows about single characters: is it a letter, does it
+/// end a word, what is its lower case, what does it break down into.
+///
+/// The tables are in unicode_tables.blood and come from the same crates the
+/// Rust uses, so both read any text the same way.
+namespace search
+
+/// How a character behaves between words, by Unicode's rules (UAX #29).
+@derive(Copy, Eq)
+enum WordClass {
+    Other
+    Letter
+    HebrewLetter
+    Digit
+    Katakana
+    Underscore
+    MidLetter
+    MidNumLet
+    MidNum
+    SingleQuote
+    DoubleQuote
+    Extend
+    Format
+    Joiner
+    CarriageReturn
+    LineFeed
+    Newline
+    Space
+    Flag
+}
+
+/// In the order generate/src/tables.rs numbers them.
+priv const WORD_CLASSES: [WordClass; 19] = [
+    .Other, .Letter, .HebrewLetter, .Digit, .Katakana, .Underscore, .MidLetter, .MidNumLet, .MidNum, .SingleQuote,
+    .DoubleQuote, .Extend, .Format, .Joiner, .CarriageReturn, .LineFeed, .Newline, .Space, .Flag,
+]
+
+/// Everything we ask about a character, found with one lookup. The low five
+/// bits are its word class, each bit above answers one question.
+@derive(Copy)
+struct Kind { priv bits: u32 }
+
+fn kind_of(c: u32) -> Kind { Kind { bits: KINDS[kind_number(c)] } }
+
+@inline
+fn Kind.word_class(kind: Kind) -> WordClass { WORD_CLASSES[(kind.bits & 31).to_u64()] }
+
+/// A letter, a digit or a mark: what a word keeps of its text.
+@inline
+fn Kind.is_letter(kind: Kind) -> bool { kind.bits & 0x20 != 0 }
+
+/// A letter or a digit. Without one of these it is not a word.
+@inline
+fn Kind.makes_a_word(kind: Kind) -> bool { kind.bits & 0x40 != 0 }
+
+/// An accent or another sign that sits on the letter before it.
+@inline
+fn Kind.is_mark(kind: Kind) -> bool { kind.bits & 0x80 != 0 }
+
+/// Already in normal form, and never changes the character before it.
+@inline
+fn Kind.is_settled(kind: Kind) -> bool { kind.bits & 0x100 != 0 }
+
+/// Belongs to the character before it, so a pair of characters keeps it.
+@inline
+fn Kind.extends(kind: Kind) -> bool { kind.bits & 0x200 != 0 }
+
+@inline
+fn Kind.is_pictograph(kind: Kind) -> bool { kind.bits & 0x400 != 0 }
+
+/// A letter of Chinese, Japanese, Thai and the like, where nobody puts spaces
+/// between words.
+@inline
+fn Kind.is_unspaced(kind: Kind) -> bool { kind.bits & 0x800 != 0 }
+
+fn lower_case(c: u32) -> u32 { (c.to_i32() + LOWER[kind_number(c)]).to_u32() }
+
+@inline
+priv fn kind_number(c: u32) -> u64 {
+    let page = KIND_PAGES[(c >> 8).to_u64()].to_u64()
+    KIND_BLOCKS[page * 256 + (c & 255).to_u64()].to_u64()
+}
+
+fn is_latin(c: u32) -> bool { (c >= 0x41 && c <= 0x24F) || (c >= 0x1E00 && c <= 0x1EFF) }
+
+fn is_cyrillic(c: u32) -> bool {
+    (c >= 0x400 && c <= 0x52F) || (c >= 0x1C80 && c <= 0x1C8F) || (c >= 0x2DE0 && c <= 0x2DFF) || (c >= 0xA640 && c <= 0xA69F)
+}
+
+fn is_greek(c: u32) -> bool { c >= 0x370 && c <= 0x3FF }
+
+/// A Latin letter without its accents: `ế` gives `e`.
+fn without_accents(c: u32) -> u32 {
+    if c < 0x80 { c } else if c <= 0x24F { LATIN_BASES[(c - 0x80).to_u64()] } else { LATIN_MORE_BASES[(c - 0x1E00).to_u64()] }
+}

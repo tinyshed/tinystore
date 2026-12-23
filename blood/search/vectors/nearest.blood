@@ -1,0 +1,88 @@
+/// Finds the documents whose vectors are nearest to a question.
+///
+/// First we read all codes. Each gives a range for the cosine, and whoever can't
+/// reach the lower ends of the best so far is out. Then we read the vectors of
+/// the few that are left. So the answer is exact, though most vectors are never
+/// read.
+namespace search
+
+@derive(Copy)
+struct NearDocument { cosine: f64, doc: u32 }
+
+struct Candidates {
+    most: u64
+    /// The best lower ends, the highest first.
+    lows: Vec<f64>
+    /// Who may still be among the best. `cosine` is the most it can be.
+    left: Vec<NearDocument>
+}
+
+/// We look through the candidates when so many have come together, to drop those
+/// that are out by now.
+priv const CLEAN_AT: u64 = 4096
+
+/// The `most` nearest documents that pass the filter, the nearest first. Of
+/// equally near ones the document set first comes first.
+fn nearest_documents(mut c: sqlite.Connection, s: Snapshot, question: Question, most: u64, passing: Option<Vec<u32>>) -> Vec<NearDocument> needs { sqlite.Lib } fails { base.Error } {
+    if most == 0 { return [] }
+    let candidates = Candidates { most, lows: [], left: [] }
+    if passing is .Some(docs) && docs.len() * FEW_VECTORS <= s.documents { candidates.read_some(mut c, s, question, docs)? } else {
+        candidates.read_all(mut c, s, question, passing)?
+    }
+    candidates.drop_beaten()
+    candidates.left.sort_by { a, b => order_of(a, b) }
+    let best: Vec<NearDocument> = []
+    for candidate in candidates.left {
+        // the rest can't be nearer than this one could
+        if best.len() == most && candidate.cosine < best[most - 1].cosine { break }
+        let cosine = cosine_of(mut c, s, question, candidate.doc)?
+        best.insert_top_k(NearDocument { cosine, doc: candidate.doc }, most) { a, b => order_of(a, b) == .Less }
+    }
+    best
+}
+
+/// Reading some codes one by one is faster than all in a row only if the filter
+/// lets one document in this many through.
+priv const FEW_VECTORS: u64 = 4
+
+priv fn order_of(a: NearDocument, b: NearDocument) -> Ordering {
+    if a.cosine > b.cosine { .Less } else if a.cosine < b.cosine { .Greater } else { a.doc.cmp(b.doc) }
+}
+
+priv fn cosine_of(mut c: sqlite.Connection, s: Snapshot, question: Question, doc: u32) -> f64 needs { sqlite.Lib } fails { base.Error } {
+    let .Some(vector) = read_vector(mut c, s.index, doc)? else {
+        fail base.Error.new(.Corrupt, "document $doc's code has no vector")
+    }
+    question.cosine(vector) catch { error => fail error.within("document $doc") }
+}
+
+priv fn Candidates.read_some(mut candidates: Candidates, mut c: sqlite.Connection, s: Snapshot, question: Question, docs: [u32]) needs { sqlite.Lib } fails { base.Error } {
+    for doc in docs { if read_code(mut c, s.index, doc)? is .Some(code) { candidates.offer(question, doc, code)? } }
+}
+
+priv fn Candidates.read_all(mut candidates: Candidates, mut c: sqlite.Connection, s: Snapshot, question: Question, passing: Option<Vec<u32>>) needs { sqlite.Lib } fails { base.Error } {
+    let codes = select_codes(mut c, s.index)?
+    defer codes.reset()
+    while codes.step("vectors' codes")? {
+        let doc = document_of(codes.int_at(0))
+        if passes(passing, doc) { candidates.offer(question, doc, codes.bytes_at(1))? }
+    }
+}
+
+fn Candidates.offer(mut candidates: Candidates, question: Question, doc: u32, code: [u8]) fails { base.Error } {
+    let range = question.range(code) catch { error => fail error.within("document $doc") }
+    if range.high < candidates.threshold() { return }
+    candidates.lows.insert_top_k(range.low, candidates.most) { a, b => a > b }
+    candidates.left.push(NearDocument { cosine: range.high, doc })
+    if candidates.left.len() >= CLEAN_AT + candidates.most { candidates.drop_beaten() }
+}
+
+/// So many documents are at least this near, so others must be able to be.
+priv fn Candidates.threshold(candidates: Candidates) -> f64 {
+    if candidates.lows.len() < candidates.most { std.f64.NEG_INFINITY } else { candidates.lows[candidates.most - 1] }
+}
+
+fn Candidates.drop_beaten(mut candidates: Candidates) {
+    let threshold = candidates.threshold()
+    candidates.left.retain { candidate => candidate.cosine >= threshold }
+}

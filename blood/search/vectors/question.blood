@@ -1,0 +1,79 @@
+/// The vector of a search, ready to be compared with codes and with vectors.
+///
+/// A code gives a range the cosine must be in. With q and u the two vectors
+/// shortened to length 1, and their levels standing for them up to a rest:
+///
+///     q·u = step × scale × (levels · code) + what the two rests add
+///
+/// and the rests can add no more than their lengths.
+namespace search
+
+/// Levels of a question are finer than a code's: they are made once and never
+/// stored. 4096 products of 4095 × 128 still fit in an i32.
+priv const QUESTION_LEVELS: f64 = 4095.0
+/// Allows for rounding in f64, which is far smaller than this.
+priv const ROUNDING: f64 = 1e-9
+
+struct Question {
+    priv numbers: Vec<f32>
+    priv length: f64
+    priv levels: Vec<i16>
+    priv step: f64
+    /// The length of what the levels miss.
+    priv rest: f64
+}
+
+/// Where a cosine is for sure.
+@derive(Copy)
+struct CosineRange { low: f64, high: f64 }
+
+fn Question.of(numbers: [f32], dimensions: u64) -> Question fails { base.Error } {
+    let length = checked_length(numbers, dimensions)?
+    let step = largest_part(numbers, length) / QUESTION_LEVELS
+    let levels = Vec.with_capacity<i16>(numbers.len())
+    let missed: f64 = 0.0
+    for number in numbers {
+        let part = number.to_f64() / length
+        let level = (part / step).round().clamp(-QUESTION_LEVELS, QUESTION_LEVELS)
+        missed += (part - step * level) * (part - step * level)
+        levels.push(level.to_i16())
+    }
+    Question { numbers: numbers.to_vec(), length, levels, step, rest: missed.sqrt() }
+}
+
+fn Question.range(question: Question, code: [u8]) -> CosineRange fails { base.Error } {
+    if code.len() != CODE_HEADER + question.levels.len() {
+        fail base.Error.new(.Corrupt, "a code of ${code.len()} bytes, not ${CODE_HEADER + question.levels.len()}")
+    }
+    let scale = std.f32.from_bits(std.bytes.load_u32_le(code, 0)).to_f64()
+    let error = std.f32.from_bits(std.bytes.load_u32_le(code, 4)).to_f64()
+    if !(scale.is_finite() && scale > 0.0 && error.is_finite() && error >= 0.0) {
+        fail base.Error.new(.Corrupt, "a code of scale $scale and error $error")
+    }
+    let near = scale * question.step * dot(question.levels, code[CODE_HEADER..]).to_f64()
+    let reach = question.rest * (1.0 + error) + error + ROUNDING
+    CosineRange { low: near - reach, high: near + reach }
+}
+
+/// The cosine with a stored vector: 1 for the same direction, 0 for nothing in
+/// common, −1 for the opposite.
+fn Question.cosine(question: Question, vector: StoredVector) -> f64 fails { base.Error } {
+    if vector.numbers.len() != question.numbers.len() * 4 || !(vector.length.is_finite() && vector.length > 0.0) {
+        fail base.Error.new(.Corrupt, "a vector of ${vector.numbers.len()} bytes and length ${vector.length}")
+    }
+    let sum: f64 = 0.0
+    for i in 0..question.numbers.len() {
+        let number = std.f32.from_bits(std.bytes.load_u32_le(vector.numbers, i * 4))
+        sum += question.numbers[i].to_f64() * number.to_f64()
+    }
+    sum / (question.length * vector.length)
+}
+
+/// The products of the levels, added up. Never overflows, see
+/// `QUESTION_LEVELS`; without checks the compiler does many at once.
+@overflow(wrap)
+priv fn dot(levels: [i16], code: [u8]) -> i32 requires levels.len() == code.len() {
+    let sum: i32 = 0
+    for i in 0..levels.len() { sum += levels[i].to_i32() * code[i].to_i8().to_i32() }
+    sum
+}

@@ -1,0 +1,19 @@
+/// Every word belongs to a part of the index. A field has two parts, one for its
+/// words as written and one for their stems. A filter has one.
+namespace search
+
+/// Field `n` has parts `2n` and `2n + 1`, filter `n` has part `2³⁰ + n`.
+@derive(Copy, Eq, Ord, Hash)
+struct Part { number: u32 }
+
+priv const FILTERS: u32 = 1 << 30
+
+fn Part.written(field: u32) -> Part { Part { number: field * 2 } }
+fn Part.stems(field: u32) -> Part { Part { number: field * 2 + 1 } }
+fn Part.filter(number: u32) -> Part { Part { number: FILTERS + number } }
+
+/// The values of a filter have no length and no score.
+fn Part.is_filter(part: Part) -> bool { part.number >= FILTERS }
+
+/// Words as written, not stems or filters. A misspelt word is looked for here.
+fn Part.is_written(part: Part) -> bool { part.number < FILTERS && part.number % 2 == 0 }

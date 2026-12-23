@@ -1,0 +1,152 @@
+/// Saving and deleting documents. This runs inside a commit, while other
+/// writers wait, so all that could be done before is in `Batch` already.
+///
+/// All counts that scores depend on change here and nowhere else: the documents
+/// of the index, the documents of each word, the words of each part.
+namespace search
+
+/// The last number a document can get. The one above marks the end of a list.
+priv const LAST_DOCUMENT: i64 = 4_294_967_294
+
+/// Saves all documents of a batch, each in place of the one with its id.
+fn set_batch(mut c: sqlite.Connection, cache: KeyCache, batch: Batch) -> LearnedKeys needs { sqlite.Lib } fails { base.Error } {
+    let first = first_number(mut c, batch)?
+    let past = first + batch.documents.len().to_u32()
+    let open = open_segment(mut c, batch.index)?
+    let learned = LearnedKeys { time: cache.time(), index: batch.index, keys: [] }
+    let (keys, new_words) = keys_of(mut c, cache, batch, mut learned)?
+    // Before the segment grows: an old document in it can simply be taken out.
+    for document in batch.documents { let _ = forget_document(mut c, batch.index, document.id, open)? }
+    let segment = if open is .Some(open) {
+        grow_segment(mut c, open.id, past, batch.documents.len())?
+        open
+    } else { insert_segment(mut c, batch.index, 0, first, past, batch.documents.len())? }
+    write_postings(mut c, batch, segment, first, keys)?
+    let vectors = write_documents(mut c, batch, first, keys)?
+    count_words_of_parts(mut c, batch)?
+    set_next_document(mut c, batch.index, past.to_i64())?
+    change_index(mut c, batch.index, IndexChange { documents: batch.documents.len().to_i64(), vectors, words_changed: new_words })?
+    learned
+}
+
+/// Returns whether there was one.
+fn delete_by_id(mut c: sqlite.Connection, index: i64, id: str) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let open = open_segment(mut c, index)?
+    forget_document(mut c, index, id, open)?
+}
+
+/// The number of the batch's first document, the others follow it.
+priv fn first_number(mut c: sqlite.Connection, batch: Batch) -> u32 needs { sqlite.Lib } fails { base.Error } {
+    let first = next_document(mut c, batch.index)?
+    if first + batch.documents.len().to_i64() > LAST_DOCUMENT + 1 {
+        fail base.Error.new(.Limit, "the index gave its $LAST_DOCUMENT numbers: a set takes a number each")
+    }
+    first.to_u32()
+}
+
+/// The key of every word of the batch. Adds the words that are new, and tells
+/// if there were any that a misspelt word could be read as.
+priv fn keys_of(mut c: sqlite.Connection, cache: KeyCache, batch: Batch, mut learned: LearnedKeys) -> (Vec<i64>, bool) needs { sqlite.Lib } fails { base.Error } {
+    let keys = cache.look_up(batch.index, batch.words)
+    let new_words = false
+    for i in 0..keys.len() {
+        if keys[i] != UNKNOWN_KEY { continue }
+        let word = batch.words[i]
+        if find_key(mut c, batch.index, word.part, word.text)? is .Some(row) { keys[i] = row.key } else {
+            keys[i] = insert_key(mut c, batch.index, word)?
+            new_words = new_words || word.part.is_written()
+        }
+        learned.keys.push((word.clone(), keys[i]))
+    }
+    (keys, new_words)
+}
+
+/// Adds the batch to the piece of each word.
+priv fn write_postings(mut c: sqlite.Connection, batch: Batch, segment: Segment, first: u32, keys: [i64]) needs { sqlite.Lib } fails { base.Error } {
+    // Documents come in order here, so each word's postings do too.
+    let pieces: Vec<Vec<u8>> = [[] for _ in 0..keys.len()]
+    let counts = Vec.filled<u64>(keys.len(), 0)
+    for i in 0..batch.documents.len() {
+        let doc = first + i.to_u32()
+        for held in batch.documents[i].words {
+            let word = held.word.to_u64()
+            put_posting(mut pieces[word], Posting { doc, times: held.times, length: held.length }, segment.first)
+            counts[word] += 1
+        }
+    }
+    // Pieces lie in the order of their keys, and writing them so is faster.
+    for word in by_key(keys) { append_to_piece(mut c, segment.id, keys[word], counts[word], pieces[word])? }
+}
+
+priv fn by_key(keys: [i64]) -> Vec<u64> {
+    let order: Vec<u64> = [word for word in 0..keys.len()]
+    order.sort_by_key { word => keys[word] }
+    order
+}
+
+/// Returns how many of them have a vector.
+priv fn write_documents(mut c: sqlite.Connection, batch: Batch, first: u32, keys: [i64]) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let vectors: i64 = 0
+    for i in 0..batch.documents.len() {
+        let document = batch.documents[i]
+        let doc = first + i.to_u32()
+        let own: Vec<i64> = [keys[held.word.to_u64()] for held in document.words]
+        own.sort()
+        insert_document(mut c, batch.index, doc, document, own)?
+        if document.vector is .Some(vector) {
+            insert_vector(mut c, batch.index, doc, vector)?
+            vectors += 1
+        }
+    }
+    vectors
+}
+
+priv fn count_words_of_parts(mut c: sqlite.Connection, batch: Batch) needs { sqlite.Lib } fails { base.Error } {
+    let words: Map<Part, i64> = Map.new()
+    for document in batch.documents {
+        for length in document.lengths {
+            words.insert(length.part, (words.get_cloned(length.part) ?? 0) + length.words.to_i64())
+        }
+    }
+    for part in words.keys_view() { add_part_words(mut c, batch.index, part, words.get_cloned(part) ?? 0)? }
+}
+
+/// Takes a document out of every count, and out of the open segment if it is in
+/// there: a document set again and again then leaves nothing behind. Elsewhere
+/// it is only listed as gone.
+priv fn forget_document(mut c: sqlite.Connection, index: i64, id: str, open: Option<Segment>) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let .Some(old) = find_document(mut c, index, id)? else { return false }
+    let is_in_open = open is .Some(segment) && segment.has(old.doc)
+    let words_changed = false
+    for key in old.keys {
+        // a piece counts its own documents
+        if open is .Some(segment) && is_in_open && take_out_of_piece(mut c, segment, key, old.doc)? { continue }
+        let (part, documents) = read_key(mut c, key)?
+        add_key_documents(mut c, key, -1)?
+        words_changed = words_changed || (documents == 1 && part.is_written())
+    }
+    for length in old.lengths { add_part_words(mut c, index, length.part, -length.words.to_i64())? }
+    if !is_in_open { insert_gone(mut c, index, old.doc, old.keys)? }
+    delete_document(mut c, index, old.doc)?
+    delete_aliases(mut c, index, old.doc)?
+    let had_vector = delete_vector(mut c, index, old.doc)?
+    change_index(mut c, index, IndexChange {
+        documents: -1
+        vectors: if had_vector { -1 } else { 0 }
+        words_changed
+        gone_changed: true
+    })?
+    true
+}
+
+/// Returns whether the piece had the document.
+priv fn take_out_of_piece(mut c: sqlite.Connection, segment: Segment, key: i64, doc: u32) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let .Some(row) = read_piece(mut c, segment, key)? else { return false }
+    let .Short(postings) = row.piece else { return false }
+    let kept = postings.filter { posting => posting.doc != doc }
+    if kept.len() == postings.len() { return false }
+    if kept.is_empty() { delete_piece(mut c, segment.id, key)? } else {
+        write_piece(mut c, segment, key, row.count - 1, .Short(kept))?
+    }
+    true
+}

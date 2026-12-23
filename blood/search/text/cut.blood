@@ -1,0 +1,190 @@
+/// Finds where words begin and end.
+///
+/// Text with spaces is cut by Unicode's word rules (UAX #29), which keep
+/// `can't` and `3.14` whole. Chinese, Japanese, Thai and the like have no
+/// spaces, so every two neighbouring characters count as a word there:
+/// `世界和平` gives `世界`, `界和`, `和平`.
+namespace search
+
+/// Where a word lies in its text, in bytes. `clean` means that every character
+/// of it is a letter, so it can be taken as it is.
+@derive(Copy)
+struct Place { from: u64, to: u64, clean: bool }
+
+fn cut(text: str) -> Vec<Place> {
+    let found: Vec<Place> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let run = unspaced_until(text, at)
+        if run > at {
+            pairs(text, at, run, mut found)
+            at = run
+        } else {
+            let end = spaced_until(text, at)
+            words_between(text, at, end, mut found)
+            at = end
+        }
+    }
+    found
+}
+
+priv fn unspaced_until(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) >= 128 {
+        let next = std.text.decode_char(text, at)
+        if !kind_of(next.c).is_unspaced() { break }
+        at += next.len
+    }
+    at
+}
+
+priv fn spaced_until(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        // every unspaced letter starts with 0xE0 or more
+        if text.byte(at) < 0xE0 {
+            at += 1
+            continue
+        }
+        let next = std.text.decode_char(text, at)
+        if kind_of(next.c).is_unspaced() { break }
+        at += next.len
+    }
+    at
+}
+
+/// Overlapping pairs, or the one character alone. A vowel sign stays with its
+/// letter, so a "character" here may be several of Unicode's.
+priv fn pairs(text: str, from: u64, to: u64, mut found: Vec<Place>) {
+    let starts: Vec<u64> = []
+    let at = from
+    while at < to {
+        let next = std.text.decode_char(text, at)
+        if at == from || !kind_of(next.c).extends() { starts.push(at) }
+        at += next.len
+    }
+    if starts.len() == 1 {
+        found.push(Place { from, to, clean: true })
+        return
+    }
+    starts.push(to)
+    for i in 2..starts.len() { found.push(Place { from: starts[i - 2], to: starts[i], clean: true }) }
+}
+
+priv fn words_between(text: str, from: u64, to: u64, mut found: Vec<Place>) {
+    let at = from
+    while at < to {
+        let walk = Walk.start(text, at, to)
+        while walk.goes_on(text) {}
+        if walk.is_word { found.push(Place { from: at, to: walk.at, clean: walk.clean }) }
+        at = walk.at
+    }
+}
+
+/// Goes from the start of one word, or of what lies between words, to its end.
+@derive(Copy)
+priv struct Walk {
+    at: u64
+    to: u64
+    /// The class of the last character, not counting marks.
+    last: WordClass
+    /// The last character was a joiner, which glues emoji together.
+    after_joiner: bool
+    /// Marks came after `last`.
+    marked: bool
+    /// The next character belongs to the word whatever it is: we looked ahead.
+    owed: bool
+    is_word: bool
+    clean: bool
+}
+
+priv fn Walk.start(text: str, at: u64, to: u64) -> Walk {
+    let first = std.text.decode_char(text, at)
+    let kind = kind_of(first.c)
+    let class = kind.word_class()
+    Walk {
+        at: at + first.len
+        to
+        last: if class is .Extend | .Format | .Joiner | .SingleQuote { .Other } else { class }
+        after_joiner: class == .Joiner
+        marked: false
+        owed: false
+        is_word: kind.makes_a_word()
+        clean: kind.is_letter()
+    }
+}
+
+/// Takes the next character if it belongs to the same word.
+priv fn Walk.goes_on(mut walk: Walk, text: str) -> bool {
+    if walk.at >= walk.to { return false }
+    let next = std.text.decode_char(text, walk.at)
+    let kind = kind_of(next.c)
+    let class = kind.word_class()
+    let end = walk.at + next.len
+    if walk.after_joiner && kind.is_pictograph() {
+        walk.last = .Other
+        walk.owed = false
+    } else if class is .Extend | .Format | .Joiner {
+        if walk.last is .CarriageReturn | .LineFeed | .Newline { return false }
+        walk.marked = true
+    } else {
+        if !walk.joins(text, class, end) { return false }
+        walk.marked = false
+    }
+    walk.at = end
+    walk.after_joiner = class == .Joiner
+    walk.is_word = walk.is_word || kind.makes_a_word()
+    walk.clean = walk.clean && kind.is_letter()
+    true
+}
+
+/// Whether there is no break before a character of class `next`, which ends at
+/// `end`. Remembers its class if so.
+priv fn Walk.joins(mut walk: Walk, text: str, next: WordClass, end: u64) -> bool {
+    let last = walk.last
+    walk.last = next
+    if walk.owed {
+        walk.owed = false
+        return true
+    }
+    match last {
+        .Letter | .HebrewLetter => {
+            if next is .Letter | .HebrewLetter | .Digit | .Underscore { return true }
+            if last == .HebrewLetter && next == .SingleQuote { return true }
+            let after = class_after(text, end, walk.to)
+            walk.owed = if next is .MidLetter | .MidNumLet | .SingleQuote { after is .Letter | .HebrewLetter } else {
+                last == .HebrewLetter && next == .DoubleQuote && after == .HebrewLetter
+            }
+            walk.owed
+        }
+        .Digit => {
+            if next is .Digit | .Letter | .HebrewLetter | .Underscore { return true }
+            walk.owed = next is .MidNum | .MidNumLet | .SingleQuote && class_after(text, end, walk.to) == .Digit
+            walk.owed
+        }
+        .Katakana => next is .Katakana | .Underscore
+        .Underscore => next is .Underscore | .Letter | .HebrewLetter | .Digit | .Katakana
+        // only after a Hebrew letter, see Walk.start
+        .SingleQuote => next is .Letter | .HebrewLetter
+        .Space => next == .Space && !walk.marked
+        .CarriageReturn => next == .LineFeed && !walk.marked
+        .Flag => {
+            // two make a flag, a third starts another
+            walk.last = .Other
+            next == .Flag
+        }
+        _ => false
+    }
+}
+
+/// The class of the character at `from`, marks passed over.
+priv fn class_after(text: str, from: u64, to: u64) -> WordClass {
+    let at = from
+    while at < to {
+        let next = std.text.decode_char(text, at)
+        let class = kind_of(next.c).word_class()
+        if !(class is .Extend | .Format | .Joiner) { return class }
+        at += next.len
+    }
+    .Other
+}

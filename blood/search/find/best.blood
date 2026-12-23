@@ -1,0 +1,50 @@
+/// The best documents found so far.
+namespace search
+
+@derive(Copy, Eq)
+struct Scored { points: u64, doc: u32 }
+
+/// Keeps the `most` best, the best first. Documents must be offered in order:
+/// of two with the same points the earlier one wins.
+struct Best {
+    priv most: u64
+    /// A document with no more than this can't be among the best.
+    priv floor: u64
+    found: Vec<Scored>
+}
+
+fn Best.new(most: u64, floor: u64) -> Best { Best { most, floor, found: Vec.with_capacity(most) } }
+
+/// What a document has to beat.
+fn Best.threshold(best: Best) -> u64 {
+    if best.found.len() < best.most { best.floor } else { std.num.max(best.floor, best.found[best.most - 1].points) }
+}
+
+/// Whether we may skip documents already: not while any would still get in.
+fn Best.can_skip(best: Best) -> bool { best.floor > 0 || best.found.len() == best.most }
+
+fn Best.offer(mut best: Best, scored: Scored) {
+    if best.can_skip() && scored.points <= best.threshold() { return }
+    best.found.insert_top_k(scored, best.most) { a, b => a.points > b.points }
+}
+
+/// The points that the best `most` documents have for sure, minus one. Several
+/// words may be sure about the same document, then it has their sum.
+fn sure_floor(lists: [List], most: u64, passing: Option<Vec<u32>>) -> u64 {
+    let sums: Map<u32, u64> = Map.new()
+    for list in lists {
+        for sure in list.sure {
+            if !passes(passing, sure.doc) { continue }
+            sums.insert(sure.doc, (sums.get_cloned(sure.doc) ?? 0) + sure.points)
+        }
+    }
+    if most == 0 || sums.len() < most { return 0 }
+    let points = sums.values()
+    points.sort_u64()
+    points[points.len() - most] - 1
+}
+
+/// Whether a filter lets a document through. No filter lets all.
+fn passes(passing: Option<Vec<u32>>, doc: u32) -> bool {
+    if passing is .Some(docs) { (try docs.binary_search(doc)).is_ok() } else { true }
+}

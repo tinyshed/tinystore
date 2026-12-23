@@ -1,0 +1,237 @@
+/// All postings of one word for one search, from every segment, as one long
+/// list in the order of the documents.
+///
+/// For each block we know its documents and the most points it can add, so a
+/// search can skip it. Only when it can't do we read the block. The list has a
+/// place it stands at, and that only moves forward.
+namespace search
+
+/// After the last document.
+const END: u32 = std.u32.MAX
+
+@derive(Copy)
+struct ListBlock {
+    first: u32
+    last: u32
+    /// No posting of it adds more points than this.
+    most: u64
+    /// The place of its piece in `List.pieces`, and its own in there. A short
+    /// piece is one block.
+    priv piece: u32
+    priv inside: u32
+}
+
+struct List {
+    key: i64
+    part: Part
+    blocks: Vec<ListBlock>
+    /// Points that some documents get for sure: the word's best postings, known
+    /// before any block is read.
+    sure: Vec<Scored>
+    priv scale: f64
+    priv average: f64
+    priv pieces: Vec<Piece>
+    /// The run read last. The next block is often in it.
+    priv run: i64
+    priv run_bytes: Vec<u8>
+
+    // Where we stand: a posting of a block that is read, or before a block
+    // that is not.
+    block: u64
+    at: u64
+    priv read: Option<u64>
+    postings: Block
+    priv lengths: Vec<u32>
+    /// Lengths are read only when a posting is scored.
+    priv has_lengths: bool
+    /// Where the last window began. See `block_from`.
+    priv window_block: u64
+}
+
+/// `scale` is the word's weight and rarity together.
+fn List.new(key: i64, part: Part, scale: f64, average: f64) -> List {
+    List {
+        key
+        part
+        blocks: []
+        sure: []
+        scale
+        average
+        pieces: []
+        run: 0
+        run_bytes: []
+        block: 0
+        at: 0
+        read: .None
+        postings: Block.new()
+        lengths: Vec.with_capacity(BLOCK)
+        has_lengths: false
+        window_block: 0
+    }
+}
+
+/// Adds a segment's postings. Segments must come in order.
+fn List.add_piece(mut list: List, s: Snapshot, move piece: Piece) {
+    let number = list.pieces.len().to_u32()
+    match piece {
+        .Short(postings) => {
+            let most: u64 = 0
+            for posting in postings { most = std.num.max(most, list.points_of(posting)) }
+            let last = postings[postings.len() - 1].doc
+            list.blocks.push(ListBlock { first: postings[0].doc, last, most, piece: number, inside: 0 })
+        }
+        .Long { directory, best } => {
+            list.blocks.reserve(directory.blocks.len())
+            for i in 0..directory.blocks.len() {
+                let entry = directory.blocks[i]
+                let most = most_points(list.scale, entry.bound, entry.average, list.average)
+                list.blocks.push(ListBlock { first: entry.first, last: entry.last, most, piece: number, inside: i.to_u32() })
+            }
+            for posting in best {
+                if !s.is_gone(posting.doc) { list.sure.push(Scored { points: list.points_of(posting), doc: posting.doc }) }
+            }
+        }
+    }
+    list.pieces.push(move piece)
+}
+
+priv fn List.points_of(list: List, posting: Posting) -> u64 { points(list.scale, posting.times, posting.length, list.average) }
+
+/// The document we stand at, or `END`. Reads the next block if this one is done.
+fn List.doc(mut list: List, mut c: sqlite.Connection, s: Snapshot) -> u32 needs { sqlite.Lib } fails { base.Error } {
+    while list.block < list.blocks.len() {
+        list.read_block(mut c, s)?
+        if list.at < list.postings.docs.len() { return list.postings.docs[list.at] }
+        list.block += 1
+        list.at = 0
+    }
+    END
+}
+
+/// Moves to the first posting at `doc` or after it, and returns its document.
+fn List.seek(mut list: List, mut c: sqlite.Connection, s: Snapshot, doc: u32) -> u32 needs { sqlite.Lib } fails { base.Error } {
+    while list.block < list.blocks.len() && list.blocks[list.block].last < doc {
+        list.block += 1
+        list.at = 0
+    }
+    if list.block == list.blocks.len() { return END }
+    list.read_block(mut c, s)?
+    list.at = first_at_least(list.postings.docs, list.at, doc)
+    list.doc(mut c, s)?
+}
+
+/// The points of the posting we stand at.
+fn List.points_here(mut list: List, mut c: sqlite.Connection, s: Snapshot) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    list.read_lengths(mut c, s)?
+    points(list.scale, list.postings.times[list.at], list.lengths[list.at], list.average)
+}
+
+/// Adds the points of this block's postings before `end` to `sums`, where the
+/// document `start` is at 0, and marks them. Moves past them.
+///
+/// Most of a search's time is spent here.
+fn List.add_points(mut list: List, mut c: sqlite.Connection, s: Snapshot, start: u32, end: u32, mut sums: [u64], mut marked: [u64]) needs { sqlite.Lib } fails { base.Error } {
+    list.read_lengths(mut c, s)?
+    let to = first_at_least(list.postings.docs, list.at, end)
+    for i in list.at..to {
+        let slot = (list.postings.docs[i] - start).to_u64()
+        marked[slot / 64] |= 1 << (slot % 64)
+        sums[slot] += points(list.scale, list.postings.times[i], list.lengths[i], list.average)
+    }
+    list.at = to
+}
+
+/// The first place from `from` on whose document is not before `doc`.
+priv fn first_at_least(docs: [u32], from: u64, doc: u32) -> u64 {
+    let at = from
+    while at < docs.len() && docs[at] < doc { at += 1 }
+    at
+}
+
+/// The first block that reaches `doc`. Windows only move forward, so we go on
+/// from the last one's.
+priv fn List.block_from(mut list: List, doc: u32) -> u64 {
+    let at = std.num.max(list.window_block, list.block)
+    while at < list.blocks.len() && list.blocks[at].last < doc { at += 1 }
+    list.window_block = at
+    at
+}
+
+/// The most points the word adds to any document from `start` to before `end`.
+fn List.most_between(mut list: List, start: u32, end: u32) -> u64 {
+    let at = list.block_from(start)
+    let most: u64 = 0
+    while at < list.blocks.len() && list.blocks[at].first < end {
+        most = std.num.max(most, list.blocks[at].most)
+        at += 1
+    }
+    most
+}
+
+/// No document of the list lies between `doc` and the one this returns. It
+/// reads nothing, so there need not be a posting right there.
+fn List.next_possible(mut list: List, doc: u32) -> u32 {
+    let at = list.block_from(doc)
+    if at == list.blocks.len() { END } else { std.num.max(list.blocks[at].first, doc) }
+}
+
+/// The most points the word adds to `doc`: 0 if it surely has none. `from` is a
+/// block that is not past it, and is moved forward for the next question.
+fn List.most_at(list: List, mut from: u64, doc: u32) -> u64 {
+    while from < list.blocks.len() && list.blocks[from].last < doc { from += 1 }
+    if from == list.blocks.len() || list.blocks[from].first > doc { return 0 }
+    list.blocks[from].most
+}
+
+priv fn List.read_block(mut list: List, mut c: sqlite.Connection, s: Snapshot) needs { sqlite.Lib } fails { base.Error } {
+    if list.read == .Some(list.block) { return }
+    let block = list.blocks[list.block]
+    list.has_lengths = false
+    match list.pieces[block.piece.to_u64()] {
+        .Short(postings) => list.take_short(postings)
+        .Long { directory, .. } => {
+            let inside = block.inside.to_u64()
+            let run = directory.runs[directory.run_of(inside)].id
+            if list.run != run {
+                list.run_bytes = read_run(mut c, run)?
+                list.run = run
+            }
+            let bytes = directory.bytes_of(inside, list.run_bytes) catch { error => fail error.within("key ${list.key}") }
+            list.postings.unpack(bytes, block.first) catch { error => fail error.within("key ${list.key}: run $run") }
+        }
+    }
+    if !s.gone.is_empty() { list.leave_out_gone(s) }
+    list.read = .Some(list.block)
+}
+
+priv fn List.take_short(mut list: List, postings: [Posting]) {
+    list.postings.docs.clear()
+    list.postings.times.clear()
+    list.lengths.clear()
+    for posting in postings {
+        list.postings.docs.push(posting.doc)
+        list.postings.times.push(posting.times)
+        list.lengths.push(posting.length)
+    }
+    list.has_lengths = true
+}
+
+priv fn List.leave_out_gone(mut list: List, s: Snapshot) {
+    let kept: u64 = 0
+    for i in 0..list.postings.docs.len() {
+        if s.is_gone(list.postings.docs[i]) { continue }
+        list.postings.docs[kept] = list.postings.docs[i]
+        list.postings.times[kept] = list.postings.times[i]
+        if list.has_lengths { list.lengths[kept] = list.lengths[i] }
+        kept += 1
+    }
+    list.postings.docs.truncate(kept)
+    list.postings.times.truncate(kept)
+    if list.has_lengths { list.lengths.truncate(kept) }
+}
+
+priv fn List.read_lengths(mut list: List, mut c: sqlite.Connection, s: Snapshot) needs { sqlite.Lib } fails { base.Error } {
+    if list.has_lengths { return }
+    s.norms.lengths_into(mut c, s.index, list.part, s.normed, list.postings.docs, mut list.lengths)?
+    list.has_lengths = true
+}

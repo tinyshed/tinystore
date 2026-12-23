@@ -1,0 +1,59 @@
+/// Vectors and their codes, in two tables: a search reads all codes and only a
+/// few of the vectors.
+namespace search
+
+/// An index's vectors lie together, in the order their documents were set.
+fn vector_key(index: i64, doc: u32) -> i64 { (index << 32) | doc.to_i64() }
+
+fn insert_vector(mut c: sqlite.Connection, index: i64, doc: u32, vector: Vector) needs { sqlite.Lib } fails { base.Error } {
+    let key = vector_key(index, doc)
+    let insert = c.statement("insert into _tinystore_search_vectors (key, length, vector) values (?1, ?2, ?3)")?
+    insert.int(1, key)?
+    insert.double(2, vector.length)?
+    insert.blob(3, vector.numbers)?
+    let _ = insert.run("a vector")?
+    let insert_code = c.statement("insert into _tinystore_search_codes (key, code) values (?1, ?2)")?
+    insert_code.int(1, key)?
+    insert_code.blob(2, vector.code)?
+    let _ = insert_code.run("a vector's code")?
+}
+
+/// Returns whether the document had one.
+fn delete_vector(mut c: sqlite.Connection, index: i64, doc: u32) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let key = vector_key(index, doc)
+    let delete = c.statement("delete from _tinystore_search_vectors where key = ?1")?
+    delete.int(1, key)?
+    let had_one = delete.run("a vector deleted")? > 0
+    let delete_code = c.statement("delete from _tinystore_search_codes where key = ?1")?
+    delete_code.int(1, key)?
+    let _ = delete_code.run("a vector's code deleted")?
+    had_one
+}
+
+struct StoredVector { numbers: Vec<u8>, length: f64 }
+
+fn document_of(key: i64) -> u32 { (key & 0xFFFF_FFFF).to_u32() }
+
+fn read_vector(mut c: sqlite.Connection, index: i64, doc: u32) -> Option<StoredVector> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select length, vector from _tinystore_search_vectors where key = ?1")?
+    defer select.reset()
+    select.int(1, vector_key(index, doc))?
+    if !select.step("a vector")? { return .None }
+    .Some(StoredVector { numbers: select.bytes_at(1), length: select.double_at(0) })
+}
+
+fn read_code(mut c: sqlite.Connection, index: i64, doc: u32) -> Option<Vec<u8>> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select code from _tinystore_search_codes where key = ?1")?
+    defer select.reset()
+    select.int(1, vector_key(index, doc))?
+    if select.step("a vector's code")? { .Some(select.bytes_at(0)) } else { .None }
+}
+
+/// A query over all codes of an index: the key and the code, by document.
+/// Reset it when you are done.
+fn select_codes(mut c: sqlite.Connection, index: i64) -> sqlite.Statement needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select key, code from _tinystore_search_codes where key >= ?1 and key < ?2 order by key")?
+    select.int(1, vector_key(index, 0))?
+    select.int(2, vector_key(index + 1, 0))?
+    select
+}

@@ -1,0 +1,143 @@
+/// The pieces of a segment, one row for each word it has, and the runs of
+/// blocks of the long ones.
+namespace search
+
+struct PieceRow {
+    key: i64
+    count: u64
+    piece: Piece
+}
+
+fn read_piece(mut c: sqlite.Connection, segment: Segment, key: i64) -> Option<PieceRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select key, count, postings, directory, best from _tinystore_search_pieces where segment = ?1 and key = ?2")?
+    defer select.reset()
+    select.int(1, segment.id)?
+    select.int(2, key)?
+    if select.step("a piece")? { .Some(piece_at(select, segment)?) } else { .None }
+}
+
+/// A row of `key, count, postings, directory, best`.
+fn piece_at(row: sqlite.Statement, segment: Segment) -> PieceRow needs { sqlite.Lib } fails { base.Error } {
+    let piece = try {
+        if row.is_null(2) == row.is_null(3) {
+            fail base.Error.new(.Corrupt, "a piece holds neither postings nor a directory")
+        }
+        if row.is_null(3) { Piece.Short(unpack_piece(row.bytes_at(2), segment.first)?) } else {
+            Piece.Long { directory: Directory.unpack(row.bytes_at(3))?, best: unpack_best(row.bytes_at(4))? }
+        }
+    } catch { error => fail error.within("segment ${segment.id}") }
+    PieceRow { key: row.int_at(0), count: row.int_at(1).to_u64(), piece }
+}
+
+/// How many documents of a segment have the word.
+fn count_piece(mut c: sqlite.Connection, segment: i64, key: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select count from _tinystore_search_pieces where segment = ?1 and key = ?2")?
+    defer select.reset()
+    select.int(1, segment)?
+    select.int(2, key)?
+    if select.step("a piece")? { select.int_at(0).to_u64() } else { 0 }
+}
+
+/// Adds postings behind those a short piece has, or starts one.
+fn append_to_piece(mut c: sqlite.Connection, segment: i64, key: i64, count: u64, postings: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    // `||` makes a text of two blobs, the cast makes it a blob again
+    let insert = c.statement("insert into _tinystore_search_pieces (segment, key, count, postings) values (?1, ?2, ?3, ?4)
+    on conflict (segment, key) do update set count = count + excluded.count,
+    postings = cast(postings || excluded.postings as blob)")?
+    insert.int(1, segment)?
+    insert.int(2, key)?
+    insert.int(3, count.to_i64())?
+    insert.blob(4, postings)?
+    let _ = insert.run("postings added")?
+}
+
+fn write_piece(mut c: sqlite.Connection, segment: Segment, key: i64, count: u64, piece: Piece) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert or replace into _tinystore_search_pieces (segment, key, count, postings, directory, best) values (?1, ?2, ?3, ?4, ?5, ?6)")?
+    insert.int(1, segment.id)?
+    insert.int(2, key)?
+    insert.int(3, count.to_i64())?
+    match piece {
+        .Short(postings) => {
+            insert.blob(4, pack_piece(postings, segment.first))?
+            insert.null(5)?
+            insert.null(6)?
+        }
+        .Long { directory, best } => {
+            insert.null(4)?
+            insert.blob(5, directory.pack())?
+            insert.blob(6, pack_best(best))?
+        }
+    }
+    let _ = insert.run("a piece written")?
+}
+
+fn delete_piece(mut c: sqlite.Connection, segment: i64, key: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_pieces where segment = ?1 and key = ?2")?
+    delete.int(1, segment)?
+    delete.int(2, key)?
+    let _ = delete.run("a piece deleted")?
+}
+
+/// The blocks of a run, one after another.
+fn read_run(mut c: sqlite.Connection, id: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select blocks from _tinystore_search_runs where id = ?1")?
+    defer select.reset()
+    select.int(1, id)?
+    if !select.step("a run")? { fail base.Error.new(.Corrupt, "run $id a directory names is missing") }
+    select.bytes_at(0)
+}
+
+/// Up to `most` pieces of a segment whose key is above `after`, by key.
+fn read_pieces_after(mut c: sqlite.Connection, segment: Segment, after: i64, most: u64) -> Vec<PieceRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select key, count, postings, directory, best from _tinystore_search_pieces
+    where segment = ?1 and key > ?2 order by key limit cast(?3 as integer)")?
+    defer select.reset()
+    select.int(1, segment.id)?
+    select.int(2, after)?
+    select.int(3, most.to_i64())?
+    let rows: Vec<PieceRow> = []
+    while select.step("a segment's pieces")? { rows.push(piece_at(select, segment)?) }
+    rows
+}
+
+/// Deletes a segment's pieces with keys above `after`, up to `through`.
+fn delete_pieces(mut c: sqlite.Connection, segment: i64, after: i64, through: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_pieces where segment = ?1 and key > ?2 and key <= ?3")?
+    delete.int(1, segment)?
+    delete.int(2, after)?
+    delete.int(3, through)?
+    let _ = delete.run("merged pieces deleted")?
+}
+
+fn write_run(mut c: sqlite.Connection, id: i64, blocks: [u8]) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert or replace into _tinystore_search_runs (id, blocks) values (?1, ?2)")?
+    insert.int(1, id)?
+    insert.blob(2, blocks)?
+    let _ = insert.run("a run written")?
+}
+
+/// Deletes the runs from `from` to before `past`.
+fn delete_runs(mut c: sqlite.Connection, from: i64, past: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_runs where id >= ?1 and id < ?2")?
+    delete.int(1, from)?
+    delete.int(2, past)?
+    let _ = delete.run("runs deleted")?
+}
+
+/// The id for the next run of a segment.
+fn next_run(mut c: sqlite.Connection, segment: Segment) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select max(id) from _tinystore_search_runs where id >= ?1 and id < ?2")?
+    defer select.reset()
+    select.int(1, segment.first_run())?
+    select.int(2, segment.first_run() + RUNS_PER_SEGMENT)?
+    let _ = select.step("the last run")?
+    if select.int_or_null_at(0) is .Some(last) { last + 1 } else { segment.first_run() }
+}
+
+/// Says that long pieces changed. The Rust keeps some of them in memory and
+/// reads them again when this number is a new one.
+fn note_pieces_changed(mut c: sqlite.Connection, index: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_indexes set lists_version = lists_version + 1 where id = ?1")?
+    update.int(1, index)?
+    let _ = update.run("a change of pieces")?
+}

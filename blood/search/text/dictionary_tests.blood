@@ -1,0 +1,68 @@
+namespace search
+
+priv fn near(words: [str], word: str, edits: u64) -> Vec<(str, u64)> {
+    [(each.word.clone(), each.edits) for each in Dictionary.of(words.to_vec()).within(word, edits)]
+}
+
+test "two letters swapped are one edit" {
+    assert near(["--dir", "--log", "--idle"], "--dri", 1) == [("--dir", 1)]
+}
+
+test "the nearest comes first and words as near in their order" {
+    assert near(["port", "post", "sport", "ports"], "prot", 2) == [("port", 1), ("ports", 2), ("post", 2), ("sport", 2)]
+}
+
+test "a word is not near itself and none is past the edits asked" {
+    assert near(["backup", "restore"], "backup", 2).is_empty()
+    assert near(["backup", "restore"], "bakcup", 0).is_empty()
+    assert near(["backup", "restore"], "bkp", 2).is_empty()
+}
+
+test "letters count as letters in any script" {
+    assert near(["репликация", "резервирование"], "реплиакция", 1) == [("репликация", 1)]
+}
+
+test "an empty dictionary has nothing near" { assert near([], "anything", 2).is_empty() }
+
+test "a name of three letters is not guessed" {
+    assert meant("bakup", ["serve", "backup"]) == .Some("backup")
+    assert meant("ap", ["app"]) == .None
+}
+
+/// The edits between two words by the definition, slowly.
+priv fn edits_between(a: [u8], b: [u8]) -> u64 {
+    if a.is_empty() { return b.len() }
+    if b.is_empty() { return a.len() }
+    let last_a = a[a.len() - 1]
+    let last_b = b[b.len() - 1]
+    if last_a == last_b { return edits_between(a[..a.len() - 1], b[..b.len() - 1]) }
+    let least = 1 + std.num.min(edits_between(a[..a.len() - 1], b), edits_between(a, b[..b.len() - 1]))
+    least = std.num.min(least, 1 + edits_between(a[..a.len() - 1], b[..b.len() - 1]))
+    let swapped = a.len() > 1 && b.len() > 1 && a[a.len() - 2] == last_b && b[b.len() - 2] == last_a
+    if swapped { least = std.num.min(least, 1 + edits_between(a[..a.len() - 2], b[..b.len() - 2])) }
+    least
+}
+
+test "the dictionary finds what comparing with every word finds" {
+    let random = Random.new(5)
+    for _ in 0..60 {
+        let words: Vec<str> = [random_letters(mut random) for _ in 0..40]
+        let word = random_letters(mut random)
+        let edits = 1 + random.below(2)
+        let dictionary = Dictionary.of(words.clone())
+        words.sort()
+        words.dedup()
+        let expected: Vec<Near> = []
+        for distance in 1..=edits {
+            for each in words { if edits_between(word, each) == distance { expected.push(Near { word: each.clone(), edits: distance }) } }
+        }
+        assert dictionary.within(word, edits) == expected
+    }
+}
+
+/// One to six of three letters, so that many words are near each other.
+priv fn random_letters(mut random: Random) -> str {
+    let word = ""
+    for _ in 0..1 + random.below(6) { word.push(["a", "b", "c"][random.below(3)]) }
+    word
+}

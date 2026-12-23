@@ -1,0 +1,76 @@
+/// Makes different spellings of a word the same: one normal form, lower case,
+/// no accents on Latin, Cyrillic and Greek letters, `ё` as `е`.
+///
+///     "Кари́бский ЁЖ, Schön"  →  "карибский еж, schon"
+namespace search
+
+/// The text as the index sees it. Words are cut from this, not from the
+/// original.
+fn normalize(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let folding = Folding { drops_marks: false }
+    let piece: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let plain = plain_until(text, at)
+        if plain > at {
+            push_lower(text, at, plain, mut out)
+            folding.drops_marks = is_latin(text.byte(plain - 1).to_u32())
+            at = plain
+            continue
+        }
+        let end = together_until(text, at, mut piece)
+        // Most text is in normal form already, and then this is skipped.
+        if piece.len() > 1 || !kind_of(piece[0]).is_settled() { compose(mut piece) }
+        for c in piece { folding.push(c, mut out) }
+        at = end
+    }
+    out.into_str() ?? ""
+}
+
+/// Where a run of ASCII ends. The last letter before something else is left
+/// out, because an accent may follow it.
+priv fn plain_until(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text[at] < 128 { at += 1 }
+    if at < text.len() && at > from { at - 1 } else { at }
+}
+
+priv fn push_lower(text: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    for i in from..to { out.push_byte(std.text.ascii_lower(text[i])) }
+}
+
+/// Reads the character at `from` and those after it that may change it, such
+/// as separate accents. Returns where they end.
+priv fn together_until(text: str, from: u64, mut piece: Vec<u32>) -> u64 {
+    piece.clear()
+    let first = std.text.decode_char(text, from)
+    let c: u32 = first.c
+    piece.push(c)
+    let at = from + first.len
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let c: u32 = next.c
+        if kind_of(c).is_settled() { break }
+        piece.push(c)
+        at += next.len
+    }
+    at
+}
+
+/// Remembers whether accents after the last letter are dropped. They are in
+/// Latin, Cyrillic and Greek; in Thai or Hindi they are part of the word.
+@derive(Copy)
+priv struct Folding { drops_marks: bool }
+
+priv fn Folding.push(mut folding: Folding, c: u32, mut out: std.bytes.Bytes) {
+    if kind_of(c).is_mark() {
+        if !folding.drops_marks { let _ = out.push_scalar(c) }
+        return
+    }
+    let lower = lower_case(c)
+    let latin = is_latin(lower)
+    folding.drops_marks = latin || is_cyrillic(lower) || is_greek(lower)
+    let kept = if latin { without_accents(lower) } else if lower == 0x451 { 0x435 } else { lower }
+    let _ = out.push_scalar(kept)
+}

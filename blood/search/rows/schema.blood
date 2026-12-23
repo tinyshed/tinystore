@@ -1,0 +1,283 @@
+/// The tables of `search.db`, step by step. The text is the Rust's, letter for
+/// letter: the file remembers it, and a file that remembers another text is
+/// refused. Never edit a step, add a new one.
+///
+/// Some tables belong to parts of the engine that are not here, such as
+/// clusters of vectors. They stay empty.
+namespace search
+
+fn migrations() -> Vec<sqlite.Migration> {
+    [
+        sqlite.Migration { name: "0001_schema.sql", sql: SCHEMA }
+        sqlite.Migration { name: "0002_segments.sql", sql: SEGMENTS }
+        sqlite.Migration { name: "0003_keys.sql", sql: KEYS }
+        sqlite.Migration { name: "0004_synonyms.sql", sql: SYNONYMS }
+        sqlite.Migration { name: "0005_aliases.sql", sql: ALIASES }
+    ]
+}
+
+priv const SCHEMA: str = r#"-- an index: its settings as JSON, its fields among them; documents: how
+-- many it holds; next_doc: the number its next set gives, numbers only
+-- growing; normed: every document below it has its lengths in norms;
+-- gone_version grows with every change to what is gone, words_version each
+-- time a word as written comes into the index or leaves it, so that what a
+-- search keeps of them knows when it is behind; vectors: how many it holds;
+-- clusters: 0 none, 1 building, 2 serving, 3 dropping; built_through: while
+-- building, every vector numbered up to it is assigned; probes: clusters a
+-- search reads and rescored: members of them it scores again, chosen when
+-- the index held calibrated_vectors for calibrated_recall, probes 0 for an
+-- exact search when no fewer reach it; clusters_version grows with every
+-- change of centroids; beside_of: the index this one is rebuilt beside,
+-- whose documents numbered below copy_until it reads, those up to
+-- copied_through read already, for why; failed: why its rebuild stopped;
+-- dropping: its rows are dropped a step a commit; opened_at: when a program
+-- last opened it, in milliseconds of the store's clock; filling: a table's
+-- index reads its table's rows, 1 the first time, 2 again after its triggers
+-- went with a table a migration rebuilt, and 3 then reads its documents to
+-- delete those whose rows are gone; filled_through: how far, a row's key or
+-- a document's number
+create table _tinystore_search_indexes (
+    id            integer primary key autoincrement,
+    name          text    not null unique,
+    settings      text    not null,
+    documents     integer not null default 0,
+    next_doc      integer not null default 1,
+    normed        integer not null default 1,
+    gone_version  integer not null default 0,
+    words_version integer not null default 0,
+    vectors            integer not null default 0,
+    clusters           integer not null default 0,
+    built_through      integer not null default 0,
+    probes             integer not null default 0,
+    rescored           integer not null default 0,
+    calibrated_vectors integer not null default 0,
+    calibrated_recall  real    not null default 0,
+    clusters_version   integer not null default 0,
+    beside_of          integer,
+    copy_until         integer not null default 0,
+    copied_through     integer not null default 0,
+    why                text,
+    failed             text,
+    dropping           integer not null default 0,
+    opened_at          integer not null default 0,
+    filling            integer not null default 0,
+    filled_through     any
+) strict;
+
+-- a part is a field's words as written, 2 × its number, or their stems, one
+-- more; tokens: its words in every document the index holds
+create table _tinystore_search_parts (
+    index_id integer not null,
+    part     integer not null,
+    tokens   integer not null,
+    primary key (index_id, part)
+) without rowid, strict;
+
+-- a key is a word of a part; documents: how many hold it now. Its id names
+-- its list, its blocks and its head rows, and is never given again
+create table _tinystore_search_keys (
+    id        integer primary key autoincrement,
+    index_id  integer not null,
+    part      integer not null,
+    term      text    not null,
+    documents integer not null
+) strict;
+
+create unique index _tinystore_search_keys_by_term on _tinystore_search_keys (index_id, part, term);
+
+-- a key's postings packed: the directory of its blocks, or, held by no more
+-- than 16 documents, the postings themselves
+create table _tinystore_search_lists (
+    key       integer primary key,
+    directory blob,
+    inline    blob
+) strict;
+
+-- a block of up to 128 of a key's postings, from the document first
+create table _tinystore_search_blocks (
+    key     integer not null,
+    first   integer not null,
+    payload blob    not null,
+    primary key (key, first)
+) without rowid, strict;
+
+-- postings sets wrote since their key was last packed, its documents after
+-- every one its blocks hold
+create table _tinystore_search_head (
+    index_id integer not null,
+    key      integer not null,
+    doc      integer not null,
+    tf       integer not null,
+    len      integer not null,
+    primary key (index_id, key, doc)
+) without rowid, strict;
+
+-- a part's lengths in 65,536 documents, two bytes each, little-endian, a
+-- document's at its number's place in the row; written once a document
+create table _tinystore_search_norms (
+    index_id integer not null,
+    part     integer not null,
+    chunk    integer not null,
+    lengths  blob    not null,
+    primary key (index_id, part, chunk)
+) without rowid, strict;
+
+-- a document an index holds by its number: its id, the ids of the keys it
+-- holds and its lengths, then its value as JSON, last so that reading the
+-- others never walks it
+create table _tinystore_search_docs (
+    index_id integer not null,
+    doc      integer not null,
+    id       text    not null,
+    keys     blob    not null,
+    lengths  blob    not null,
+    value    blob    not null,
+    primary key (index_id, doc)
+) without rowid, strict;
+
+create unique index _tinystore_search_docs_by_id on _tinystore_search_docs (index_id, id);
+
+-- a document a set replaced or a delete removed, which blocks may still
+-- hold until a purge takes it out of them, with the keys it held
+create table _tinystore_search_gone (
+    index_id integer not null,
+    doc      integer not null,
+    keys     blob    not null,
+    primary key (index_id, doc)
+) without rowid, strict;
+
+-- a document's vector as the program gave it, its floats little-endian, and
+-- its length; key: the index's id × 2³² + the document's number, so that an
+-- index's vectors lie together, in the order their documents were set
+create table _tinystore_search_vectors (
+    key    integer primary key,
+    length real    not null,
+    vector blob    not null
+) strict;
+
+-- what a search by a vector reads of every one, by the same key: a byte a
+-- dimension of its direction, after the scale of a byte and the length of
+-- what the bytes leave out
+create table _tinystore_search_codes (
+    key  integer primary key,
+    code blob    not null
+) strict;
+
+-- an index's clusters of vectors: each centroid, of length one, its floats
+-- little-endian
+create table _tinystore_search_clusters (
+    index_id integer not null,
+    cluster  integer not null,
+    centroid blob    not null,
+    primary key (index_id, cluster)
+) without rowid, strict;
+
+-- a vector's place among the clusters, ordered by its cluster so that a
+-- search reads a cluster as one range: RaBitQ's code of its offset from the
+-- centroid; cluster -1 is the head, vectors set since maintenance last
+-- assigned them, with an empty code
+create table _tinystore_search_members (
+    index_id integer not null,
+    cluster  integer not null,
+    doc      integer not null,
+    code     blob    not null,
+    primary key (index_id, cluster, doc)
+) without rowid, strict;
+
+create unique index _tinystore_search_members_by_doc on _tinystore_search_members (index_id, doc);
+
+-- the key of a row a table's index has not read as it is: its table's
+-- triggers write it in the transaction that changes the row, and the index
+-- takes it out once it has the row, before that commit when the store wrote
+-- it, and at the store's next write or within a second when a process
+-- beside it did; name: the index's
+create table _tinystore_search_pending (
+    name text not null,
+    key  any
+) strict;
+"#
+
+priv const SEGMENTS: str = r#"-- a segment: the postings of an index's documents from first to past,
+-- every key's in one piece. A set writes the newest segment, level 0, while
+-- it holds fewer than a thousand documents; merges join ten of a level
+-- into one of the next. folded: its pieces' counts are in the keys' own;
+-- merge: the segment a merge under way writes this one's keys into;
+-- through: of a segment a merge writes, the last key it holds, null once
+-- the merge is done. A release before refuses the file at this step rather
+-- than take an index without lists for one that holds nothing
+create table _tinystore_search_segments (
+    id       integer primary key autoincrement,
+    index_id integer not null,
+    level    integer not null,
+    first    integer not null,
+    past     integer not null,
+    docs     integer not null,
+    folded   integer not null,
+    merge    integer,
+    through  integer
+) strict;
+
+create index _tinystore_search_segments_by_first on _tinystore_search_segments (index_id, first);
+
+-- a key's postings in a segment, so that a segment's pieces lie together
+-- and a set or a merge writes them one after another; count: how many it
+-- holds; postings: a short piece's own, (doc − the segment's first, tf, len)
+-- varints, appended to as a set writes the open segment; directory: a
+-- longer one's, the header and the entries of its blocks as search's
+-- packed.rs lays them out; best: its postings that saturate most
+create table _tinystore_search_pieces (
+    segment   integer not null,
+    key       integer not null,
+    count     integer not null,
+    postings  blob,
+    directory blob,
+    best      blob,
+    primary key (segment, key)
+) without rowid, strict;
+
+-- a piece's blocks bit-packed, a run of them a row one after another till
+-- it holds 32 KiB; id: the segment's id × 2²⁴ + the run's number, so that a
+-- segment's runs lie together and a range of ids is every run of a segment
+create table _tinystore_search_runs (
+    id     integer primary key,
+    blocks blob    not null
+) strict;
+
+-- lists_version: grows with every commit that changes a piece a search may
+-- keep, a merge's, a purge's or upkeep's, so that what a search keeps of
+-- its keys' pieces knows when it is behind
+alter table _tinystore_search_indexes add column lists_version integer not null default 0;
+"#
+
+priv const KEYS: str = r#"-- From here on a table's index may be keyed by several columns, its
+-- settings keeping their list as the key where one column keeps its name,
+-- and its documents' ids the key's values as a JSON array. No table
+-- changes, and an index keyed by one column reads as before. The step is
+-- here so that a release before it refuses the file at its open, rather
+-- than read such settings as damage.
+"#
+
+priv const SYNONYMS: str = r#"-- From here on an index may hold synonyms: their pairs in its settings,
+-- and in its postings the words a document holds for them, which count in
+-- no field's length. No table changes, and an index without synonyms reads
+-- as before. The step is here so that a release before it refuses the file
+-- at its open: it would read past the settings' key and set documents
+-- without their synonyms' words, and open the index again without them.
+"#
+
+priv const ALIASES: str = r#"-- a document's aliases: each a word that stands for the text of one of its
+-- fields, named by the field's path, as its set gave them. Its postings
+-- hold the word in that field's parts, counted in no length; the row goes
+-- with the document's number, so that a set again or a delete takes it,
+-- and a rebuild reads it with the document. An index whose documents have
+-- no alias holds no row and reads as before. A release before this step
+-- refuses the file at its open, rather than read such a document again
+-- without its aliases.
+create table _tinystore_search_aliases (
+    index_id integer not null,
+    doc      integer not null,
+    alias    text    not null,
+    field    text    not null,
+    primary key (index_id, doc, alias)
+) without rowid, strict;
+"#

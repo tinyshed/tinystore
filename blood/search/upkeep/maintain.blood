@@ -1,0 +1,54 @@
+/// Work that keeps searches fast. No answer depends on it.
+namespace search
+
+/// Merges segments where ten of a size have come together, and takes deleted
+/// documents out of the lists once they are more than one in 200. Call it every
+/// few seconds, it is quick when there is nothing to do.
+pub fn Search.maintain(search: Search) needs { sqlite.Lib } fails { base.Error } { search.keep_up(false)? }
+
+/// Merges every index into one segment without any deleted document. Worth it
+/// after a big import: later searches read less.
+pub fn Search.optimize(search: Search) needs { sqlite.Lib } fails { base.Error } { search.keep_up(true)? }
+
+priv fn Search.keep_up(search: Search, everything: bool) needs { sqlite.Lib } fails { base.Error } {
+    search.maintaining.acquire(1)
+    defer search.maintaining.release(1)
+    let indexes = search.read { mut c => try all_indexes(mut c) }?
+    for index in indexes {
+        search.merge_segments(index, everything)?
+        search.purge(index, everything)?
+        let version = search.read { mut c => try words_version(mut c, index) }?
+        search.words.drop_older(index, version)
+    }
+}
+
+/// Goes on with a merge that was begun before, even by the Rust version.
+priv fn Search.merge_segments(search: Search, index: i64, everything: bool) needs { sqlite.Lib } fails { base.Error } {
+    while search.write(.BeginMerge { index, everything })? is .Merging(true) {
+        let last = false
+        while !last {
+            // The slow part runs beside other writers, only the result waits
+            // for its turn.
+            let packed = search.read { mut c => try pack_merge_step(mut c, index, search.norms, MERGE_STEP) }?
+            let .Some(step) = packed else { return }
+            last = step.is_last()
+            let _ = search.write(.MergeStep(step))?
+        }
+    }
+}
+
+/// How many words one commit merges, and how many it cleans.
+priv const MERGE_STEP: u64 = 4096
+priv const PURGE_STEP: u64 = 512
+
+priv fn Search.purge(search: Search, index: i64, any: bool) needs { sqlite.Lib } fails { base.Error } {
+    let purge = search.read { mut c => try plan_purge(mut c, index, any) }?
+    if purge.docs.is_empty() { return }
+    let from: u64 = 0
+    while from < purge.keys.len() {
+        let to = std.num.min(from + PURGE_STEP, purge.keys.len())
+        let _ = search.write(.PurgeKeys { index, keys: purge.keys.slice(from, to) })?
+        from = to
+    }
+    let _ = search.write(.ForgetGone { index, docs: purge.docs })?
+}

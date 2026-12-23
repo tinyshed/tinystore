@@ -1,0 +1,106 @@
+/// The documents themselves, and the numbers of those that are gone.
+///
+/// A document set again or deleted leaves its number in the pieces of its
+/// words. It is listed as gone, and searches skip it, until a merge or a purge
+/// has taken it out of them.
+namespace search
+
+struct DocumentRow {
+    doc: u32
+    keys: Vec<i64>
+    lengths: Vec<PartLength>
+}
+
+fn find_document(mut c: sqlite.Connection, index: i64, id: str) -> Option<DocumentRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select doc, keys, lengths from _tinystore_search_docs where index_id = ?1 and id = ?2")?
+    defer select.reset()
+    select.int(1, index)?
+    select.text(2, id)?
+    if !select.step("a document")? { return .None }
+    .Some(DocumentRow {
+        doc: select.int_at(0).to_u32()
+        keys: unpack_keys(select.bytes_at(1))?
+        lengths: unpack_lengths(select.bytes_at(2))?
+    })
+}
+
+fn insert_document(mut c: sqlite.Connection, index: i64, doc: u32, document: Prepared, keys: [i64]) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_search_docs (index_id, doc, id, value, keys, lengths) values (?1, ?2, ?3, ?4, ?5, ?6)")?
+    insert.int(1, index)?
+    insert.int(2, doc.to_i64())?
+    insert.text(3, document.id)?
+    insert.blob(4, document.value)?
+    insert.blob(5, pack_keys(keys))?
+    insert.blob(6, pack_lengths(document.lengths))?
+    let _ = insert.run("a document")?
+}
+
+fn delete_document(mut c: sqlite.Connection, index: i64, doc: u32) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_docs where index_id = ?1 and doc = ?2")?
+    delete.int(1, index)?
+    delete.int(2, doc.to_i64())?
+    let _ = delete.run("a document deleted")?
+}
+
+/// Aliases are words the Rust can give a document. We never write any, but a
+/// file from there may have some.
+fn delete_aliases(mut c: sqlite.Connection, index: i64, doc: u32) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_aliases where index_id = ?1 and doc = ?2")?
+    delete.int(1, index)?
+    delete.int(2, doc.to_i64())?
+    let _ = delete.run("a document's aliases")?
+}
+
+/// The document's JSON, by its id.
+fn read_value(mut c: sqlite.Connection, index: i64, id: str) -> Option<Vec<u8>> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select value from _tinystore_search_docs where index_id = ?1 and id = ?2")?
+    defer select.reset()
+    select.int(1, index)?
+    select.text(2, id)?
+    if select.step("a document")? { .Some(select.bytes_at(0)) } else { .None }
+}
+
+fn insert_gone(mut c: sqlite.Connection, index: i64, doc: u32, keys: [i64]) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_search_gone (index_id, doc, keys) values (?1, ?2, ?3)")?
+    insert.int(1, index)?
+    insert.int(2, doc.to_i64())?
+    insert.blob(3, pack_keys(keys))?
+    let _ = insert.run("a document gone")?
+}
+
+/// The numbers of the documents that are gone, in order.
+fn gone_documents(mut c: sqlite.Connection, index: i64) -> Vec<u32> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select doc from _tinystore_search_gone where index_id = ?1 order by doc")?
+    defer select.reset()
+    select.int(1, index)?
+    let gone: Vec<u32> = []
+    while select.step("the documents gone")? { gone.push(select.int_at(0).to_u32()) }
+    gone
+}
+
+/// The id and the JSON of a document, by its number.
+fn read_document(mut c: sqlite.Connection, index: i64, doc: u32) -> (str, Vec<u8>) needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, value from _tinystore_search_docs where index_id = ?1 and doc = ?2")?
+    defer select.reset()
+    select.int(1, index)?
+    select.int(2, doc.to_i64())?
+    if !select.step("a document")? { fail base.Error.new(.Corrupt, "document $doc a search found is not kept") }
+    (select.text_at(0)?, select.bytes_at(1))
+}
+
+/// The words of a document that is gone.
+fn keys_of_gone(mut c: sqlite.Connection, index: i64, doc: u32) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select keys from _tinystore_search_gone where index_id = ?1 and doc = ?2")?
+    defer select.reset()
+    select.int(1, index)?
+    select.int(2, doc.to_i64())?
+    if !select.step("a document gone")? { return [] }
+    unpack_keys(select.bytes_at(0)) catch { error => fail error.within("document $doc") }
+}
+
+fn delete_gone(mut c: sqlite.Connection, index: i64, doc: u32) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_gone where index_id = ?1 and doc = ?2")?
+    delete.int(1, index)?
+    delete.int(2, doc.to_i64())?
+    let _ = delete.run("a document forgotten")?
+}

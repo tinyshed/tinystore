@@ -1,0 +1,235 @@
+/// The engine against a model that keeps every document in memory and scores all
+/// of them for each search. Both must give the same hits with the same scores,
+/// after any mix of sets, deletes, merges and purges.
+namespace search
+
+struct ModelDocument {
+    number: u64
+    value: Article
+    times: Map<IndexWord, u32>
+    lengths: Map<Part, u32>
+}
+
+struct Model {
+    settings: Settings
+    documents: Map<str, ModelDocument>
+    next: u64
+}
+
+/// A hit of the model.
+struct Expected { id: str, score: f64 }
+
+priv fn shop() -> Options { Options { fields: title_and_body(), filters: ["category", "price", "tags"] } }
+
+fn Model.new(options: Options) -> Model { Model { settings: Settings.new(options), documents: Map.new(), next: 0 } }
+
+fn Model.set(mut model: Model, id: str, value: Article) fails { base.Error } {
+    let batch = Batch.of(1, model.settings, [Incoming { id: id.clone(), json: std.json.encode(value) }])?
+    let times: Map<IndexWord, u32> = Map.new()
+    for held in batch.documents[0].words { times.insert(batch.words[held.word.to_u64()].clone(), held.times) }
+    let lengths: Map<Part, u32> = Map.new()
+    for length in batch.documents[0].lengths { lengths.insert(length.part, length.words) }
+    model.next += 1
+    model.documents.insert(id.clone(), ModelDocument { number: model.next, value: value.clone(), times, lengths })
+}
+
+/// The best hits among the documents to keep. All documents count for how rare
+/// a word is.
+fn Model.best(model: Model, text: str, keep: Article -> bool, most: u64) -> Vec<Expected> {
+    let all = model.documents.values_view()
+    let forms = forms_of(words(text), model.settings)
+    let scales: Vec<f64> = []
+    let averages: Vec<f64> = []
+    for form in forms {
+        let holding: u64 = 0
+        let words: u64 = 0
+        for document in all {
+            if document.times.contains(form) { holding += 1 }
+            words += (document.lengths.get_cloned(form.part) ?? 0).to_u64()
+        }
+        scales.push(model.settings.weight_of(form.part) * rarity(all.len(), holding))
+        averages.push(average_length(words, all.len()))
+    }
+    let scored: Vec<(u64, u64, str)> = []
+    for id in model.documents.keys_view() {
+        let .Some(document) = model.documents.get_view(id) else { continue }
+        if !keep(document.value) { continue }
+        let sum: u64 = 0
+        for i in 0..forms.len() {
+            let times = document.times.get_cloned(forms[i]) ?? 0
+            if times == 0 { continue }
+            sum += points(scales[i], times, document.lengths.get_cloned(forms[i].part) ?? 0, averages[i])
+        }
+        if sum > 0 { scored.push((sum, document.number, id.clone())) }
+    }
+    scored.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    scored.truncate(most)
+    [Expected { id: each.2.clone(), score: score_of(each.0) } for each in scored]
+}
+
+priv const WORDS: [str; 16] = [
+    "bread", "flour", "water", "salt", "rye", "crust", "starter", "oven", "кошка", "кошки", "кошек", "собаки", "собака",
+    "тесто", "東京", "世界和平",
+]
+
+/// Common words mostly, and one in four of hundreds of rare ones, whose short
+/// lists can add many points.
+priv fn random_words(mut random: Random, most: u64) -> str {
+    let count = random.below(most + 1)
+    let picked: Vec<str> = []
+    for _ in 0..count {
+        picked.push(if random.below(4) == 0 { "rare${random.skewed(400)}" } else { WORDS[random.skewed(WORDS.len())].clone() })
+    }
+    std.text.join(picked, " ")
+}
+
+priv const CATEGORIES: [str; 4] = ["shoes", "boots", "bread", "books"]
+
+priv fn random_article(mut random: Random) -> Article {
+    Article {
+        title: random_words(mut random, 5)
+        body: random_words(mut random, 60)
+        category: if random.below(4) == 0 { .None } else { .Some(CATEGORIES[random.below(4)].clone()) }
+        price: if random.below(5) == 0 { .None } else { .Some(random.below(1000).to_i64() - 100) }
+        tags: ["t${random.below(6)}" for _ in 0..random.below(3)]
+    }
+}
+
+/// Runs one random search on both.
+priv fn check_agree(index: Index<Article>, model: Model, mut random: Random) needs { sqlite.Lib } fails { base.Error } {
+    let text = random_words(mut random, 4)
+    let offset = random.below(15)
+    let limit = 1 + random.below(25)
+    let found = index.search(text, Query { offset, limit })?
+    check_same(found, model, model.best(text, { _ => true }, offset + limit), offset, text)?
+}
+
+priv fn check_same(found: Found<Article>, model: Model, expected: Vec<Expected>, offset: u64, text: str) fails { base.Error } {
+    let wanted = if expected.len() > offset { expected.len() - offset } else { 0 }
+    if found.hits.len() != wanted { fail base.Error.new(.Internal, "\"$text\" gave ${found.hits.len()} hits, not $wanted") }
+    for i in 0..wanted {
+        let hit = found.hits[i]
+        let want = expected[offset + i]
+        if hit.id != want.id || hit.score != want.score {
+            fail base.Error.new(.Internal, "\"$text\", hit $i: ${hit.id} at ${hit.score}, not ${want.id} at ${want.score}")
+        }
+        let same = if model.documents.get_view(hit.id) is .Some(document) { document.value == hit.value } else { false }
+        if !same { fail base.Error.new(.Internal, "${hit.id} is not the value set last") }
+    }
+}
+
+/// Sets or deletes some random documents in both.
+priv fn change_both(index: Index<Article>, mut model: Model, mut random: Random, changes: u64) needs { sqlite.Lib } fails { base.Error } {
+    let ids = 3000u64
+    for _ in 0..changes {
+        if random.below(6) == 0 {
+            let id = "d${random.below(ids)}"
+            let was_there = model.documents.remove(id).is_some()
+            if index.delete(id)? != was_there { fail base.Error.new(.Internal, "a delete of $id told otherwise") }
+            continue
+        }
+        let batch: Vec<Document<Article>> = []
+        for _ in 0..1 + random.skewed(60) { batch.push(Document { id: "d${random.below(ids)}", value: random_article(mut random) }) }
+        index.set_many(batch)?
+        for i in 0..batch.len() {
+            // of the same id twice only the last is saved
+            if !batch[i + 1..].any({ later => later.id == batch[i].id }) { model.set(batch[i].id, batch[i].value)? }
+        }
+    }
+}
+
+priv fn mix(f: Fixture, seed: u64) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let options = shop()
+    options.typo_tolerance = false
+    let index: Index<Article> = f.search.index("mix", options)?
+    let model = Model.new(options)
+    let random = Random.new(seed)
+    for round in 0..6 {
+        change_both(index, mut model, mut random, 40)?
+        for _ in 0..12 { check_agree(index, model, mut random)? }
+        if random.below(3) == 0 { f.search.optimize()? } else { f.search.maintain()? }
+        for _ in 0..12 { check_agree(index, model, mut random)? }
+    }
+}
+
+// contract: SRCH-01
+test "a search answers what scoring every document answers under sets deletes merging and purging" (seed: u64) {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert told(try mix(f, seed)) == ""
+    }
+}
+
+/// Whether a document should pass a filter, found out without any index.
+priv fn should_pass(filter: Filter, article: Article) -> bool {
+    match filter {
+        .Eq { path, value } => has_value(article, path, value)
+        .In { path, values } => values.any { value => has_value(article, path, value) }
+        .Missing { path } => match path {
+            "category" => article.category.is_none()
+            "price" => article.price.is_none()
+            _ => article.tags.is_empty()
+        }
+        .Range { bounds, .. } => {
+            let .Some(price) = article.price else { return false }
+            let price = price.to_f64()
+            (bounds.at_least ?? price) <= price && (bounds.at_most ?? price) >= price
+                && (bounds.above ?? price - 1.0) < price && (bounds.below ?? price + 1.0) > price
+        }
+        .Or(parts) => parts.any { part => should_pass(part, article) }
+        .And(parts) => parts.all { part => should_pass(part, article) }
+    }
+}
+
+priv fn has_value(article: Article, path: str, value: Value) -> bool {
+    match value {
+        .Text(text) => if path == "category" { article.category == .Some(text.clone()) } else { article.tags.contains(text) }
+        .Int(whole) => article.price == .Some(whole)
+        _ => false
+    }
+}
+
+priv fn random_filter(mut random: Random, depth: u64) -> Filter {
+    match random.below(if depth == 0 { 8 } else { 6 }) {
+        0 => .Eq { path: "category", value: .Text(CATEGORIES[random.below(4)].clone()) }
+        1 => .In { path: "tags", values: [Value.Text("t${random.below(6)}") for _ in 0..random.below(4)] }
+        2 => .Eq { path: "price", value: .Int(random.below(1000).to_i64() - 100) }
+        3 => .Missing { path: if random.below(2) == 0 { "category" } else { "price" } }
+        4 => .Range { path: "price", bounds: Bounds { at_least: random_price(mut random), below: random_price(mut random) } }
+        5 => .Range { path: "price", bounds: Bounds { above: random_price(mut random), at_most: random_price(mut random) } }
+        6 => .Or([random_filter(mut random, depth + 1) for _ in 0..2])
+        _ => .And([random_filter(mut random, depth + 1) for _ in 0..2])
+    }
+}
+
+priv fn random_price(mut random: Random) -> Option<f64> {
+    if random.below(5) == 0 { .None } else { .Some(random.below(1200).to_f64() - 200.0) }
+}
+
+priv fn mix_with_filters(f: Fixture, seed: u64) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let options = shop()
+    options.typo_tolerance = false
+    let index: Index<Article> = f.search.index("shop", options)?
+    let model = Model.new(options)
+    let random = Random.new(seed + 100)
+    for round in 0..4 {
+        change_both(index, mut model, mut random, 30)?
+        if round % 2 == 1 { f.search.optimize()? }
+        for _ in 0..40 {
+            let text = random_words(mut random, 4)
+            let filter = random_filter(mut random, 0)
+            let expected = model.best(text, { article => should_pass(filter, article) }, 20)
+            check_same(index.search(text, Query { limit: 20, filter: .Some(filter) })?, model, expected, 0, text)?
+        }
+    }
+}
+
+// contract: SRCH-03
+test "a filtered search answers what scoring every document it passes answers" (seed: u64) {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert told(try mix_with_filters(f, seed)) == ""
+    }
+}

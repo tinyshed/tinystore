@@ -1,0 +1,101 @@
+/// A block: up to 128 postings, each number in just as many bits as the largest
+/// one needs.
+///
+///     how many − 1   u8
+///     gap width      u8
+///     times width    u8
+///     then in bits   gap − 1 for each posting after the first, times − 1 for each
+///
+/// A gap is the distance to the document before. The first document and the
+/// lengths are not in here: they are in the directory and in the norms.
+namespace search
+
+priv const HEADER: u64 = 3
+
+/// A block read back. Reuse one for many blocks, so that nothing is allocated.
+struct Block {
+    docs: Vec<u32>
+    times: Vec<u32>
+}
+
+fn Block.new() -> Block { Block { docs: Vec.with_capacity(BLOCK), times: Vec.with_capacity(BLOCK) } }
+
+fn pack_block(mut out: Vec<u8>, postings: [Posting]) requires postings.len() > 0 && postings.len() <= BLOCK {
+    let gaps: u32 = 0
+    let times: u32 = 0
+    for i in 0..postings.len() {
+        // together they have the width of the widest
+        times |= postings[i].times - 1
+        if i > 0 { gaps |= postings[i].doc - postings[i - 1].doc - 1 }
+    }
+    let gap_width = width_of(gaps)
+    let times_width = width_of(times)
+    out.push((postings.len() - 1).to_u8())
+    out.push(gap_width.to_u8())
+    out.push(times_width.to_u8())
+    let bits = compress.BitWriter.onto(std.mem.take(mut out))
+    for i in 1..postings.len() { bits.write((postings[i].doc - postings[i - 1].doc - 1).to_u64(), gap_width) }
+    for posting in postings { bits.write((posting.times - 1).to_u64(), times_width) }
+    out = compress.BitWriter.finish(move bits)
+}
+
+priv fn width_of(value: u32) -> u64 { 32 - value.leading_zeros().to_u64() }
+
+/// Reads a block whose first document is `first`.
+fn Block.unpack(mut block: Block, bytes: [u8], first: u32) fails { base.Error } {
+    if bytes.len() < HEADER { fail broken_block("no header") }
+    let count = bytes[0].to_u64() + 1
+    let gap_width = bytes[1].to_u64()
+    let times_width = bytes[2].to_u64()
+    if count > BLOCK || gap_width > 32 || times_width > 32 { fail broken_block("a count or a width out of bounds") }
+    let gap_bits = (count - 1) * gap_width
+    let body = bytes[HEADER..]
+    if body.len() != (gap_bits + count * times_width + 7) / 8 {
+        fail broken_block("its bytes are not its count's at its widths")
+    }
+    block.read_docs(body, first, count, gap_width)?
+    block.read_times(body, gap_bits, count, times_width)?
+}
+
+priv fn Block.read_docs(mut block: Block, body: [u8], first: u32, count: u64, width: u64) fails { base.Error } {
+    block.docs.clear()
+    let doc = first.to_u64()
+    block.docs.push(first)
+    let at: u64 = 0
+    for _ in 1..count {
+        doc += bits_at(body, at, width) + 1
+        block.docs.push(doc.to_u32())
+        at += width
+    }
+    if doc > std.u32.MAX.to_u64() { fail broken_block("a document past 32 bits") }
+}
+
+priv fn Block.read_times(mut block: Block, body: [u8], from: u64, count: u64, width: u64) fails { base.Error } {
+    block.times.clear()
+    let at = from
+    let most: u64 = 0
+    for _ in 0..count {
+        let times = bits_at(body, at, width) + 1
+        most |= times
+        block.times.push(times.to_u32())
+        at += width
+    }
+    if most > std.u32.MAX.to_u64() { fail broken_block("a frequency past 32 bits") }
+}
+
+/// `width` bits, at most 32, that start at bit `at`.
+@inline
+priv fn bits_at(body: [u8], at: u64, width: u64) -> u64 {
+    let byte = at / 8
+    let word = if byte + 8 <= body.len() { std.bytes.load_u64_le(body, byte) } else { last_bytes(body, byte) }
+    (word >> (at % 8)) & ((1 << width) - 1)
+}
+
+/// Fewer than eight bytes, as a number.
+priv fn last_bytes(body: [u8], from: u64) -> u64 {
+    let word: u64 = 0
+    for i in from..body.len() { word |= body[i].to_u64() << ((i - from) * 8) }
+    word
+}
+
+priv fn broken_block(what: str) -> base.Error { base.Error.new(.Corrupt, "a packed block: $what") }

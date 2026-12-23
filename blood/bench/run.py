@@ -32,9 +32,10 @@ SCENES = [
     ("kv", "kv-set", 8),
     ("kv", "kv-set", 64),
     ("records", "records-append", 0),
-    ("records", "records-one", 0),
     ("records", "records-list", 0),
     ("records", "records-count", 0),
+    # Last: its events wait unpacked, and every read of the file goes past them.
+    ("records", "records-one", 0),
     ("metrics", "metrics-ingest", 0),
     ("metrics", "metrics-read", 0),
     ("metrics", "metrics-sum", 0),
@@ -50,6 +51,9 @@ def run_scene(name, program, folder, scene, callers):
     # A Blood task in SQLite holds its thread, so there must be one a caller.
     if callers > 8 or scene == "kv-fill":
         env["BLOOD_THREADS"] = "64"
+    # The port on the SQLite written in Blood, see on-bsqlite.sh.
+    if name.startswith("bsqlite"):
+        env["LD_LIBRARY_PATH"] = "/work/bsqlite/lib"
     # `name@kept` keeps the memory glibc would give back after each call, which
     # tells what the allocator does from what the language does.
     if name.endswith("@kept"):

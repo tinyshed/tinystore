@@ -1,0 +1,139 @@
+/// A posting says: this document has the word so many times. All postings of a
+/// word in one segment are a piece. This file packs short pieces, and the few
+/// numbers kept in a document's own row, as variable-length numbers.
+///
+/// Long pieces are packed in blocks, see block.blood and directory.blood.
+namespace search
+
+/// How many postings a block holds.
+const BLOCK: u64 = 128
+/// A piece of at most this many postings stays short: no blocks, no directory.
+const SHORT: u64 = 16
+
+@derive(Copy, Eq)
+struct Posting {
+    doc: u32
+    /// How often the document has the word.
+    times: u32
+    /// How many words the document has in that field.
+    length: u32
+}
+
+/// The postings of a short piece. Documents count from the segment's first
+/// one, not from the posting before, so more can be added at the end in SQL
+/// without reading the piece.
+fn pack_piece(postings: [Posting], first: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(postings.len() * 4)
+    for posting in postings { put_posting(mut out, posting, first) }
+    out
+}
+
+fn put_posting(mut out: Vec<u8>, posting: Posting, first: u32) {
+    compress.put_count(mut out, (posting.doc - first).to_u64())
+    compress.put_count(mut out, posting.times.to_u64())
+    compress.put_count(mut out, posting.length.to_u64())
+}
+
+fn unpack_piece(bytes: [u8], first: u32) -> Vec<Posting> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let postings = Vec.with_capacity<Posting>(SHORT)
+    while reader.left() > 0 {
+        let doc = first.saturating_add(small_number(mut reader))
+        if postings.len() > 0 && postings[postings.len() - 1].doc >= doc { reader.stop("a piece's postings out of order") }
+        postings.push(Posting { doc, times: how_often(mut reader), length: small_number(mut reader) })
+    }
+    reader.finish()?
+    postings
+}
+
+/// The best postings of a long piece. Here each document counts from the one
+/// before, which takes less space.
+fn pack_best(best: [Posting]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let before: u32 = 0
+    for posting in best {
+        put_posting(mut out, posting, before)
+        before = posting.doc
+    }
+    out
+}
+
+fn unpack_best(bytes: [u8]) -> Vec<Posting> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let best: Vec<Posting> = []
+    let doc: u32 = 0
+    while reader.left() > 0 {
+        let step = small_number(mut reader)
+        if step == 0 || step > std.u32.MAX - doc { reader.stop("a key's postings out of order") }
+        doc = doc.saturating_add(step)
+        best.push(Posting { doc, times: how_often(mut reader), length: small_number(mut reader) })
+    }
+    reader.finish()?
+    best
+}
+
+/// The ids of the words a document has, smallest first.
+fn pack_keys(keys: [i64]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(keys.len() * 2)
+    let before: i64 = 0
+    for key in keys {
+        compress.put_count(mut out, (key - before).to_u64())
+        before = key
+    }
+    out
+}
+
+fn unpack_keys(bytes: [u8]) -> Vec<i64> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let keys = Vec.with_capacity<i64>(bytes.len())
+    let key: i64 = 0
+    while reader.left() > 0 {
+        let step = reader.uvarint()
+        if step == 0 || step > (std.i64.MAX - key).to_u64() {
+            reader.stop("a document's keys out of order")
+            break
+        }
+        key += step.to_i64()
+        keys.push(key)
+    }
+    reader.finish()?
+    keys
+}
+
+/// How many words a document has in one part.
+@derive(Copy, Eq)
+struct PartLength { part: Part, words: u32 }
+
+fn pack_lengths(lengths: [PartLength]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for length in lengths {
+        compress.put_count(mut out, length.part.number.to_u64())
+        compress.put_count(mut out, length.words.to_u64())
+    }
+    out
+}
+
+fn unpack_lengths(bytes: [u8]) -> Vec<PartLength> fails { base.Error } {
+    let reader = compress.Reader.of(bytes)
+    let lengths: Vec<PartLength> = []
+    while reader.left() > 0 {
+        lengths.push(PartLength { part: Part { number: small_number(mut reader) }, words: small_number(mut reader) })
+    }
+    reader.finish()?
+    lengths
+}
+
+priv fn how_often(mut reader: compress.Reader) -> u32 {
+    let times = small_number(mut reader)
+    if times == 0 { reader.stop("a posting of no occurrences") }
+    times
+}
+
+priv fn small_number(mut reader: compress.Reader) -> u32 {
+    let number = reader.uvarint()
+    if number > std.u32.MAX.to_u64() {
+        reader.stop("a number past 32 bits")
+        return 0
+    }
+    number.to_u32()
+}

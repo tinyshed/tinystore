@@ -1,0 +1,83 @@
+/// What the tests share.
+namespace search
+
+/// SplitMix64: looks random, but the same seed gives the same numbers. The
+/// Rust tests use it too.
+@derive(Copy)
+struct Random { priv state: u64 }
+
+fn Random.new(seed: u64) -> Random { Random { state: seed } }
+
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state += 0x9e37_79b9_7f4a_7c15
+    let mixed = random.state
+    mixed = (mixed ^ (mixed >> 30)) * 0xbf58_476d_1ce4_e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d0_49bb_1331_11eb
+    mixed ^ (mixed >> 31)
+}
+
+/// A number below `most`.
+fn Random.below(mut random: Random, most: u64) -> u64 { random.next() % (if most == 0 { 1 } else { most }) }
+
+/// A number below `most`, small ones far more often, like words in a language.
+fn Random.skewed(mut random: Random, most: u64) -> u64 {
+    let roof = random.below(most) + 1
+    random.below(roof)
+}
+
+/// The error as a person sees it, or an empty text if there was none.
+fn told<T>(done: Result<T, base.Error>) -> str {
+    match done {
+        .Ok(_) => ""
+        .Err(error) => "$error"
+    }
+}
+
+linear struct Fixture {
+    home: testing.TempStore
+    search: Search
+}
+
+priv fn fixture() -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    open_in(testing.TempStore.new("search")?)?
+}
+
+priv fn open_in(move home: testing.TempStore) -> Fixture needs { std.sys.Fs, sqlite.Lib } fails { base.Error } {
+    errdefer home.close()
+    let search = Search.open(home.store)?
+    Fixture { home, search }
+}
+
+fn Fixture.close(move f: Fixture) needs { std.sys.Fs, sqlite.Lib } {
+    let Fixture { home, search } = move f
+    search.close()
+    home.close()
+}
+
+/// Closes everything and opens it again, as a restart does.
+fn Fixture.reopen(move f: Fixture) -> Fixture needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    let Fixture { home, search } = move f
+    search.close()
+    open_in(home.reopen()?)?
+}
+
+@derive(std.Json, Eq)
+struct Article {
+    title: str
+    body: str = ""
+    category: Option<str> = .None
+    price: Option<i64> = .None
+    tags: Vec<str> = []
+}
+
+priv fn article(title: str, body: str = "") -> Article { Article { title: title.clone(), body: body.clone() } }
+
+priv fn title_and_body() -> Vec<Field> { [Field { path: "title", weight: 2.0 }, Field { path: "body" }] }
+
+/// An index of fields `title`, weighing 2, and `body`.
+fn Fixture.articles(f: Fixture, name: str) -> Index<Article> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    f.search.index(name, Options { fields: title_and_body() })?
+}
+
+fn Found.ids<T>(found: Found<T>) -> Vec<str> { [hit.id.clone() for hit in found.hits] }

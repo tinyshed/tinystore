@@ -1,0 +1,65 @@
+/// Every word of every part has a row, whose id is called its key.
+///
+/// `documents` there counts only the documents in merged segments of level 2
+/// and up. For the newer ones each piece has its own count, so that a set
+/// does not have to write a row for every word.
+namespace search
+
+@derive(Copy)
+struct KeyRow { key: i64, documents: i64 }
+
+fn find_key(mut c: sqlite.Connection, index: i64, part: Part, word: str) -> Option<KeyRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, documents from _tinystore_search_keys where index_id = ?1 and part = ?2 and term = ?3")?
+    defer select.reset()
+    select.int(1, index)?
+    select.int(2, part.number.to_i64())?
+    select.text(3, word)?
+    if !select.step("a word")? { return .None }
+    .Some(KeyRow { key: select.int_at(0), documents: select.int_at(1) })
+}
+
+fn insert_key(mut c: sqlite.Connection, index: i64, word: IndexWord) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into _tinystore_search_keys (index_id, part, term, documents) values (?1, ?2, ?3, 0)")?
+    insert.int(1, index)?
+    insert.int(2, word.part.number.to_i64())?
+    insert.text(3, word.text)?
+    let _ = insert.run("a word added")?
+    c.last_rowid()
+}
+
+/// The part of a word, and in how many documents its row counts it.
+fn read_key(mut c: sqlite.Connection, key: i64) -> (Part, i64) needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select part, documents from _tinystore_search_keys where id = ?1")?
+    defer select.reset()
+    select.int(1, key)?
+    if !select.step("a word")? { fail base.Error.new(.Corrupt, "key $key is missing") }
+    (Part { number: select.int_at(0).to_u32() }, select.int_at(1))
+}
+
+fn add_key_documents(mut c: sqlite.Connection, key: i64, change: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_keys set documents = documents + ?2 where id = ?1")?
+    update.int(1, key)?
+    update.int(2, change)?
+    let _ = update.run("a word's count")?
+}
+
+/// Forgets a word that no document has any more.
+fn delete_unused_key(mut c: sqlite.Connection, key: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_keys where id = ?1 and documents = 0")?
+    delete.int(1, key)?
+    let _ = delete.run("a word deleted")?
+}
+
+/// The words of a part that some document has.
+fn words_in_use(mut c: sqlite.Connection, index: i64, part: Part) -> Vec<str> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select term from _tinystore_search_keys where index_id = ?1 and part = ?2 and documents > 0
+    union all select k.term from _tinystore_search_segments as s
+    join _tinystore_search_pieces as p on p.segment = s.id join _tinystore_search_keys as k on k.id = p.key
+    where s.index_id = ?1 and s.folded = 0 and k.part = ?2")?
+    defer select.reset()
+    select.int(1, index)?
+    select.int(2, part.number.to_i64())?
+    let words: Vec<str> = []
+    while select.step("the words of an index")? { words.push(select.text_at(0)?) }
+    words
+}

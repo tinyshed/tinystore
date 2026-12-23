@@ -1,0 +1,111 @@
+/// Finds the texts and the filter values in a document's JSON.
+namespace search
+
+/// What was found at a path. `refused` says what is there instead, if it is
+/// nothing we can use, such as `an object`.
+priv struct ReadAt<T> {
+    items: Vec<T>
+    refused: str = ""
+}
+
+/// The texts of a field: one, or several if it holds a list.
+fn texts_at(document: [u8], path: str) -> Vec<str> fails { base.Error } {
+    let found = read_at(document, path) { value => try read_texts(value) }?
+    if !found.refused.is_empty() {
+        fail base.Error.new(.Invalid, "field ${shown(path)} holds ${found.refused}, not text")
+    }
+    found.items
+}
+
+/// The terms a document has for a filter: one for each value and, for numbers,
+/// a few more that ranges are made of. See filter_terms.blood.
+fn filter_terms_at(document: [u8], path: str) -> Vec<str> fails { base.Error } {
+    let found = read_at(document, path) { value => try read_values(value) }?
+    if !found.refused.is_empty() {
+        fail base.Error.new(.Invalid, "filter $path holds ${found.refused}: a filter keeps text, numbers and booleans")
+    }
+    let terms: Vec<str> = []
+    for value in found.items {
+        terms.push(term_of(value, path)?)
+        if value.as_number() is .Some(number) { push_range_terms(mut terms, number) }
+    }
+    if terms.is_empty() { terms.push(NO_VALUE.clone()) }
+    terms.sort()
+    terms.dedup()
+    terms
+}
+
+/// Reads the value at a path such as `author.name`. Finds nothing if the
+/// document has no such field.
+priv fn read_at<T>(
+    document: [u8],
+    path: str,
+    read: (std.json.Cursor) -> Result<ReadAt<T>, std.json.Bad> from {},
+) -> ReadAt<T> fails { base.Error } {
+    let names: Vec<str> = if path.is_empty() { [] } else { path.split(".") }
+    read_inside(std.json.Cursor.new(document), names, read) catch {
+        std.json.Bad { .. } => fail base.Error.new(.Invalid, "a document that is not JSON")
+    }
+}
+
+priv fn read_inside<T>(
+    at: std.json.Cursor,
+    names: [str],
+    read: (std.json.Cursor) -> Result<ReadAt<T>, std.json.Bad> from {},
+) -> ReadAt<T> fails { std.json.Bad } {
+    if names.is_empty() { return read(at)? }
+    if at.kind()? != .Object { return ReadAt { items: [] } }
+    let .Some(inner) = at.get_field(names[0])? else { return ReadAt { items: [] } }
+    read_inside(inner, names[1..], read)?
+}
+
+priv fn read_texts(value: std.json.Cursor) -> ReadAt<str> fails { std.json.Bad } {
+    let found: ReadAt<str> = ReadAt { items: [] }
+    match value.kind()? {
+        .Null => ()
+        .Str => found.items.push(value.as_str()?)
+        .Array => {
+            let list = value
+            while list.next_elem()? is .Some(item) {
+                match item.kind()? {
+                    .Null => ()
+                    .Str => found.items.push(item.as_str()?)
+                    _ => { found.refused = "a list holding more than strings" }
+                }
+            }
+        }
+        .Bool => { found.refused = "a boolean" }
+        .Number => { found.refused = "a number" }
+        .Object => { found.refused = "an object" }
+    }
+    found
+}
+
+priv fn read_values(value: std.json.Cursor) -> ReadAt<Value> fails { std.json.Bad } {
+    let found: ReadAt<Value> = ReadAt { items: [] }
+    if value.kind()? != .Array {
+        read_value_into(value, mut found)?
+        return found
+    }
+    let list = value
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? == .Array { found.refused = "a list in a list" } else { read_value_into(item, mut found)? }
+    }
+    found
+}
+
+priv fn read_value_into(value: std.json.Cursor, mut found: ReadAt<Value>) fails { std.json.Bad } {
+    match value.kind()? {
+        .Null | .Array => ()
+        .Str => found.items.push(.Text(value.as_str()?))
+        .Bool => found.items.push(.Bool(value.as_bool()?))
+        .Number => found.items.push(number_of(value)?)
+        .Object => { found.refused = "an object" }
+    }
+}
+
+priv fn number_of(value: std.json.Cursor) -> Value fails { std.json.Bad } {
+    if (try value.as_i64()).ok() is .Some(whole) { return .Int(whole) }
+    if (try value.as_u64()).ok() is .Some(whole) { return .Huge(whole) }
+    .Float(value.as_f64()?)
+}

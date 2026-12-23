@@ -1,0 +1,222 @@
+/// Merging: several segments become one, a few thousand words at a time.
+///
+/// While it runs, the first words are in the new segment and the rest still in
+/// the old ones, so a search always finds each posting once. If the program
+/// stops halfway, the next one goes on from the last step.
+namespace search
+
+/// So many segments of one level make one of the next.
+priv const MERGE_AT: u64 = 10
+/// A step ends early when its blocks have so many bytes: it is all in memory
+/// until its commit.
+priv const STEP_BYTES: u64 = 16 << 20
+
+struct Merge {
+    /// In the order of their documents.
+    inputs: Vec<Segment>
+    output: Segment
+}
+
+/// What a step has packed, ready to be written.
+struct MergeStep {
+    index: i64
+    merge: Merge
+    /// Its words have keys above `after`, up to `through`. The last step goes
+    /// through all there can be.
+    after: i64
+    through: i64
+    words: Vec<MergedWord>
+}
+
+struct MergedWord {
+    key: i64
+    packed: PackedPiece
+    /// What to add to the documents counted in the word's row.
+    count_change: i64
+    /// Runs of the old pieces, not needed any more.
+    old_runs: Vec<i64>
+}
+
+fn MergeStep.is_last(step: MergeStep) -> bool { step.through == std.i64.MAX }
+
+fn MergeStep.size(step: MergeStep) -> u64 {
+    let size: u64 = 0
+    for word in step.words { for run in word.packed.runs { size += run.blocks.len() } }
+    size
+}
+
+/// Returns whether there is a merge to do. Starts one if it is time, or, with
+/// `everything`, if there is more than one segment.
+fn begin_merge(mut c: sqlite.Connection, index: i64, everything: bool) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let segments = segments_of(mut c, index)?
+    if merge_under_way(segments).is_some() { return true }
+    let .Some((inputs, level)) = due_merge(segments, everything) else { return false }
+    let documents: u64 = 0
+    for input in inputs { documents += input.documents }
+    let output = insert_segment(mut c, index, level, inputs[0].first, inputs[inputs.len() - 1].past, documents)?
+    set_written_through(mut c, output.id, .Some(0))?
+    for input in inputs { join_merge(mut c, input.id, output.id)? }
+    true
+}
+
+fn merge_under_way(segments: [Segment]) -> Option<Merge> {
+    for output in segments {
+        if output.written_through.is_none() { continue }
+        let inputs = [segment.clone() for segment in segments if segment.merging_into == .Some(output.id)]
+        return .Some(Merge { inputs, output: output.clone() })
+    }
+    .None
+}
+
+/// The segments to merge and the level of the new one. They must be neighbours,
+/// because a segment holds one range of documents.
+priv fn due_merge(segments: [Segment], everything: bool) -> Option<(Vec<Segment>, i64)> {
+    let highest: i64 = 0
+    for segment in segments { highest = std.num.max(highest, segment.level) }
+    let full = if segments.len() > 0 && segments[segments.len() - 1].is_open() { segments[..segments.len() - 1] } else { segments }
+    for level in 0..=highest {
+        for from in 0..full.len() {
+            let to = from + MERGE_AT
+            if to > full.len() { break }
+            if full[from..to].all({ segment => segment.level == level }) { return .Some((full[from..to].to_vec(), level + 1)) }
+        }
+    }
+    let nothing_to_do = segments.is_empty() || (segments.len() == 1 && segments[0].folded)
+    if !everything || nothing_to_do { return .None }
+    .Some((segments.to_vec(), std.num.max(highest + 1, FOLDED_LEVEL)))
+}
+
+/// Packs about the next `most_words` words of the merge under way.
+fn pack_merge_step(mut c: sqlite.Connection, index: i64, norms: NormCache, most_words: u64) -> Option<MergeStep> needs { sqlite.Lib } fails { base.Error } {
+    let s = Snapshot.read(mut c, index, norms)?
+    let .Some(merge) = merge_under_way(s.segments) else { return .None }
+    let after = merge.output.written_through ?? 0
+    let (rows, through) = next_rows(mut c, merge, after, most_words)?
+    let words: Vec<MergedWord> = []
+    let next = next_run(mut c, merge.output)?
+    let bytes: u64 = 0
+    let from: u64 = 0
+    while from < rows.len() {
+        let key = rows[from].row.key
+        let to = end_of_key(rows, from)
+        let word = merge_word(mut c, s, merge, rows[from..to], next) catch { error => fail error.within("key $key") }
+        next = word.packed.next_run
+        for run in word.packed.runs { bytes += run.blocks.len() }
+        words.push(word)
+        from = to
+        if bytes >= STEP_BYTES && from < rows.len() {
+            through = key
+            break
+        }
+    }
+    if next > merge.output.first_run() + RUNS_PER_SEGMENT {
+        fail base.Error.new(.Limit, "segment ${merge.output.id}: past the runs its ids can name")
+    }
+    .Some(MergeStep { index, merge, after, through, words })
+}
+
+/// A piece and the place of its segment among the merge's inputs.
+priv struct InputRow { input: u64, row: PieceRow }
+
+/// The next pieces of all inputs, by key and then by segment, and the last key
+/// for which we have the pieces of every input.
+priv fn next_rows(mut c: sqlite.Connection, merge: Merge, after: i64, most: u64) -> (Vec<InputRow>, i64) needs { sqlite.Lib } fails { base.Error } {
+    let rows: Vec<InputRow> = []
+    let through = std.i64.MAX
+    for input in 0..merge.inputs.len() {
+        let read = read_pieces_after(mut c, merge.inputs[input], after, most)?
+        if read.len() == most { through = std.num.min(through, read[read.len() - 1].key) }
+        for row in move read { rows.push(InputRow { input, row }) }
+    }
+    rows.retain { each => each.row.key <= through }
+    // Stable, so the pieces of one word stay in the order of the segments.
+    rows.sort_by_key { each => each.row.key }
+    (rows, through)
+}
+
+priv fn end_of_key(rows: [InputRow], from: u64) -> u64 {
+    let to = from + 1
+    while to < rows.len() && rows[to].row.key == rows[from].row.key { to += 1 }
+    to
+}
+
+/// Packs one word's pieces as one, without the documents that are gone.
+priv fn merge_word(mut c: sqlite.Connection, s: Snapshot, merge: Merge, rows: [InputRow], next_run: i64) -> MergedWord needs { sqlite.Lib } fails { base.Error } {
+    let key = rows[0].row.key
+    let (part, _) = read_key(mut c, key)?
+    let writer = PieceWriter.new(merge.output.first, rounded_average(s.average_length(part)), next_run)
+    let counted: u64 = 0
+    let not_in_row: u64 = 0
+    let old_runs: Vec<i64> = []
+    for each in rows {
+        counted += each.row.count
+        if !merge.inputs[each.input].folded { not_in_row += each.row.count }
+        match each.row.piece {
+            .Short(postings) => push_kept(mut writer, s, postings)?
+            .Long { directory, .. } => {
+                for run in 0..directory.runs.len() {
+                    push_kept(mut writer, s, postings_of_run(mut c, s, part, directory, run)?)?
+                    old_runs.push(directory.runs[run].id)
+                }
+            }
+        }
+    }
+    let packed = writer.finish()
+    // From the folded level on, the word's row counts what pieces counted
+    // themselves. Below it, a delete was already taken from the row, and now
+    // that the piece has one less too, the row gets it back.
+    let count_change = if merge.output.folded { not_in_row.to_i64() } else { (counted - packed.count).to_i64() }
+    MergedWord { key, packed, count_change, old_runs }
+}
+
+priv fn push_kept(mut writer: PieceWriter, s: Snapshot, postings: [Posting]) fails { base.Error } {
+    for posting in postings { if !s.is_gone(posting.doc) { writer.push(posting)? } }
+}
+
+/// The postings of one run's blocks, with their lengths.
+priv fn postings_of_run(mut c: sqlite.Connection, s: Snapshot, part: Part, directory: Directory, run: u64) -> Vec<Posting> needs { sqlite.Lib } fails { base.Error } {
+    let bytes = read_run(mut c, directory.runs[run].id)?
+    let block = Block.new()
+    let lengths: Vec<u32> = []
+    let postings: Vec<Posting> = []
+    for i in directory.runs[run].first_block.to_u64()..directory.end_of_run(run) {
+        block.unpack(directory.bytes_of(i, bytes)?, directory.blocks[i].first)?
+        s.norms.lengths_into(mut c, s.index, part, s.normed, block.docs, mut lengths)?
+        for at in 0..block.docs.len() {
+            postings.push(Posting { doc: block.docs[at], times: block.times[at], length: lengths[at] })
+        }
+    }
+    postings
+}
+
+/// Writes a step: the old pieces go and the new ones come in one commit.
+fn write_merge_step(mut c: sqlite.Connection, step: MergeStep) needs { sqlite.Lib } fails { base.Error } {
+    let output = step.merge.output
+    if !still_at(segments_of(mut c, step.index)?, output.id, step.after) { return }
+    write_new_norms(mut c, step.index)?
+    for input in step.merge.inputs { delete_pieces(mut c, input.id, step.after, step.through)? }
+    for word in step.words { write_merged_word(mut c, output, word)? }
+    if step.is_last() { finish_merge(mut c, step.merge)? } else { set_written_through(mut c, output.id, .Some(step.through))? }
+    note_pieces_changed(mut c, step.index)?
+}
+
+/// False if somebody else wrote the same step first.
+priv fn still_at(segments: [Segment], output: i64, after: i64) -> bool {
+    for segment in segments { if segment.id == output { return segment.written_through == .Some(after) } }
+    false
+}
+
+priv fn write_merged_word(mut c: sqlite.Connection, output: Segment, word: MergedWord) needs { sqlite.Lib } fails { base.Error } {
+    for run in word.old_runs { delete_runs(mut c, run, run + 1)? }
+    for run in word.packed.runs { write_run(mut c, run.id, run.blocks)? }
+    if word.packed.piece is .Some(piece) { write_piece(mut c, output, word.key, word.packed.count, piece)? }
+    if word.count_change != 0 { add_key_documents(mut c, word.key, word.count_change)? }
+}
+
+priv fn finish_merge(mut c: sqlite.Connection, merge: Merge) needs { sqlite.Lib } fails { base.Error } {
+    for input in merge.inputs {
+        delete_runs(mut c, input.first_run(), input.first_run() + RUNS_PER_SEGMENT)?
+        delete_segment(mut c, input.id)?
+    }
+    set_written_through(mut c, merge.output.id, .None)?
+}

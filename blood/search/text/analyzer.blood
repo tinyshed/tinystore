@@ -1,0 +1,48 @@
+/// Turns text into the words the index keeps. Documents and searches both go
+/// through here, so they always agree on what a word is.
+///
+///     "Кари́бский кризис, café 世界和平"
+///       →  карибский (карибск)  кризис  cafe  世界  界和  和平
+namespace search
+
+/// The version of these rules, kept in an index's settings. The same number as
+/// in the Rust, because the words are the same.
+const ANALYSIS: u64 = 1
+
+struct Word {
+    text: str
+    /// Without its ending, if that makes a difference. Only Russian has these:
+    /// for English, stems made the answers worse.
+    stem: Option<str>
+    /// Where it lies in the normalized text, in bytes.
+    from: u64
+    to: u64
+}
+
+fn words(text: str) -> Vec<Word> { words_of(normalize(text)) }
+
+/// The words of a text that `normalize` gave.
+fn words_of(normal: str) -> Vec<Word> {
+    let found: Vec<Word> = []
+    for place in cut(normal) {
+        let written: view str = normal[place.from..place.to]
+        let text = if place.clean { written.to_owned() } else { letters_of(written) }
+        found.push(Word { stem: stem_of(text), text, from: place.from, to: place.to })
+    }
+    found
+}
+
+fn stem_of(word: str) -> Option<str> {
+    if word.is_empty() || !is_cyrillic(std.text.scalar_at(word, 0)) { return .None }
+    let stem = stem_russian(word)
+    if stem.len() == word.len() { .None } else { .Some(stem.to_owned()) }
+}
+
+/// `can't` without its apostrophe.
+priv fn letters_of(text: str) -> str {
+    let kept = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() {
+        if kind_of(c).is_letter() { let _ = kept.push_scalar(c) }
+    }
+    kept.into_str() ?? ""
+}

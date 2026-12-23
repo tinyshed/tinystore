@@ -67,8 +67,8 @@ above:
   aliases.
 - **SRCH-02** with `recall`: no clusters. An index of the Rust that has them,
   or a table, layouts or synonyms, is refused with a sentence that says why.
-- **Lists of a release before 0.2** (`legacy.rs`) are not read. An index that
-  still has them would find less, and nothing says so.
+- **Lists from before the Rust's migration 0002** (`legacy.rs`) are not read. An
+  index that still has them is refused.
 - **Aliases** in a file of the Rust: searches find them, but nothing can set one.
 - **Free pages** are not given back to the disk after a purge.
 - **Dropping an index**, and listing them.
@@ -84,7 +84,10 @@ above:
 - `a crash between steps of merging or purging`: here a store is closed in the
   middle of a merge and opened again. No copy of the file is taken at each step.
 - `a list whose next block goes back before the window fails corrupt`.
-- `codes rule out most vectors`: how many vectors are read is not counted.
+- `the best by their blocks bounds are the best by every posting` and the one with
+  a filter: they work on lists made by hand. Here whole searches are compared.
+- `a bound from a blocks largest frequency and shortest length`: only old lists
+  have such bounds.
 - `text the quick check passes folds as it does composed again`, `random text folds
   a grapheme at a time`, `a piece between spaces is cut as the rules cut the text
   whole`: they compare two ways inside the Rust. Here the 300 texts of the Rust

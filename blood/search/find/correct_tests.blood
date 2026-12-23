@@ -1,0 +1,87 @@
+namespace search
+
+priv fn nearest(words: [str], word: str) -> Vec<str> {
+    let latin = [each.clone() for each in words if alphabet_of(each) is .Latin]
+    let cyrillic = [each.clone() for each in words if alphabet_of(each) is .Cyrillic]
+    IndexWords { version: 0, latin: Dictionary.of(latin), cyrillic: Dictionary.of(cyrillic), others: Dictionary.of([]) }.nearest(word)
+}
+
+test "a word is read with one edit from five letters and two from nine" {
+    let words = ["hello", "help", "replication", "репликация"]
+    assert nearest(words, "hell").is_empty()
+    assert nearest(words, "helo").is_empty()
+    assert nearest(words, "hellp") == ["hello", "help"]
+    assert nearest(words, "replicaiton") == ["replication"]
+    assert nearest(words, "rplicatin") == ["replication"]
+    assert nearest(words, "реплиакция") == ["репликация"]
+}
+
+test "only the nearest are candidates" {
+    assert nearest(["kitten", "kittens", "mitten"], "kitten") == ["kittens", "mitten"]
+}
+
+// contract: SRCH-09
+test "a misspelt word is read as the nearest and corrected says the text read" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("Replication", "hello world"))?
+        articles.set("b", article("Репликация", "журнал"))?
+        let found = articles.search("Replicaiton, Hello!")?
+        assert found.ids() == ["a"]
+        assert found.corrected == .Some("replication, hello!")
+        assert articles.search("реплиакция")?.corrected == .Some("репликация")
+        // under five letters a word is read as written
+        let short = articles.search("helo")?
+        assert short.hits.is_empty() && short.corrected.is_none()
+        let strict: Index<Article> = f.search.index("articles", Options { fields: title_and_body(), typo_tolerance: false })?
+        assert strict.search("replicaiton")?.hits.is_empty()
+    }
+}
+
+// contract: SRCH-09
+test "a word that matches is never changed" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("hellp"))?
+        articles.set("b", article("hello"))?
+        let found = articles.search("hellp")?
+        assert found.ids() == ["a"]
+        assert found.corrected.is_none()
+    }
+}
+
+// contract: SRCH-09
+test "two corrected pairs of one unspaced run read as one text" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let thai: Index<str> = f.search.index("thai", Options {})?
+        thai.set("a", "คิ้กิ")?
+        thai.set("b", "กิขิ้")?
+        let found = thai.search("คิ้กิ้ขิ้")?
+        assert found.corrected == .Some("คิ้กิขิ้")
+        assert found.ids() == ["a", "b"]
+    }
+}
+
+test "a word new since the dictionary was built is read once maintenance builds it again" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("Sourdough"))?
+        assert articles.search("sourdugh")?.ids() == ["a"]
+        articles.set("b", article("Baguette"))?
+        assert articles.search("baguete")?.hits.is_empty()
+        f.search.maintain()?
+        assert articles.search("baguete")?.ids() == ["b"]
+        // a word gone since is never read
+        assert articles.delete("a")?
+        let gone = articles.search("sourdugh")?
+        assert gone.hits.is_empty() && gone.corrected.is_none()
+    }
+}

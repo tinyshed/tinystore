@@ -1,0 +1,89 @@
+/// From a filter to the documents it lets through.
+namespace search
+
+/// The documents that pass, in order. `.None` means all of them.
+fn passing_documents(mut c: sqlite.Connection, s: Snapshot, settings: Settings, filter: Filter) -> Option<Vec<u32>> needs { sqlite.Lib } fails { base.Error } {
+    match filter {
+        .Eq { path, value } => .Some(documents_with_terms(mut c, s, settings, path, [term_of(value, path)?])?)
+        .In { path, values } => {
+            let terms: Vec<str> = []
+            for value in values { terms.push(term_of(value, path)?) }
+            .Some(documents_with_terms(mut c, s, settings, path, terms)?)
+        }
+        .Missing { path } => .Some(documents_with_terms(mut c, s, settings, path, [NO_VALUE.clone()])?)
+        .Range { path, bounds } => .Some(documents_with_terms(mut c, s, settings, path, bounds.terms(path)?)?)
+        .Or(parts) => {
+            let any: Vec<u32> = []
+            for part in parts {
+                let .Some(docs) = passing_documents(mut c, s, settings, part)? else { return .None }
+                any.append_move(docs)
+            }
+            .Some(sorted_once(any))
+        }
+        .And(parts) => {
+            let all: Option<Vec<u32>> = .None
+            for part in parts {
+                let .Some(docs) = passing_documents(mut c, s, settings, part)? else { continue }
+                all = .Some(if all is .Some(before) { in_both(before, docs) } else { docs })
+            }
+            all
+        }
+    }
+}
+
+/// The documents that have any of the terms.
+priv fn documents_with_terms(mut c: sqlite.Connection, s: Snapshot, settings: Settings, path: str, terms: [str]) -> Vec<u32> needs { sqlite.Lib } fails { base.Error } {
+    let .Some(part) = settings.filter_part(path) else {
+        let known = [filter.path.clone() for filter in settings.filters]
+        let guess = meant(path, known)
+        let hint = if guess is .Some(name) { "; did you mean $name?" } else { "" }
+        fail base.Error.new(.Invalid, "a filter on $path, which the index was not opened with$hint")
+    }
+    let docs: Vec<u32> = []
+    for term in terms {
+        let .Some(row) = find_key(mut c, s.index, part, term)? else { continue }
+        for segment in s.segments {
+            push_documents(mut c, segment, row.key, mut docs) catch { error => fail error.within("key ${row.key}") }
+        }
+    }
+    docs.retain { doc => !s.is_gone(doc) }
+    sorted_once(docs)
+}
+
+priv fn push_documents(mut c: sqlite.Connection, segment: Segment, key: i64, mut docs: Vec<u32>) needs { sqlite.Lib } fails { base.Error } {
+    let .Some(row) = read_piece(mut c, segment, key)? else { return }
+    match row.piece {
+        .Short(postings) => { for posting in postings { docs.push(posting.doc) } }
+        .Long { directory, .. } => {
+            let block = Block.new()
+            for number in 0..directory.runs.len() {
+                let run = read_run(mut c, directory.runs[number].id)?
+                for i in directory.runs[number].first_block.to_u64()..directory.end_of_run(number) {
+                    block.unpack(directory.bytes_of(i, run)?, directory.blocks[i].first)?
+                    docs.append_copy(block.docs)
+                }
+            }
+        }
+    }
+}
+
+priv fn sorted_once(move docs: Vec<u32>) -> Vec<u32> {
+    docs.sort_unstable()
+    docs.dedup()
+    docs
+}
+
+/// What two sorted lists have in common.
+fn in_both(a: [u32], b: [u32]) -> Vec<u32> {
+    let both: Vec<u32> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let first = a[i]
+        let second = b[j]
+        if first == second { both.push(first) }
+        if first <= second { i += 1 }
+        if second <= first { j += 1 }
+    }
+    both
+}

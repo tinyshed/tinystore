@@ -28,7 +28,8 @@ pub fn search_fill(store: store.Store, dir: str) needs { sqlite.Lib, std.sys.Clo
         }
         index.set_many(documents)?
     })?
-    search.maintain()?
+    // The Rust's `maintain` merges everything, as `optimize` does here.
+    search.optimize()?
     times.print(.Some(DOCUMENTS), 0, file_bytes(dir, "search.db"))
 }
 

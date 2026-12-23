@@ -1,0 +1,42 @@
+namespace search
+
+/// What a batch of one document has: each word with its part and count.
+priv fn counted(json: str, fields: [str]) -> (Vec<(Part, str, u32)>, Vec<PartLength>) fails { base.Error } {
+    let settings = Settings.new(Options { fields: [Field { path: path.clone() } for path in fields] })
+    let batch = Batch.of(1, settings, [Incoming { id: "a", json: json.clone() }])?
+    let document = batch.documents[0]
+    let words: Vec<(Part, str, u32)> = []
+    for held in document.words {
+        let word = batch.words[held.word.to_u64()]
+        words.push((word.part, word.text.clone(), held.times))
+    }
+    (words, document.lengths.clone())
+}
+
+test "a document counts its words and stems by part" {
+    let json = "{\"title\":\"Кошки и кошка\",\"tags\":[\"cat\",null,\"cats\"],\"author\":{\"name\":\"Ann\"}}"
+    let (words, lengths) = counted(json, ["title", "tags", "author.name", "missing"])?
+    assert lengths == [
+        PartLength { part: Part.written(0), words: 3 }
+        PartLength { part: Part.stems(0), words: 2 }
+        PartLength { part: Part.written(1), words: 2 }
+        PartLength { part: Part.written(2), words: 1 }
+    ]
+    assert words.contains((Part.stems(0), "кошк", 2))
+    assert words.contains((Part.written(0), "и", 1))
+    assert words.len() == 7
+}
+
+test "a string document is its own text and a field of no text is refused" {
+    let (_, lengths) = counted("\"hello world\"", [])?
+    assert lengths == [PartLength { part: Part.written(0), words: 2 }]
+    assert told(try counted("{\"year\":2024}", ["year"])) == "id \"a\": field year holds a number, not text: invalid"
+}
+
+test "the words of a batch are in order and the documents still point to theirs" {
+    let settings = Settings.new(Options {})
+    let batch = Batch.of(1, settings, [Incoming { id: "a", json: "\"rye bread\"" }, Incoming { id: "b", json: "\"bread apple\"" }])?
+    assert [word.text.clone() for word in batch.words] == ["apple", "bread", "rye"]
+    let first = [batch.words[held.word.to_u64()].text.clone() for held in batch.documents[0].words]
+    assert first == ["rye", "bread"]
+}

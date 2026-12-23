@@ -1,0 +1,225 @@
+/// What an index reads of its documents: its fields and their weights, its
+/// filters, its vectors. Kept as JSON in the index's row, in the Rust's words.
+namespace search
+
+/// What you ask for when you open an index.
+pub struct Options {
+    /// The fields whose text is searched. Leave empty if a document is itself a
+    /// text and not a struct.
+    pub fields: Vec<Field> = []
+    /// Fields a search can filter by, such as `year` or `author.id`.
+    pub filters: Vec<str> = []
+    /// Read a misspelt word as the nearest one the index has.
+    pub typo_tolerance: bool = true
+    /// Keep a vector of this many numbers for each document.
+    pub dimensions: Option<u32> = .None
+}
+
+/// A field in a document. Dots go into nested structs: `author.name`.
+pub struct Field {
+    pub path: str
+    /// A match in a field of weight 2 counts twice as much as in one of 1.
+    pub weight: f64 = 1.0
+}
+
+/// Weights above this are surely a mistake, and scores could overflow.
+priv const MOST_WEIGHT: f64 = 1000.0
+const MOST_DIMENSIONS: u32 = 4096
+
+@derive(std.Json, Eq)
+struct Settings {
+    analysis: u64
+    fields: Vec<KeptField>
+    filters: Vec<KeptFilter>
+    hybrid: Hybrid = Hybrid {}
+    next_field: u32
+    next_filter: u32
+    typo_tolerance: bool
+    unicode: Unicode = FIRST_UNICODE
+    vectors: Option<Vectors>
+    // The Rust can set these three, the port can't. They are here only so that
+    // we notice them.
+    table: Option<std.json.Value>
+    @std.Json(omit_empty) layouts: Option<std.json.Value>
+    @std.Json(omit_empty) synonyms: Option<std.json.Value>
+}
+
+/// The number names the field's parts and is never given to another field.
+@derive(std.Json, Eq)
+struct KeptField { number: u32, path: str, weight: f64 }
+
+@derive(std.Json, Eq)
+struct KeptFilter { number: u32, path: str }
+
+/// Which versions of Unicode the words were read by.
+@derive(std.Json, Eq)
+struct Unicode { words: Vec<u32>, nfkc: Vec<u32>, letters: Vec<u32> }
+
+/// What the first releases of the Rust used. They did not write it down.
+priv const FIRST_UNICODE: Unicode = Unicode { words: [16, 0, 0], nfkc: [17, 0, 0], letters: [17, 0, 0] }
+
+@derive(std.Json, Eq, Copy)
+struct Vectors { dimensions: u32, recall: Option<f64> = .None }
+
+/// How the Rust mixes words and vectors in one search. We only keep it.
+@derive(std.Json, Eq, Copy)
+struct Hybrid { rerank: bool = false, vector_weight: f64 = 0.5 }
+
+/// Settings of a new index.
+fn Settings.new(options: Options) -> Settings {
+    let settings = Settings {
+        analysis: ANALYSIS
+        fields: []
+        filters: []
+        next_field: 0
+        next_filter: 0
+        typo_tolerance: options.typo_tolerance
+        unicode: UNICODE
+        vectors: .None
+        table: .None
+        layouts: .None
+        synonyms: .None
+    }
+    settings.take_fields(options)
+    settings.take_filters(options)
+    settings.take_vectors(options)
+    settings
+}
+
+/// The settings an index has after it is opened with `options`. Fails if its
+/// documents would have to be read again for that.
+fn Settings.changed(settings: Settings, options: Options, documents: u64) -> Settings fails { base.Error } {
+    if documents > 0 {
+        for field in wanted_fields(options) {
+            if settings.field_number(field.path).is_none() { fail needs_reading("field ${shown(field.path)}") }
+        }
+        for path in options.filters {
+            if settings.filter_part(path).is_none() { fail needs_reading("filter $path") }
+        }
+    }
+    settings.check_vectors(options)?
+    let changed = settings.clone()
+    changed.typo_tolerance = options.typo_tolerance
+    changed.take_fields(options)
+    changed.take_filters(options)
+    changed.take_vectors(options)
+    changed
+}
+
+priv fn needs_reading(what: str) -> base.Error {
+    base.Error.new(.Invalid, "$what is new, and the documents already set were read without it: open another name and set them again")
+}
+
+/// A field asked for keeps its number if the index knew it.
+priv fn Settings.take_fields(mut settings: Settings, options: Options) {
+    let fields: Vec<KeptField> = []
+    for field in wanted_fields(options) {
+        let number = settings.field_number(field.path) ?? settings.next_field
+        if number == settings.next_field { settings.next_field += 1 }
+        fields.push(KeptField { number, path: field.path.clone(), weight: field.weight })
+    }
+    settings.fields = fields
+}
+
+priv fn Settings.take_filters(mut settings: Settings, options: Options) {
+    let filters: Vec<KeptFilter> = []
+    for path in options.filters {
+        let known = settings.filters.find { filter => filter.path == path }
+        let number = if known is .Some(filter) { filter.number } else { settings.next_filter }
+        if number == settings.next_filter { settings.next_filter += 1 }
+        filters.push(KeptFilter { number, path: path.clone() })
+    }
+    settings.filters = filters
+}
+
+priv fn Settings.take_vectors(mut settings: Settings, options: Options) {
+    if settings.vectors.is_some() { return }
+    settings.vectors = if options.dimensions is .Some(dimensions) { .Some(Vectors { dimensions }) } else { .None }
+}
+
+priv fn Settings.field_number(settings: Settings, path: str) -> Option<u32> {
+    for field in settings.fields { if field.path == path { return .Some(field.number) } }
+    .None
+}
+
+fn Settings.filter_part(settings: Settings, path: str) -> Option<Part> {
+    for filter in settings.filters { if filter.path == path { return .Some(Part.filter(filter.number)) } }
+    .None
+}
+
+/// What a word found in this part is worth.
+fn Settings.weight_of(settings: Settings, part: Part) -> f64 {
+    for field in settings.fields {
+        if part == Part.written(field.number) { return field.weight }
+        if part == Part.stems(field.number) { return field.weight * STEM_WEIGHT }
+    }
+    0.0
+}
+
+/// Vectors come from your model. We can't make them again, so an index never
+/// loses them by being opened in another way.
+priv fn Settings.check_vectors(settings: Settings, options: Options) fails { base.Error } {
+    let .Some(kept) = settings.vectors else { return }
+    let asked = options.dimensions ?? 0
+    if asked != kept.dimensions {
+        fail base.Error.new(.Invalid, "the index holds vectors of ${kept.dimensions} dimensions, not $asked: open another name for others")
+    }
+}
+
+/// With no fields given, a document is itself the text.
+priv fn wanted_fields(options: Options) -> Vec<Field> {
+    if options.fields.is_empty() { [Field { path: "" }] } else { options.fields.clone() }
+}
+
+fn Options.check(options: Options) fails { base.Error } {
+    for i in 0..options.fields.len() {
+        let field = options.fields[i]
+        check_path(field.path)?
+        if !(field.weight > 0.0 && field.weight <= MOST_WEIGHT) {
+            fail base.Error.new(.Invalid, "field ${field.path} weighs ${field.weight}: a weight is above 0, at most 1,000")
+        }
+        for earlier in options.fields[..i] {
+            if earlier.path == field.path { fail base.Error.new(.Invalid, "field ${field.path} is given twice") }
+        }
+    }
+    for i in 0..options.filters.len() {
+        let path = options.filters[i]
+        check_path(path)?
+        for earlier in options.filters[..i] {
+            if earlier == path { fail base.Error.new(.Invalid, "filter $path is given twice") }
+        }
+    }
+    if options.dimensions is .Some(dimensions) {
+        if dimensions == 0 { fail base.Error.new(.Invalid, "vectors of 0 dimensions") }
+        if dimensions > MOST_DIMENSIONS {
+            fail base.Error.new(.Limit, "vectors of $dimensions dimensions, past $MOST_DIMENSIONS")
+        }
+    }
+}
+
+priv fn check_path(path: str) fails { base.Error } {
+    if path.split(".").any({ name => name.is_empty() }) {
+        fail base.Error.new(.Invalid, "a path names a field, or fields joined by dots: \"$path\"")
+    }
+}
+
+/// A path as an error shows it. The empty one is the whole document.
+fn shown(path: str) -> str { if path.is_empty() { "the document's text" } else { path.clone() } }
+
+fn Settings.to_json(settings: Settings) -> str { std.json.encode(settings) }
+
+fn Settings.from_json(text: str) -> Settings fails { base.Error } {
+    let settings = std.json.decode<Settings>(text) catch {
+        std.json.Bad { .. } => fail base.Error.new(.Corrupt, "an index's settings that do not read")
+    }
+    if settings.table.is_some() { fail not_ported("follows a table") }
+    if settings.layouts.is_some() { fail not_ported("has keyboard layouts") }
+    if settings.synonyms.is_some() { fail not_ported("has synonyms") }
+    if settings.vectors is .Some(vectors) && vectors.recall.is_some() { fail not_ported("has clusters of vectors") }
+    if settings.analysis != ANALYSIS { fail not_ported("was read by other rules for words") }
+    settings
+}
+
+priv fn not_ported(what: str) -> base.Error {
+    base.Error.new(.Invalid, "the index $what, which only the Rust version can do")
+}

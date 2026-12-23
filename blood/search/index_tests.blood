@@ -1,0 +1,260 @@
+namespace search
+
+test "get answers the value set or none" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a-17", article("Хлеб на закваске", "…"))?
+        assert articles.get("a-17")? == .Some(article("Хлеб на закваске", "…"))
+        assert articles.get("a-18")? == .None
+        // each index keeps its own documents
+        assert f.articles("other")?.get("a-17")? == .None
+    }
+}
+
+// contract: SRCH-04
+test "a set is seen by the next search and a deleted document never answers" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("Sourdough", "starter"))?
+        assert articles.search("sourdough")?.ids() == ["a"]
+        articles.set("a", article("Baguette", "crust"))?
+        assert articles.search("sourdough")?.hits.is_empty()
+        assert articles.search("baguette")?.ids() == ["a"]
+        assert articles.delete("a")?
+        assert !articles.delete("a")?
+        assert articles.search("baguette crust")?.hits.is_empty()
+    }
+}
+
+// contract: SRCH-05
+test "set many sets every document in one commit or none" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let one_by_one = f.articles("one-by-one")?
+        let documents = [
+            Document { id: "a-1", value: article("Rye bread", "flour") }
+            Document { id: "a-2", value: article("Sourdough", "starter") }
+            Document { id: "a-1", value: article("Baguette", "crust") }
+        ]
+        articles.set_many(documents)?
+        for document in documents { one_by_one.set(document.id, document.value)? }
+        // a later place wins
+        assert articles.get("a-1")? == .Some(article("Baguette", "crust"))
+        assert articles.search("rye")?.hits.is_empty()
+        for text in ["flour", "baguette crust", "sourdough starter bread"] {
+            let together = articles.search(text)?
+            let alone = one_by_one.search(text)?
+            assert together.ids() == alone.ids()
+            assert [hit.score for hit in together.hits] == [hit.score for hit in alone.hits]
+        }
+    }
+}
+
+@derive(std.Json)
+struct Loose { title: std.json.Value }
+
+// contract: SRCH-05
+test "set many refuses all when one document cannot be read" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Index<Loose> = f.search.index("notes", Options { fields: [Field { path: "title" }] })?
+        let refused = try notes.set_many([
+            Document { id: "n-1", value: Loose { title: .Str("kept") } }
+            Document { id: "n-2", value: Loose { title: std.json.Value.from_i64(7) } }
+        ])
+        assert told(refused) == "index notes: document 1, id \"n-2\": field title holds a number, not text: invalid"
+        assert notes.get("n-1")?.is_none()
+        assert notes.search("kept")?.hits.is_empty()
+    }
+}
+
+// contract: SRCH-05
+test "a set many past its bound is a limit and sets nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Index<str> = f.search.index("notes", Options {})?
+        let many = [Document { id: "n-$n", value: "word" } for n in 0..1001]
+        assert told(try notes.set_many(many)) == "index notes: a set_many of 1001 documents, past 1000: limit"
+        let large = "x".repeat(1_000_000)
+        let heavy = [Document { id: "n-$n", value: large.clone() } for n in 0..17]
+        assert (try notes.set_many(heavy)) is .Err(error) && error.kind == .Limit
+        assert notes.get("n-0")? == .None
+    }
+}
+
+// contract: SRCH-10
+test "an index answers after a restart as it did before" {
+    provide { testing.Services } {
+        let f = fixture()?
+        // `reopen` takes the fixture, so an error has to wait until after it
+        let done = try { f.articles("articles")?.set("a", article("Sourdough", "starter"))? }
+        let again = f.reopen()?
+        defer again.close()
+        done?
+        assert again.articles("articles")?.search("sourdough")?.ids() == ["a"]
+    }
+}
+
+test "a field with a new weight counts at once and a new field is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("bread", "salt"))?
+        articles.set("b", article("salt", "bread"))?
+        assert articles.search("salt")?.ids() == ["b", "a"]
+        let turned: Index<Article> = f.search.index("articles", Options {
+            fields: [Field { path: "title" }, Field { path: "body", weight: 3.0 }]
+        })?
+        assert turned.search("salt")?.ids() == ["a", "b"]
+        let only_title: Index<Article> = f.search.index("articles", Options { fields: [Field { path: "title" }] })?
+        assert only_title.search("salt")?.ids() == ["b"]
+        let more: Result<Index<Article>, base.Error> = try f.search.index("articles", Options { fields: [Field { path: "title" }, Field { path: "category" }] })
+        assert more is .Err(error) && error.kind == .Invalid
+    }
+}
+
+// contract: ERR-02
+test "errors name the index the id and what failed" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        assert (try f.articles("Articles")) is .Err(error) && error.kind == .Invalid
+        let light: Result<Index<Article>, base.Error> = try f.search.index("weights", Options { fields: [Field { path: "title", weight: 0.0 }] })
+        assert light is .Err(error) && error.kind == .Invalid
+        assert told(try articles.set("", article("a", "b"))) == "index articles: id \"\": an empty id: invalid"
+        assert testing.kind_of(try articles.set("big", article("big", "x".repeat(1 << 20)))) == .Some(base.Kind.Limit)
+        let years: Index<Loose> = f.search.index("years", Options { fields: [Field { path: "title" }] })?
+        let year = try years.set("a-17", Loose { title: std.json.Value.from_i64(2024) })
+        assert told(year) == "index years: id \"a-17\": field title holds a number, not text: invalid"
+        assert testing.kind_of(try articles.search("word ".repeat(300))) == .Some(base.Kind.Limit)
+        assert testing.kind_of(try articles.search("bread", Query { limit: 0 })) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try articles.search("bread", Query { offset: 995 })) == .Some(base.Kind.Limit)
+    }
+}
+
+/// Forty documents in one segment, whose blocks are then said to lie past the
+/// end of their runs, as a flipped bit in the file could do.
+priv fn damaged(f: Fixture) -> Index<Article> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let articles: Index<Article> = f.search.index("articles", shop())?
+    let bread = Article { category: .Some("bread"), ..article("loaf", "flour") }
+    let forty = [Document { id: "$n", value: bread.clone() } for n in 0..40]
+    articles.set_many(forty)?
+    f.search.optimize()?
+    f.search.file.transaction { mut c => try misplace_blocks(mut c, articles.id) }?
+    articles
+}
+
+priv fn misplace_blocks(mut c: sqlite.Connection, index: i64) needs { sqlite.Lib } fails { base.Error } {
+    let segment = segments_of(mut c, index)?[0].clone()
+    for row in read_pieces_after(mut c, segment, 0, 1000)? {
+        if row.piece is .Long { directory, best } {
+            let entries = [Entry { place: 65535, ..entry } for entry in directory.blocks]
+            write_piece(mut c, segment, row.key, row.count, .Long { directory: Directory { runs: directory.runs.clone(), blocks: entries }, best: best.clone() })?
+        }
+    }
+}
+
+priv fn names_key_and_run(told: str) -> bool { told.ends_with(": corrupt") && told.contains("key ") && told.contains(": run ") }
+
+// contract: ERR-04
+test "a block its directory places past its run fails corrupt in a merge a purge and a search" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = damaged(f)?
+        assert names_key_and_run(told(try articles.search("flour")))
+        let bread = Filter.Eq { path: "category", value: .Text("bread") }
+        assert names_key_and_run(told(try articles.search("flour", Query { filter: .Some(bread) })))
+        assert articles.delete("0")?
+        // only a purge, then a merge
+        assert names_key_and_run(told(try f.search.maintain()))
+        articles.set("late", article("loaf", "flour"))?
+        assert names_key_and_run(told(try f.search.optimize()))
+    }
+}
+
+test "searches and writes from many threads answer as one at a time would" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let options = shop()
+        options.typo_tolerance = false
+        let index: Index<Article> = f.search.index("mix", options)?
+        let failed = Atomic.new(0u64)
+        // four write, each its own ids, three search and one maintains
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { task =>
+            let done = if task < 4 { try write_own_ids(index, task) } else if task < 7 { try search_often(index, task) } else {
+                try maintain_often(f.search)
+            }
+            if done.is_err() { let _ = failed.fetch_add(1, .Relaxed) }
+        }
+        assert failed.load(.Relaxed) == 0
+        // every writer's own model says what must be left of its documents
+        let model = Model.new(options)
+        for task in 0..4 { model_own_ids(mut model, task)? }
+        for id in model.documents.keys_view() { assert index.get(id)?.is_some() }
+        let word = "bread"
+        let found = index.search(word, Query { limit: 1000 })?
+        let expected = model.best(word, { _ => true }, 1000)
+        assert sorted_ids(found.ids()) == sorted_ids([each.id.clone() for each in expected])
+    }
+}
+
+priv fn sorted_ids(ids: Vec<str>) -> Vec<str> {
+    let sorted = ids.clone()
+    sorted.sort()
+    sorted
+}
+
+/// The changes of one writer: a document to set, or an id to delete.
+priv fn own_changes(task: u64) -> Vec<(str, Option<Article>)> {
+    let random = Random.new(task)
+    let changes: Vec<(str, Option<Article>)> = []
+    for _ in 0..150 {
+        let id = "w$task-${random.below(60)}"
+        changes.push((id, if random.below(5) == 0 { .None } else { .Some(random_article(mut random)) }))
+    }
+    changes
+}
+
+priv fn write_own_ids(index: Index<Article>, task: u64) needs { sqlite.Lib } fails { base.Error } {
+    for change in own_changes(task) {
+        if change.1 is .Some(value) { index.set(change.0, value)? } else { let _ = index.delete(change.0)? }
+    }
+}
+
+priv fn model_own_ids(mut model: Model, task: u64) fails { base.Error } {
+    for change in own_changes(task) {
+        if change.1 is .Some(value) { model.set(change.0, value)? } else { let _ = model.documents.remove(change.0) }
+    }
+}
+
+priv fn search_often(index: Index<Article>, task: u64) needs { sqlite.Lib } fails { base.Error } {
+    let random = Random.new(100 + task)
+    for _ in 0..150 { let _ = index.search(random_words(mut random, 3), Query { limit: 15 })? }
+}
+
+priv fn maintain_often(search: Search) needs { sqlite.Lib } fails { base.Error } {
+    for round in 0..20 { if round % 2 == 0 { search.optimize()? } else { search.maintain()? } }
+}
+
+test "an index with lists of an old release is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("bread"))?
+        f.search.file.transaction { mut c => try c.batch("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
+        assert told(try f.articles("articles")).contains("lists of an old release")
+    }
+}

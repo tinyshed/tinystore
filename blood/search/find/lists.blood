@@ -1,0 +1,49 @@
+/// From the words of a search to the lists of their postings.
+namespace search
+
+/// Every way a document may have one of the words: in each field, as written or
+/// by its stem.
+fn forms_of(words: [Word], settings: Settings) -> Vec<IndexWord> {
+    let forms: Map<IndexWord, ()> = Map.new()
+    for word in words {
+        for field in settings.fields {
+            let written = Part.written(field.number)
+            forms.insert(IndexWord { part: written, text: word.text.clone() }, ())
+            // a word that is its own stem still matches the stems of others
+            let stem = stem_or_word(word)
+            forms.insert(IndexWord { part: Part.stems(field.number), text: stem.clone() }, ())
+            forms.insert(IndexWord { part: written, text: stem }, ())
+        }
+    }
+    forms.keys()
+}
+
+priv fn stem_or_word(word: Word) -> str { if word.stem is .Some(stem) { stem.clone() } else { word.text.clone() } }
+
+/// The lists of all forms that any document has.
+fn lists_of(mut c: sqlite.Connection, s: Snapshot, settings: Settings, words: [Word]) -> Vec<List> needs { sqlite.Lib } fails { base.Error } {
+    let lists: Vec<List> = []
+    for form in forms_of(words, settings) {
+        let .Some(row) = find_key(mut c, s.index, form.part, form.text)? else { continue }
+        let holding = s.holding(mut c, row)?
+        if holding == 0 { continue }
+        let scale = settings.weight_of(form.part) * rarity(s.documents, holding)
+        let list = List.new(row.key, form.part, scale, s.average_length(form.part))
+        for segment in s.segments {
+            let found = read_piece(mut c, segment, row.key) catch { error => fail error.within("key ${row.key}") }
+            if move found is .Some(row) { list.add_piece(s, row.piece) }
+        }
+        lists.push(list)
+    }
+    lists
+}
+
+/// In how many documents a word is found, in any form. A document counts once
+/// for each form.
+fn documents_with(mut c: sqlite.Connection, s: Snapshot, settings: Settings, word: Word) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let documents: u64 = 0
+    for form in forms_of([word.clone()], settings) {
+        if find_key(mut c, s.index, form.part, form.text)? is .Some(row) { documents += s.holding(mut c, row)? }
+    }
+    documents
+}

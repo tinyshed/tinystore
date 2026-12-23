@@ -1,0 +1,145 @@
+/// Purging: taking documents that are gone out of the lists of their words.
+///
+/// Searches skip these documents anyway, so nothing changes in any answer. But
+/// the more of them there are, the more a search reads for nothing.
+namespace search
+
+/// A word, and the documents to take out of its list, in order.
+struct KeyWithGone { key: i64, docs: Vec<u32> }
+
+struct Purge {
+    docs: Vec<u32>
+    keys: Vec<KeyWithGone>
+}
+
+/// Purging starts when more than one document in this many is gone.
+priv const ONE_IN: u64 = 200
+
+/// What to purge, or nothing if it is not worth it yet. `any` purges always.
+fn plan_purge(mut c: sqlite.Connection, index: i64, any: bool) -> Purge needs { sqlite.Lib } fails { base.Error } {
+    let s = gone_documents(mut c, index)?
+    let purge = Purge { docs: s, keys: [] }
+    if !any && purge.docs.len() * ONE_IN <= count_documents(mut c, index)? { return Purge { docs: [], keys: [] } }
+    let docs_of_key: Map<i64, Vec<u32>> = Map.new()
+    for doc in purge.docs {
+        for key in keys_of_gone(mut c, index, doc)? { docs_of_key.push_entry(key, doc) }
+    }
+    for (key, docs) in move docs_of_key.into_entries() { purge.keys.push(KeyWithGone { key, docs }) }
+    purge.keys.sort_by_key { each => each.key }
+    purge
+}
+
+fn purge_keys(mut c: sqlite.Connection, index: i64, keys: [KeyWithGone]) needs { sqlite.Lib } fails { base.Error } {
+    let segments = segments_of(mut c, index)?
+    for each in keys {
+        purge_key(mut c, segments, each) catch { error => fail error.within("key ${each.key}") }
+    }
+    note_pieces_changed(mut c, index)?
+}
+
+/// The last step: only when no list has them any more may we forget them.
+fn forget_gone(mut c: sqlite.Connection, index: i64, docs: [u32]) needs { sqlite.Lib } fails { base.Error } {
+    for doc in docs { delete_gone(mut c, index, doc)? }
+    change_index(mut c, index, IndexChange { gone_changed: true })?
+}
+
+priv fn purge_key(mut c: sqlite.Connection, segments: [Segment], gone: KeyWithGone) needs { sqlite.Lib } fails { base.Error } {
+    let left = false
+    for segment in segments {
+        let .Some(row) = read_piece(mut c, segment, gone.key)? else { continue }
+        let affected = gone.docs.any { doc => segment.has(doc) }
+        let kept = if affected { purge_piece(mut c, segment, row, gone.docs)? } else { row.count }
+        left = left || kept > 0
+    }
+    if !left { delete_unused_key(mut c, gone.key)? }
+}
+
+/// Returns how many postings the piece still has.
+priv fn purge_piece(mut c: sqlite.Connection, segment: Segment, row: PieceRow, gone: [u32]) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let kept: u64 = 0
+    let piece = match row.piece {
+        .Short(postings) => {
+            let left = postings.filter { posting => !contains(gone, posting.doc) }
+            kept = left.len()
+            Piece.Short { postings: left }
+        }
+        .Long { directory, best } => {
+            let (left, taken) = purge_runs(mut c, directory, gone)?
+            kept = row.count - taken
+            Piece.Long { directory: left, best: best.filter { posting => !contains(gone, posting.doc) } }
+        }
+    }
+    if kept == row.count { return kept }
+    if kept == 0 { delete_piece(mut c, segment.id, row.key)? } else { write_piece(mut c, segment, row.key, kept, piece)? }
+    // The delete took them from the word's row, while this piece still counted
+    // them. Now it doesn't, so the row gets them back.
+    if !segment.folded { add_key_documents(mut c, row.key, (row.count - kept).to_i64())? }
+    kept
+}
+
+/// Rewrites the runs that have a gone document. Returns the new directory and
+/// how many postings were taken out.
+priv fn purge_runs(mut c: sqlite.Connection, directory: Directory, gone: [u32]) -> (Directory, u64) needs { sqlite.Lib } fails { base.Error } {
+    let left = Directory.new()
+    let taken: u64 = 0
+    for number in 0..directory.runs.len() {
+        let run = directory.runs[number]
+        let entries = directory.blocks[run.first_block.to_u64()..directory.end_of_run(number)]
+        let first_block = left.blocks.len()
+        if entries.any({ entry => covers_any(entry, gone) }) {
+            let blocks: Vec<u8> = []
+            taken += purge_run(mut c, directory, number, gone, mut left.blocks, mut blocks)?
+            if blocks.is_empty() {
+                delete_runs(mut c, run.id, run.id + 1)?
+                continue
+            }
+            write_run(mut c, run.id, blocks)?
+        } else { for entry in entries { left.blocks.push(entry) } }
+        left.runs.push(Run { id: run.id, first_block: first_block.to_u32() })
+    }
+    (left, taken)
+}
+
+/// Packs the blocks of one run again, those without a gone document as they
+/// are. A block keeps its bound: with fewer postings it is still not too low.
+priv fn purge_run(
+    mut c: sqlite.Connection,
+    directory: Directory,
+    number: u64,
+    gone: [u32],
+    mut entries: Vec<Entry>,
+    mut blocks: Vec<u8>,
+) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let run = read_run(mut c, directory.runs[number].id)?
+    let taken: u64 = 0
+    let block = Block.new()
+    for i in directory.runs[number].first_block.to_u64()..directory.end_of_run(number) {
+        let entry = directory.blocks[i]
+        let bytes = directory.bytes_of(i, run)?
+        let place = blocks.len().to_u16()
+        if !covers_any(entry, gone) {
+            blocks.push_bytes(bytes)
+            entries.push(Entry { place, ..entry })
+            continue
+        }
+        block.unpack(bytes, entry.first)?
+        let left = postings_without(block, gone)
+        taken += block.docs.len() - left.len()
+        if left.is_empty() { continue }
+        pack_block(mut blocks, left)
+        entries.push(Entry { first: left[0].doc, last: left[left.len() - 1].doc, place, ..entry })
+    }
+    taken
+}
+
+/// Lengths are not in a block, so they stay 0 here.
+priv fn postings_without(block: Block, gone: [u32]) -> Vec<Posting> {
+    [Posting { doc: block.docs[i], times: block.times[i], length: 0 } for i in 0..block.docs.len() if !contains(gone, block.docs[i])]
+}
+
+priv fn covers_any(entry: Entry, gone: [u32]) -> bool {
+    let next = first_from(gone, entry.first)
+    next != END && next <= entry.last
+}
+
+priv fn contains(docs: [u32], doc: u32) -> bool { first_from(docs, doc) == doc }

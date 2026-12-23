@@ -112,3 +112,14 @@ To do, a decision for the owner: an allocator in `crates/cli` and `crates/ffi`,
 or buffers kept between calls. Until then, `metrics/read.rs`'s `within` can find
 its window by search and allocate once, since the samples are in order there.
 That alone is some 10%.
+
+## records: a read of one stream goes past every waiting event of the others
+
+`records/rows.rs`, the walk over head rows. Its index is by time, for all
+streams together, and the stream is only checked. 28,000 events of another
+stream, appended one by one and not packed yet, made a page of 100 events take
+8 ms instead of 0.4. Both programs do the same.
+**Measured by accident**: `records-list` before and after `records-one` in
+`bench/scenes.md`, agents working beside. Packing ends it, so it lasts about a
+minute after a burst. Worth an index on `(stream, last_at)` only if somebody
+meets it.

@@ -1,0 +1,112 @@
+/// Reads a word that no document has as the nearest one that some have.
+namespace search
+
+/// The words of an index, by their alphabet: a Latin word is never a misspelt
+/// Russian one.
+struct IndexWords {
+    /// The index's `words_version` when they were read.
+    version: i64
+    priv latin: Dictionary
+    priv cyrillic: Dictionary
+    priv others: Dictionary
+}
+
+/// Of the nearest words we look at this many.
+priv const MOST_CANDIDATES: u64 = 8
+
+fn IndexWords.read(mut c: sqlite.Connection, s: Snapshot, settings: Settings) -> IndexWords needs { sqlite.Lib } fails { base.Error } {
+    let latin: Vec<str> = []
+    let cyrillic: Vec<str> = []
+    let others: Vec<str> = []
+    for field in settings.fields {
+        for word in move words_in_use(mut c, s.index, Part.written(field.number))? {
+            match alphabet_of(word) {
+                .Latin => latin.push(word)
+                .Cyrillic => cyrillic.push(word)
+                .Other => others.push(word)
+            }
+        }
+    }
+    IndexWords {
+        version: s.words_version
+        latin: Dictionary.of(latin)
+        cyrillic: Dictionary.of(cyrillic)
+        others: Dictionary.of(others)
+    }
+}
+
+@derive(Copy)
+priv enum Alphabet { Latin, Cyrillic, Other }
+
+priv fn alphabet_of(word: str) -> Alphabet {
+    let first = if word.is_empty() { 0 } else { std.text.scalar_at(word, 0) }
+    // digits count as Latin
+    if first < 0x41 || is_latin(first) { return .Latin }
+    if is_cyrillic(first) { .Cyrillic } else { .Other }
+}
+
+/// The nearest words, all equally near. A short word has too many neighbours to
+/// guess, a long one may have two mistakes.
+fn IndexWords.nearest(words: IndexWords, word: str) -> Vec<str> {
+    let letters = std.text.char_count(word)
+    if letters < 5 { return [] }
+    let edits = if letters < 9 { 1 } else { 2 }
+    let near = match alphabet_of(word) {
+        .Latin => words.latin.within(word, edits)
+        .Cyrillic => words.cyrillic.within(word, edits)
+        .Other => words.others.within(word, edits)
+    }
+    let nearest = [each.word.clone() for each in near if each.edits == near[0].edits]
+    nearest.truncate(MOST_CANDIDATES)
+    nearest
+}
+
+/// The words of a search as they were read.
+struct Corrected {
+    words: Vec<Word>
+    /// The whole text with the new words in it, if there are any.
+    text: Option<str>
+}
+
+/// `normal` is the text the words were cut from.
+fn correct_words(mut c: sqlite.Connection, s: Snapshot, settings: Settings, known: IndexWordsCache, normal: str, words: [Word]) -> Corrected needs { sqlite.Lib } fails { base.Error } {
+    let read: Vec<Word> = []
+    let text = ""
+    let copied: u64 = 0
+    let changed = false
+    for word in words {
+        let better = if documents_with(mut c, s, settings, word)? > 0 { Option<Word>.None } else { better_word(mut c, s, settings, known, word)? }
+        let .Some(better) = better else {
+            read.push(word.clone())
+            continue
+        }
+        changed = true
+        // Pairs of Chinese letters overlap: of two changed ones only the first
+        // can be shown.
+        if word.from >= copied {
+            text.push(normal[copied..word.from])
+            text.push(better.text)
+            copied = word.to
+        }
+        read.push(better)
+    }
+    if !changed { return Corrected { words: read, text: .None } }
+    text.push(normal[copied..])
+    Corrected { words: read, text: .Some(text) }
+}
+
+/// Of the nearest words the one most documents have.
+priv fn better_word(mut c: sqlite.Connection, s: Snapshot, settings: Settings, known: IndexWordsCache, word: Word) -> Option<Word> needs { sqlite.Lib } fails { base.Error } {
+    let better: Option<Word> = .None
+    let most: u64 = 0
+    for candidate in known.nearest(mut c, s, settings, word.text)? {
+        let read = Word { stem: stem_of(candidate), text: candidate.clone(), from: word.from, to: word.to }
+        // the dictionary may be older than this search, so this can be 0
+        let documents = documents_with(mut c, s, settings, read)?
+        if documents > most {
+            most = documents
+            better = .Some(read)
+        }
+    }
+    better
+}

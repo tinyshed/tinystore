@@ -1,0 +1,154 @@
+/// Cuts the endings off Russian words, so that `кошки` and `кошка` are found by
+/// one stem, `кошк`.
+///
+/// This is Snowball's Russian stemmer in the version the Rust uses. Stems are
+/// kept in the index, so a "better" rule here would break old files.
+namespace search
+
+/// An ending to cut off. One with `after_a` counts only after `а` or `я`.
+priv struct Ending { text: str, after_a: bool = false }
+
+/// Where the endings may start. Letters take two bytes each.
+@derive(Copy)
+priv struct Regions {
+    /// After the first vowel. Nothing before this is ever cut.
+    first: u64
+    /// After the second group of vowels and the consonant that follows it.
+    second: u64
+}
+
+/// The stem of a word in lower case. The word itself if nothing is to be cut.
+fn stem_russian(word: str) -> view str {
+    let regions = regions_of(word)
+    let from = regions.first
+    let end = word.len()
+    if !cut_longest(word, from, mut end, GERUNDS) {
+        let _ = cut_longest(word, from, mut end, REFLEXIVES)
+        if cut_longest(word, from, mut end, ADJECTIVES) {
+            let _ = cut_longest(word, from, mut end, PARTICIPLES)
+        } else if !cut_longest(word, from, mut end, VERBS) {
+            let _ = cut_longest(word, from, mut end, NOUNS)
+        }
+    }
+    let _ = cut_one(word, from, mut end, "и")
+    let before = end
+    if cut_longest(word, from, mut end, DERIVATIONS) && end < regions.second { end = before }
+    tidy_up(word, from, mut end)
+    word[0..end]
+}
+
+/// Drops `ейш`, one `н` of `нн`, or a soft sign.
+priv fn tidy_up(word: [u8], from: u64, mut end: u64) {
+    if cut_one(word, from, mut end, "ь") { return }
+    let _ = cut_longest(word, from, mut end, SUPERLATIVES)
+    if ends_with(word, from, end, "нн") { end -= 2 }
+}
+
+/// Finds the longest ending the word has and cuts it. If that one is not
+/// allowed here, shorter ones are not tried.
+priv fn cut_longest(word: [u8], from: u64, mut end: u64, endings: [Ending]) -> bool {
+    for ending in endings {
+        if ends_with(word, from, end, ending.text) {
+            let left = end - ending.text.len()
+            if ending.after_a && !ends_with(word, from, left, "а") && !ends_with(word, from, left, "я") { return false }
+            end = left
+            return true
+        }
+    }
+    false
+}
+
+priv fn cut_one(word: [u8], from: u64, mut end: u64, ending: str) -> bool {
+    let found = ends_with(word, from, end, ending)
+    if found { end -= ending.len() }
+    found
+}
+
+priv fn ends_with(word: [u8], from: u64, end: u64, ending: [u8]) -> bool {
+    end >= from + ending.len() && word[end - ending.len()..end] == ending
+}
+
+priv fn regions_of(word: str) -> Regions {
+    let first = just_after(word, 0) { c => is_vowel(c) }
+    let consonant = just_after(word, first) { c => !is_vowel(c) }
+    let vowel = just_after(word, consonant) { c => is_vowel(c) }
+    Regions { first, second: just_after(word, vowel) { c => !is_vowel(c) } }
+}
+
+/// The end of the next letter of that sort, or of the word.
+priv fn just_after(word: str, from: u64, sort: u32 -> bool) -> u64 {
+    let at = from
+    while at < word.len() {
+        let next = std.text.decode_char(word, at)
+        at += next.len
+        if sort(next.c) { break }
+    }
+    at
+}
+
+/// а е и о у ы э ю я
+priv fn is_vowel(c: u32) -> bool {
+    match c {
+        0x430 | 0x435 | 0x438 | 0x43E | 0x443 | 0x44B | 0x44D | 0x44E | 0x44F => true
+        _ => false
+    }
+}
+
+// The longest first in every list, because the first match is taken.
+
+priv const GERUNDS: [Ending; 9] = [
+    Ending { text: "ывшись" }, Ending { text: "ившись" }, Ending { text: "вшись", after_a: true },
+    Ending { text: "ывши" }, Ending { text: "ивши" }, Ending { text: "вши", after_a: true },
+    Ending { text: "ыв" }, Ending { text: "ив" }, Ending { text: "в", after_a: true },
+]
+
+priv const REFLEXIVES: [Ending; 2] = [Ending { text: "сь" }, Ending { text: "ся" }]
+
+priv const ADJECTIVES: [Ending; 26] = [
+    Ending { text: "ему" }, Ending { text: "ому" }, Ending { text: "ыми" }, Ending { text: "ими" },
+    Ending { text: "его" }, Ending { text: "ого" },
+    Ending { text: "ых" }, Ending { text: "их" }, Ending { text: "ую" }, Ending { text: "юю" }, Ending { text: "ею" },
+    Ending { text: "ою" }, Ending { text: "яя" }, Ending { text: "ая" }, Ending { text: "ые" }, Ending { text: "ее" },
+    Ending { text: "ие" }, Ending { text: "ое" }, Ending { text: "ый" }, Ending { text: "ей" }, Ending { text: "ий" },
+    Ending { text: "ой" }, Ending { text: "ым" }, Ending { text: "ем" }, Ending { text: "им" }, Ending { text: "ом" },
+]
+
+priv const PARTICIPLES: [Ending; 8] = [
+    Ending { text: "ывш" }, Ending { text: "ивш" }, Ending { text: "ующ" },
+    Ending { text: "вш", after_a: true }, Ending { text: "ющ", after_a: true }, Ending { text: "ем", after_a: true },
+    Ending { text: "нн", after_a: true }, Ending { text: "щ", after_a: true },
+]
+
+priv const VERBS: [Ending; 46] = [
+    Ending { text: "уйте" }, Ending { text: "ейте" },
+    Ending { text: "ует" }, Ending { text: "уют" }, Ending { text: "ены" }, Ending { text: "ыть" }, Ending { text: "ить" },
+    Ending { text: "ишь" }, Ending { text: "ыла" }, Ending { text: "ила" }, Ending { text: "ена" }, Ending { text: "ите" },
+    Ending { text: "ыли" }, Ending { text: "или" }, Ending { text: "ыло" }, Ending { text: "ило" }, Ending { text: "ено" },
+    Ending { text: "ешь", after_a: true }, Ending { text: "ете", after_a: true }, Ending { text: "йте", after_a: true },
+    Ending { text: "нно", after_a: true },
+    Ending { text: "ыт" }, Ending { text: "ят" }, Ending { text: "ит" }, Ending { text: "ую" }, Ending { text: "уй" },
+    Ending { text: "ей" }, Ending { text: "ыл" }, Ending { text: "ил" }, Ending { text: "ым" }, Ending { text: "им" },
+    Ending { text: "ен" },
+    Ending { text: "ют", after_a: true }, Ending { text: "ет", after_a: true }, Ending { text: "ны", after_a: true },
+    Ending { text: "ть", after_a: true }, Ending { text: "ла", after_a: true }, Ending { text: "на", after_a: true },
+    Ending { text: "ли", after_a: true }, Ending { text: "ем", after_a: true }, Ending { text: "ло", after_a: true },
+    Ending { text: "но", after_a: true },
+    Ending { text: "ю" },
+    Ending { text: "й", after_a: true }, Ending { text: "л", after_a: true }, Ending { text: "н", after_a: true },
+]
+
+priv const NOUNS: [Ending; 36] = [
+    Ending { text: "иями" },
+    Ending { text: "иях" }, Ending { text: "ями" }, Ending { text: "ами" }, Ending { text: "ией" }, Ending { text: "иям" },
+    Ending { text: "ием" },
+    Ending { text: "ях" }, Ending { text: "ах" }, Ending { text: "ью" }, Ending { text: "ию" }, Ending { text: "ья" },
+    Ending { text: "ия" }, Ending { text: "ев" }, Ending { text: "ов" }, Ending { text: "ье" }, Ending { text: "ие" },
+    Ending { text: "еи" }, Ending { text: "ии" }, Ending { text: "ей" }, Ending { text: "ий" }, Ending { text: "ой" },
+    Ending { text: "ям" }, Ending { text: "ам" }, Ending { text: "ем" }, Ending { text: "ом" },
+    Ending { text: "у" }, Ending { text: "ы" }, Ending { text: "ь" }, Ending { text: "ю" }, Ending { text: "я" },
+    Ending { text: "а" }, Ending { text: "е" }, Ending { text: "и" }, Ending { text: "й" }, Ending { text: "о" },
+]
+
+priv const DERIVATIONS: [Ending; 2] = [Ending { text: "ость" }, Ending { text: "ост" }]
+
+priv const SUPERLATIVES: [Ending; 2] = [Ending { text: "ейше" }, Ending { text: "ейш" }]

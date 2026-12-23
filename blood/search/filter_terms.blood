@@ -1,0 +1,107 @@
+/// How filter values are kept: as words of the filter's own part, so that a
+/// value has a list of documents just like a word.
+///
+///     "shoes"    t:shoes
+///     42, 42.0   i:42
+///     true       b:true
+///     nothing    n:
+///
+/// A number is also kept at eight precisions, so that a range is few words. We
+/// turn it into 64 bits that sort like the numbers do. `r0:` has all of them in
+/// hex, `r1:` leaves the last 8 out, and so on to `r7:`. A wide range is then a
+/// few coarse words in the middle and finer ones at its two ends.
+namespace search
+
+/// A value to filter by. The text "42" and the number 42 are different.
+pub enum Value {
+    Text(str)
+    Int(i64)
+    /// A whole number too big for `Int`.
+    Huge(u64)
+    Float(f64)
+    Bool(bool)
+}
+
+/// The word of documents without any value.
+const NO_VALUE: str = "n:"
+/// A longer text can't be filtered by.
+priv const MOST_TEXT: u64 = 256
+priv const PRECISIONS: u64 = 8
+
+fn Value.as_number(value: Value) -> Option<f64> {
+    match value {
+        .Int(whole) => .Some(whole.to_f64())
+        .Huge(whole) => .Some(whole.to_f64())
+        .Float(number) => .Some(number)
+        _ => .None
+    }
+}
+
+fn term_of(value: Value, path: str) -> str fails { base.Error } {
+    match value {
+        .Text(text) => {
+            if text.len() > MOST_TEXT { fail base.Error.new(.Limit, "filter $path holds ${text.len()} bytes of text, past $MOST_TEXT") }
+            "t:$text"
+        }
+        .Int(whole) => "i:$whole"
+        .Huge(whole) => "i:$whole"
+        .Bool(on) => "b:$on"
+        .Float(number) => {
+            // past this a whole number no longer fits in an i64
+            let whole = number.fract() == 0.0 && number.abs() < 9.2e18
+            if whole { "i:${number.to_i64()}" } else { range_term(0, sortable(number)) }
+        }
+    }
+}
+
+/// The words of a number that ranges are looked up by.
+fn push_range_terms(mut terms: Vec<str>, number: f64) {
+    let bits = sortable(number)
+    for precision in 0..PRECISIONS {
+        let term = range_term(precision, bits >> (precision * 8))
+        // a fraction already has its finest one
+        if !terms.contains(term) { terms.push(term) }
+    }
+}
+
+fn range_term(precision: u64, prefix: u64) -> str {
+    let term = std.bytes.Bytes.new()
+    term.push_str("r$precision:")
+    let digits = (64 - prefix.leading_zeros() + 3) / 4
+    term.push_hex(prefix, if digits == 0 { 1 } else { digits }, .Lower)
+    term.into_str() ?? ""
+}
+
+/// A number's bits, changed so that they compare as the numbers do. Without
+/// this, negative numbers would sort backwards and after the positive.
+fn sortable(number: f64) -> u64 {
+    let bits = if number == 0.0 { 0 } else { number.to_bits() }
+    if bits >> 63 == 1 { ~bits } else { bits | (1 << 63) }
+}
+
+/// The fewest words that together are the numbers from `low` to `high`, both
+/// included and given as `sortable` bits.
+fn range_terms(low: u64, high: u64) -> Vec<str> {
+    let terms: Vec<str> = []
+    if low > high { return terms }
+    let from = low
+    let last = high
+    for precision in 0..PRECISIONS - 1 {
+        // Take the ends one by one, until what is left is whole blocks of the
+        // next precision.
+        while from & 255 != 0 {
+            terms.push(range_term(precision, from))
+            if from == last { return terms }
+            from += 1
+        }
+        while last & 255 != 255 {
+            terms.push(range_term(precision, last))
+            if last == from { return terms }
+            last -= 1
+        }
+        from >>= 8
+        last >>= 8
+    }
+    for prefix in from..=last { terms.push(range_term(PRECISIONS - 1, prefix)) }
+    terms
+}

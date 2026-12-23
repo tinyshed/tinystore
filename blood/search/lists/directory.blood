@@ -1,0 +1,146 @@
+/// The table of contents of a long piece: where each block lies, which
+/// documents it covers, and the most it can add to a score. With it a search
+/// skips most blocks without reading them.
+///
+///     version      u8
+///     blocks       u32
+///     runs         u32
+///     each run     id i64, its first block u32
+///     each block   first document u32, last u32, bound f32, average u16, place u16
+///
+/// All numbers have their lowest byte first. A run is one row of blocks, one
+/// after another, about 32 KiB.
+namespace search
+
+priv const VERSION: u8 = 1
+priv const TOP: u64 = 9
+priv const RUN_SIZE: u64 = 12
+priv const ENTRY_SIZE: u64 = 16
+
+/// Where a block lies, and what we know about it without reading it.
+@derive(Copy, Eq)
+struct Entry {
+    first: u32
+    last: u32
+    /// The best saturation of its postings, for documents of `average` words.
+    bound: f32
+    average: u16
+    /// Where it starts in its run, in bytes.
+    place: u16
+}
+
+@derive(Copy, Eq)
+struct Run {
+    id: i64
+    first_block: u32
+}
+
+@derive(Eq)
+struct Directory {
+    runs: Vec<Run>
+    blocks: Vec<Entry>
+}
+
+fn Directory.new() -> Directory { Directory { runs: [], blocks: [] } }
+
+fn Directory.pack(directory: Directory) -> Vec<u8> {
+    let size = TOP + directory.runs.len() * RUN_SIZE + directory.blocks.len() * ENTRY_SIZE
+    let out = Vec.with_capacity<u8>(size)
+    out.push(VERSION)
+    out.push_u32_le(directory.blocks.len().to_u32())
+    out.push_u32_le(directory.runs.len().to_u32())
+    for run in directory.runs {
+        out.push_u64_le(run.id.to_u64())
+        out.push_u32_le(run.first_block)
+    }
+    for block in directory.blocks {
+        out.push_u32_le(block.first)
+        out.push_u32_le(block.last)
+        out.push_u32_le(block.bound.to_bits())
+        out.push_u16_le(block.average)
+        out.push_u16_le(block.place)
+    }
+    out
+}
+
+fn Directory.unpack(bytes: [u8]) -> Directory fails { base.Error } {
+    if bytes.is_empty() || bytes[0] != VERSION { fail broken_directory("its version") }
+    if bytes.len() < TOP { fail broken_directory("no count of blocks or runs") }
+    let blocks = std.bytes.load_u32_le(bytes, 1).to_u64()
+    let runs = std.bytes.load_u32_le(bytes, 5).to_u64()
+    let entries = TOP + runs * RUN_SIZE
+    if entries > bytes.len() { fail broken_directory("its runs cut short") }
+    if bytes.len() - entries != blocks * ENTRY_SIZE { fail broken_directory("its entries are not its count's") }
+    let directory = Directory {
+        runs: [run_at(bytes, TOP + i * RUN_SIZE) for i in 0..runs]
+        blocks: [entry_at(bytes, entries + i * ENTRY_SIZE) for i in 0..blocks]
+    }
+    directory.check()?
+    directory
+}
+
+priv fn run_at(bytes: [u8], at: u64) -> Run {
+    Run { id: std.bytes.load_i64_le(bytes, at), first_block: std.bytes.load_u32_le(bytes, at + 8) }
+}
+
+priv fn entry_at(bytes: [u8], at: u64) -> Entry {
+    Entry {
+        first: std.bytes.load_u32_le(bytes, at)
+        last: std.bytes.load_u32_le(bytes, at + 4)
+        bound: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 8))
+        average: std.bytes.load_u16_le(bytes, at + 12)
+        place: std.bytes.load_u16_le(bytes, at + 14)
+    }
+}
+
+/// A damaged directory must not send a search to wrong blocks in silence.
+priv fn Directory.check(directory: Directory) fails { base.Error } {
+    let runs = directory.runs.view_of()
+    let blocks = directory.blocks.view_of()
+    if runs.is_empty() != blocks.is_empty() || (runs.len() > 0 && runs[0].first_block != 0) {
+        fail broken_directory("its first run does not hold its first block")
+    }
+    for i in 0..runs.len() {
+        let next = if i + 1 < runs.len() { runs[i + 1].first_block.to_u64() } else { blocks.len() }
+        if runs[i].first_block.to_u64() >= next { fail broken_directory("a run holds no block") }
+    }
+    for i in 0..blocks.len() {
+        let block = blocks[i]
+        // written so that a bound that is not a number is refused too
+        if block.first > block.last || block.average == 0 || !(block.bound >= 0.0) {
+            fail broken_directory("a block's range or bound out of bounds")
+        }
+        if i > 0 && blocks[i - 1].last >= block.first { fail broken_directory("its blocks out of order") }
+    }
+}
+
+/// The run that holds a block, by its place among the runs.
+fn Directory.run_of(directory: Directory, block: u64) -> u64 {
+    let from: u64 = 0
+    let to = directory.runs.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if directory.runs[middle].first_block.to_u64() <= block { from = middle + 1 } else { to = middle }
+    }
+    from - 1
+}
+
+/// The first block after those of a run.
+fn Directory.end_of_run(directory: Directory, run: u64) -> u64 {
+    if run + 1 < directory.runs.len() { directory.runs[run + 1].first_block.to_u64() } else { directory.blocks.len() }
+}
+
+/// The bytes of a block, cut from its run's row.
+fn Directory.bytes_of(directory: Directory, block: u64, run: [u8]) -> [u8] from { run } fails { base.Error } {
+    let place = directory.run_of(block)
+    let from = directory.blocks[block].place.to_u64()
+    let is_last = block + 1 == directory.end_of_run(place)
+    let to = if is_last { run.len() } else { directory.blocks[block + 1].place.to_u64() }
+    if from >= to || to > run.len() {
+        let error = broken_directory("a block placed past the next or past its run's end")
+        fail error.within("run ${directory.runs[place].id}")
+    }
+    run[from..to]
+}
+
+priv fn broken_directory(what: str) -> base.Error { base.Error.new(.Corrupt, "a piece's directory: $what") }

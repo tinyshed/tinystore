@@ -1,0 +1,134 @@
+/// Finds the words nearest to a misspelt one.
+///
+/// An edit is a letter added, left out or changed, or two neighbours swapped.
+/// The words are kept sorted, so words that begin alike lie together: what we
+/// worked out for a beginning serves all of them, and a beginning that is
+/// already too far off lets us skip them all.
+namespace search
+
+struct Dictionary {
+    priv words: Vec<str>
+    /// The letters of all words, one word after another, and where each word
+    /// starts. The last entry is the end.
+    priv letters: Vec<u32>
+    priv starts: Vec<u64>
+    /// How many letters each word shares with the one before.
+    priv shared: Vec<u64>
+    priv longest: u64
+}
+
+@derive(Eq)
+struct Near { word: str, edits: u64 }
+
+fn Dictionary.of(move words: Vec<str>) -> Dictionary {
+    words.sort_unstable()
+    words.dedup()
+    let dictionary = Dictionary { words: [], letters: [], starts: [0], shared: [], longest: 0 }
+    for word in words {
+        let before = dictionary.letters.len()
+        push_letters(word, mut dictionary.letters)
+        dictionary.shared.push(dictionary.shared_with_last(before))
+        dictionary.longest = std.num.max(dictionary.longest, dictionary.letters.len() - before)
+        dictionary.starts.push(dictionary.letters.len())
+    }
+    dictionary.words = words
+    dictionary
+}
+
+priv fn push_letters(word: str, mut letters: Vec<u32>) {
+    for c in word.chars() {
+        let letter: u32 = c
+        letters.push(letter)
+    }
+}
+
+/// How many letters the word at `from` shares with the one that ends there.
+priv fn Dictionary.shared_with_last(d: Dictionary, from: u64) -> u64 {
+    if d.shared.is_empty() { return 0 }
+    let last = d.starts[d.starts.len() - 2]
+    let same: u64 = 0
+    while last + same < from && from + same < d.letters.len() && d.letters[last + same] == d.letters[from + same] { same += 1 }
+    same
+}
+
+/// The words at most `edits` away, the nearest first and then by the alphabet.
+/// The word itself is left out.
+fn Dictionary.within(d: Dictionary, word: str, edits: u64) -> Vec<Near> {
+    let wanted: Vec<u32> = []
+    push_letters(word, mut wanted)
+    let table = EditTable.new(wanted, d.longest, edits)
+    let near: Vec<Near> = []
+    let i: u64 = 0
+    while i < d.words.len() {
+        // rows for the letters shared with the word before are still right
+        let too_far = table.fill(d.letters[d.starts[i]..d.starts[i + 1]], d.shared[i])
+        if too_far is .Some(depth) {
+            i += 1
+            while i < d.words.len() && d.shared[i] >= depth { i += 1 }
+            continue
+        }
+        let found = table.distance(d.starts[i + 1] - d.starts[i])
+        if found > 0 && found <= edits { near.push(Near { word: d.words[i].clone(), edits: found }) }
+        i += 1
+    }
+    near.sort_by_key { each => each.edits }
+    near
+}
+
+/// How many edits lead from the beginning of one word to that of another, for
+/// all their beginnings: a row for each letter of the dictionary's word.
+priv struct EditTable {
+    wanted: Vec<u32>
+    /// Rows one after another, each one longer than `wanted`.
+    cells: Vec<u64>
+    most: u64
+}
+
+priv fn EditTable.new(move wanted: Vec<u32>, longest: u64, most: u64) -> EditTable {
+    let width = wanted.len() + 1
+    let cells = Vec.filled<u64>((longest + 1) * width, 0)
+    for i in 0..width { cells[i] = i }
+    EditTable { wanted, cells, most }
+}
+
+/// Fills the rows of a word from row `from + 1` on. If all of a row is more than
+/// `most` away, stops and returns how many letters that took: no word that
+/// begins with them can be near.
+priv fn EditTable.fill(mut table: EditTable, word: [u32], from: u64) -> Option<u64> {
+    for depth in from + 1..=word.len() { if table.fill_row(word, depth) > table.most { return .Some(depth) } }
+    .None
+}
+
+/// Returns the smallest number of the row.
+priv fn EditTable.fill_row(mut table: EditTable, word: [u32], depth: u64) -> u64 {
+    let width = table.wanted.len() + 1
+    let row = depth * width
+    let above = row - width
+    let letter = word[depth - 1]
+    table.cells[row] = depth
+    let least = depth
+    for i in 1..width {
+        let same = table.wanted[i - 1] == letter
+        let changed = table.cells[above + i - 1] + (if same { 0 } else { 1 })
+        let edits = std.num.min(changed, std.num.min(table.cells[above + i], table.cells[row + i - 1]) + 1)
+        let swapped = depth > 1 && i > 1 && table.wanted[i - 2] == letter && table.wanted[i - 1] == word[depth - 2]
+        if swapped { edits = std.num.min(edits, table.cells[above - width + i - 2] + 1) }
+        table.cells[row + i] = edits
+        least = std.num.min(least, edits)
+    }
+    least
+}
+
+priv fn EditTable.distance(table: EditTable, letters: u64) -> u64 {
+    table.cells[(letters + 1) * (table.wanted.len() + 1) - 1]
+}
+
+/// The name somebody probably meant, for an error message. Short names are all
+/// near each other, so for those we don't guess.
+fn meant(given: str, names: [str]) -> Option<str> {
+    let letters = std.text.char_count(given)
+    if letters < 3 { return .None }
+    let edits = if letters < 7 { 1 } else { 2 }
+    let near = Dictionary.of(names.to_vec()).within(given, edits)
+    if near.is_empty() { .None } else { .Some(near[0].word.clone()) }
+}

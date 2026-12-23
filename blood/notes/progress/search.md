@@ -1,6 +1,6 @@
 # search
 
-All seven slices of the brief are done. `check.sh search` is green: 71 tests,
+All seven slices of the brief are done. `check.sh search` is green: 82 tests,
 three of them with eight seeds each.
 
 ## Works
@@ -26,11 +26,16 @@ give the same hits, corrections and scores to six digits.
 
 ## Tests
 
-The Rust has 217 in `search/`. Of the 105 for what is ported here
-(`analyzer`, `correct`, `document`, `execute`, `filter`, `index`, `merge`, `packed`,
-`postings`, `score`, `settings`, `vectors`), about 50 run here under the same name.
-Most of the others belong to prefixes, rebuilds, hybrid search and layouts, or are
-timings. The ones that are missing without such a reason are in `gaps.md`.
+The Rust has 222 in `search/`, 108 of them in the files ported here. 54 of those
+run here under the same name, 54 do not:
+
+- a few run under another name, such as the big one against the model, which here
+  says "merging" and not "packing";
+- most belong to prefixes, rebuilds, words and a vector together, layouts, totals
+  and dropping an index, or are timings;
+- the rest are one by one in `gaps.md`.
+
+28 more are new here.
 
 Eight mistakes put into the code by hand, one at a time, are all noticed.
 

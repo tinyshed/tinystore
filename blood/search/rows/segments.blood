@@ -1,0 +1,118 @@
+/// Segments: the documents of an index in groups, by their numbers. All
+/// postings of a segment's documents lie together, one piece a word.
+///
+/// A set writes into the newest segment until that has a thousand documents.
+/// Ten segments of a level are merged into one of the next, so a search never
+/// has to look into many.
+namespace search
+
+/// From this many documents on, a segment takes no more sets.
+const FULL_SEGMENT: u64 = 1000
+/// From this level on, the counts of a segment's pieces are in the words' rows.
+const FOLDED_LEVEL: i64 = 2
+/// A run's id is its segment's id × 2²⁴ and a number, so that all runs of a
+/// segment are one range of ids.
+const RUNS_PER_SEGMENT: i64 = 16_777_216
+
+@derive(Eq)
+struct Segment {
+    id: i64
+    level: i64
+    /// Its documents have numbers from `first` up to, but not including, `past`.
+    first: u32
+    past: u32
+    documents: u64
+    /// The counts of its pieces are in the words' rows.
+    folded: bool
+    /// The segment this one is being merged into.
+    merging_into: Option<i64> = .None
+    /// Only while a merge writes it: the last key it already has.
+    written_through: Option<i64> = .None
+}
+
+/// Takes more sets: small, new and not in a merge.
+fn Segment.is_open(segment: Segment) -> bool {
+    segment.level == 0 && segment.merging_into.is_none() && segment.documents < FULL_SEGMENT
+}
+
+fn Segment.has(segment: Segment, doc: u32) -> bool { doc >= segment.first && doc < segment.past }
+
+fn Segment.first_run(segment: Segment) -> i64 { segment.id * RUNS_PER_SEGMENT }
+
+/// In the order of their documents.
+fn segments_of(mut c: sqlite.Connection, index: i64) -> Vec<Segment> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, level, first, past, docs, folded, merge, through
+    from _tinystore_search_segments where index_id = ?1 order by first, id")?
+    defer select.reset()
+    select.int(1, index)?
+    let segments: Vec<Segment> = []
+    while select.step("the segments")? { segments.push(segment_at(select)) }
+    segments
+}
+
+/// The newest segment, if it still takes sets.
+fn open_segment(mut c: sqlite.Connection, index: i64) -> Option<Segment> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, level, first, past, docs, folded, merge, through
+    from _tinystore_search_segments where index_id = ?1 order by first desc, id desc limit 1")?
+    defer select.reset()
+    select.int(1, index)?
+    if !select.step("the newest segment")? { return .None }
+    let newest = segment_at(select)
+    if newest.is_open() { .Some(newest) } else { .None }
+}
+
+priv fn segment_at(row: sqlite.Statement) -> Segment needs { sqlite.Lib } {
+    Segment {
+        id: row.int_at(0)
+        level: row.int_at(1)
+        first: row.int_at(2).to_u32()
+        past: row.int_at(3).to_u32()
+        documents: row.int_at(4).to_u64()
+        folded: row.int_at(5) != 0
+        merging_into: row.int_or_null_at(6)
+        written_through: row.int_or_null_at(7)
+    }
+}
+
+fn insert_segment(mut c: sqlite.Connection, index: i64, level: i64, first: u32, past: u32, documents: u64) -> Segment needs { sqlite.Lib } fails { base.Error } {
+    let folded = level >= FOLDED_LEVEL
+    let insert = c.statement("insert into _tinystore_search_segments (index_id, level, first, past, docs, folded) values (?1, ?2, ?3, ?4, ?5, ?6)")?
+    insert.int(1, index)?
+    insert.int(2, level)?
+    insert.int(3, first.to_i64())?
+    insert.int(4, past.to_i64())?
+    insert.int(5, documents.to_i64())?
+    insert.int(6, if folded { 1 } else { 0 })?
+    let _ = insert.run("a segment added")?
+    Segment { id: c.last_rowid(), level, first, past, documents, folded }
+}
+
+fn grow_segment(mut c: sqlite.Connection, segment: i64, past: u32, documents: u64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_segments set past = ?2, docs = docs + ?3 where id = ?1")?
+    update.int(1, segment)?
+    update.int(2, past.to_i64())?
+    update.int(3, documents.to_i64())?
+    let _ = update.run("a segment grown")?
+}
+
+/// Marks a segment as part of a merge that writes `into`.
+fn join_merge(mut c: sqlite.Connection, segment: i64, into: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_segments set merge = ?2 where id = ?1")?
+    update.int(1, segment)?
+    update.int(2, into)?
+    let _ = update.run("a segment in a merge")?
+}
+
+/// Notes the last key a merge has written, or `.None` when it is done.
+fn set_written_through(mut c: sqlite.Connection, segment: i64, key: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update _tinystore_search_segments set through = ?2 where id = ?1")?
+    update.int(1, segment)?
+    update.int_or_null(2, key)?
+    let _ = update.run("how far a merge is")?
+}
+
+fn delete_segment(mut c: sqlite.Connection, segment: i64) needs { sqlite.Lib } fails { base.Error } {
+    let delete = c.statement("delete from _tinystore_search_segments where id = ?1")?
+    delete.int(1, segment)?
+    let _ = delete.run("a segment deleted")?
+}

@@ -1,0 +1,140 @@
+namespace search
+
+priv fn answers(articles: Index<Article>, texts: [str]) -> Vec<Vec<(str, f64)>> needs { sqlite.Lib } fails { base.Error } {
+    let all: Vec<Vec<(str, f64)>> = []
+    for text in texts {
+        let found = articles.search(text, Query { limit: 20 })?
+        all.push([(hit.id.clone(), hit.score) for hit in found.hits])
+    }
+    all
+}
+
+/// Sets 300 random articles, merges them, and sets half of them again.
+priv fn half_gone(f: Fixture, articles: Index<Article>, mut random: Random) needs { sqlite.Lib } fails { base.Error } {
+    articles.set_many(random_documents(mut random, 300))?
+    f.search.optimize()?
+    articles.set_many(random_documents(mut random, 150))?
+}
+
+priv fn random_documents(mut random: Random, count: u64) -> Vec<Document<Article>> {
+    [Document { id: "$n", value: random_article(mut random) } for n in 0..count]
+}
+
+priv fn a_few_texts(mut random: Random) -> Vec<str> { [random_words(mut random, 4) for _ in 0..20] }
+
+// contract: DUR-09
+test "merging and purging change no answer" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let random = Random.new(7)
+        half_gone(f, articles, mut random)?
+        let texts = a_few_texts(mut random)
+        let before = answers(articles, texts)?
+
+        let _ = f.search.write(.BeginMerge { index: articles.id, everything: true })?
+        let steps = 0u64
+        let last = false
+        while !last {
+            let packed = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.norms, 60) }?
+            let .Some(step) = packed else { break }
+            last = step.is_last()
+            let _ = f.search.write(.MergeStep(step))?
+            steps += 1
+            assert answers(articles, texts)? == before
+        }
+        assert steps > 3
+
+        let purge = f.search.read { mut c => try plan_purge(mut c, articles.id, true) }?
+        assert purge.docs.len() == 150
+        for key in purge.keys {
+            let _ = f.search.write(.PurgeKeys { index: articles.id, keys: [key.clone()] })?
+        }
+        assert answers(articles, texts)? == before
+        let _ = f.search.write(.ForgetGone { index: articles.id, docs: purge.docs })?
+        assert answers(articles, texts)? == before
+    }
+}
+
+test "a purge without a merge takes documents out of blocks" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let random = Random.new(8)
+        half_gone(f, articles, mut random)?
+        for n in 150..200 { assert articles.delete("$n")? }
+        let texts = a_few_texts(mut random)
+        let before = answers(articles, texts)?
+        f.search.maintain()?
+        assert f.search.read { mut c => try gone_documents(mut c, articles.id) }?.is_empty()
+        assert answers(articles, texts)? == before
+        // and the counts are still right, so that another merge changes nothing
+        f.search.optimize()?
+        assert answers(articles, texts)? == before
+    }
+}
+
+test "words that no document has any more are forgotten" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("sourdough", "starter"))?
+        f.search.optimize()?
+        assert articles.delete("a")?
+        f.search.optimize()?
+        assert f.search.read { mut c => try find_key(mut c, articles.id, Part.written(0), "sourdough") }?.is_none()
+    }
+}
+
+// contract: DUR-09
+test "a merge that was stopped goes on after a restart" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let random = Random.new(11)
+        let texts = a_few_texts(mut random)
+        let stopped = try stop_in_a_merge(f, texts, mut random)
+        let again = f.reopen()?
+        defer again.close()
+        let before = stopped?
+        let articles = again.articles("articles")?
+        assert answers(articles, texts)? == before
+        again.search.maintain()?
+        assert again.search.read { mut c => try segments_of(mut c, articles.id) }?.len() == 1
+        assert answers(articles, texts)? == before
+    }
+}
+
+/// Returns what searches answered before the merge began.
+priv fn stop_in_a_merge(f: Fixture, texts: [str], mut random: Random) -> Vec<Vec<(str, f64)>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let articles = f.articles("articles")?
+    half_gone(f, articles, mut random)?
+    let before = answers(articles, texts)?
+    let _ = f.search.write(.BeginMerge { index: articles.id, everything: true })?
+    let step = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.norms, 50) }?
+    if step is .Some(step) { let _ = f.search.write(.MergeStep(step))? }
+    before
+}
+
+// A long piece remembers its ten best postings, and a search takes their points
+// for sure. For deleted documents they are not.
+test "deleted documents among the best of a word hide nobody" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let documents: Vec<Document<Article>> = []
+        for n in 0..300 {
+            // the first ten have the word most often
+            let bread = "bread ".repeat(if n < 10 { 20 } else { 1 })
+            documents.push(Document { id: "$n", value: article("loaf", "$bread and salt $n") })
+        }
+        articles.set_many(documents)?
+        f.search.optimize()?
+        for n in 0..10 { assert articles.delete("$n")? }
+        let found = articles.search("bread")?.ids()
+        assert found == ["10", "11", "12", "13", "14", "15", "16", "17", "18", "19"]
+    }
+}

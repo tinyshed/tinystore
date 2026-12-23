@@ -1,0 +1,127 @@
+/// Searching an index by words, or by a vector.
+namespace search
+
+/// The most hits a search gives, those skipped included. A ranking this deep
+/// is kept in memory.
+priv const MOST_HITS: u64 = 1000
+priv const MOST_QUERY_BYTES: u64 = 1024
+/// The words of a search after these are not looked for.
+const MOST_WORDS: u64 = 32
+
+pub struct Query {
+    pub limit: u64 = 10
+    /// Hits to skip, for the next pages.
+    pub offset: u64 = 0
+    /// Only documents that pass this.
+    pub filter: Option<Filter> = .None
+}
+
+pub struct Found<T> {
+    /// The best first.
+    pub hits: Vec<Hit<T>>
+    /// The text as it was searched, if a misspelt word was read as another.
+    pub corrected: Option<str> = .None
+}
+
+pub struct Hit<T> {
+    pub id: str
+    pub value: T
+    /// Only for comparing hits of one search with each other.
+    pub score: f64
+}
+
+/// A hit as it is read, before its JSON is turned into your type.
+priv struct RawHit { id: str, value: Vec<u8>, score: f64 }
+
+/// Finds documents that have any of the words, the best first. The answer is
+/// what scoring every document would give, never an estimate.
+pub fn Index.search<T: std.Json>(index: Index<T>, text: str, query: Query = Query {}) -> Found<T> needs { sqlite.Lib } fails { base.Error } {
+    try {
+        check_text(text)?
+        query.check()?
+        // Before the read, which should be short.
+        let normal = normalize(text)
+        let words = words_of(normal)
+        words.truncate(MOST_WORDS)
+        let (raw, corrected) = index.engine.read { mut c => try read_hits(mut c, index, normal, words, query) }?
+        Found { hits: decode_hits(raw)?, corrected }
+    } catch { error => fail index.within(error) }
+}
+
+/// Finds the documents whose vectors point in the most similar direction. The
+/// score is the cosine: 1 for the same direction, 0 for nothing in common. The
+/// answer is exact.
+pub fn Index.nearest<T: std.Json>(index: Index<T>, vector: [f32], query: Query = Query {}) -> Found<T> needs { sqlite.Lib } fails { base.Error } {
+    try {
+        query.check()?
+        let .Some(kept) = index.settings.vectors else {
+            fail base.Error.new(.Invalid, "a search by a vector of an index without vectors")
+        }
+        let question = Question.of(vector, kept.dimensions.to_u64())?
+        let raw = index.engine.read { mut c => try read_nearest(mut c, index, question, query) }?
+        Found { hits: decode_hits(raw)? }
+    } catch { error => fail index.within(error) }
+}
+
+priv fn check_text(text: str) fails { base.Error } {
+    if text.len() > MOST_QUERY_BYTES {
+        fail base.Error.new(.Limit, "a search of ${text.len()} bytes, past $MOST_QUERY_BYTES")
+    }
+}
+
+priv fn Query.check(query: Query) fails { base.Error } {
+    if query.limit == 0 { fail base.Error.new(.Invalid, "a search for 0 hits") }
+    let deepest = query.limit.saturating_add(query.offset)
+    if deepest > MOST_HITS { fail base.Error.new(.Limit, "a search $deepest hits deep, past $MOST_HITS") }
+    if query.filter is .Some(filter) { filter.check()? }
+}
+
+priv fn read_hits<T: std.Json>(mut c: sqlite.Connection, index: Index<T>, normal: str, words: Vec<Word>, query: Query) -> (Vec<RawHit>, Option<str>) needs { sqlite.Lib } fails { base.Error } {
+    let s = Snapshot.read(mut c, index.id, index.engine.norms)?
+    let read = if index.settings.typo_tolerance { correct_words(mut c, s, index.settings, index.engine.words, normal, words)? } else {
+        Corrected { words: words.clone(), text: .None }
+    }
+    let lists = lists_of(mut c, s, index.settings, read.words)?
+    let passing = query.passing(mut c, s, index.settings)?
+    let hits: Vec<RawHit> = []
+    let best = rank(mut c, s, mut lists, query.offset + query.limit, passing)?
+    for i in query.offset..best.len() { hits.push(read_hit(mut c, s, best[i].doc, score_of(best[i].points))?) }
+    (hits, read.text)
+}
+
+priv fn read_nearest<T: std.Json>(mut c: sqlite.Connection, index: Index<T>, question: Question, query: Query) -> Vec<RawHit> needs { sqlite.Lib } fails { base.Error } {
+    let s = Snapshot.read(mut c, index.id, index.engine.norms)?
+    let passing = query.passing(mut c, s, index.settings)?
+    let hits: Vec<RawHit> = []
+    let best = nearest_documents(mut c, s, question, query.offset + query.limit, passing)?
+    for i in query.offset..best.len() { hits.push(read_hit(mut c, s, best[i].doc, best[i].cosine)?) }
+    hits
+}
+
+/// The documents the filter lets through, or `.None` for all.
+priv fn Query.passing(query: Query, mut c: sqlite.Connection, s: Snapshot, settings: Settings) -> Option<Vec<u32>> needs { sqlite.Lib } fails { base.Error } {
+    let .Some(filter) = query.filter else { return .None }
+    passing_documents(mut c, s, settings, filter)?
+}
+
+priv fn read_hit(mut c: sqlite.Connection, s: Snapshot, doc: u32, score: f64) -> RawHit needs { sqlite.Lib } fails { base.Error } {
+    let (id, value) = read_document(mut c, s.index, doc)?
+    RawHit { id, value, score }
+}
+
+/// A filter that lets one document in this many through is faster the other way
+/// round: document by document.
+priv const FEW: u64 = 32
+
+priv fn rank(mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, most: u64, passing: Option<Vec<u32>>) -> Vec<Scored> needs { sqlite.Lib } fails { base.Error } {
+    if passing is .Some(docs) && docs.len() * FEW <= s.documents {
+        return best_among(mut c, s, mut lists, most, docs)?
+    }
+    best_documents(mut c, s, mut lists, most, passing)?
+}
+
+priv fn decode_hits<T: std.Json>(raw: Vec<RawHit>) -> Vec<Hit<T>> fails { base.Error } {
+    let hits: Vec<Hit<T>> = []
+    for hit in raw { hits.push(Hit { id: hit.id.clone(), value: decode<T>(hit.value, hit.id)?, score: hit.score }) }
+    hits
+}

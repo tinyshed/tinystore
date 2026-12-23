@@ -1,0 +1,84 @@
+/// The Blood side of the exchange, see run.sh. It makes the documents and the
+/// searches that src/main.rs makes.
+namespace search
+
+const EXCHANGE: str = "/work/lanes/search-exchange"
+const IDS: u64 = 600
+
+priv fn exchange_vector(mut random: Random) -> Vec<f32> {
+    [(random.below(2001).to_f32() - 1000.5) / 7.0 for _ in 0..8]
+}
+
+priv fn exchange_article(mut random: Random) -> Article {
+    let title = random_words(mut random, 5)
+    let body = random_words(mut random, 60)
+    let category: Option<str> = if random.below(4) == 0 { .None } else { .Some(CATEGORIES[random.below(4)].clone()) }
+    let price: Option<i64> = if random.below(5) == 0 { .None } else { .Some(random.below(1000).to_i64() - 100) }
+    let tags: Vec<str> = []
+    for _ in 0..random.below(3) { tags.push("t${random.below(6)}") }
+    Article { title, body, category, price, tags }
+}
+
+priv fn exchange_change(index: Index<Article>, seed: u64, rounds: u64) needs { sqlite.Lib } fails { base.Error } {
+    let random = Random.new(seed)
+    for _ in 0..rounds {
+        for _ in 0..500 {
+            let id = "d${random.below(IDS)}"
+            let value = exchange_article(mut random)
+            index.set(id, value, .Given(exchange_vector(mut random)))?
+        }
+        for _ in 0..40 { let _ = index.delete("d${random.below(IDS)}")? }
+    }
+}
+
+priv fn six_digits(score: f64) -> str {
+    let millionths = (score.abs() * 1e6).round().to_u64()
+    let digits = "${1_000_000 + millionths % 1_000_000}"
+    "${if score < 0.0 { "-" } else { "" }}${millionths / 1_000_000}.${digits[1..]}"
+}
+
+priv fn exchange_answers(index: Index<Article>) -> str needs { sqlite.Lib } fails { base.Error } {
+    let random = Random.new(9)
+    let lines = std.bytes.Bytes.new()
+    for n in 0..300 {
+        let text = random_words(mut random, 4)
+        let found = match n % 4 {
+            1 => index.search(text, Query { limit: 20, filter: .Some(.Eq { path: "category", value: .Text(CATEGORIES[random.below(4)].clone()) }) })?
+            2 => index.search(text, Query { limit: 20, filter: .Some(.Range { path: "price", bounds: Bounds { at_least: .Some(0.0), below: .Some(random.below(900).to_f64()) } }) })?
+            3 => index.nearest(exchange_vector(mut random), Query { limit: 20 })?
+            _ => index.search(text, Query { limit: 20 })?
+        }
+        let hits: Vec<str> = ["${hit.id}:${six_digits(hit.score)}" for hit in found.hits]
+        lines.push_str("$text | ${found.corrected ?? ""} | ${std.text.join(hits, " ")}\n")
+    }
+    lines.into_str() ?? ""
+}
+
+enum ExchangeStep { Build, Change, Answers(str) }
+
+priv fn exchange(folder: str, step: ExchangeStep) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    let opened = store.Store.open(std.path.join(EXCHANGE, folder), store.Options { durability: .Os })?
+    defer opened.close()
+    let search = Search.open(opened)?
+    defer search.close()
+    let options = shop()
+    options.dimensions = .Some(8)
+    let index: Index<Article> = search.index("mix", options)?
+    match step {
+        .Build => {
+            exchange_change(index, 1, 3)?
+            search.optimize()?
+            exchange_change(index, 2, 1)?
+        }
+        .Change => {
+            exchange_change(index, 3, 2)?
+            search.optimize()?
+        }
+        .Answers(file) => std.sys.write_text(std.path.join(EXCHANGE, file), exchange_answers(index)?)?
+    }
+}
+
+test "exchange: build a store" { provide { testing.Services } { exchange("stores/blood", .Build)? } }
+test "exchange: answer on a store of rust" { provide { testing.Services } { exchange("stores/rust-for-blood", .Answers("blood-on-rust.txt"))? } }
+test "exchange: change a store of rust" { provide { testing.Services } { exchange("stores/rust", .Change)? } }
+test "exchange: answer after the change" { provide { testing.Services } { exchange("stores/rust", .Answers("blood-after.txt"))? } }

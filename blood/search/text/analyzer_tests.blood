@@ -1,0 +1,75 @@
+namespace search
+
+priv fn texts(text: str) -> Vec<str> { [word.text.clone() for word in words(text)] }
+
+test "stress marks and yo go and short i stays" {
+    assert texts("Кари́бский ЁЖ йод") == ["карибский", "еж", "йод"]
+}
+
+test "unspaced scripts become pairs beside spaced words" {
+    assert texts("café 世界和平 abc") == ["cafe", "世界", "界和", "和平", "abc"]
+    assert texts("東京タワー") == ["東京", "京タ", "タワ", "ワー"]
+    assert texts("สวัสดี") == ["สวั", "วัส", "สดี"]
+    assert texts("中") == ["中"]
+}
+
+test "only cyrillic words are stemmed and only where the stem differs" {
+    let stems = [word.stem.clone() for word in words("кошки running кот")]
+    let expected: Vec<Option<str>> = [.Some("кошк"), .None, .None]
+    assert stems == expected
+}
+
+test "latin accents fold and a word keeps only its letters and digits" {
+    assert texts("Schön, Ångström! can't 4K") == ["schon", "angstrom", "cant", "4k"]
+}
+
+test "a word lies where its place in the normalized text says" {
+    let normal = normalize("Helo, Wörld 世界")
+    let places = [normal[word.from..word.to].clone() for word in words_of(normal)]
+    assert places == ["helo", "world", "世界"]
+}
+
+test "a NUL before a letter that changes form stays" {
+    assert normalize("\0ﬁ") == "\0fi"
+}
+
+// 300 random texts with the words the Rust engine found in them. See
+// generate/src/texts.rs for the format and for how to make more.
+test "random texts give the same words as in the rust" {
+    provide { std.sys.Host } {
+        assert differing_line(std.sys.Fs.read_text("search/text/testdata/words.txt")?) == ""
+    }
+}
+
+/// The first line whose words come out differently here, with what came out.
+fn differing_line(lines: str) -> str {
+    for line in lines.lines() {
+        let parts = line.split(" ")
+        let text = from_hex(parts[0])
+        let normal = normalize(text)
+        let told: Vec<str> = [parts[0].clone(), to_hex(normal)]
+        for word in words_of(normal) {
+            told.push(match word.stem {
+                .Some(stem) => "${to_hex(word.text)}>${to_hex(stem)}"
+                .None => to_hex(word.text)
+            })
+        }
+        let ours = std.text.join(told, " ")
+        if ours != line.trim() { return "$line\nours: $ours" }
+    }
+    ""
+}
+
+priv fn from_hex(text: str) -> str {
+    if text == "-" { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let _ = bytes.push_hex_decoded(text) ?? 0
+    bytes.into_str() ?? "broken"
+}
+
+priv fn to_hex(text: str) -> str {
+    if text.is_empty() { return "-" }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..text.len() { bytes.push_hex(text.byte(i).to_u64(), 2, .Lower) }
+    bytes.into_str() ?? "broken"
+}

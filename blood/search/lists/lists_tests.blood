@@ -1,0 +1,200 @@
+namespace search
+
+priv fn posting(doc: u32, times: u32, length: u32) -> Posting { Posting { doc, times, length } }
+
+priv fn random_block(mut random: Random, count: u64) -> Vec<Posting> {
+    let doc = 1 + random.below(1000).to_u32()
+    let widest: u64 = 1 << random.below(20)
+    let spread = 1 + random.below(widest)
+    let postings: Vec<Posting> = []
+    for i in 0..count {
+        if i > 0 { doc += 1 + random.below(spread).to_u32() }
+        let most: u64 = 1 << random.below(12)
+        postings.push(posting(doc, 1 + random.skewed(most).to_u32(), 1 + random.below(500).to_u32()))
+    }
+    postings
+}
+
+test "a short list and a documents keys and lengths read back as written" {
+    let postings = [posting(3, 1, 9), posting(300, 4, 120), posting(70_000, 2, 5)]
+    assert unpack_best(pack_best(postings))? == postings.to_vec()
+    // a piece can be added to by joining bytes
+    let joined = pack_piece(postings[..1], 3)
+    joined.push_bytes(pack_piece(postings[1..], 3))
+    assert unpack_piece(joined, 3)? == postings.to_vec()
+    let keys: Vec<i64> = [2, 9, 10, 4000]
+    assert unpack_keys(pack_keys(keys))? == keys
+    let lengths = [PartLength { part: Part.written(0), words: 12 }, PartLength { part: Part.stems(0), words: 3 }]
+    assert unpack_lengths(pack_lengths(lengths))? == lengths.to_vec()
+}
+
+test "bytes that break an invariant say which" {
+    let twice = [posting(5, 1, 1), posting(5, 1, 1)]
+    assert told(try unpack_best(pack_best(twice))) == "a key's postings out of order: corrupt"
+    assert told(try unpack_piece(pack_piece(twice, 5), 5)) == "a piece's postings out of order: corrupt"
+    assert told(try unpack_keys([3, 0])) == "a document's keys out of order: corrupt"
+}
+
+test "a block reads back as written at any widths" {
+    let block = Block.new()
+    for seed in 0..500 {
+        let random = Random.new(seed)
+        let count = 1 + random.below(BLOCK)
+        let written = random_block(mut random, count)
+        let bytes: Vec<u8> = []
+        pack_block(mut bytes, written)
+        block.unpack(bytes, written[0].doc)?
+        assert block.docs == [posting.doc for posting in written]
+        assert block.times == [posting.times for posting in written]
+    }
+}
+
+test "a block of the widest numbers reads back" {
+    let widest = [posting(1, std.u32.MAX, 1), posting(std.u32.MAX, 1, 1)]
+    let bytes: Vec<u8> = []
+    pack_block(mut bytes, widest)
+    let block = Block.new()
+    block.unpack(bytes, 1)?
+    assert block.docs == [1, std.u32.MAX]
+    assert block.times == [std.u32.MAX, 1]
+}
+
+test "a damaged block says what is wrong" {
+    let bytes: Vec<u8> = []
+    pack_block(mut bytes, [posting(3, 2, 1), posting(9, 1, 1)])
+    bytes.push(0)
+    let block = Block.new()
+    assert told(try block.unpack(bytes, 3)) == "a packed block: its bytes are not its count's at its widths: corrupt"
+    assert told(try block.unpack([0, 0, 40], 3)) == "a packed block: a count or a width out of bounds: corrupt"
+}
+
+priv fn entry(first: u32, last: u32, place: u16) -> Entry { Entry { first, last, bound: 1.5, average: 40, place } }
+
+priv fn two_runs(blocks: [Entry]) -> Directory {
+    Directory { runs: [Run { id: 7, first_block: 0 }, Run { id: 9, first_block: 2 }], blocks: blocks.to_vec() }
+}
+
+test "a directory reads back as written and says where each block lies" {
+    let directory = two_runs([entry(1, 90, 0), entry(95, 300, 120), entry(301, 302, 0)])
+    let bytes = directory.pack()
+    let read = Directory.unpack(bytes)?
+    assert read == directory
+    assert read.run_of(0) == 0
+    assert read.run_of(1) == 0
+    assert read.run_of(2) == 1
+    let run = Vec.filled<u8>(200, 0)
+    assert read.bytes_of(0, run)?.len() == 120
+    assert read.bytes_of(1, run)?.len() == 80
+    assert read.bytes_of(2, run[..31])?.len() == 31
+    assert Directory.unpack(Directory.new().pack())? == Directory.new()
+    bytes[0] = 2
+    assert told(try Directory.unpack(bytes)) == "a piece's directory: its version: corrupt"
+}
+
+test "a damaged directory says what is wrong" {
+    let backwards = Directory { runs: [Run { id: 1, first_block: 0 }], blocks: [entry(50, 60, 0), entry(10, 20, 9)] }
+    let bytes = backwards.pack()
+    assert told(try Directory.unpack(bytes)) == "a piece's directory: its blocks out of order: corrupt"
+    bytes.truncate(bytes.len() - 1)
+    assert told(try Directory.unpack(bytes)) == "a piece's directory: its entries are not its count's: corrupt"
+}
+
+priv fn misplaced(run: i64) -> str {
+    "run $run: a piece's directory: a block placed past the next or past its run's end: corrupt"
+}
+
+// contract: ERR-04
+test "a block placed past its run or the next says so and names its run" {
+    let directory = two_runs([entry(1, 90, 0), entry(95, 300, 500), entry(301, 302, 40)])
+    let run = Vec.filled<u8>(600, 0)
+    assert told(try directory.bytes_of(0, run[..200])) == misplaced(7)
+    assert told(try directory.bytes_of(1, run[..200])) == misplaced(7)
+    assert directory.bytes_of(0, run)?.len() == 500
+    assert told(try directory.bytes_of(2, run[..40])) == misplaced(9)
+    assert directory.bytes_of(2, run[..41])?.len() == 1
+    let backwards = two_runs([entry(1, 90, 30), entry(95, 300, 10), entry(301, 302, 0)])
+    assert told(try backwards.bytes_of(0, run[..200])) == misplaced(7)
+}
+
+test "a bound is never below what a posting of its block saturates" {
+    for seed in 0..300 {
+        let random = Random.new(seed)
+        let count = 1 + random.below(BLOCK)
+        let written = random_block(mut random, count)
+        let average = rounded_average(1.0 + random.below(400).to_f64())
+        let bound = bound_of(written, average).to_f64()
+        for posting in written { assert saturation(posting.times, posting.length, average.to_f64()) <= bound }
+    }
+}
+
+test "a bound packed at one average is never below a postings points at another" {
+    let shapes = [posting(1, 1, 0), posting(1, 1, 1), posting(1, 3, 7), posting(1, 40, 2), posting(1, 1, 65_535), posting(1, 900, 400)]
+    let scales: Vec<f64> = [0.001, 0.37, 1.0, 7.5, 312.0]
+    let packed_for: Vec<u16> = [1, 2, 13, 120, 9_000]
+    let averages: Vec<f64> = [1.0, 1.7, 12.9, 120.0, 400.0, 65_535.0]
+    for shape in shapes {
+        for packed in packed_for {
+            let bound = bound_of([shape], packed)
+            for scale in scales {
+                for average in averages {
+                    assert points(scale, shape.times, shape.length, average) <= most_points(scale, bound, packed, average)
+                }
+            }
+        }
+    }
+}
+
+test "a rarer key tells more" {
+    assert rarity(1000, 1) > rarity(1000, 10)
+    assert rarity(1000, 1000) > 0.0
+}
+
+/// Packs postings as a segment whose documents start at 10.
+priv fn packed(postings: [Posting]) -> PackedPiece fails { base.Error } {
+    let writer = PieceWriter.new(10, 5, 100)
+    for posting in postings { writer.push(posting)? }
+    writer.finish()
+}
+
+priv fn out_of_order(doc: u32) -> str { "document $doc: a key's postings out of their segment's order: corrupt" }
+
+// contract: ERR-04
+test "a writer refuses postings out of their order rather than pack them as others" {
+    let ascending = [posting(10 + i.to_u32(), 1, 5) for i in 0..150]
+    assert packed(ascending)?.count == 150
+    let back = ascending[..30].to_vec()
+    back[20].doc = 15
+    assert told(try packed(back)) == out_of_order(15)
+    // twice the same
+    back[20].doc = 29
+    assert told(try packed(back)) == out_of_order(29)
+    // before the last block
+    let across = ascending[..128].to_vec()
+    across.push(posting(100, 1, 5))
+    assert told(try packed(across)) == out_of_order(100)
+    // before the segment
+    assert told(try packed([posting(4, 1, 5)])) == out_of_order(4)
+    let none = ascending[..20].to_vec()
+    none[5].times = 0
+    assert told(try packed(none)) == "document 15: a posting of no occurrences: corrupt"
+}
+
+test "a long piece goes into several runs and each block is where its entry says" {
+    let random = Random.new(4)
+    let postings = random_block(mut random, 60_000)
+    let first = postings[0].doc
+    let writer = PieceWriter.new(first, 40, 100)
+    for posting in postings { writer.push(posting)? }
+    let packed = writer.finish()
+    let .Some(.Long { directory, best }) = packed.piece else { fail base.Error.new(.Internal, "a short piece") }
+    assert packed.runs.len() > 1
+    assert packed.next_run == 100 + packed.runs.len().to_i64()
+    assert best.len() == 10
+    let block = Block.new()
+    let docs: Vec<u32> = []
+    for i in 0..directory.blocks.len() {
+        block.unpack(directory.bytes_of(i, packed.runs[directory.run_of(i)].blocks)?, directory.blocks[i].first)?
+        docs.append_copy(block.docs)
+    }
+    assert docs == [posting.doc for posting in postings]
+}

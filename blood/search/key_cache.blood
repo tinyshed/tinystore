@@ -1,0 +1,64 @@
+/// Remembers the keys of words, so that a set asks the file only for words it
+/// has not met lately. Most words of a text are common ones.
+namespace search
+
+/// No key: real ones start at 1.
+const UNKNOWN_KEY: i64 = 0
+/// With so many words, about 5 MiB, it starts over.
+priv const MOST_KEYS: u64 = 65_536
+
+struct KeyCache { priv kept: Mutex<KeptKeys> }
+
+priv struct KeptKeys {
+    /// By index, then by word.
+    of_index: Map<i64, Map<IndexWord, i64>>
+    count: u64
+    /// How often it was cleared.
+    time: u64
+}
+
+/// Keys that a set found or made. They count only once the set is saved.
+struct LearnedKeys {
+    /// The cache's `time` when the set ran.
+    time: u64
+    index: i64
+    keys: Vec<(IndexWord, i64)>
+}
+
+fn KeyCache.new() -> KeyCache { KeyCache { kept: Mutex.new(KeptKeys { of_index: Map.new(), count: 0, time: 0 }) } }
+
+fn KeyCache.close(move cache: KeyCache) {
+    let KeyCache { kept } = move cache
+    let _ = Mutex.into_inner(move kept)
+}
+
+fn KeyCache.time(cache: KeyCache) -> u64 { cache.kept.with { mut kept => kept.time } }
+
+/// The key of each word, or `UNKNOWN_KEY`. Call it with the writer in hand: a
+/// purge deletes keys, and clears the cache while it has the writer.
+fn KeyCache.look_up(cache: KeyCache, index: i64, words: [IndexWord]) -> Vec<i64> {
+    cache.kept.with { mut kept =>
+        let .Some(known) = kept.of_index.get_view(index) else { return Vec.filled<i64>(words.len(), UNKNOWN_KEY) }
+        [known.get_cloned(word) ?? UNKNOWN_KEY for word in words]
+    }
+}
+
+fn KeyCache.clear(cache: KeyCache) {
+    cache.kept.with { mut kept =>
+        kept.of_index.clear()
+        kept.count = 0
+        kept.time += 1
+    }
+}
+
+/// Keys from before a purge are dropped: it may have deleted some of them.
+fn KeyCache.learn(cache: KeyCache, learned: LearnedKeys) {
+    if learned.keys.len() > MOST_KEYS { return }
+    if cache.kept.with({ mut kept => kept.count + learned.keys.len() > MOST_KEYS }) { cache.clear() }
+    cache.kept.with { mut kept =>
+        if kept.time != learned.time { return }
+        let place = kept.of_index.ensure(learned.index, Map.new())
+        kept.count += learned.keys.len()
+        kept.of_index.with_value_mut(place) { mut known => for (word, key) in learned.keys { known.insert(word.clone(), key) } }
+    }
+}

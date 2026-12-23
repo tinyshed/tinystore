@@ -1,0 +1,174 @@
+/// Documents ready to be saved: read, cut into words and counted.
+///
+/// This is the slow part of a set, so it happens before anyone waits for the
+/// writer. The writer only has to look up the words and store the numbers.
+namespace search
+
+/// A word of a part. The same word in two fields is two of these.
+@derive(Eq, Ord, Hash)
+struct IndexWord { part: Part, text: str }
+
+/// Documents of one index that are saved together, all or none.
+struct Batch {
+    index: i64
+    /// Every word of every document once, in order.
+    words: Vec<IndexWord>
+    documents: Vec<Prepared>
+}
+
+struct Prepared {
+    id: str
+    /// The document as it was given, in JSON.
+    value: Vec<u8>
+    words: Vec<HeldWord>
+    lengths: Vec<PartLength>
+    vector: Option<Vector>
+}
+
+/// A word of one document.
+@derive(Copy)
+struct HeldWord {
+    /// Its place among the batch's words.
+    word: u32
+    times: u32
+    /// How many words the document has in the word's part.
+    length: u32
+}
+
+/// A document as it is given.
+struct Incoming {
+    id: str
+    json: str
+    vector: DocumentVector = .Unsaid
+}
+
+/// The vector your model made of a document. An index with vectors wants you to
+/// say if there is none, because a document without one is easily forgotten
+/// and then never found by its vector.
+pub enum DocumentVector {
+    Unsaid
+    Absent
+    Given(Vec<f32>)
+}
+
+/// The longest length a part can have. It is stored in two bytes.
+priv const MOST_LENGTH: u32 = 65535
+
+fn Batch.of(index: i64, settings: Settings, documents: [Incoming]) -> Batch fails { base.Error } {
+    let words: Map<IndexWord, ()> = Map.new()
+    let prepared: Vec<Prepared> = []
+    let last = last_places(documents)
+    for i in 0..documents.len() {
+        let document = documents[i]
+        // given twice, only the later one counts
+        if last.get_cloned(document.id) != .Some(i) { continue }
+        prepared.push(prepare(document, settings, mut words) catch {
+            error => fail error.within(if documents.len() == 1 { "id \"${document.id}\"" } else { "document $i, id \"${document.id}\"" })
+        })
+    }
+    in_order(index, words.keys(), move prepared)
+}
+
+priv fn last_places(documents: [Incoming]) -> Map<str, u64> {
+    let places: Map<str, u64> = Map.with_capacity(documents.len())
+    for i in 0..documents.len() { places.insert(documents[i].id.clone(), i) }
+    places
+}
+
+priv const MOST_ID_BYTES: u64 = 1024
+/// A document is read whole for every hit.
+priv const MOST_DOCUMENT_BYTES: u64 = 1 << 20
+
+priv fn Incoming.check(document: Incoming) fails { base.Error } {
+    if document.id.is_empty() { fail base.Error.new(.Invalid, "an empty id") }
+    if document.id.len() > MOST_ID_BYTES {
+        fail base.Error.new(.Invalid, "an id of ${document.id.len()} bytes, past $MOST_ID_BYTES")
+    }
+    if document.json.len() > MOST_DOCUMENT_BYTES {
+        fail base.Error.new(.Limit, "a document of ${document.json.len()} bytes, past $MOST_DOCUMENT_BYTES")
+    }
+}
+
+priv fn prepare(document: Incoming, settings: Settings, mut words: Map<IndexWord, ()>) -> Prepared fails { base.Error } {
+    document.check()?
+    let held: Vec<HeldWord> = []
+    let lengths: Vec<PartLength> = []
+    for field in settings.fields {
+        let texts = texts_at(document.json, field.path)?
+        count_words(texts, field.number, mut words, mut held, mut lengths)
+    }
+    for filter in settings.filters {
+        let part = Part.filter(filter.number)
+        for term in move filter_terms_at(document.json, filter.path)? {
+            held.push(HeldWord { word: words.ensure(IndexWord { part, text: term }, ()).to_u32(), times: 1, length: 0 })
+        }
+    }
+    lengths.sort_by_key { length => length.part }
+    let vector = vector_of(document, settings)?
+    Prepared { id: document.id.clone(), value: std.bytes.of_str(document.json), words: held, lengths, vector }
+}
+
+/// Counts the words of a field, and their stems beside them.
+priv fn count_words(texts: [str], field: u32, mut words: Map<IndexWord, ()>, mut held: Vec<HeldWord>, mut lengths: Vec<PartLength>) {
+    let written: Vec<u64> = []
+    let stems: Vec<u64> = []
+    for text in texts {
+        for word in move search.words(text) {
+            let Word { text: as_written, stem, .. } = move word
+            if move stem is .Some(stem) { stems.push(words.ensure(IndexWord { part: Part.stems(field), text: stem }, ())) }
+            written.push(words.ensure(IndexWord { part: Part.written(field), text: as_written }, ()))
+        }
+    }
+    push_counted(Part.written(field), mut written, mut held, mut lengths)
+    push_counted(Part.stems(field), mut stems, mut held, mut lengths)
+}
+
+/// Turns the places of all words, repeated as often as they occur, into counts.
+priv fn push_counted(part: Part, mut places: Vec<u64>, mut held: Vec<HeldWord>, mut lengths: Vec<PartLength>) {
+    if places.is_empty() { return }
+    let length = std.num.min(places.len(), MOST_LENGTH.to_u64()).to_u32()
+    lengths.push(PartLength { part, words: length })
+    places.sort_u64()
+    let from: u64 = 0
+    while from < places.len() {
+        let to = from + 1
+        while to < places.len() && places[to] == places[from] { to += 1 }
+        held.push(HeldWord { word: places[from].to_u32(), times: (to - from).to_u32(), length })
+        from = to
+    }
+}
+
+/// Sorts the words, so that the writer finds them one after another in the
+/// table and not all over it. The documents then point to the new places.
+priv fn in_order(index: i64, move words: Vec<IndexWord>, move documents: Vec<Prepared>) -> Batch {
+    let order: Vec<u64> = [place for place in 0..words.len()]
+    order.sort_unstable_by { a, b => words[a].cmp(words[b]) }
+    let moved = Vec.filled<u32>(words.len(), 0)
+    for i in 0..order.len() { moved[order[i]] = i.to_u32() }
+    for document in mut documents {
+        for held in mut document.words { held.word = moved[held.word.to_u64()] }
+    }
+    Batch { index, words: [words[place].clone() for place in order], documents }
+}
+
+priv fn vector_of(document: Incoming, settings: Settings) -> Option<Vector> fails { base.Error } {
+    let given = document.vector
+    if settings.vectors is .Some(kept) {
+        match given {
+            .Given(numbers) => .Some(Vector.of(numbers, kept.dimensions.to_u64())?)
+            .Absent => .None
+            .Unsaid => fail base.Error.new(.Invalid, "the index keeps vectors: a set gives the document's vector, or says it has none")
+        }
+    } else {
+        if given is .Given(_) { fail base.Error.new(.Invalid, "a vector for an index without vectors") }
+        .None
+    }
+}
+
+/// About how many bytes the batch adds to its commit.
+fn Batch.size(batch: Batch) -> u64 {
+    let size: u64 = 0
+    for word in batch.words { size += word.text.len() + 16 }
+    for document in batch.documents { size += document.value.len() + document.words.len() * 4 }
+    size
+}

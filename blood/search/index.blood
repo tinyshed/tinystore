@@ -1,0 +1,109 @@
+/// One index: documents of one type, set by id and found by what is in them.
+namespace search
+
+/// Small and cheap to make. It borrows the `Search`, so drop it before you
+/// close.
+pub struct Index<T> {
+    priv engine: view Search
+    priv name: str
+    priv id: i64
+    priv settings: Settings
+}
+
+/// One of the documents given to `set_many`.
+pub struct Document<T> {
+    pub id: str
+    pub value: T
+    pub vector: DocumentVector = .Unsaid
+}
+
+/// Opens an index, or makes it the first time. `options` may differ from last
+/// time: weights and removed fields count at once. A new field is refused when
+/// there are documents already, because they were not read for it.
+pub fn Search.index<T: std.Json>(search: Search, name: str, options: Options) -> Index<T> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_millis()
+    let (id, settings) = try {
+        base.check_name(name)?
+        options.check()?
+        search.file.transaction { mut c => try open_index(mut c, name, options, now) }?
+    } catch { error => fail error.within("index $name") }
+    Index { engine: search, name: name.clone(), id, settings }
+}
+
+priv fn open_index(mut c: sqlite.Connection, name: str, options: Options, now: i64) -> (i64, Settings) needs { sqlite.Lib } fails { base.Error } {
+    let .Some(row) = find_index(mut c, name)? else {
+        let settings = Settings.new(options)
+        let id = insert_index(mut c, name, settings.to_json())?
+        note_opened(mut c, id, now)?
+        return (id, settings)
+    }
+    if is_being_rebuilt(mut c, row.id)? {
+        fail base.Error.new(.Invalid, "the Rust version is rebuilding the index: let it finish first")
+    }
+    if has_old_lists(mut c, row.id)? {
+        fail base.Error.new(.Invalid, "the index has lists of an old release: run the maintenance of the Rust version once")
+    }
+    let kept = Settings.from_json(row.settings)?
+    let settings = kept.changed(options, row.documents)?
+    if settings != kept { update_settings(mut c, row.id, settings.to_json())? }
+    note_opened(mut c, row.id, now)?
+    (row.id, settings)
+}
+
+/// Saves a document in place of the one with this id. The next search finds it.
+pub fn Index.set<T: std.Json>(index: Index<T>, id: str, value: T, vector: DocumentVector = .Unsaid) needs { sqlite.Lib } fails { base.Error } {
+    index.save([Incoming { id: id.clone(), json: std.json.encode(value), vector: vector.clone() }])?
+}
+
+/// What one `set_many` may hold. Everybody else's writes wait for it.
+priv const MOST_DOCUMENTS: u64 = 1000
+priv const MOST_BYTES: u64 = 16 << 20
+
+/// Saves all documents or, if one is refused, none. Much faster than one by
+/// one. At most 1000 documents and 16 MiB.
+pub fn Index.set_many<T: std.Json>(index: Index<T>, documents: [Document<T>]) needs { sqlite.Lib } fails { base.Error } {
+    if documents.is_empty() { return }
+    let incoming = [Incoming { id: document.id.clone(), json: std.json.encode(document.value), vector: document.vector.clone() } for document in documents]
+    index.save(incoming)?
+}
+
+priv fn Index.save<T: std.Json>(index: Index<T>, documents: [Incoming]) needs { sqlite.Lib } fails { base.Error } {
+    try {
+        check_size(documents)?
+        let batch = Batch.of(index.id, index.settings, documents)?
+        // only now: a write that was undone must not leave its keys behind
+        if index.engine.write(.Set(move batch))? is .Saved(learned) { index.engine.keys.learn(learned) }
+    } catch { error => fail index.within(error) }
+}
+
+priv fn check_size(documents: [Incoming]) fails { base.Error } {
+    if documents.len() > MOST_DOCUMENTS {
+        fail base.Error.new(.Limit, "a set_many of ${documents.len()} documents, past $MOST_DOCUMENTS")
+    }
+    let bytes: u64 = 0
+    for document in documents { bytes += document.json.len() }
+    if bytes > MOST_BYTES { fail base.Error.new(.Limit, "a set_many of $bytes bytes, past $MOST_BYTES") }
+}
+
+/// Returns whether there was a document with this id.
+pub fn Index.delete<T: std.Json>(index: Index<T>, id: str) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let answer = index.engine.write(.Delete { index: index.id, id: id.clone() }) catch { error => fail index.within(error) }
+    answer is .Deleted(true)
+}
+
+pub fn Index.get<T: std.Json>(index: Index<T>, id: str) -> Option<T> needs { sqlite.Lib } fails { base.Error } {
+    try {
+        let found = index.engine.read { mut c => try read_value(mut c, index.id, id) }?
+        let .Some(value) = found else { return .None }
+        .Some(decode<T>(value, id)?)
+    } catch { error => fail index.within(error) }
+}
+
+/// Turns a document's JSON back into your type.
+fn decode<T: std.Json>(value: [u8], id: str) -> T fails { base.Error } {
+    std.json.decode_bytes<T>(value) catch {
+        bad => fail base.Error.new(.Invalid, "document \"$id\" does not read as the index's type").because("$bad")
+    }
+}
+
+fn Index.within<T: std.Json>(index: Index<T>, move error: base.Error) -> base.Error { error.within("index ${index.name}") }
