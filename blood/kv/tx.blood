@@ -1,0 +1,66 @@
+/// The transaction a caller holds while `Kv.transaction` runs their code.
+///
+///     kv.transaction { mut tx => try buy(mut tx, stock, orders) }?
+///
+///     fn buy(mut tx: kv.Tx, stock: kv.Bucket<i64>, ..) {
+///         let left = stock.get_in(mut tx, "sku")? ?? 0
+///         stock.set_in(mut tx, "sku", left - 1)?
+///         ..
+///
+/// The calls that take `tx` end in `_in`. The others are refused inside a
+/// transaction: they would wait for it to end, and it would wait for them.
+///
+/// If one call fails, only that call is undone. You may catch the error and go
+/// on, or pass it up, which undoes everything.
+namespace kv
+
+/// You can only pass it on. That keeps other people's SQL out of our tables.
+pub linear struct Tx {
+    /// Ours while the transaction runs, and given back at its end.
+    priv c: sqlite.Connection
+    priv kv: view Kv
+}
+
+/// Runs `body` while nobody else writes, so what it reads stays true until it
+/// is done. Everybody else waits meanwhile: keep it short.
+pub fn Kv.transaction<T>(kv: Kv, body: (mut Tx) -> Result<T, base.Error> from {}) -> T needs { sqlite.Lib } fails { base.Error } {
+    kv.file.transaction { mut c => kv.lend(mut c, body) }?
+}
+
+priv fn Kv.lend<T>(
+    kv: Kv,
+    mut c: sqlite.Connection,
+    body: (mut Tx) -> Result<T, base.Error> from {},
+) -> Result<T, base.Error> from {} needs { sqlite.Lib } {
+    let tx = Tx { c: move c, kv }
+    let done = body(mut tx)
+    let Tx { c: back, .. } = move tx
+    c = move back
+    try {
+        let value = done?
+        kv.revision.keep(mut c)?
+        value
+    }
+}
+
+/// Runs one call's work, and undoes it if it fails. Without that, half of it
+/// could be saved if you catch the error and go on.
+fn Tx.part<T>(mut tx: Tx, scope: Scope, work: (mut sqlite.Connection) -> Result<T, base.Error> from {}) -> T needs { sqlite.Lib } fails { base.Error } {
+    tx.check(scope.kv)?
+    tx.c.nested(work)?
+}
+
+/// Reads for one call. There is nothing to undo.
+fn Tx.read<T>(mut tx: Tx, scope: Scope, look: (mut sqlite.Connection) -> Result<T, base.Error> from {}) -> T needs { sqlite.Lib } fails { base.Error } {
+    tx.check(scope.kv)?
+    look(mut tx.c)?
+}
+
+/// Refuses a handle of another store: it would write its keys into this one.
+/// And refuses everything once SQLite ended the transaction, which it does by
+/// itself after some errors: a write would be saved right away, on its own.
+priv fn Tx.check(tx: Tx, kv: Kv) needs { sqlite.Lib } fails { base.Error } {
+    // Two open stores never have the same file, since a store locks its folder.
+    if tx.kv.file.path != kv.file.path { fail base.Error.new(.Invalid, "a call in a transaction of another store") }
+    if !tx.c.in_transaction() { fail base.Error.new(.Invalid, "the transaction has ended after an error") }
+}

@@ -71,7 +71,7 @@ test "an update creates a key not there and keeps the expiry of one there" {
         let f = fixture()?
         defer f.close()
         let visits: Bucket<i64> = f.kv.bucket("visits", .Ttl(MINUTE))?
-        visits.set("ann", 1, WriteOptions { ttl: .Some(minutes(30)) })?
+        visits.set("ann", 1, WriteOptions { expires: .Some(.In(minutes(30))) })?
         assert visits.update("ann", { move count => .Some((count ?? 0) + 1) })? == .Some(2)
         assert visits.entry("ann")? is .Some(entry) && entry.expires_at == .Some(store.now_millis() + 1_800_000)
         assert visits.update("bob", { move count => .Some((count ?? 0) + 1) })? == .Some(1)
@@ -94,5 +94,36 @@ test "an update another write comes before each try gives up as a conflict" {
         assert runs.load(.Relaxed) == 8
         assert raced is .Err(error) && "$error" == "kv bucket visits: key \"ann\": other writes came first each time it was tried: conflict"
         assert visits.get("ann")? == .Some(-8)
+    }
+}
+
+// contract: KV-14
+test "an update that writes nothing answers the value its change saw" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let visits: Bucket<i64> = f.kv.bucket("visits")?
+        visits.set("ann", 1)?
+        let left = visits.update("ann", { move _ =>
+            visits.set("ann", 2) ?? ()
+            .None
+        })?
+        assert left == .Some(1)
+    }
+}
+
+// contract: KV-07
+test "an update of an idle key is a use even if it writes nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let sessions: Bucket<i64> = f.kv.bucket("sessions", .Idle(minutes(30)))?
+        sessions.set("token", 1)?
+        std.sys.Clock.Test.advance(minutes(20))
+        assert sessions.update("token", { move _ => .None })? == .Some(1)
+        std.sys.Clock.Test.advance(minutes(20))
+        assert sessions.update("token", { move count => .Some((count ?? 0) + 1) })? == .Some(2)
+        std.sys.Clock.Test.advance(minutes(20))
+        assert sessions.has("token")?
     }
 }

@@ -32,3 +32,31 @@ To do: give `cells::page` a bound in bytes and stop stepping there, as
 take. A read first would answer that case alone, at the price of one more read
 when there is something. Worth it only for callers that poll.
 **An idea, not measured.**
+
+## kv: `once` runs again for everybody who waited, if no row can hold the answer
+
+`kv/once.rs`, `Once::build`. If the answer cannot be encoded, such as
+`Some(None)`, `set` fails and `encode(..).ok()` is nothing too. The callers who
+wait are then told only that the run ended. They find nothing kept, and each
+runs the function again. KV-11 says once. The port did the same, and a test
+there showed it.
+**Known from reading the Rust. I did not run it.**
+To do: pass the error on to those who wait.
+
+## kv: a read that fails in a transaction still renews an idle key
+
+`kv/bucket.rs`, `read_cell_in`. It renews the key, and only then does the caller
+decode the value. If that is `Corrupt` and the program goes on and commits, the
+failed call has moved the expiry (DUR-02). The port did the same, and a test
+there showed it.
+**Known from reading the Rust. I did not run it.**
+To do: decode first, then renew.
+
+## kv: a damaged time lets every request through a rate limit
+
+`kv/rate_limit.rs`, `decide`. `start + n * self.interval` is not checked. With a
+`due` near `i64::MAX`, which only a damaged file has, a release build wraps to a
+negative time. That is under the limit, so the request passes. A debug build
+panics. The port stops the sums at the ends of an `i64`.
+**Known from reading the Rust. I did not run it.**
+To do: `saturating_add` and `saturating_sub` in `decide`.

@@ -21,13 +21,26 @@ pub struct Page<V> {
 /// One page of the branch's own keys, without those of the branches below it.
 /// `limit` is cut to 1..PAGE_KEYS.
 pub fn Bucket.list<V: Value>(bucket: Bucket<V>, limit: u64, after: Option<str> = .None) -> Page<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let scope = bucket.scope
-    let most = std.num.clamp(limit, 1, PAGE_KEYS)
-    let range = scope.branch.own_keys(after)
-    let now = store.now_millis()
-    let found = scope.kv.read({ mut c => try page_of_cells(mut c, scope.id, range, now, most, PAGE_BYTES) }) catch {
-        error => fail scope.at_branch(error)
+    let wanted = bucket.page_wanted(limit, after)
+    let found = bucket.scope.kv.read({ mut c => try page_of_cells(mut c, wanted) }) catch {
+        error => fail bucket.scope.at_branch(error)
     }
+    bucket.page_from(found)?
+}
+
+fn Bucket.page_wanted<V: Value>(bucket: Bucket<V>, limit: u64, after: Option<str>) -> WantedPage needs { std.sys.Clock } {
+    WantedPage {
+        bucket: bucket.scope.id
+        range: bucket.scope.branch.own_keys(after)
+        now: store.now_millis()
+        most: std.num.clamp(limit, 1, PAGE_KEYS)
+        most_bytes: PAGE_BYTES
+    }
+}
+
+/// Decodes the rows of a page. It needs no connection, so do it after the read.
+fn Bucket.page_from<V: Value>(bucket: Bucket<V>, found: FoundPage) -> Page<V> fails { base.Error } {
+    let scope = bucket.scope
     let entries: Vec<Entry<V>> = Vec.with_capacity(found.cells.len())
     for one in found.cells {
         let key = scope.branch.key_of(one.path) catch { error => fail scope.at_branch(error) }

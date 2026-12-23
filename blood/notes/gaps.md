@@ -25,12 +25,11 @@ Each line is something the Rust promises or does and the port does not.
   in the background. There is no background work here.
 - **KV-21**, encrypted buckets and answers. A name the Rust made encrypted is
   refused as holding something else.
-- **KV-02**, the same rows: tested with the shared vectors, not yet with a file
-  of the Rust's. JSON of floats is written by Blood's own library, and its digits
-  were not compared with the Rust's.
 - **KV-11**, a run that is abandoned: a bug that stops the program takes the run
   with it, so there is nobody left to let the key go.
 - **KV-14** is per call: `update` has no form inside a transaction.
+- **A value column that holds a text or a float**, which only a hand-edited file
+  has, is read as bytes. The Rust calls it corrupt.
 - **An answer of `once` that could not be saved** is not logged. `fetch` says so
   with `kept: false`, and `run` does not.
 - **Renewals of idle keys** are written by the read itself, so now and then a

@@ -45,15 +45,17 @@ pub fn RateLimit.allow(limit: RateLimit, key: str, n: u64 = 1) -> Allowance need
         let error = base.Error.new(.Invalid, "$n requests at once: ask for 1 to ${limit.rate.burst}, the burst")
         fail limit.scope.at_key(key, error)
     }
-    let write = Write.Allow { target: limit.scope.target(key)?, rate: limit.rate, n: n.to_i64(), nanos: store.now_nanos() }
+    let (target, nanos) = limit.target_now(key)?
+    let write = Write.Allow { target, rate: limit.rate, n: n.to_i64(), nanos }
     limit.scope.write(key, move write)?.allowance()?
 }
 
 /// Whether one request would pass now. Uses nothing.
 pub fn RateLimit.peek(limit: RateLimit, key: str) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let found = limit.scope.look(key, store.now_millis())?
+    let (target, nanos) = limit.target_now(key)?
+    let found = limit.scope.look(key, target)?
     let due = number_in(found) catch { error => fail limit.scope.at_key(key, error) }
-    let (allowance, _) = limit.rate.decide(due, store.now_nanos(), 1)
+    let (allowance, _) = limit.rate.decide(due, nanos, 1)
     allowance
 }
 
@@ -62,14 +64,21 @@ pub fn RateLimit.reset(limit: RateLimit, key: str) needs { sqlite.Lib, std.sys.C
     let _ = limit.scope.delete(key)?
 }
 
-/// Carries out `Write.Allow`. A refused request changes nothing, so it does
-/// not wait for the disk.
+/// The key, and the same moment in nanoseconds: a rate may be finer than a
+/// millisecond.
+priv fn RateLimit.target_now(limit: RateLimit, key: str) -> (Target, i64) needs { std.sys.Clock } fails { base.Error } {
+    let nanos = store.now_nanos()
+    (Target { bucket: limit.scope.id, path: limit.scope.path(key)?, now: nanos / 1_000_000 }, nanos)
+}
+
+/// Carries out `Write.Allow`. A refused request writes nothing, but it still
+/// waits for its turn, and for the disk if others in the same commit wrote.
 fn allow(mut c: sqlite.Connection, revision: Revision, target: Target, rate: Rate, n: i64, nanos: i64) -> Allowance needs { sqlite.Lib } fails { base.Error } {
-    let due = number_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let due = number_in(live_cell(mut c, target)?)?
     let (allowance, next) = rate.decide(due, nanos, n)
     if allowance.ok {
         // Once its next request is due, a key is like one never seen.
-        put_at(mut c, revision, target, .Int(next), round_up_to_millis(next))?
+        put_over(mut c, revision, target, .Set(.Some(round_up_to_millis(next))), .Int(next))?
     }
     allowance
 }
@@ -82,16 +91,17 @@ fn allow(mut c: sqlite.Connection, revision: Revision, target: Target, rate: Rat
 ///     now 0, due 30 ms:  next is 40 ms, past 30 ms: try again in 10 ms
 fn Rate.decide(rate: Rate, due: i64, now: i64, n: i64) -> (Allowance, i64) {
     let start = std.num.max(due, now)
-    // Saturating, because `due` comes from the file and could be anything.
+    // Saturating, because `due` comes from the file and could be anything, and
+    // an overflow would stop the program.
     let next = start.saturating_add(n * rate.interval)
-    let most = now + rate.burst * rate.interval
+    let most = now.saturating_add(rate.burst * rate.interval)
     if next <= most {
         let left = ((most - next) / rate.interval).to_u64()
         return (Allowance { ok: true, left, retry_at: .None, windows: [] }, next)
     }
     // `start` is past `most` if the burst was bigger before, or the clock went back.
-    let left = (std.num.max(most - start, 0) / rate.interval).to_u64()
-    let retry_at = round_up_to_millis(now.saturating_add(next - most))
+    let left = (std.num.max(most.saturating_sub(start), 0) / rate.interval).to_u64()
+    let retry_at = round_up_to_millis(now.saturating_add(next.saturating_sub(most)))
     (Allowance { ok: false, left, retry_at: .Some(retry_at), windows: [] }, due)
 }
 

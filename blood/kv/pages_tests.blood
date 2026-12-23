@@ -49,7 +49,7 @@ test "a count is the keys all walks and never an expired or a cleared one" {
         assert sessions.count()? == 0
         sessions.set("a", 1)?
         sessions.set("b", 2)?
-        sessions.set("short", 3, WriteOptions { ttl: .Some(SECOND) })?
+        sessions.set("short", 3, WriteOptions { expires: .Some(.In(SECOND)) })?
         let branch = sessions.under("42")?
         branch.set("phone", 4)?
         branch.under("old")?.set("tablet", 5)?

@@ -22,7 +22,8 @@ fn find_or_add_name(mut c: sqlite.Connection, name: str, role: str) -> (i64, str
 fn last_revision(mut c: sqlite.Connection) -> i64 needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement("select value from _tinystore_kv_meta where name = 'revision'")?
     defer select.reset()
-    let _ = select.step("the revision")?
+    // Starting again from 0 would give out versions that are already used.
+    if !select.step("the revision")? { fail base.Error.new(.Corrupt, "the file has lost its revision") }
     select.int_at(0)
 }
 

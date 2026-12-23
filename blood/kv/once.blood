@@ -42,7 +42,7 @@ pub fn Once.under<V: Value>(once: Once<V>, owner: str) -> Once<V> fails { base.E
 /// answer. An error is not kept: the next caller tries again. So if "card
 /// declined" should stay, return it as a value.
 ///
-/// If the answer cannot be saved, you and those who waited still get it.
+/// If the answer cannot be saved, you still get it, and so do those who waited.
 /// `fetch` tells you when that happens.
 pub fn Once.run<V: Value>(once: Once<V>, key: str, work: () -> Result<V, base.Error> from {}) -> V needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let Fetched { value, .. } = once.fetch(key, work)?
@@ -59,15 +59,16 @@ pub fn Once.fetch<V: Value>(once: Once<V>, key: str, work: () -> Result<V, base.
             .Yours => break
             .Ended(.Look) => continue
             .Ended(.Unsaved(row)) => return just_done(once.answers.decode(key, row)?, false)
+            .Ended(.Lost(error)) => fail once.answers.scope.at_key(key, error)
         }
     }
-    let unsaved: Option<Row> = .None
-    defer once.answers.scope.kv.runs.release(place, unsaved)
+    let ended = Ended.Look
+    defer once.answers.scope.kv.runs.release(place, ended)
     // Somebody may have finished between our look and our claim.
     if once.kept(key)? is .Some(answer) { return answer }
     let value = work()?
-    unsaved = once.save(key, value)
-    just_done(value, unsaved.is_none())
+    ended = once.save(key, value)
+    just_done(value, ended is .Look)
 }
 
 /// The kept answer, without doing any work.
@@ -82,28 +83,35 @@ pub fn Once.delete<V: Value>(once: Once<V>, key: str) -> bool needs { sqlite.Lib
 
 /// Forgets every answer of this branch and of those below it. Work that is
 /// going on now still keeps its answer when it ends.
-pub fn Once.clear<V: Value>(once: Once<V>) needs { sqlite.Lib } fails { base.Error } {
+pub fn Once.clear<V: Value>(once: Once<V>) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     once.answers.clear()?
 }
 
 priv fn Once.kept<V: Value>(once: Once<V>, key: str) -> Option<Fetched<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let .Some(entry) = once.answers.entry(key)? else { return .None }
-    let Entry { value, expires_at, .. } = move entry
-    .Some(Fetched { value, age: age_of(expires_at, once.keep, store.now_millis()), kept: true })
+    let answers = once.answers
+    let target = answers.scope.target(key)?
+    let .Some(cell) = answers.scope.look(key, target)? else { return .None }
+    let value = answers.decode(key, cell.row)?
+    .Some(Fetched { value, age: age_of(cell.expires, once.keep, target.now), kept: true })
 }
 
 /// The file has when an answer ends, not when it was made, so we count back.
 priv fn age_of(expires_at: Option<i64>, keep: std.time.Duration, now: i64) -> std.time.Duration {
     let whole = to_millis(keep)
-    let left = (expires_at ?? now.saturating_add(whole)) - now
-    std.time.millis(std.num.clamp(whole - left, 0, whole))
+    let left = (expires_at ?? now.saturating_add(whole)).saturating_sub(now)
+    let age = std.num.clamp(whole.saturating_sub(left), 0, whole)
+    std.time.nanos(age.to_u64().saturating_mul(1_000_000))
 }
 
-/// Returns the row if it could not be saved, for those who wait for it. The
-/// work is done, so failing now would only make somebody do it twice.
-priv fn Once.save<V: Value>(once: Once<V>, key: str, value: V) -> Option<Row> needs { sqlite.Lib, std.sys.Clock } {
-    if (try once.answers.set(key, value)).is_ok() { return .None }
-    (try Value.to_row(value)).ok()
+/// The work is done, so an answer that cannot be saved is no error for the one
+/// who did it: they would only do it twice. Those who wait get the answer from
+/// us, or an error if no row can hold it.
+priv fn Once.save<V: Value>(once: Once<V>, key: str, value: V) -> Ended needs { sqlite.Lib, std.sys.Clock } {
+    if (try once.answers.set(key, value)).is_ok() { return .Look }
+    match try Value.to_row(value) {
+        .Ok(row) => .Unsaved(row)
+        .Err(error) => .Lost(error)
+    }
 }
 
 /// The key among all names and branches.

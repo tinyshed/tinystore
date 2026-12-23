@@ -39,11 +39,11 @@ priv const SELECT_LIVE: str = "select c.version, c.expires, c.value, b.value fro
     left join _tinystore_kv_spilled as b on b.id = c.spill
     where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
 
-fn live_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
+fn live_cell(mut c: sqlite.Connection, target: Target) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement(SELECT_LIVE)?
     defer select.reset()
-    bind_key(select, bucket, path)?
-    select.int(3, now)?
+    bind_target(select, target)?
+    select.int(3, target.now)?
     if !select.step("a read")? { return .None }
     .Some(Cell { version: select.int_at(0), expires: select.int_or_null_at(1), row: row_at(select, 2) })
 }
@@ -51,11 +51,11 @@ fn live_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> Opt
 priv const SELECT_HAS: str = "select 1 from _tinystore_kv_cells as c
     where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
 
-fn has_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+fn has_cell(mut c: sqlite.Connection, target: Target) -> bool needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement(SELECT_HAS)?
     defer select.reset()
-    bind_key(select, bucket, path)?
-    select.int(3, now)?
+    bind_target(select, target)?
+    select.int(3, target.now)?
     select.step("a read")?
 }
 
@@ -63,11 +63,11 @@ priv const SELECT_CURRENT: str = "select c.version, c.expires, c.spill,
     (c.expires is null or c.expires > ?3) and not $HIDDEN
     from _tinystore_kv_cells as c where c.bucket = ?1 and c.path = ?2"
 
-fn current_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], now: i64) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
+fn current_cell(mut c: sqlite.Connection, target: Target) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement(SELECT_CURRENT)?
     defer select.reset()
-    bind_key(select, bucket, path)?
-    select.int(3, now)?
+    bind_target(select, target)?
+    select.int(3, target.now)?
     if !select.step("the key's old value")? { return .None }
     .Some(Current {
         version: select.int_at(0)
@@ -85,16 +85,9 @@ priv const REPLACE_CELL: str = "insert into _tinystore_kv_cells as c (bucket, pa
 
 /// Writes a small value without looking at the old one. Returns false and does
 /// nothing if the old one is big.
-fn replace_cell(
-    mut c: sqlite.Connection,
-    bucket: i64,
-    path: [u8],
-    version: i64,
-    expires: Option<i64>,
-    row: Row,
-) -> bool needs { sqlite.Lib } fails { base.Error } {
+fn replace_cell(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, row: Row) -> bool needs { sqlite.Lib } fails { base.Error } {
     let insert = c.statement(REPLACE_CELL)?
-    bind_cell(insert, bucket, path, version, expires, row)?
+    bind_cell(insert, target, version, expires, row)?
     insert.run("a write")? > 0
 }
 
@@ -112,18 +105,10 @@ priv const REPLACE_VALUE: str = "insert into _tinystore_kv_cells as c (bucket, p
 
 /// Like `replace_cell`, but a key that is there keeps its expiry, and only a
 /// new one takes `expires`.
-fn replace_value(
-    mut c: sqlite.Connection,
-    bucket: i64,
-    path: [u8],
-    version: i64,
-    expires: Option<i64>,
-    row: Row,
-    now: i64,
-) -> bool needs { sqlite.Lib } fails { base.Error } {
+fn replace_value(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, row: Row) -> bool needs { sqlite.Lib } fails { base.Error } {
     let insert = c.statement(REPLACE_VALUE)?
-    bind_cell(insert, bucket, path, version, expires, row)?
-    insert.int(6, now)?
+    bind_cell(insert, target, version, expires, row)?
+    insert.int(6, target.now)?
     insert.run("a write")? > 0
 }
 
@@ -133,31 +118,25 @@ priv const WRITE_CELL: str = "insert into _tinystore_kv_cells (bucket, path, ver
         version = excluded.version, expires = excluded.expires, value = excluded.value, spill = excluded.spill"
 
 /// Writes a value of any size. Delete the old big value first, if there was one.
-fn write_cell(
-    mut c: sqlite.Connection,
-    bucket: i64,
-    path: [u8],
-    version: i64,
-    expires: Option<i64>,
-    row: Row,
-) needs { sqlite.Lib } fails { base.Error } {
+fn write_cell(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, row: Row) needs { sqlite.Lib } fails { base.Error } {
     let big = add_if_big(mut c, row)?
     let insert = c.statement(WRITE_CELL)?
-    bind_cell(insert, bucket, path, version, expires, if big.is_some() { Row.Nothing } else { row.clone() })?
+    bind_cell(insert, target, version, expires, row)?
+    if big.is_some() { insert.null(5)? }
     insert.int_or_null(6, big)?
     let _ = insert.run("a write")?
 }
 
-fn remove_cell(mut c: sqlite.Connection, bucket: i64, path: [u8], big: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
+fn remove_cell(mut c: sqlite.Connection, target: Target, big: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
     let delete = c.statement("delete from _tinystore_kv_cells where bucket = ?1 and path = ?2")?
-    bind_key(delete, bucket, path)?
+    bind_target(delete, target)?
     let _ = delete.run("a delete")?
     if big is .Some(id) { delete_big(mut c, id)? }
 }
 
-fn set_expires(mut c: sqlite.Connection, bucket: i64, path: [u8], expires: i64) needs { sqlite.Lib } fails { base.Error } {
+fn set_expires(mut c: sqlite.Connection, target: Target, expires: i64) needs { sqlite.Lib } fails { base.Error } {
     let update = c.statement("update _tinystore_kv_cells set expires = ?3 where bucket = ?1 and path = ?2")?
-    bind_key(update, bucket, path)?
+    bind_target(update, target)?
     update.int(3, expires)?
     let _ = update.run("an expiry")?
 }
@@ -181,21 +160,21 @@ priv const GONE: str = "(c.expires <= ?6 or $HIDDEN)"
 fn add_to_cell(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, n: i64) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
     let insert = c.statement(ADD)?
     defer insert.reset()
-    bind_cell(insert, target.bucket, target.path, version, expires, .Int(n))?
+    bind_cell(insert, target, version, expires, .Int(n))?
     insert.int(6, target.now)?
     if insert.step("an add")? { .Some(insert.int_at(0)) } else { .None }
 }
 
 /// Moves the expiry on, but only if nobody wrote the key since we read it and
-/// it is still alive. Returns whether it did.
-fn renew_cell(mut c: sqlite.Connection, renewal: Renewal) -> bool needs { sqlite.Lib } fails { base.Error } {
+/// it is still alive `now`, when we write. Returns whether it did.
+fn renew_cell(mut c: sqlite.Connection, renewal: Renewal, now: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
     let update = c.statement("update _tinystore_kv_cells set expires = ?5
     where bucket = ?1 and path = ?2 and version = ?3 and expires = ?4 and expires > ?6")?
-    bind_key(update, renewal.bucket, renewal.path)?
+    bind_target(update, renewal.target)?
     update.int(3, renewal.version)?
     update.int(4, renewal.seen)?
     update.int(5, renewal.expires)?
-    update.int(6, renewal.now)?
+    update.int(6, now)?
     update.run("a renewal")? > 0
 }
 
@@ -203,6 +182,14 @@ priv const SELECT_PAGE: str = "select c.path, c.version, c.expires, c.value, b.v
     left join _tinystore_kv_spilled as b on b.id = c.spill
     where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and not $HIDDEN
     order by c.path limit cast(?5 as integer)"
+
+struct WantedPage {
+    bucket: i64
+    range: Range
+    now: i64
+    most: u64
+    most_bytes: u64
+}
 
 struct FoundCell {
     path: Vec<u8>
@@ -217,26 +204,19 @@ struct FoundPage {
 
 /// The live cells of a range in order. Stops at `most` of them, or before the
 /// one whose value would not fit into `most_bytes`. The first always fits.
-fn page_of_cells(
-    mut c: sqlite.Connection,
-    bucket: i64,
-    range: Range,
-    now: i64,
-    most: u64,
-    most_bytes: u64,
-) -> FoundPage needs { sqlite.Lib } fails { base.Error } {
+fn page_of_cells(mut c: sqlite.Connection, page: WantedPage) -> FoundPage needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement(SELECT_PAGE)?
     defer select.reset()
-    bind_range(select, bucket, range, now, most)?
+    bind_range(select, page.bucket, page.range, page.now, page.most)?
     let cells: Vec<FoundCell> = []
     let bytes: u64 = 0
     while select.step("a page")? {
         let cell = Cell { version: select.int_at(1), expires: select.int_or_null_at(2), row: row_at(select, 3) }
         bytes += cell.row.size()
-        if bytes > most_bytes && !cells.is_empty() { return FoundPage { cells, more: true } }
+        if bytes > page.most_bytes && !cells.is_empty() { return FoundPage { cells, more: true } }
         cells.push(FoundCell { path: select.bytes_at(0), cell })
     }
-    FoundPage { more: cells.len() == most, cells }
+    FoundPage { more: cells.len() == page.most, cells }
 }
 
 priv const COUNT_LIVE: str = "select count(*), max(path) from (select c.path as path from _tinystore_kv_cells as c
@@ -273,15 +253,12 @@ fn bind_key(statement: sqlite.Statement, bucket: i64, path: [u8]) needs { sqlite
     statement.blob(2, path)?
 }
 
-priv fn bind_cell(
-    statement: sqlite.Statement,
-    bucket: i64,
-    path: [u8],
-    version: i64,
-    expires: Option<i64>,
-    row: Row,
-) needs { sqlite.Lib } fails { base.Error } {
-    bind_key(statement, bucket, path)?
+priv fn bind_target(statement: sqlite.Statement, target: Target) needs { sqlite.Lib } fails { base.Error } {
+    bind_key(statement, target.bucket, target.path)?
+}
+
+priv fn bind_cell(statement: sqlite.Statement, target: Target, version: i64, expires: Option<i64>, row: Row) needs { sqlite.Lib } fails { base.Error } {
+    bind_target(statement, target)?
     statement.int(3, version)?
     statement.int_or_null(4, expires)?
     match row {

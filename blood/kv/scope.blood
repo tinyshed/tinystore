@@ -55,19 +55,19 @@ fn Scope.path(scope: Scope, key: str) -> Vec<u8> fails { base.Error } {
 }
 
 /// Saves a write. An error names the key.
-fn Scope.write(scope: Scope, key: str, move write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+fn Scope.write(scope: Scope, key: str, move write: Write) -> Answer needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     scope.kv.write(move write) catch { error => fail scope.at_key(key, error) }
 }
 
-/// The key as a write needs it.
+/// The key as the SQL needs it, and the time of the call. Make one for each
+/// call, so that all of the call sees the same time.
 fn Scope.target(scope: Scope, key: str, if_version: Option<Version> = .None) -> Target needs { std.sys.Clock } fails { base.Error } {
     Target { bucket: scope.id, path: scope.path(key)?, now: store.now_millis(), if_version }
 }
 
 /// Reads a live key and changes nothing.
-fn Scope.look(scope: Scope, key: str, now: i64) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
-    let path = scope.path(key)?
-    scope.kv.read({ mut c => try live_cell(mut c, scope.id, path, now) }) catch { error => fail scope.at_key(key, error) }
+fn Scope.look(scope: Scope, key: str, target: Target) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
+    scope.kv.read({ mut c => try live_cell(mut c, target) }) catch { error => fail scope.at_key(key, error) }
 }
 
 /// Returns whether the key was there.
@@ -76,7 +76,7 @@ fn Scope.delete(scope: Scope, key: str, if_version: Option<Version> = .None) -> 
 }
 
 /// Deletes the branch and everything below it.
-fn Scope.clear(scope: Scope) needs { sqlite.Lib } fails { base.Error } {
+fn Scope.clear(scope: Scope) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let _ = scope.kv.write(scope.clear_write()) catch { error => fail scope.at_branch(error) }
 }
 

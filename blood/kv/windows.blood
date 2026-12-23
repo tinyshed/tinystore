@@ -24,7 +24,7 @@ fn decide_use(windows: Vec<Window>, used: Vec<Used>, now: i64, n: u64) -> (Allow
     let retry_at: Option<i64> = .None
     for i in 0..windows.len() {
         if !has_room(windows[i].limit, next[i].count, asked) {
-            retry_at = .Some(std.num.max(retry_at ?? 0, next[i].resets))
+            retry_at = .Some(std.num.max(retry_at ?? std.i64.MIN, next[i].resets))
         }
     }
     let ok = retry_at.is_none()

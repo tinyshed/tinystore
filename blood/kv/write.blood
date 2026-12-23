@@ -2,7 +2,7 @@
 ///
 /// A write is a value because many callers share one commit: whoever commits
 /// runs the writes of the others too. So a write carries all it needs, the
-/// time included.
+/// time included. Only a renewal looks at the clock again.
 namespace kv
 
 enum Write {
@@ -45,9 +45,7 @@ struct Target {
 /// A longer life for a key that was read. It says which cell was read, so that
 /// a key written again meanwhile keeps the expiry it got.
 struct Renewal {
-    bucket: i64
-    path: Vec<u8>
-    now: i64
+    target: Target
     version: i64
     /// The expiry the cell had.
     seen: i64
@@ -55,12 +53,13 @@ struct Renewal {
 }
 
 /// Carries one write out. The only place that knows them all.
-fn apply(mut c: sqlite.Connection, revision: Revision, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+fn apply(mut c: sqlite.Connection, revision: Revision, write: Write) -> Answer needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     match write {
-        .Put(put) => .Bool(put.apply(mut c, revision)?)
+        .Put(one) => .Bool(put(mut c, revision, one)?)
         .Delete(target) => .Bool(delete(mut c, target)?)
         .Expire { target, expires } => .Bool(expire(mut c, target, expires)?)
-        .Renew(renewal) => .Bool(renew_cell(mut c, renewal)?)
+        // It may have waited for the writer, and the key may have expired by now.
+        .Renew(renewal) => .Bool(renew_cell(mut c, renewal, store.now_millis())?)
         .Add { target, n, expires } => .Sum(add(mut c, revision, target, n, expires)?)
         .Allow { target, rate, n, nanos } => .Allowance(allow(mut c, revision, target, rate, n, nanos)?)
         .Use { target, windows, n } => .Allowance(use_quota(mut c, revision, target, windows, n)?)
@@ -117,7 +116,7 @@ priv fn wrong_answer() -> base.Error { base.Error.new(.Internal, "a write answer
 
 /// The key's cell, if it is there and at the version asked for.
 fn live_target(mut c: sqlite.Connection, target: Target) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
-    let live = only_live(current_cell(mut c, target.bucket, target.path, target.now)?)
+    let live = only_live(current_cell(mut c, target)?)
     check_version(version_of(live), target.if_version)?
     live
 }
@@ -142,13 +141,13 @@ fn check_version(found: Option<i64>, wanted: Option<Version>) fails { base.Error
 
 priv fn delete(mut c: sqlite.Connection, target: Target) -> bool needs { sqlite.Lib } fails { base.Error } {
     let .Some(live) = live_target(mut c, target)? else { return false }
-    remove_cell(mut c, target.bucket, target.path, live.big)?
+    remove_cell(mut c, target, live.big)?
     true
 }
 
 priv fn expire(mut c: sqlite.Connection, target: Target, expires: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
     if live_target(mut c, target)?.is_none() { return false }
-    set_expires(mut c, target.bucket, target.path, expires)?
+    set_expires(mut c, target, expires)?
     true
 }
 

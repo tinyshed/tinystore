@@ -6,7 +6,7 @@ priv const MOST_TRIES: u64 = 8
 
 /// Writes what `change` makes of the value under `key`. `change` gets nothing
 /// if there is no value, and nothing is written if it returns nothing. Returns
-/// the value the key has now.
+/// the value it wrote, or the one it left as it was.
 ///
 /// If somebody writes the key in between, `change` runs again on the new
 /// value, so it must not do anything else. After eight tries: `Conflict`.
@@ -18,16 +18,14 @@ pub fn Bucket.update<V: Value>(
     change: (move Option<V>) -> Option<V> from {},
 ) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     for _ in 0..MOST_TRIES {
-        let found = bucket.entry(key)?
-        let version: Option<Version> = if found is .Some(entry) { .Some(entry.version) } else { .None }
-        let value: Option<V> = match move found {
-            .Some(entry) => {
-                let Entry { value, .. } = move entry
-                .Some(value)
-            }
-            .None => .None
+        let target = bucket.scope.target(key)?
+        let found = bucket.scope.look(key, target)?
+        let .Some(changed) = change(bucket.value_in(key, found)?) else {
+            // It was read, and an idle key lives longer for that.
+            if found is .Some(cell) { let _ = bucket.renewed(key, move target, cell) }
+            return bucket.value_in(key, found)?
         }
-        let .Some(changed) = change(move value) else { return bucket.get(key)? }
+        let version: Option<Version> = if found is .Some(cell) { .Some(Version { revision: cell.version }) } else { .None }
         if bucket.write_over(key, changed, version)? { return .Some(changed) }
     }
     fail bucket.scope.at_key(key, base.Error.new(.Conflict, "other writes came first each time it was tried"))
@@ -41,4 +39,8 @@ priv fn Bucket.write_over<V: Value>(bucket: Bucket<V>, key: str, value: V, versi
     if written is .Err(error) && error.kind == .Conflict { return false }
     written?
     true
+}
+
+priv fn Bucket.value_in<V: Value>(bucket: Bucket<V>, key: str, found: Option<Cell>) -> Option<V> fails { base.Error } {
+    if found is .Some(cell) { .Some(bucket.decode(key, cell.row)?) } else { .None }
 }

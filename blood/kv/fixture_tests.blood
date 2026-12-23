@@ -45,7 +45,7 @@ fn Fixture.fill<V: Value>(f: Fixture, bucket: Bucket<V>, count: u64, expires: Op
 }
 
 priv fn fill(mut c: sqlite.Connection, revision: Revision, scope: Scope, count: u64, expires: Option<i64>) needs { sqlite.Lib } fails { base.Error } {
-    for n in 0..count { write_cell(mut c, scope.id, scope.path("$n")?, revision.next(), expires, .Int(1))? }
+    for n in 0..count { write_cell(mut c, Target { bucket: scope.id, path: scope.path("$n")?, now: 0 }, revision.next(), expires, .Int(1))? }
     revision.keep(mut c)?
 }
 
@@ -56,3 +56,8 @@ struct Session {
 }
 
 priv fn session(user: i64) -> Json<Session> { Json { value: Session { user, device: "phone" } } }
+
+fn Fixture.reopen_and_close(move f: Fixture) needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    let again = f.reopen()?
+    again.close()
+}

@@ -161,3 +161,35 @@ test "an answer says its age" {
         assert kept.age == minutes(7)
     }
 }
+
+// contract: KV-11
+test "an answer that no row can hold is not called kept and its work is done once" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let odd: Once<Option<()>> = f.kv.once("odd")?
+        let runs = Atomic.new(0i64)
+        let kept = Atomic.new(0u64)
+        let refused = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2, 3]) { _ =>
+            let answer = try odd.fetch("k", { =>
+                let _ = runs.fetch_add(1, .SeqCst)
+                until_waiting(f.kv, 3)
+                .Ok(.Some(()))
+            })
+            match answer {
+                .Ok(done) => if done.kept { let _ = kept.fetch_add(1, .Relaxed) }
+                .Err(error) => if error.kind == .Invalid { let _ = refused.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert kept.load(.Relaxed) == 0
+        assert runs.load(.SeqCst) == 1
+        assert refused.load(.Relaxed) == 3
+    }
+}
+
+test "the age of an answer kept for the longest time is a number" {
+    let longest = std.time.nanos(std.u64.MAX)
+    assert age_of(.Some(0), longest, std.i64.MAX).ns > 0
+    assert age_of(.Some(std.i64.MAX), longest, -5) == std.time.seconds(0)
+}

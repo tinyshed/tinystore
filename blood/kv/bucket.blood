@@ -24,14 +24,21 @@ pub struct Bucket<V> {
     priv expiry: Expiry
 }
 
+/// When one key should expire.
+@derive(Copy)
+pub enum Expires {
+    /// This long from now.
+    In(std.time.Duration)
+    /// At this time, in milliseconds since 1970. In the past is fine: the key is
+    /// then gone at once.
+    At(i64)
+}
+
 /// What a write may ask for besides the value.
 @derive(Copy)
 pub struct WriteOptions {
-    /// Expire this long from now.
-    pub ttl: Option<std.time.Duration> = .None
-    /// Expire at this time, in milliseconds since 1970. In the past is fine:
-    /// the key is then gone at once.
-    pub expires_at: Option<i64> = .None
+    /// Instead of what the bucket says.
+    pub expires: Option<Expires> = .None
     /// Write only if the key is still at this version, else fail `Conflict`.
     pub if_version: Option<Version> = .None
 }
@@ -60,24 +67,31 @@ pub fn Bucket.under<V: Value>(bucket: Bucket<V>, owner: str) -> Bucket<V> fails 
 }
 
 pub fn Bucket.get<V: Value>(bucket: Bucket<V>, key: str) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let .Some(cell) = bucket.read(key)? else { return .None }
-    .Some(bucket.decode(key, cell.row)?)
+    let target = bucket.scope.target(key)?
+    let .Some(cell) = bucket.scope.look(key, target)? else { return .None }
+    let value = bucket.decode(key, cell.row)?
+    let _ = bucket.renewed(key, move target, cell)
+    .Some(value)
 }
 
 /// The value with its version and expiry.
 pub fn Bucket.entry<V: Value>(bucket: Bucket<V>, key: str) -> Option<Entry<V>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let .Some(cell) = bucket.read(key)? else { return .None }
-    .Some(bucket.entry_of(key.clone(), cell)?)
+    let target = bucket.scope.target(key)?
+    let .Some(cell) = bucket.scope.look(key, target)? else { return .None }
+    let entry = bucket.entry_of(key.clone(), cell)?
+    entry.expires_at = bucket.renewed(key, move target, cell)
+    .Some(entry)
 }
 
+/// Asking for an idle key counts as using it.
 pub fn Bucket.has<V: Value>(bucket: Bucket<V>, key: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    // Asking for an idle key counts as using it.
-    if bucket.expiry is .Idle(_) { return bucket.read(key)?.is_some() }
-    let path = bucket.scope.path(key)?
-    let now = store.now_millis()
-    bucket.scope.kv.read({ mut c => try has_cell(mut c, bucket.scope.id, path, now) }) catch {
-        error => fail bucket.scope.at_key(key, error)
+    let target = bucket.scope.target(key)?
+    if bucket.expiry is .Idle(_) {
+        let .Some(cell) = bucket.scope.look(key, target)? else { return false }
+        let _ = bucket.renewed(key, move target, cell)
+        return true
     }
+    bucket.scope.kv.read({ mut c => try has_cell(mut c, target) }) catch { error => fail bucket.scope.at_key(key, error) }
 }
 
 /// Writes a value. A key that is there keeps its expiry, unless the bucket is
@@ -96,87 +110,51 @@ pub fn Bucket.delete<V: Value>(bucket: Bucket<V>, key: str, if_version: Option<V
     bucket.scope.delete(key, if_version)?
 }
 
-/// Reads a key and deletes it. If several callers try, one of them gets the
-/// value. A value of the wrong type is an error and stays.
-pub fn Bucket.take<V: Value>(bucket: Bucket<V>, key: str, if_version: Option<Version> = .None) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    // We read first and delete only what we read. If somebody else came in
-    // between, look again: that costs nothing when there is nothing to take.
-    loop {
-        let found = bucket.scope.look(key, store.now_millis())?
-        let version: Option<i64> = if found is .Some(cell) { .Some(cell.version) } else { .None }
-        check_version(version, if_version) catch { error => fail bucket.scope.at_key(key, error) }
-        let .Some(cell) = found else { return .None }
-        let value = bucket.decode(key, cell.row)?
-        let taken = try bucket.delete(key, .Some(Version { revision: cell.version }))
-        if taken is .Err(error) && error.kind == .Conflict { continue }
-        let _ = taken?
-        return .Some(value)
-    }
-}
-
-/// Makes a key expire `ttl` from now. Returns whether the key was there.
-pub fn Bucket.expire<V: Value>(bucket: Bucket<V>, key: str, ttl: std.time.Duration, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    bucket.scope.write(key, bucket.expire_write(key, ttl, if_version)?)?.bool()?
+/// Gives a key a new expiry. Returns whether the key was there.
+pub fn Bucket.expire<V: Value>(bucket: Bucket<V>, key: str, expires: Expires, if_version: Option<Version> = .None) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    bucket.scope.write(key, bucket.expire_write(key, expires, if_version)?)?.bool()?
 }
 
 /// Deletes every key of this branch and of those below it. All of them are gone
 /// at once, however many there are.
-pub fn Bucket.clear<V: Value>(bucket: Bucket<V>) needs { sqlite.Lib } fails { base.Error } {
+pub fn Bucket.clear<V: Value>(bucket: Bucket<V>) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     bucket.scope.clear()?
 }
 
 /// The write that `set` and `create` make.
 fn Bucket.put_write<V: Value>(bucket: Bucket<V>, key: str, value: V, options: WriteOptions, only_new: bool) -> Write needs { std.sys.Clock } fails { base.Error } {
-    let now = store.now_millis()
-    let path = bucket.scope.path(key)?
+    let target = bucket.scope.target(key, options.if_version)?
     let put = try {
         let row = Value.to_row(value)?
         check_size(row)?
-        Put {
-            bucket: bucket.scope.id
-            path
-            row
-            now
-            only_new
-            if_version: options.if_version
-            expires: new_expiry(bucket.expiry, options, now)?
-        }
+        let expires = new_expiry(bucket.expiry, options, target.now)?
+        Put { target, row, only_new, expires }
     } catch { error => fail bucket.scope.at_key(key, error) }
     .Put(put)
 }
 
-fn Bucket.expire_write<V: Value>(bucket: Bucket<V>, key: str, ttl: std.time.Duration, if_version: Option<Version>) -> Write needs { std.sys.Clock } fails { base.Error } {
+fn Bucket.expire_write<V: Value>(bucket: Bucket<V>, key: str, expires: Expires, if_version: Option<Version>) -> Write needs { std.sys.Clock } fails { base.Error } {
     let target = bucket.scope.target(key, if_version)?
-    let expires = after(target.now, ttl)
-    .Expire { target, expires }
+    let at = expires.at(target.now)
+    .Expire { target, expires: at }
 }
 
-/// Reads a live key. Reading an idle key makes it live longer.
-priv fn Bucket.read<V: Value>(bucket: Bucket<V>, key: str) -> Option<Cell> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let now = store.now_millis()
-    let .Some(cell) = bucket.scope.look(key, now)? else { return .None }
-    if bucket.renewal_of(key, cell, now)? is .Some(renewal) {
-        let expires = renewal.expires
-        // The value is read already, so a renewal that fails is not worth an
-        // error: the next read tries again.
-        let renewed = try { bucket.scope.write(key, .Renew(renewal))?.bool()? } catch { base.Error { .. } => false }
-        if renewed { cell.expires = .Some(expires) }
-    }
-    .Some(cell)
+/// Reading an idle key makes it live longer. Returns the expiry it has now.
+fn Bucket.renewed<V: Value>(bucket: Bucket<V>, key: str, move target: Target, cell: Cell) -> Option<i64> needs { sqlite.Lib, std.sys.Clock } {
+    let .Some(renewal) = bucket.renewal_of(move target, cell) else { return cell.expires }
+    let expires = renewal.expires
+    // The value is read already, so a renewal that fails is not worth an error:
+    // the next read tries again.
+    let done = try { bucket.scope.write(key, .Renew(renewal))?.bool()? } catch { base.Error { .. } => false }
+    if done { .Some(expires) } else { cell.expires }
 }
 
 /// What to write if reading this cell should make it live longer.
-fn Bucket.renewal_of<V: Value>(bucket: Bucket<V>, key: str, cell: Cell, now: i64) -> Option<Renewal> fails { base.Error } {
+fn Bucket.renewal_of<V: Value>(bucket: Bucket<V>, move target: Target, cell: Cell) -> Option<Renewal> {
     let .Idle(term) = bucket.expiry else { return .None }
-    let .Some(seen) = renewal_due(cell, term, now) else { return .None }
-    .Some(Renewal {
-        bucket: bucket.scope.id
-        path: bucket.scope.path(key)?
-        now
-        version: cell.version
-        seen
-        expires: after(now, term)
-    })
+    let .Some(seen) = renewal_due(cell, term, target.now) else { return .None }
+    let expires = after(target.now, term)
+    .Some(Renewal { target, version: cell.version, seen, expires })
 }
 
 fn Bucket.decode<V: Value>(bucket: Bucket<V>, key: str, row: Row) -> V fails { base.Error } {

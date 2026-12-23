@@ -31,7 +31,7 @@ pub fn Counters.add(counters: Counters, key: str, n: i64) -> i64 needs { sqlite.
 }
 
 pub fn Counters.get(counters: Counters, key: str) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let found = counters.scope.look(key, store.now_millis())?
+    let found = counters.scope.look(key, counters.scope.target(key)?)?
     number_in(found) catch { error => fail counters.scope.at_key(key, error) }
 }
 
@@ -41,7 +41,7 @@ pub fn Counters.delete(counters: Counters, key: str) -> bool needs { sqlite.Lib,
 }
 
 /// Deletes every counter of this branch and of those below it.
-pub fn Counters.clear(counters: Counters) needs { sqlite.Lib } fails { base.Error } {
+pub fn Counters.clear(counters: Counters) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     counters.scope.clear()?
 }
 

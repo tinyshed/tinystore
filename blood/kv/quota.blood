@@ -48,10 +48,10 @@ pub fn Quota.allow(quota: Quota, key: str, n: u64 = 1) -> Allowance needs { sqli
 
 /// Whether one more use would pass now. Uses nothing.
 pub fn Quota.peek(quota: Quota, key: str) -> Allowance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let now = store.now_millis()
-    let found = quota.scope.look(key, now)?
+    let target = quota.scope.target(key)?
+    let found = quota.scope.look(key, target)?
     let used = used_in(found) catch { error => fail quota.scope.at_key(key, error) }
-    let (allowance, _) = decide_use(quota.windows, used, now, 0)
+    let (allowance, _) = decide_use(quota.windows, used, target.now, 0)
     allowance
 }
 
@@ -68,7 +68,7 @@ pub fn Quota.reset(quota: Quota, key: str) needs { sqlite.Lib, std.sys.Clock } f
 
 /// Carries out `Write.Use`.
 fn use_quota(mut c: sqlite.Connection, revision: Revision, target: Target, windows: Vec<Window>, n: u64) -> Allowance needs { sqlite.Lib } fails { base.Error } {
-    let used = used_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let used = used_in(live_cell(mut c, target)?)?
     let (allowance, next) = decide_use(windows, used, target.now, n)
     if allowance.ok { save_used(mut c, revision, target, next)? }
     allowance
@@ -76,16 +76,16 @@ fn use_quota(mut c: sqlite.Connection, revision: Revision, target: Target, windo
 
 /// Carries out `Write.Refund`.
 fn refund_quota(mut c: sqlite.Connection, revision: Revision, target: Target, n: u64) needs { sqlite.Lib } fails { base.Error } {
-    let used = used_in(live_cell(mut c, target.bucket, target.path, target.now)?)?
+    let used = used_in(live_cell(mut c, target)?)?
     let next = refunded(used, target.now, n)
     if !next.is_empty() { save_used(mut c, revision, target, next)? }
 }
 
 /// The row goes away by itself when the last window ends.
 priv fn save_used(mut c: sqlite.Connection, revision: Revision, target: Target, used: Vec<Used>) needs { sqlite.Lib } fails { base.Error } {
-    let last: i64 = 0
+    let last = std.i64.MIN
     for one in used { last = std.num.max(last, one.resets) }
-    put_at(mut c, revision, target, .Bytes(used_to_json(used)), last)?
+    put_over(mut c, revision, target, .Set(.Some(last)), .Bytes(used_to_json(used)))?
 }
 
 priv fn used_in(found: Option<Cell>) -> Vec<Used> fails { base.Error } {

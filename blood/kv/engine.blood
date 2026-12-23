@@ -13,8 +13,6 @@ pub linear struct Kv {
     priv revision: Revision
     /// The work `once` does right now.
     priv runs: Runs
-    /// The thread that runs `transaction` now, or 0.
-    priv transaction_on: Atomic<u64>
 }
 
 pub fn Kv.open(store: store.Store) -> Kv needs { sqlite.Lib } fails { base.Error } {
@@ -22,7 +20,7 @@ pub fn Kv.open(store: store.Store) -> Kv needs { sqlite.Lib } fails { base.Error
     errdefer file.close()
     file.migrate("kv", migrations())?
     let last = file.read { mut c => try last_revision(mut c) }?
-    Kv { file, revision: Revision.after(last), runs: Runs.new(), transaction_on: Atomic.new(0) }
+    Kv { file, revision: Revision.after(last), runs: Runs.new() }
 }
 
 pub fn Kv.close(move kv: Kv) needs { sqlite.Lib } {
@@ -32,7 +30,7 @@ pub fn Kv.close(move kv: Kv) needs { sqlite.Lib } {
 }
 
 /// Saves one write, together with others that arrive at the same time.
-fn Kv.write(kv: Kv, move write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+fn Kv.write(kv: Kv, move write: Write) -> Answer needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let bytes = write.size()
     kv.file.write(
         move write,

@@ -61,7 +61,7 @@ test "of two transactions taking the last item one gets it" {
     }
 }
 
-priv fn buy(mut tx: sqlite.Connection, stock: Bucket<i64>, orders: Bucket<str>, buyer: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+priv fn buy(mut tx: Tx, stock: Bucket<i64>, orders: Bucket<str>, buyer: str) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let left = stock.get_in(mut tx, "sku")? ?? 0
     if left < 1 { return false }
     stock.set_in(mut tx, "sku", left - 1)?
@@ -140,7 +140,7 @@ test "a key call inside a transaction commits with it" {
         let .Some(seen) = notes.entry("a")? else { fail base.Error.new(.NotFound, "a") }
         let at_seen = WriteOptions { if_version: .Some(seen.version) }
         let stale = try f.kv.transaction({ mut tx => try {
-            notes.set_in(mut tx, "b", "new", WriteOptions { ttl: .Some(MINUTE) })?
+            notes.set_in(mut tx, "b", "new", WriteOptions { expires: .Some(.In(MINUTE)) })?
             notes.set_in(mut tx, "a", "two", at_seen)?
             notes.set_in(mut tx, "a", "three", at_seen)?
         } })
@@ -173,5 +173,104 @@ test "a read of an idle key in a transaction renews it" {
         assert f.kv.transaction({ mut tx => try sessions.has_in(mut tx, "token") })?
         std.sys.Clock.Test.advance(minutes(20))
         assert sessions.has("token")?
+    }
+}
+
+// contract: KV-05
+test "a handle is refused in the transaction of another store even if both have one" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let other = fixture()?
+        defer other.close()
+        let here: Bucket<i64> = f.kv.bucket("a")?
+        let there: Bucket<i64> = other.kv.bucket("a")?
+        there.set("k", 1)?
+        let mixed = f.kv.transaction { _ => .Ok(try other.kv.transaction({ mut inner => try here.set_in(mut inner, "k", 99) })) }?
+        assert testing.kind_of(mixed) == .Some(base.Kind.Invalid)
+        assert there.get("k")? == .Some(1)
+    }
+}
+
+// contract: DUR-02
+test "a call after sqlite ended the transaction is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Bucket<i64> = f.kv.bucket("notes")?
+        let hits = f.kv.counters("hits")?
+        notes.set("a", 1)?
+        let refused = Atomic.new(0u64)
+        let _ = try f.kv.transaction({ mut tx => try {
+            tx.c.batch("rollback")?
+            if (try notes.get_in(mut tx, "a")).is_err() { let _ = refused.fetch_add(1, .Relaxed) }
+            if (try hits.get_in(mut tx, "a")).is_err() { let _ = refused.fetch_add(1, .Relaxed) }
+            if (try notes.set_in(mut tx, "a", 2)).is_err() { let _ = refused.fetch_add(1, .Relaxed) }
+        } })
+        assert refused.load(.Relaxed) == 3
+        assert notes.get("a")? == .Some(1)
+    }
+}
+
+// contract: DUR-02
+test "a take in a transaction that cannot read the value changes nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let texts: Bucket<str> = f.kv.bucket("mixed", .Idle(minutes(30)))?
+        texts.set("a", "text")?
+        let first = f.kv.read({ mut c => try testing.number(mut c, "select expires from _tinystore_kv_cells") })?
+        std.sys.Clock.Test.advance(minutes(20))
+        let numbers: Bucket<i64> = f.kv.bucket("mixed", .Idle(minutes(30)))?
+        let kinds = f.kv.transaction { mut tx =>
+            .Ok((testing.kind_of(try numbers.take_in(mut tx, "a")), testing.kind_of(try numbers.get_in(mut tx, "a"))))
+        }?
+        assert kinds.0 == .Some(base.Kind.Corrupt) && kinds.1 == .Some(base.Kind.Corrupt)
+        assert f.kv.read({ mut c => try testing.number(mut c, "select expires from _tinystore_kv_cells") })? == first
+    }
+}
+
+test "a take in a transaction takes the row even if the key expires meanwhile" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes", .Ttl(std.time.millis(1)))?
+        codes.set("code", 42)?
+        // From here the clock moves on by a millisecond each time we look at it.
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        assert f.kv.transaction({ mut tx => try codes.take_in(mut tx, "code") })? == .Some(42)
+        assert f.rows("cells")? == 0
+    }
+}
+
+test "a transaction lists what it wrote" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let items: Bucket<i64> = f.kv.bucket("items")?
+        items.set("a", 1)?
+        let page = f.kv.transaction { mut tx => try {
+            items.set_in(mut tx, "b", 2)?
+            items.set_in(mut tx, "c", 3)?
+            items.list_in(mut tx, 2)?
+        } }?
+        assert page.entries.len() == 2
+        assert page.entries[1].value == 2
+        assert page.next == .Some("b")
+    }
+}
+
+// contract: KV-05
+test "a take in a transaction asks for a version too" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let codes: Bucket<i64> = f.kv.bucket("codes")?
+        codes.set("a", 1)?
+        let .Some(seen) = codes.entry("a")? else { fail base.Error.new(.NotFound, "a") }
+        codes.set("a", 2)?
+        let stale = try f.kv.transaction({ mut tx => try codes.take_in(mut tx, "a", .Some(seen.version)) })
+        assert testing.kind_of(stale) == .Some(base.Kind.Conflict)
+        assert codes.get("a")? == .Some(2)
     }
 }

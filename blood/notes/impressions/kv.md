@@ -37,6 +37,10 @@ the skill that same night.
 
 ## Where it made the code better
 
+- **A `Tx` that owns the connection.** `Tx { c: move c, kv }`, run the caller's
+  code, `c = move back`. The compiler makes sure it comes back on every path. It
+  worked at the first try.
+
 - **Writes as values.** All of kv's changes are one enum of eleven cases and one
   `match`. In the Rust they are closures in the files of each handle.
 - **Overflow stops the program.** Rounding 292 years up to a millisecond
@@ -45,8 +49,9 @@ the skill that same night.
 
 ## Missed from Rust
 
-- Methods on a transaction that remember the transaction. The `_in` functions
-  repeat every signature once more.
+- A transaction that a bucket can hold on to. A struct cannot have a `mut` field:
+  "mutability goes before the parameter name". So the `_in` functions repeat
+  every signature once more.
 - Short signatures. `needs { sqlite.Lib, std.sys.Clock } fails { base.Error }`
   stands on almost every function and pushes most of them past 120 columns.
 

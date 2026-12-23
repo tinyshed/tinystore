@@ -28,7 +28,7 @@ pub fn Kv.maintain(kv: Kv) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fa
 }
 
 /// Repeats a write that deletes a batch until it finds less than a full one.
-priv fn Kv.sweep(kv: Kv, write: Write) -> u64 needs { sqlite.Lib } fails { base.Error } {
+priv fn Kv.sweep(kv: Kv, write: Write) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let total: u64 = 0
     for _ in 0..MOST_BATCHES {
         let deleted = kv.write(write.clone())?.count()?

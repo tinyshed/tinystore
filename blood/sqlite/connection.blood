@@ -188,7 +188,7 @@ priv fn is_new(mut c: Connection) -> bool needs { Lib } fails { base.Error } {
 }
 
 /// False if SQLite cancelled the transaction, or if undoing it failed.
-fn Connection.in_transaction(c: Connection) -> bool needs { Lib } { !c.broken && !c.is_idle() }
+pub fn Connection.in_transaction(c: Connection) -> bool needs { Lib } { !c.broken && !c.is_idle() }
 
 /// Moves the whole WAL into the file. Returns false if a read was still in the
 /// way after `patience_ms`.

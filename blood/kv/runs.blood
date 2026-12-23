@@ -21,6 +21,8 @@ enum Ended {
     Look
     /// The answer could not be saved. Here it is.
     Unsaved(Row)
+    /// The work is done, but its answer is nothing we can pass on.
+    Lost(base.Error)
 }
 
 /// What `claim` says.
@@ -47,18 +49,17 @@ fn Runs.claim(runs: Runs, key: Vec<u8>) -> Claim fails { base.Error } {
     }
 }
 
-/// Lets the key go and tells everybody who waits. `unsaved` is the answer if
-/// it could not be saved.
-fn Runs.release(runs: Runs, key: Vec<u8>, unsaved: Option<Row>) {
-    let ended = runs.running.with { mut running => take_run(mut running, key) }
+/// Lets the key go and tells everybody who waits how it ended.
+fn Runs.release(runs: Runs, key: Vec<u8>, ended: Ended) {
+    let run = runs.running.with { mut running => take_run(mut running, key) }
     // Outside the lock: the others wake up and take it at once.
-    if move ended is .Some(run) { tell_all(move run, unsaved) }
+    if move run is .Some(done) { tell_all(move done, ended) }
 }
 
 /// Call it when nobody can be at work any more.
 fn Runs.close(move runs: Runs) {
     let Runs { running } = move runs
-    Vec.drain_with(Mutex.into_inner(move running)) { move run => tell_all(move run, .None) }
+    Vec.drain_with(Mutex.into_inner(move running)) { move run => tell_all(move run, .Look) }
 }
 
 @derive(Copy)
@@ -85,10 +86,10 @@ priv fn take_run(mut running: Vec<Run>, key: Vec<u8>) -> Option<Run> {
     .None
 }
 
-priv fn tell_all(move run: Run, unsaved: Option<Row>) {
+priv fn tell_all(move run: Run, ended: Ended) {
     let Run { waiting, .. } = move run
     Vec.drain_with(move waiting) { move sink =>
-        let _ = sink.try_send(if unsaved is .Some(row) { .Unsaved(row.clone()) } else { .Look })
+        let _ = sink.try_send(ended.clone())
         sink.release()
     }
 }

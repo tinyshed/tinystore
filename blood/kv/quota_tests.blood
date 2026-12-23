@@ -170,3 +170,11 @@ test "a quotas row is json with its windows in order" {
     assert (try used_from_json(b"[1]")).is_err()
     assert (try used_from_json(b"{\"a\":[1]}")).is_err()
 }
+
+test "a quota counts before 1970 too" {
+    let windows: Vec<Window> = [window("second", 1, std.time.seconds(1))]
+    let used: Vec<Used> = [Used { name: "second", count: 1, resets: -9000 }]
+    let (refused, _) = decide_use(windows, used, -10_000, 1)
+    assert !refused.ok
+    assert refused.retry_at == .Some(-9000)
+}

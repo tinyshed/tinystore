@@ -130,3 +130,11 @@ test "a time from a damaged file does not stop the program" {
     assert !refused.ok
     assert refused.left == 0
 }
+
+test "a limit is safe at both ends of time" {
+    let rate = Rate { interval: 10, burst: 3 }
+    let (before_1970, _) = rate.decide(std.i64.MAX, -100, 1)
+    assert !before_1970.ok
+    let (at_the_end, _) = rate.decide(0, std.i64.MAX - 5, 1)
+    assert at_the_end.ok
+}

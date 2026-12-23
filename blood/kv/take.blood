@@ -1,0 +1,37 @@
+/// Reading a key and deleting it in one step.
+namespace kv
+
+/// If several callers take a key, one of them gets the value. A value of the
+/// wrong type is an error and stays.
+pub fn Bucket.take<V: Value>(bucket: Bucket<V>, key: str, if_version: Option<Version> = .None) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let scope = bucket.scope
+    let target = scope.target(key, if_version)?
+    let found = scope.look(key, target)?
+    let version: Option<i64> = if found is .Some(cell) { .Some(cell.version) } else { .None }
+    check_version(version, if_version) catch { error => fail scope.at_key(key, error) }
+    // Asking a key that is not there again and again never needs the writer.
+    let .Some(cell) = found else { return .None }
+    let value = bucket.decode(key, cell.row)?
+    let deleted = try scope.delete(key, .Some(Version { revision: cell.version }))
+    if !(deleted is .Err(error) && error.kind == .Conflict) {
+        let _ = deleted?
+        return .Some(value)
+    }
+    // Somebody wrote the key in between. They could do so again and again, so
+    // now we keep everybody out while we take it.
+    scope.kv.file.transaction({ mut c => try take_cell<V>(mut c, target) }) catch { error => fail scope.at_key(key, error) }
+}
+
+/// Like `take`, in a transaction.
+pub fn Bucket.take_in<V: Value>(bucket: Bucket<V>, mut tx: Tx, key: str, if_version: Option<Version> = .None) -> Option<V> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let target = bucket.scope.target(key, if_version)?
+    tx.part(bucket.scope, { mut c => try take_cell<V>(mut c, target) }) catch { error => fail bucket.scope.at_key(key, error) }
+}
+
+priv fn take_cell<V: Value>(mut c: sqlite.Connection, target: Target) -> Option<V> needs { sqlite.Lib } fails { base.Error } {
+    let .Some(live) = live_target(mut c, target)? else { return .None }
+    let .Some(cell) = live_cell(mut c, target)? else { return .None }
+    let value: V = Value.from_row(cell.row)?
+    remove_cell(mut c, target, live.big)?
+    .Some(value)
+}
