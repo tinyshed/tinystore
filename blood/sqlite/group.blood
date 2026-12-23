@@ -31,7 +31,25 @@ struct Line<W, R> {
     priv waiting: std.sync.Channel<Waiting<W, R>>
     /// Someone leads right now.
     priv led: Atomic<bool>
+    priv rush: Rush
 }
+
+/// How many writes the next commit may expect, and until when it waits for
+/// them.
+///
+/// The callers a commit answers often write again at once. But they need a
+/// moment, and a leader that starts without them leaves them to the commit
+/// after. So 64 callers would split into two groups of 32 for good, and every
+/// wait for the disk would save half of what it could.
+struct Rush {
+    priv expected: Atomic<u64>
+    /// By `std.perf.now_ns`.
+    priv until: Atomic<u64>
+}
+
+/// Waiting this part of a commit's time costs little and can double the next.
+priv const WAIT_SHARE: u64 = 4
+priv const MOST_WAIT_NS: u64 = 2_000_000
 
 /// The writes that go into one commit. The first one is the leader's own, so
 /// there is one caller fewer than there are writes.
@@ -41,7 +59,7 @@ struct Batch<W, R> {
 }
 
 fn Line.new<W: std.Portable + std.Storable, R: std.Portable + std.Storable>() -> Line<W, R> {
-    Line { waiting: std.sync.Channel.unbounded(), led: Atomic.new(false) }
+    Line { waiting: std.sync.Channel.unbounded(), led: Atomic.new(false), rush: Rush { expected: Atomic.new(0), until: Atomic.new(0) } }
 }
 
 /// True if nobody leads, and then you do.
@@ -83,13 +101,30 @@ fn Line.leave<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(li
     }
 }
 
+/// Notes how the commit went, so that the next one knows whom to wait for:
+/// the `answered` callers and those in line. `took_ns` is how long it took.
+fn Line.committed<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, answered: u64, took_ns: u64) {
+    line.rush.expected.store(line.len() + answered, .Release)
+    line.rush.until.store(std.perf.now_ns() + std.num.min(took_ns / WAIT_SHARE, MOST_WAIT_NS), .Release)
+}
+
+/// The next write in line. Waits for one a little if this batch is smaller
+/// than what we expect.
+priv fn Line.next<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, have: u64) -> Option<Waiting<W, R>> {
+    if line.waiting.try_recv() is .Ok(next) { return .Some(move next) }
+    if have >= line.rush.expected.load(.Acquire) { return .None }
+    let left = std.u64.saturating_sub(line.rush.until.load(.Acquire), std.perf.now_ns())
+    if left == 0 { return .None }
+    line.waiting.recv_timeout(left).ok()
+}
+
 /// Starts a batch with the leader's own write and adds those in line.
 fn Line.batch<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, move own: W, bytes: u64) -> Batch<W, R> {
     let batch = Batch<W, R> { writes: Vec.new<W>(), callers: Vec.new_linear() }
     batch.writes.push(move own)
     let total = bytes
     while batch.writes.len() < MOST_WRITES && total < MOST_BYTES {
-        let .Ok(next) = line.waiting.try_recv() else { break }
+        let .Some(next) = line.next(batch.writes.len()) else { break }
         let Waiting { write, bytes: size, caller } = move next
         total = std.u64.saturating_add(total, size)
         batch.writes.push(move write)

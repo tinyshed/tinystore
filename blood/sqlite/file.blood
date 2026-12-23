@@ -114,7 +114,9 @@ priv fn File.lead<W: std.Portable + std.Storable, R: std.Portable + std.Storable
     // The writer first: more writes get in line while we wait for it.
     let c = file.take_writer() catch { error => { file.line.pass_lead(); fail error } }
     let Batch { writes, callers } = file.line.batch(move own, bytes)
+    let began = std.perf.now_ns()
     let answers = commit_batch(mut c, writes, apply, finish)
+    file.line.committed(writes.len(), std.perf.now_ns() - began)
     file.put_back(move c)
     file.line.pass_lead()
     answer_all(move callers, move answers)

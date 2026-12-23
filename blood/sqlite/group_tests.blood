@@ -10,3 +10,38 @@ test "a caller that leaves just as it is told to lead passes the lead on" {
     line.leave(move news)
     assert !line.is_led()
 }
+
+test "a leader waits for the callers that the last commit answered, but not when it comes late" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let line: Line<u64, u64> = Line.new()
+        defer line.close()
+        assert line.try_lead()
+        line.committed(2, 0)
+        // Longer than a commit ever waits, so that a slow machine passes too.
+        line.rush.until.store(std.perf.now_ns() + 10_000_000_000, .Release)
+        let sizes = std.tasks.par_map([0u64, 1]) { who =>
+            if who == 0 { lead_once(line) } else { follow_late(line) }
+        }
+        assert sizes == [2u64, 0]
+        // A commit that took no time leaves no time to wait.
+        line.committed(64, 0)
+        assert lead_once(line) == 1
+    }
+}
+
+/// Leads one commit, answers everybody, and returns how many writes it had.
+priv fn lead_once(line: Line<u64, u64>) -> u64 {
+    let Batch { writes, callers } = line.batch(1, 8)
+    let _ = answer_all(move callers, [Result<u64, base.Error>.Ok(write) for write in writes])
+    writes.len()
+}
+
+/// Gets in line when the leader has begun to wait, and hears its own write
+/// back.
+priv fn follow_late(line: Line<u64, u64>) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(20))
+    match try line.wait(7, 8) {
+        .Ok(.Done(answer)) => if answer is .Ok(7) { 0 } else { 100 }
+        _ => 100
+    }
+}
