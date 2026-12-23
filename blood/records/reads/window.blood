@@ -1,0 +1,179 @@
+/// A window: the part of a read that one look at the file fetches.
+///
+///     pick rows by their times -> skip blocks -> copy the bodies    in the file
+///     expand -> find the events -> put them in order                after it
+///
+/// We never expand anything while the file is open for reading, because a long
+/// read keeps the WAL from shrinking.
+///
+/// A window ends where the next row begins. Rows overlap in time, but every
+/// event before that edge is in a row we have.
+namespace records
+
+/// One look at the file takes at most so many rows, and stops after so many
+/// bytes.
+priv const MOST_ROWS: u64 = 1024
+priv const MOST_BYTES: u64 = 16_777_216
+
+struct Window {
+    rows: Vec<WindowRow>
+    /// What the blocks of each segment share, by the segment's id. Never keep it
+    /// for the next window: a merge in between writes the segment anew.
+    shared: Map<i64, Shared>
+    /// The range that this window has completely.
+    done: Range
+    /// The rest of the read's range, or nothing if this was all.
+    rest: Option<Range>
+}
+
+struct WindowRow { row: Picked, body: Vec<u8> }
+
+/// What a window takes from the file.
+priv struct Fetched {
+    rows: Vec<WindowRow>
+    shared: Map<i64, Vec<u8>>
+    /// The time where the first row we left out begins.
+    edge: Option<i64>
+}
+
+/// Fetches rows from where `left` begins until they have `events` events.
+fn Records.next_window(records: Records, asked: Asked, left: Range, events: u64, mut expander: Expander) -> Window needs { sqlite.Lib } fails { base.Error } {
+    let fetched = records.file.read { mut c => try fetch(mut c, asked, left, events) }?
+    let shared: Map<i64, Shared> = []
+    for segment in fetched.shared.keys() {
+        let .Some(body) = fetched.shared.get_view(segment) else { continue }
+        let own = read_shared(body.view_of(), mut expander) catch { error => fail error.within("segment $segment") }
+        shared.insert(segment, move own)
+    }
+    let Fetched { rows, edge, .. } = move fetched
+    let .Some(at) = edge else { return Window { rows, shared, done: left, rest: .None } }
+    if asked.newest {
+        Window { rows, shared, done: Range { first: at + 1, last: left.last }, rest: .Some(Range { first: left.first, last: at }) }
+    } else {
+        Window { rows, shared, done: Range { first: left.first, last: at - 1 }, rest: .Some(Range { first: at, last: left.last }) }
+    }
+}
+
+priv fn fetch(mut c: sqlite.Connection, asked: Asked, left: Range, events: u64) -> Fetched needs { sqlite.Lib } fails { base.Error } {
+    let picked: Vec<Picked> = []
+    let edge = pick_rows(mut c, asked, left, events, mut picked)?
+    let fetched = Fetched { rows: [], shared: [], edge }
+    for row in picked {
+        fetched.rows.push(WindowRow { row, body: select_body(mut c, row)? })
+        if row.is_block && !fetched.shared.contains(row.segment) {
+            fetched.shared.insert(row.segment, select_shared(mut c, row.segment)?)
+        }
+    }
+    fetched
+}
+
+/// Takes rows until there are enough. Returns where the next one begins.
+///
+/// A row that begins before the range is always taken, however many there are.
+/// So the edge lies inside the range, and the next window makes progress.
+priv fn pick_rows(mut c: sqlite.Connection, asked: Asked, left: Range, most_events: u64, mut picked: Vec<Picked>) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let skipper = BlockSkipper { segments: [] }
+    let events: u64 = 0
+    let bytes: u64 = 0
+    let walk = RowWalk.start(mut c, asked.rows_in(left))?
+    defer walk.end()
+    while walk.next()? is .Some(row) {
+        let begins = if asked.newest { row.last_at } else { row.first_at }
+        let inside = if asked.newest { begins < left.last } else { begins > left.first }
+        if inside && (events >= most_events || picked.len() >= MOST_ROWS || bytes >= MOST_BYTES) { return .Some(begins) }
+        if row.is_block && skipper.skips(mut c, asked, row)? { continue }
+        picked.push(row)
+        events += row.events
+        bytes += row.bytes
+    }
+    .None
+}
+
+/// Tells which blocks can't have what a read looks for, without fetching them.
+priv struct BlockSkipper {
+    /// Whether a segment has the names and keys, for those we asked already.
+    segments: Map<i64, bool>
+}
+
+priv fn BlockSkipper.skips(mut skipper: BlockSkipper, mut c: sqlite.Connection, asked: Asked, block: Picked) -> bool needs { sqlite.Lib } fails { base.Error } {
+    if asked.filter.names.is_empty() && asked.filter.trace.is_none() && asked.filter.conditions.is_empty() { return false }
+    let has_all = match skipper.segments.get_cloned(block.segment) {
+        .Some(known) => known
+        .None => {
+            let has_all = segment_has_all(mut c, asked.filter, block.segment)?
+            skipper.segments.insert(block.segment, has_all)
+            has_all
+        }
+    }
+    if !has_all { return true }
+    if asked.filter.trace is .Some(trace) {
+        if !may_hold(select_trace_filter(mut c, block.id)?, bloom_hash(trace.bytes)) { return true }
+    }
+    for skip in asked.skips { if lacks_values(mut c, skip, block)? { return true } }
+    false
+}
+
+/// Whether a segment has one of the names, and every key an event must have.
+priv fn segment_has_all(mut c: sqlite.Connection, filter: Filter, segment: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let named = filter.names.is_empty()
+    for name in filter.names { if !named { named = segment_has_key(mut c, segment, NAME_KEY, name)? } }
+    if !named { return false }
+    for condition in filter.conditions {
+        if !condition.needs_key() { continue }
+        let has = segment_has_key(mut c, segment, FIELD_KEY, condition.key)? || segment_has_key(mut c, segment, CONTEXT_KEY, condition.key)?
+        if !has { return false }
+    }
+    true
+}
+
+/// The filter knows only fields, so a segment with the key in a context can't
+/// be judged by it.
+priv fn lacks_values(mut c: sqlite.Connection, skip: SkipValues, block: Picked) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let .Some(filter) = select_field_filter(mut c, block.id, skip.key)? else { return false }
+    for hash in skip.hashes { if may_hold(filter, hash) { return false } }
+    !segment_has_key(mut c, block.segment, CONTEXT_KEY, skip.key)?
+}
+
+/// What a row's events must lie in: the part of the read that this window has
+/// completely, without what the row's stream doesn't keep any more.
+fn Asked.range_of(asked: Asked, row: Picked, done: Range) -> Range {
+    let keeps_from = if asked.streams.get_view(row.stream) is .Some(stream) { stream.keeps_from } else { std.i64.MAX }
+    Range { first: std.num.max(done.first, keeps_from), last: done.last }
+}
+
+/// The events of a row that a read looks for.
+fn Window.events_of(window: Window, asked: Asked, one: WindowRow, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
+    if !one.row.is_block {
+        return waiting_events(window, asked, one, mut expander.zstd) catch { error => fail asked.in_row(one.row, error) }
+    }
+    let arrived = packed_events(window, asked, one, mut expander) catch { error => fail asked.in_row(one.row, error) }
+    let .Some(text) = asked.filter.text else { return arrived }
+    arrived.retain { found => says(found.event, text) }
+    arrived
+}
+
+priv fn waiting_events(window: Window, asked: Asked, one: WindowRow, mut zstd: compress.Zstd) -> Vec<Arrived> fails { base.Error } {
+    let range = asked.range_of(one.row, window.done)
+    let arrived = arrived_in(one.row.id, read_head(one.body, mut zstd)?)
+    arrived.retain { found => range.has(found.event.at) && asked.filter.finds(found.event) }
+    arrived
+}
+
+priv fn packed_events(window: Window, asked: Asked, one: WindowRow, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
+    let block = window.open(one)?
+    expander.left = MOST_BLOCK_BYTES
+    block.narrow(asked.range_of(one.row, window.done), asked.filter, mut expander)?
+    block.events(mut expander)?
+}
+
+/// Opens a block of this window. Narrow it next.
+fn Window.open(window: Window, one: WindowRow) -> Block fails { base.Error } {
+    let .Some(shared) = window.shared.get_view(one.row.segment) else { fail base.Error.new(.Internal, "a block without its segment") }
+    open_block(shared, one.row.id, one.body)?
+}
+
+/// Says in which row of the file an error is.
+fn Asked.in_row(asked: Asked, row: Picked, move error: base.Error) -> base.Error {
+    let stream = if asked.streams.get_view(row.stream) is .Some(known) { known.name.clone() } else { "" }
+    if row.is_block { error.within("block ${row.id} in segment ${row.segment} of $stream") } else { error.within("head row ${row.id} of $stream") }
+}

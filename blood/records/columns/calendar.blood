@@ -1,0 +1,63 @@
+/// A date and a time of day, as a log line spells them.
+namespace records
+
+priv const SECONDS_IN_DAY: i64 = 86_400
+
+@derive(Copy)
+struct SpelledTime {
+    year: i64
+    month: i64
+    day: i64
+    hour: i64
+    minute: i64
+    second: i64
+}
+
+/// Seconds since 1970, or nothing if no calendar or clock shows this time. A
+/// leap second is not one we know.
+fn SpelledTime.seconds(time: SpelledTime) -> Option<i64> {
+    if time.hour > 23 || time.minute > 59 || time.second > 59 { return .None }
+    if time.month < 1 || time.month > 12 || time.day < 1 || time.day > days_in_month(time.year, time.month) { return .None }
+    let of_day = time.hour * 3600 + time.minute * 60 + time.second
+    .Some(days_from_date(time.year, time.month, time.day) * SECONDS_IN_DAY + of_day)
+}
+
+fn SpelledTime.of(seconds: i64) -> SpelledTime {
+    let (year, month, day) = date_from_days(seconds.div_floor(SECONDS_IN_DAY))
+    let of_day = seconds.rem_floor(SECONDS_IN_DAY)
+    SpelledTime { year, month, day, hour: of_day / 3600, minute: of_day / 60 % 60, second: of_day % 60 }
+}
+
+/// The year of an event's time in nanoseconds.
+fn year_of(at: i64) -> i64 {
+    let (year, _, _) = date_from_days(at.div_floor(SECONDS_IN_DAY * 1_000_000_000))
+    year
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// Days since 1970-01-01. We count years from March, so that the leap day
+/// comes last. `std.time` has this too, but refuses the far years that a
+/// damaged row may ask for.
+priv fn days_from_date(year: i64, month: i64, day: i64) -> i64 {
+    let from_march = if month <= 2 { year - 1 } else { year }
+    let era = from_march.div_floor(400)
+    let year_of_era = from_march - era * 400
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
+}
+
+priv fn date_from_days(days: i64) -> (i64, i64, i64) {
+    let from_era = days + 719_468
+    let era = from_era.div_floor(146_097)
+    let day_of_era = from_era - era * 146_097
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let from_march = (5 * day_of_year + 2) / 153
+    let day = day_of_year - (153 * from_march + 2) / 5 + 1
+    let month = if from_march < 10 { from_march + 3 } else { from_march - 9 }
+    (year_of_era + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day)
+}

@@ -1,0 +1,62 @@
+namespace records
+
+priv fn lines_and_clicks() -> Vec<Event> fails { base.Error } {
+    let request = Fields.read(r#"{"request":"9f86"}"#)?
+    [
+        Event { at: 1, name: "log", level: .Some(Level.info()), message: .Some("served"), context: request.clone(), fields: Fields.read(r#"{"ms":12,"route":"/notes"}"#)? }
+        Event { at: 2, name: "log", level: .Some(Level.warn()), message: .Some("slow"), context: request.clone(), fields: Fields.read(r#"{"ms":1200,"route":"/notes"}"#)? }
+        Event { at: 3, name: "click", fields: Fields.read(r#"{"x":812}"#)? }
+        Event { at: 4, name: "click" }
+    ]
+}
+
+test "a segment keeps each name, context and shape once" {
+    let (shared, ids) = share(lines_and_clicks()?)
+    assert shared.names == ["log", "click"]
+    assert shared.contexts == [Fields.read(r#"{"request":"9f86"}"#)?]
+    assert shared.shapes.len() == 3 && shared.columns == 3
+    assert ids.names == [0, 0, 1, 1]
+    assert ids.shapes == [0, 0, 1, 2]
+    assert ids.contexts == [0, 0, 0, 0]
+    assert shared.shapes[0].presence == HAS_LEVEL | HAS_MESSAGE | HAS_CONTEXT
+    assert shared.shapes[0].keys == ["ms", "route"]
+    assert shared.shapes[0].columns == [0, 1] && shared.shapes[1].columns == [2]
+    assert shared.shapes[2].presence == 0
+}
+
+// contract: REC-01
+test "a key written twice has a column each time, which another shape shares" {
+    let (shared, _) = share([
+        Event { at: 1, name: "a", fields: Fields.read(r#"{"user": 1, "tag": 2, "tag": 3}"#)? }
+        Event { at: 2, name: "b", fields: Fields.read(r#"{"tag": 4, "user": 5}"#)? }
+    ])
+    assert shared.columns == 3
+    assert shared.shapes[0].columns == [0, 1, 2]
+    assert shared.shapes[1].columns == [1, 0]
+}
+
+test "a segment gives columns to its first shapes and keeps the fields of the rest whole" {
+    let events: Vec<Event> = []
+    for n in 0i64..70 { events.push(Event { at: n, name: "event", fields: Fields.read("{\"key$n\": $n}")? }) }
+    // one of the first shapes again is still that shape
+    events.push(Event { at: 99, name: "event", fields: Fields.read(r#"{"key3": 0}"#)? })
+    let (shared, ids) = share(events)
+    assert shared.shapes.len() == 65 && shared.columns == 64
+    assert shared.shapes[64].presence == WHOLE_FIELDS
+    assert shared.shapes[64].keys.is_empty()
+    assert ids.shapes[63] == 63 && ids.shapes[64] == 64 && ids.shapes[69] == 64 && ids.shapes[70] == 3
+}
+
+test "a segment row gives back its schema, and a changed or missing byte is refused" {
+    let zstd = compress.Zstd.new()
+    let expander = Expander { zstd: compress.Zstd.new(), left: 0 }
+    let (shared, _) = share(lines_and_clicks()?)
+    let row = shared.to_row(mut zstd)
+    assert read_shared(row, mut expander)? == shared
+    for at in 0..row.len() {
+        let changed = row.clone()
+        changed[at] ^= 0x10
+        assert (try read_shared(changed, mut expander)).is_err()
+        assert (try read_shared(row.view_of()[..at], mut expander)).is_err()
+    }
+}

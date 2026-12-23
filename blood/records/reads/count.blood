@@ -1,0 +1,218 @@
+/// Counting events, and the values they have most often. Neither builds events
+/// if it can help it.
+namespace records
+
+priv const TOP_VALUES: u64 = 10
+priv const MOST_TOP_VALUES: u64 = 1000
+/// How many events a window of a count has.
+priv const COUNT_WINDOW: u64 = 65_536
+/// How much a count of a range reads at once.
+priv const MOST_CUT_BYTES: u64 = 16_777_216
+
+/// A value and how many events have it.
+@derive(Eq)
+pub struct Top {
+    /// As JSON. Numbers are spelled as the events have them, so `1.0` and
+    /// `1.00` are two values.
+    pub json: str
+    pub events: u64
+}
+
+/// How many events a page after page would find.
+pub fn Stream.count(stream: Stream, query: Query) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    count(stream.records, .Some(stream.name.clone()), query) catch { error => fail error.within("events ${stream.name}") }
+}
+
+pub fn Records.count(records: Records, query: Query) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    count(records, .None, query) catch { error => fail error.within("events") }
+}
+
+/// The most frequent values of `key`, the most frequent first. The key is one
+/// of the fields or of the context, or `stream`, `name`, `level` or `message`.
+/// Returns ten values unless the query has a limit.
+pub fn Stream.top(stream: Stream, key: str, query: Query) -> Vec<Top> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    top(stream.records, .Some(stream.name.clone()), key, query) catch { error => fail error.within("events ${stream.name}") }
+}
+
+pub fn Records.top(records: Records, key: str, query: Query) -> Vec<Top> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    top(records, .None, key, query) catch { error => fail error.within("events") }
+}
+
+priv fn count(records: Records, stream: Option<str>, query: Query) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    if query.newest || query.after.is_some() || query.limit.is_some() {
+        fail base.Error.new(.Invalid, "a count takes no newest, limit or after")
+    }
+    let .Some(asked) = records.ask(stream, query, store.now_nanos())? else { return 0 }
+    if asked.filter.finds_all() { if count_range(records, asked, MOST_CUT_BYTES)? is .Some(events) { return events } }
+    let events: u64 = 0
+    scan(records, asked, .None) { _, times => events += times }?
+    events
+}
+
+priv fn top(records: Records, stream: Option<str>, key: str, query: Query) -> Vec<Top> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    if query.newest || query.after.is_some() { fail base.Error.new(.Invalid, "top takes no newest or after") }
+    let limit = query.limit ?? TOP_VALUES
+    if limit == 0 || limit > MOST_TOP_VALUES {
+        fail base.Error.new(.Invalid, "top $limit values: it has 1 to $MOST_TOP_VALUES")
+    }
+    let .Some(asked) = records.ask(stream, query, store.now_nanos())? else { return [] }
+    let as_written: Map<str, u64> = []
+    scan(records, asked, .Some(key.clone())) { value, times => add_to(mut as_written, value, times) }?
+    let counts: Map<str, u64> = []
+    as_written.for_each { json, events => add_to(mut counts, plainly_spelled(json), events) }
+    let tops: Vec<Top> = []
+    counts.for_each { json, events => tops.push(Top { json: json.clone(), events }) }
+    tops.sort_by { a, b => if a.events != b.events { b.events.cmp(a.events) } else { std.text.cmp(a.json, b.json) } }
+    tops.truncate(limit)
+    tops
+}
+
+priv fn add_to(mut counts: Map<str, u64>, value: str, times: u64) {
+    let at = counts.ensure_str(value, 0)
+    counts.with_value_mut(at) { mut count => count += times }
+}
+
+/// Programs escape differently: `"caf\u00e9"` and `"café"` are one value.
+priv fn plainly_spelled(json: str) -> str {
+    if !json.starts_with("\"") || !json.contains("\\") { return json.clone() }
+    let text = std.json.decode<str>(json) catch { std.json.Bad { .. } => return json.clone() }
+    json_string(text)
+}
+
+/// Goes through all events a query finds. With a key it gives `each` their
+/// values, without one only how many there are.
+priv fn scan(records: Records, asked: Asked, key: Option<str>, each: (str, u64) -> () from {}) needs { sqlite.Lib } fails { base.Error } {
+    let expander = Expander.take(records.zstds)
+    let left: Option<Range> = .Some(asked.range)
+    while left is .Some(range) {
+        let window = records.next_window(asked, range, COUNT_WINDOW, mut expander)?
+        for one in window.rows {
+            if one.row.is_block && asked.filter.text.is_none() {
+                scan_block(window, asked, one, mut expander, key, each) catch { error => fail asked.in_row(one.row, error) }
+            } else {
+                scan_events(window, asked, one, mut expander, key, each)?
+            }
+        }
+        left = window.rest
+    }
+    expander.give_back(records.zstds)
+}
+
+/// Builds the events of a row: a head row has no columns, and a text can be
+/// anywhere in an event.
+priv fn scan_events(window: Window, asked: Asked, one: WindowRow, mut expander: Expander, key: Option<str>, each: (str, u64) -> () from {}) fails { base.Error } {
+    let arrived = window.events_of(asked, one, mut expander)?
+    let .Some(asked_key) = key else {
+        each("", arrived.len())
+        return
+    }
+    for found in arrived { if value_of(asked, one.row, found.event, asked_key) is .Some(value) { each(value, 1) } }
+}
+
+/// Reads only the columns that the query and the key name.
+priv fn scan_block(window: Window, asked: Asked, one: WindowRow, mut expander: Expander, key: Option<str>, each: (str, u64) -> () from {}) fails { base.Error } {
+    let block = window.open(one)?
+    expander.left = MOST_BLOCK_BYTES
+    block.narrow(asked.range_of(one.row, window.done), asked.filter, mut expander)?
+    let wanted = block.wanted.count { is_wanted => is_wanted }
+    if wanted == 0 { return }
+    let .Some(asked_key) = key else {
+        each("", wanted)
+        return
+    }
+    if asked_key == "stream" {
+        each(stream_value(asked, one.row), wanted)
+        return
+    }
+    for value in block_values(block, asked_key, mut expander)? { if value is .Some(json) { each(json, 1) } }
+}
+
+/// The value of every wanted event, as `value_of` would return it.
+priv fn block_values(block: Block, key: str, mut expander: Expander) -> Vec<Option<str>> fails { base.Error } {
+    if key == "name" {
+        let names = block.names()?
+        return [.Some(json_string(block.shared.names[names[i]])) for i in 0..names.len() if block.wanted[i]]
+    }
+    if key == "level" { return block.level_names()? }
+    let values = block.values_of(key, mut expander)?
+    if key != "message" { return values }
+    let messages = block.messages(mut expander)?
+    for i in 0..values.len() { if messages[i] is .Some(message) { values[i] = .Some(json_string(message)) } }
+    values
+}
+
+/// An event's value of `key` as JSON: its own part if the key names one, a
+/// field, or a value of its context.
+priv fn value_of(asked: Asked, row: Picked, event: Event, key: str) -> Option<str> {
+    if key == "stream" { return .Some(stream_value(asked, row)) }
+    if key == "name" { return .Some(json_string(event.name)) }
+    if key == "level" { return if event.level is .Some(level) { .Some(json_string(level.name())) } else { .None } }
+    if key == "message" && event.message is .Some(message) { return .Some(json_string(message)) }
+    if event.fields.json(key) is .Some(json) { return .Some(json.to_owned()) }
+    if event.context.json(key) is .Some(json) { return .Some(json.to_owned()) }
+    .None
+}
+
+priv fn stream_value(asked: Asked, row: Picked) -> str {
+    if asked.streams.get_view(row.stream) is .Some(known) { json_string(known.name) } else { "null" }
+}
+
+priv fn json_string(text: str) -> str { std.json.encode<str>(text) }
+
+/// Counts the events of a range. A row knows how many events it has, so we read
+/// only those that the range cuts in two, and of those only the times.
+///
+/// A block with holes counts them too, so we read its times as well. Those can
+/// be all blocks there are. Returns nothing if the rows to read have more than
+/// `most_bytes`: then count window by window.
+priv fn count_range(records: Records, asked: Asked, most_bytes: u64) -> Option<u64> needs { sqlite.Lib } fails { base.Error } {
+    let .Some((whole, cut)) = records.file.read { mut c => try split_rows(mut c, asked, most_bytes) }? else { return .None }
+    let events = whole
+    let zstd = records.zstds.take()
+    for one in cut {
+        let range = asked.range_of(one.row, asked.range)
+        let times = times_of(one, mut zstd) catch { error => fail asked.in_row(one.row, error) }
+        for at in times { if range.has(at) { events += 1 } }
+    }
+    records.zstds.give_back(move zstd)
+    .Some(events)
+}
+
+/// How many events the rows have that lie in the range as a whole, and the
+/// rows we must look into.
+priv fn split_rows(mut c: sqlite.Connection, asked: Asked, most_bytes: u64) -> Option<(u64, Vec<WindowRow>)> needs { sqlite.Lib } fails { base.Error } {
+    let whole: u64 = 0
+    let to_read: Vec<Picked> = []
+    let bytes: u64 = 0
+    let holes: Map<i64, bool> = []
+    let walk = RowWalk.start(mut c, asked.rows_in(asked.range))?
+    defer walk.end()
+    while walk.next()? is .Some(row) {
+        let range = asked.range_of(row, asked.range)
+        // its stream keeps none of it
+        if row.last_at < range.first { continue }
+        let inside = range.has(row.first_at) && range.has(row.last_at)
+        if inside && !(row.is_block && has_holes(mut c, mut holes, row.segment)?) {
+            whole += row.events
+            continue
+        }
+        bytes += row.bytes
+        if bytes > most_bytes { return .None }
+        to_read.push(row)
+    }
+    let cut: Vec<WindowRow> = []
+    for row in to_read { cut.push(WindowRow { row, body: select_body(mut c, row)? }) }
+    .Some((whole, cut))
+}
+
+priv fn has_holes(mut c: sqlite.Connection, mut known: Map<i64, bool>, segment: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    if known.get_cloned(segment) is .Some(holes) { return holes }
+    let holes = segment_has_holes(mut c, segment)?
+    known.insert(segment, holes)
+    holes
+}
+
+priv fn times_of(one: WindowRow, mut zstd: compress.Zstd) -> Vec<i64> fails { base.Error } {
+    if one.row.is_block { return read_block_times(one.body)? }
+    [event.at for event in read_head(one.body, mut zstd)?]
+}

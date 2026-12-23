@@ -1,0 +1,241 @@
+/// Reading blocks. See `block_layout.blood` for what lies where.
+///
+/// Open a block, narrow it to the events you want, then take them:
+///
+///     let block = open_block(shared, id, body)?
+///     block.narrow(range, filter, mut expander)?
+///     let events = block.events(mut expander)?
+///
+/// Columns that nobody asks for are never expanded. If narrowing leaves no
+/// event, that is nearly all of them.
+namespace records
+
+/// The most text that all columns of a block may expand to.
+const MOST_BLOCK_BYTES: u64 = 4_194_304
+
+struct Block {
+    shared: view Shared
+    columns: BlockColumns
+    id: i64
+    times: Vec<i64>
+    /// Which of the segment's shapes each event has.
+    shapes: Vec<u64>
+    /// Which events are wanted. All of them at first.
+    wanted: Vec<bool>
+}
+
+fn open_block(shared: Shared, id: i64, body: [u8]) -> Block fails { base.Error } {
+    let columns = read_block_row(body)?
+    if columns.keys() != .Some(shared.columns) { fail corrupt("a block whose columns are not its segment's") }
+    let times = columns.ints(TIMES, columns.count, "a block's times")?
+    for at in times { if at < 0 { fail corrupt("an event's time before 1970") } }
+    let shapes = segment_numbers(columns, SHAPES, shared.shapes.len(), "a block's shapes")?
+    let wanted = Vec.filled(columns.count, true)
+    Block { shared, columns, id, times, shapes, wanted }
+}
+
+/// Reads names or shapes: numbers of things in the segment. If it has only one,
+/// the column is empty.
+priv fn segment_numbers(columns: BlockColumns, column: u64, among: u64, what: str) -> Vec<u64> fails { base.Error } {
+    if among == 1 {
+        let _ = columns.ints(column, 0, what)?
+        return Vec.filled(columns.count, 0u64)
+    }
+    let numbers = [number.to_u64() for number in columns.ints(column, columns.count, what)?]
+    for number in numbers { if number >= among { fail corrupt(what) } }
+    numbers
+}
+
+/// The wanted events in their order.
+fn Block.events(block: Block, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
+    let names = block.names()?
+    let arrivals = block.arrivals()?
+    let events: Vec<Arrived> = []
+    for i in 0..block.times.len() {
+        if !block.wanted[i] { continue }
+        let event = Event { at: block.times[i], name: block.shared.names[names[i]].clone(), fields: block.empty_fields(i) }
+        events.push(Arrived { arrival: arrivals[i], event })
+    }
+    if events.is_empty() { return events }
+    block.fill_contexts(mut events)?
+    block.fill_levels(mut events)?
+    block.fill_messages(mut events, mut expander)?
+    block.fill_traces(mut events)?
+    block.fill_ids(mut events, mut expander)?
+    block.fill_whole_fields(mut events, mut expander)?
+    for column in 0..block.shared.columns { block.fill_values(mut events, column, mut expander)? }
+    events
+}
+
+/// The places that hold no event, counted among events and holes.
+fn Block.holes(block: Block) -> Vec<u64> fails { base.Error } {
+    let column = block.columns.column(HOLES)
+    if column.len() == 0 { return [] }
+    let reader = compress.Reader.of(column)
+    let count = reader.count(SEGMENT_EVENTS)
+    let holes = [place.to_u64() for place in read_ints(mut reader, count)]
+    reader.finish()?
+    let fine = count > 0 && holes.len() == count && holes[count - 1] < block.columns.count + count
+    for i in 1..holes.len() { if holes[i - 1] >= holes[i] { fine = false } }
+    if !fine { fail corrupt("a block's holes, which are not places in their order") }
+    holes
+}
+
+fn Block.names(block: Block) -> Vec<u64> fails { base.Error } {
+    segment_numbers(block.columns, NAMES, block.shared.names.len(), "a block's names")?
+}
+
+/// Version 2 had no arrivals. Its events get made-up ones, below all real
+/// ones, that keep the order they lie in.
+priv fn Block.arrivals(block: Block) -> Vec<i64> fails { base.Error } {
+    let count = block.columns.count
+    if block.columns.version == 2 {
+        return [arrival(block.id, place).wrapping_sub(1i64 << 62) for place in 0..count]
+    }
+    let reader = compress.Reader.of(block.columns.column(ARRIVALS))
+    let arrivals: Vec<i64> = [reader.int()]
+    for step in read_ints(mut reader, count - 1) { arrivals.push(arrivals[arrivals.len() - 1].wrapping_add(step)) }
+    reader.finish()?
+    if arrivals.len() != count { fail corrupt("a block's arrivals") }
+    arrivals
+}
+
+fn Block.shape(block: Block, i: u64) -> view Shape { block.shared.shapes[block.shapes[i]] }
+
+/// The keys of an event's fields, with values still to come.
+priv fn Block.empty_fields(block: Block, i: u64) -> Fields {
+    Fields.of([Field { key: key.clone(), json: "" } for key in block.shape(i).keys])
+}
+
+priv fn Block.fill_contexts(block: Block, mut events: Vec<Arrived>) fails { base.Error } {
+    let having = block.having(HAS_CONTEXT)
+    let ids = block.context_ids(having)?
+    having.for_wanted { i, slot => events[slot].event.context = block.shared.contexts[ids[i]].clone() }
+}
+
+priv fn Block.fill_levels(block: Block, mut events: Vec<Arrived>) fails { base.Error } {
+    let having = block.having(HAS_LEVEL)
+    let levels = block.columns.ints(LEVELS, having.places.len(), "a block's levels")?
+    having.for_wanted { i, slot => events[slot].event.level = .Some(Level { number: levels[i].to_i32() }) }
+}
+
+priv fn Block.fill_messages(block: Block, mut events: Vec<Arrived>, mut expander: Expander) fails { base.Error } {
+    let having = block.having(HAS_MESSAGE)
+    let messages = block.values(MESSAGES, having, "a block's messages", mut expander)?
+    having.for_wanted { i, slot => events[slot].event.message = .Some(std.mem.take(mut messages[i])) }
+}
+
+priv fn Block.fill_traces(block: Block, mut events: Vec<Arrived>) fails { base.Error } {
+    let traced = block.having(HAS_TRACE)
+    let traces = block.fixed(TRACES, traced, 16, "a block's traces")?
+    traced.for_wanted { i, slot => events[slot].event.trace = .Some(TraceId.of(traces[i * 16..i * 16 + 16])) }
+    let spanned = block.having(HAS_SPAN)
+    let spans = block.fixed(SPANS, spanned, 8, "a block's spans")?
+    spanned.for_wanted { i, slot => events[slot].event.span = .Some(SpanId.of(spans[i * 8..i * 8 + 8])) }
+}
+
+priv fn Block.fill_ids(block: Block, mut events: Vec<Arrived>, mut expander: Expander) fails { base.Error } {
+    let having = block.having(HAS_ID)
+    let ids = block.texts(IDS, having, "a block's ids", mut expander)?
+    having.for_wanted { i, slot => events[slot].event.id = .Some(std.mem.take(mut ids[i])) }
+}
+
+priv fn Block.fill_whole_fields(block: Block, mut events: Vec<Arrived>, mut expander: Expander) fails { base.Error } {
+    let having = block.having(WHOLE_FIELDS)
+    let objects = block.whole_fields(having, mut expander)?
+    having.for_wanted { i, slot => events[slot].event.fields = std.mem.take(mut objects[i]) }
+}
+
+priv fn Block.fill_values(block: Block, mut events: Vec<Arrived>, column: u64, mut expander: Expander) fails { base.Error } {
+    let having = block.having_column(column)
+    if !having.has_wanted() { return }
+    let values = block.values(FIELD_COLUMNS + column, having, "a block's values", mut expander)?
+    // a column is in a shape only once, so there is one place for the value
+    let place_in = [shape.columns.index_of(column) ?? 0 for shape in block.shared.shapes]
+    having.for_wanted { i, slot =>
+        let field = place_in[block.shapes[having.places[i]]]
+        events[slot].event.fields.all[field].json = std.mem.take(mut values[i])
+    }
+}
+
+/// The events that have some part, and which of them are wanted.
+struct Having {
+    /// Where in the block they are.
+    places: Vec<u64>
+    times: Vec<i64>
+    wanted: Vec<bool>
+    /// For a wanted one: how many wanted events of the block come before it.
+    slots: Vec<u64>
+}
+
+fn Block.having(block: Block, part: u8) -> Having { block.places_where { shape => shape.has(part) } }
+
+fn Block.having_column(block: Block, column: u64) -> Having {
+    block.places_where { shape => shape.columns.contains(column) }
+}
+
+/// We ask once a shape, not once an event.
+priv fn Block.places_where(block: Block, has: Shape -> bool) -> Having {
+    let answers = [has(shape) for shape in block.shared.shapes]
+    let having = Having { places: [], times: [], wanted: [], slots: [] }
+    let slot: u64 = 0
+    for i in 0..block.shapes.len() {
+        if answers[block.shapes[i]] {
+            having.places.push(i)
+            having.times.push(block.times[i])
+            having.wanted.push(block.wanted[i])
+            having.slots.push(slot)
+        }
+        if block.wanted[i] { slot += 1 }
+    }
+    having
+}
+
+fn Having.has_wanted(having: Having) -> bool { having.wanted.contains(true) }
+
+/// Calls `each` with the place in the column and the slot, for every wanted one.
+fn Having.for_wanted(having: Having, each: (u64, u64) -> ()) {
+    for i in 0..having.wanted.len() { if having.wanted[i] { each(i, having.slots[i]) } }
+}
+
+/// The values of a column, empty strings for events that are not wanted.
+fn Block.values(block: Block, column: u64, having: Having, what: str, mut expander: Expander) -> Vec<str> fails { base.Error } {
+    let reader = compress.Reader.of(block.columns.column(column))
+    let values = read_values(mut reader, having.times, .Some(having.wanted.view_of()), mut expander)
+    reader.finish()?
+    if values.len() != having.places.len() { fail corrupt(what) }
+    values
+}
+
+priv fn Block.texts(block: Block, column: u64, having: Having, what: str, mut expander: Expander) -> Vec<str> fails { base.Error } {
+    let reader = compress.Reader.of(block.columns.column(column))
+    let strings = read_strings(mut reader, having.places.len(), mut expander)
+    let texts = strings.spelled(.Text, .Some(having.wanted.view_of()), mut reader)
+    reader.finish()?
+    if texts.len() != having.places.len() { fail corrupt(what) }
+    texts
+}
+
+/// The fields that are kept as JSON objects.
+fn Block.whole_fields(block: Block, having: Having, mut expander: Expander) -> Vec<Fields> fails { base.Error } {
+    let objects = block.texts(WHOLE, having, "a block's whole fields", mut expander)?
+    let fields: Vec<Fields> = []
+    for i in 0..objects.len() {
+        fields.push(if having.wanted[i] { Fields.read(objects[i])? } else { Fields.none() })
+    }
+    fields
+}
+
+/// Which of the segment's contexts each event has, checked.
+fn Block.context_ids(block: Block, having: Having) -> Vec<u64> fails { base.Error } {
+    let ids = [id.to_u64() for id in block.columns.ints(CONTEXTS, having.places.len(), "a block's contexts")?]
+    for id in ids { if id >= block.shared.contexts.len() { fail corrupt("a block's contexts") } }
+    ids
+}
+
+/// Trace or span ids: `width` bytes each.
+fn Block.fixed(block: Block, column: u64, having: Having, width: u64, what: str) -> [u8] fails { base.Error } {
+    let bytes = block.columns.column(column)
+    if bytes.len() != having.places.len() * width { fail corrupt(what) }
+    bytes
+}

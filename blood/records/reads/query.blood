@@ -1,0 +1,147 @@
+/// What to read, and working out what that means for the file.
+namespace records
+
+/// The most events of one page.
+const MOST_PAGE_EVENTS: u64 = 10_000
+
+/// Everything is optional: `Query {}` is the first 1000 events there are.
+///
+///     let page = api.page(Query { min_level: .Some(Level.warn()), newest: true })?
+pub struct Query {
+    /// The last so much time. Use this or `from` and `to`.
+    pub since: Option<std.time.Duration> = .None
+    /// Nanoseconds since 1970. An event at `from` is found, one at `to` not.
+    pub from: Option<i64> = .None
+    pub to: Option<i64> = .None
+    /// Only for `Records.page`, `count` and `top`: any of these streams.
+    pub streams: Vec<str> = []
+    /// Any of these names.
+    pub names: Vec<str> = []
+    /// This level or worse. Events without a level are not found.
+    pub min_level: Option<Level> = .None
+    pub trace: Option<TraceId> = .None
+    /// An event must meet all of them.
+    pub conditions: Vec<Condition> = []
+    /// A text in the message, the name or a value. Case doesn't matter.
+    pub text: Option<str> = .None
+    /// Newest events first.
+    pub newest: bool = false
+    /// At most 10,000 for a page, which has 1000 without it. At most 1000 for
+    /// `top`, which has 10 without it.
+    pub limit: Option<u64> = .None
+    /// The `next` of a page, to get the one after it. Leave the rest of the
+    /// query as it was.
+    pub after: Option<str> = .None
+}
+
+/// A query with its range, its streams and its limits worked out.
+struct Asked {
+    range: Range
+    newest: bool
+    levels: i64
+    streams: Map<i64, AskedStream>
+    /// The ids of the streams for SQL. Nothing for all.
+    stream_ids: Option<str>
+    filter: Filter
+    skips: Vec<SkipValues>
+}
+
+struct AskedStream {
+    name: str
+    /// Older events are gone for a reader, even if still in the file.
+    keeps_from: i64
+}
+
+/// The values one of which an event must have at `key`, as a block's filter
+/// knows them.
+struct SkipValues { key: str, hashes: Vec<u64> }
+
+/// With more values than this a filter says "maybe" nearly every time, so we
+/// don't ask it.
+priv const MOST_SKIP_VALUES: u64 = 100
+
+/// Checks a query. Nothing if it can't find anything, because the range is
+/// empty or older than the streams keep.
+fn Records.ask(records: Records, stream: Option<str>, query: Query, now: i64) -> Option<Asked> fails { base.Error } {
+    for condition in query.conditions { condition.check()? }
+    if stream.is_some() && !query.streams.is_empty() {
+        fail base.Error.new(.Invalid, "a stream reads only itself, so its query takes no streams")
+    }
+    let asked = range_of(query, now)?
+    let streams = records.asked_streams(stream, query.streams, now)
+    let oldest = std.i64.MAX
+    for one in streams.values_view() { oldest = std.num.min(oldest, one.keeps_from) }
+    let range = Range { first: std.num.max(asked.first, oldest), last: asked.last }
+    if streams.is_empty() || range.first > range.last { return .None }
+    let everything = stream.is_none() && query.streams.is_empty()
+    .Some(Asked {
+        range
+        newest: query.newest
+        levels: if query.min_level is .Some(least) { level_bits_from(least) } else { 0 }
+        stream_ids: if everything { .None } else { .Some(json_list(streams.keys())) }
+        streams
+        filter: filter_of(query)
+        skips: skips_of(query.conditions)
+    })
+}
+
+/// Which rows to look at in what is left of the range.
+fn Asked.rows_in(asked: Asked, range: Range) -> RowsAsked {
+    RowsAsked { range, levels: asked.levels, streams: asked.stream_ids.clone(), newest: asked.newest }
+}
+
+/// Reads a range as `next` spells it: `first~last`.
+priv fn range_of(query: Query, now: i64) -> Range fails { base.Error } {
+    if query.after is .Some(after) { return parse_range(after)? }
+    if query.since is .Some(span) {
+        if query.from.is_some() || query.to.is_some() {
+            fail base.Error.new(.Invalid, "a range is since, or from and to, not both")
+        }
+        return Range { first: now.saturating_sub(span.ns), last: std.i64.MAX }
+    }
+    let last = if query.to is .Some(to) { to.saturating_sub(1) } else { std.i64.MAX }
+    Range { first: query.from ?? std.i64.MIN, last }
+}
+
+fn Range.spelled(range: Range) -> str { "${range.first}~${range.last}" }
+
+priv fn parse_range(after: str) -> Range fails { base.Error } {
+    let range = try {
+        let ends = std.text.split_once(after, "~")?
+        Range { first: std.num.parse_i64(ends.before)?, last: std.num.parse_i64(ends.after)? }
+    } catch { _ => fail base.Error.new(.Invalid, "after ${std.text.fmt_quoted(after)}, which is no page's next") }
+    range
+}
+
+priv fn Records.asked_streams(records: Records, stream: Option<str>, names: Vec<str>, now: i64) -> Map<i64, AskedStream> {
+    let asked: Map<i64, AskedStream> = []
+    records.streams.with { mut streams =>
+        for row in streams.values_view() {
+            let wanted = if stream is .Some(name) { row.name == name } else { names.is_empty() || names.contains(row.name) }
+            if wanted { asked.insert(row.id, AskedStream { name: row.name.clone(), keeps_from: now.saturating_sub(row.keep_nanos()) }) }
+        }
+    }
+    asked
+}
+
+priv fn json_list(ids: Vec<i64>) -> str { "[${std.text.join(["$id" for id in ids], ",")}]" }
+
+priv fn filter_of(query: Query) -> Filter {
+    Filter {
+        names: query.names.clone()
+        min_level: query.min_level
+        trace: query.trace
+        conditions: query.conditions.clone()
+        text: if query.text is .Some(text) { .Some(std.text.lower(text)) } else { .None }
+    }
+}
+
+priv fn skips_of(conditions: Vec<Condition>) -> Vec<SkipValues> {
+    let skips: Vec<SkipValues> = []
+    for condition in conditions {
+        if condition.rule != .OneOf || condition.values.json.len() > MOST_SKIP_VALUES { continue }
+        let hashes = [bloom_hash(json) for json in condition.values.json.items_view()]
+        skips.push(SkipValues { key: condition.key.clone(), hashes })
+    }
+    skips
+}

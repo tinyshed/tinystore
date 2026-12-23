@@ -1,0 +1,102 @@
+/// Writing blocks. See `block_layout.blood` for what goes where.
+namespace records
+
+/// The part of a segment that one block gets. All lists but `holes` have one
+/// entry an event.
+struct BlockPart {
+    /// In the order of their times.
+    events: [Event]
+    arrivals: [i64]
+    names: [i64]
+    shapes: [i64]
+    contexts: [i64]
+    /// Which places hold no event, counted among events and holes.
+    holes: [u64]
+}
+
+fn block_row(shared: Shared, part: BlockPart, mut zstd: compress.Zstd) -> Row {
+    let columns: Vec<Vec<u8>> = [[] for _ in 0..FIELD_COLUMNS]
+    let times = [event.at for event in part.events]
+    put_ints(mut columns[TIMES], times)
+    put_arrivals(mut columns[ARRIVALS], part.arrivals)
+    if shared.names.len() > 1 { put_ints(mut columns[NAMES], part.names) }
+    if shared.shapes.len() > 1 { put_ints(mut columns[SHAPES], part.shapes) }
+    put_ints(mut columns[CONTEXTS], contexts_of(part))
+    put_ints(mut columns[LEVELS], levels_of(part.events))
+    put_messages(mut columns[MESSAGES], part.events, mut zstd)
+    for event in part.events {
+        if event.trace is .Some(trace) { columns[TRACES].push_bytes(trace.bytes) }
+        if event.span is .Some(span) { columns[SPANS].push_bytes(span.bytes) }
+    }
+    put_strings(mut columns[WHOLE], lent_all(whole_fields(shared, part)), .Text, mut zstd)
+    put_strings(mut columns[IDS], ids_of(part.events), .Text, mut zstd)
+    put_holes(mut columns[HOLES], part.holes)
+    for key in 0..shared.columns {
+        let column: Vec<u8> = []
+        put_values_of_key(mut column, shared, part, key, mut zstd)
+        columns.push(move column)
+    }
+    let row = Row.describing(part.events)
+    row.count += part.holes.len()
+    row.body = write_block_row(BLOCK_VERSION, part.events.len(), columns)
+    row
+}
+
+/// The first one, then the steps. Events that came in the order of their times
+/// have steps of 1, except where a new head row began.
+priv fn put_arrivals(mut out: Vec<u8>, arrivals: [i64]) {
+    compress.put_int(mut out, arrivals[0])
+    put_ints(mut out, steps_of(arrivals))
+}
+
+priv fn put_holes(mut out: Vec<u8>, holes: [u64]) {
+    if holes.len() == 0 { return }
+    compress.put_count(mut out, holes.len())
+    let places = [place.to_i64() for place in holes]
+    put_ints(mut out, places)
+}
+
+priv fn contexts_of(part: BlockPart) -> Vec<i64> {
+    [part.contexts[i] for i in 0..part.events.len() if !part.events[i].context.is_empty()]
+}
+
+priv fn levels_of(events: [Event]) -> Vec<i64> {
+    let levels: Vec<i64> = []
+    for event in events { if event.level is .Some(level) { levels.push(level.number.to_i64()) } }
+    levels
+}
+
+priv fn put_messages(mut out: Vec<u8>, events: [Event], mut zstd: compress.Zstd) {
+    let messages: Vec<view str> = []
+    let times: Vec<i64> = []
+    for i in 0..events.len() {
+        if events[i].message.is_none() { continue }
+        messages.push(lent_or_empty(events[i].message))
+        times.push(events[i].at)
+    }
+    put_values(mut out, messages, times, mut zstd)
+}
+
+priv fn ids_of(events: [Event]) -> Vec<view str> {
+    let ids: Vec<view str> = []
+    for i in 0..events.len() { if events[i].id.is_some() { ids.push(lent_or_empty(events[i].id)) } }
+    ids
+}
+
+priv fn whole_fields(shared: Shared, part: BlockPart) -> Vec<str> {
+    [part.events[i].fields.to_json() for i in 0..part.events.len() if shared.shapes[part.shapes[i].to_u64()].has(WHOLE_FIELDS)]
+}
+
+/// Collects the values of one key's column from all events that have it.
+priv fn put_values_of_key(mut out: Vec<u8>, shared: Shared, part: BlockPart, column: u64, mut zstd: compress.Zstd) {
+    // where each shape has this column among its fields, if at all
+    let place_in = [(try shape.columns.index_of(column)).ok() for shape in shared.shapes]
+    let values: Vec<view str> = []
+    let times: Vec<i64> = []
+    for i in 0..part.events.len() {
+        let .Some(field) = place_in[part.shapes[i].to_u64()] else { continue }
+        values.push(lent(part.events[i].fields.view_of()[field].json))
+        times.push(part.events[i].at)
+    }
+    put_values(mut out, values, times, mut zstd)
+}

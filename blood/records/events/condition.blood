@@ -1,0 +1,115 @@
+/// What a read asks of a field:
+///
+///     Condition.equals("user", "42")
+///     Condition.one_of("user", ["7", "12"])
+///     Condition.none_of("env", ["\"test\""])
+///     Condition.starts_with("route", "/admin")
+///
+/// Values are JSON and compared as text: `42` finds `42`, but not `"42"` or
+/// `42.0`. A key counts if the event has it in its fields or in its context.
+namespace records
+
+/// The most values in one list.
+priv const MOST_VALUES: u64 = 1000
+/// The most bytes of one value, or of a prefix.
+priv const MOST_VALUE_BYTES: u64 = 4096
+
+pub struct Condition {
+    priv key: str
+    priv rule: Rule
+    /// For `OneOf` and `NoneOf`.
+    priv values: Values
+    /// For `StartsWith`.
+    priv prefix: str
+}
+
+@derive(Copy, Eq)
+enum Rule {
+    OneOf
+    /// None of these values, or no such key at all.
+    NoneOf
+    StartsWith
+}
+
+/// A list of values, ready to look up. A block can keep strings without their
+/// quotes and integers as numbers, so we have the list in those forms too.
+struct Values {
+    json: Set<str>
+    inside_quotes: Set<str>
+    integers: Set<i64>
+    quoted_integers: Set<i64>
+}
+
+pub fn Condition.equals(key: str, json: str) -> Condition { Condition.one_of(key, [json.clone()]) }
+
+pub fn Condition.one_of(key: str, values: Vec<str>) -> Condition {
+    Condition { key: key.clone(), rule: .OneOf, values: Values.of(values), prefix: "" }
+}
+
+/// Finds events without the key as well.
+pub fn Condition.none_of(key: str, values: Vec<str>) -> Condition {
+    Condition { key: key.clone(), rule: .NoneOf, values: Values.of(values), prefix: "" }
+}
+
+/// Finds strings that start with `prefix`, given without quotes.
+pub fn Condition.starts_with(key: str, prefix: str) -> Condition {
+    Condition { key: key.clone(), rule: .StartsWith, values: Values.of([]), prefix: prefix.clone() }
+}
+
+fn Values.of(list: Vec<str>) -> Values {
+    let values = Values { json: [], inside_quotes: [], integers: [], quoted_integers: [] }
+    for json in list {
+        if exact_integer(json) is .Some(integer) { let _ = values.integers.insert(integer) }
+        if unquoted(json) is .Some(inside) {
+            if exact_integer(inside) is .Some(integer) { let _ = values.quoted_integers.insert(integer) }
+            let _ = values.inside_quotes.insert(inside.to_owned())
+        }
+        let _ = values.json.insert(json.clone())
+    }
+    values
+}
+
+/// Refuses what could never match, so a mistake is not an empty answer.
+fn Condition.check(condition: Condition) fails { base.Error } {
+    let wrong = if condition.rule == .StartsWith { wrong_prefix(condition.prefix) } else { wrong_list(condition.values) }
+    if wrong is .Some(why) {
+        fail base.Error.new(.Invalid, "where ${std.text.fmt_quoted(condition.key)}: $why")
+    }
+}
+
+priv fn wrong_prefix(prefix: str) -> Option<str> {
+    if prefix.is_empty() || prefix.len() > MOST_VALUE_BYTES { return .Some("a prefix has 1 to $MOST_VALUE_BYTES bytes") }
+    .None
+}
+
+priv fn wrong_list(values: Values) -> Option<str> {
+    if values.json.is_empty() || values.json.len() > MOST_VALUES { return .Some("a list has 1 to $MOST_VALUES values") }
+    for json in values.json.items_view() {
+        if json.len() > MOST_VALUE_BYTES { return .Some("a value has at most $MOST_VALUE_BYTES bytes") }
+    }
+    .None
+}
+
+/// Whether an event meets the condition.
+fn Condition.finds(condition: Condition, fields: Fields, context: Fields) -> bool {
+    let named = names_value(condition, fields.json(condition.key)) || names_value(condition, context.json(condition.key))
+    named != (condition.rule == .NoneOf)
+}
+
+/// Whether the value is one the condition talks about.
+priv fn names_value(condition: Condition, json: Option<view str>) -> bool {
+    let .Some(value) = json else { return false }
+    if condition.rule != .StartsWith { return condition.values.json.contains_str(value) }
+    if !value.starts_with("\"") { return false }
+    let text = std.json.decode<str>(value) catch { std.json.Bad { .. } => return false }
+    text.starts_with(condition.prefix)
+}
+
+/// The list, if an event must hold one of its values to be found. Only then
+/// may a block be skipped because it holds none of them.
+fn Condition.must_hold(condition: Condition) -> Option<view Values> {
+    if condition.rule == .OneOf { .Some(condition.values) } else { .None }
+}
+
+/// Whether an event without the key can never be found.
+fn Condition.needs_key(condition: Condition) -> bool { condition.rule != .NoneOf }

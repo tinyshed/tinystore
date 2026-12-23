@@ -1,0 +1,11 @@
+[package]
+name = "records-exchange"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+tinystore = { path = "/src/crates/tinystore", default-features = false, features = ["records"] }
+
+[workspace]

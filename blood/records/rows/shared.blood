@@ -1,0 +1,184 @@
+/// What all blocks of a segment share, so it is written once:
+///
+///     names     "log", "click"
+///     contexts  every different context
+///     shapes    which parts an event has, and the keys of its fields in order
+///
+///     row = version | all of that, compressed | checksum
+///
+/// The keys of a shape name the columns its values are in. A key written twice
+/// has two columns, and the first `tag` of any shape is in the same one:
+///
+///     keys     user  tag  tag
+///     columns  0     1    2
+///
+/// Only the first 64 shapes get columns. Events of later ones keep their
+/// fields as one JSON object, or a stream with random keys would get thousands
+/// of columns.
+namespace records
+
+priv const SHARED_VERSION: u8 = 2
+/// From before events had ids. We still read it.
+priv const SHARED_VERSION_WITHOUT_IDS: u8 = 1
+
+priv const SHAPES_WITH_COLUMNS: u64 = 64
+const MOST_COLUMNS: u64 = 1024
+/// Those with columns, and one for every combination of parts without.
+priv const MOST_SHAPES: u64 = 192
+/// The most events in a segment, so also the most names and contexts.
+const SEGMENT_EVENTS: u64 = 16_384
+/// The most a shared row may expand to.
+priv const MOST_SHARED_BYTES: u64 = 8_388_608
+
+@derive(Eq)
+struct Shape {
+    presence: u8
+    keys: Vec<str>
+    /// The column of each key.
+    columns: Vec<u64>
+}
+
+@derive(Eq)
+struct Shared {
+    names: Vec<str>
+    contexts: Vec<Fields>
+    shapes: Vec<Shape>
+    /// How many columns there are.
+    columns: u64
+}
+
+/// Which name, shape and context each event has. An event without a context
+/// has 0 there, and its shape says not to look.
+struct Ids {
+    names: Vec<i64>
+    shapes: Vec<i64>
+    contexts: Vec<i64>
+}
+
+/// A column holds the values of a key, or of its second, third… occurrence.
+@derive(Eq, Hash)
+priv struct ColumnKey { key: str, nth: u64 }
+
+fn Shape.has(shape: Shape, part: u8) -> bool { shape.presence & part != 0 }
+
+/// The value we return for a key written twice is its last one.
+fn Shape.last_column(shape: Shape, key: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in 0..shape.keys.len() { if shape.keys[i] == key { last = .Some(shape.columns[i]) } }
+    last
+}
+
+/// Collects what a segment's events share.
+fn share(events: [Event]) -> (Shared, Ids) {
+    let shared = Shared { names: [], contexts: [], shapes: [], columns: 0 }
+    let ids = Ids { names: [], shapes: [], contexts: [] }
+    let names: Map<str, bool> = []
+    let contexts: Map<Fields, bool> = []
+    let columns: Map<ColumnKey, u64> = []
+    for i in 0..events.len() {
+        // a map keeps its order, so the place in it is the id
+        ids.names.push(names.ensure_str(events[i].name, true).to_i64())
+        ids.contexts.push(context_id(mut contexts, events, i, ids.contexts))
+        ids.shapes.push(shape_id(mut shared.shapes, mut columns, events[i]))
+    }
+    shared.names = names.keys()
+    shared.contexts = contexts.keys()
+    shared.columns = columns.len()
+    (shared, ids)
+}
+
+priv fn context_id(mut contexts: Map<Fields, bool>, events: [Event], i: u64, before: Vec<i64>) -> i64 {
+    if events[i].context.is_empty() { return 0 }
+    // events next to each other usually come from one logger
+    if i > 0 && events[i].context == events[i - 1].context { return before[i - 1] }
+    if contexts.index_of_opt(events[i].context) is .Some(id) { return id.to_i64() }
+    contexts.ensure(events[i].context.clone(), true).to_i64()
+}
+
+priv fn shape_id(mut shapes: Vec<Shape>, mut columns: Map<ColumnKey, u64>, event: Event) -> i64 {
+    let presence = presence_of(event)
+    let fields = event.fields.view_of()
+    for i in 0..shapes.len() { if is_shape_of(shapes[i], presence, fields) { return i.to_i64() } }
+    let keys = [field.key.clone() for field in fields]
+    if has_room(shapes, columns, keys) {
+        shapes.push(new_shape(mut columns, presence, move keys))
+        return shapes.len().to_i64() - 1
+    }
+    let whole = Shape { presence: presence | WHOLE_FIELDS, keys: [], columns: [] }
+    for i in 0..shapes.len() { if shapes[i] == whole { return i.to_i64() } }
+    shapes.push(whole)
+    shapes.len().to_i64() - 1
+}
+
+priv fn is_shape_of(shape: Shape, presence: u8, fields: [Field]) -> bool {
+    if shape.presence != presence || shape.keys.len() != fields.len() { return false }
+    for i in 0..fields.len() { if shape.keys[i] != fields[i].key { return false } }
+    true
+}
+
+priv fn has_room(shapes: Vec<Shape>, columns: Map<ColumnKey, u64>, keys: Vec<str>) -> bool {
+    let with_columns = shapes.count { shape => !shape.has(WHOLE_FIELDS) }
+    if with_columns >= SHAPES_WITH_COLUMNS { return false }
+    let added: u64 = 0
+    for i in 0..keys.len() { if !columns.contains(column_key(keys, i)) { added += 1 } }
+    columns.len() + added <= MOST_COLUMNS
+}
+
+/// Gives every key a column, a new one if no shape before had it.
+priv fn new_shape(mut columns: Map<ColumnKey, u64>, presence: u8, move keys: Vec<str>) -> Shape {
+    let own: Vec<u64> = []
+    for i in 0..keys.len() {
+        let next = columns.len()
+        own.push(columns.ensure(column_key(keys, i), next))
+    }
+    Shape { presence, keys, columns: own }
+}
+
+priv fn column_key(keys: Vec<str>, place: u64) -> ColumnKey {
+    let nth: u64 = 0
+    for i in 0..place { if keys[i] == keys[place] { nth += 1 } }
+    ColumnKey { key: keys[place].clone(), nth }
+}
+
+fn Shared.to_row(shared: Shared, mut zstd: compress.Zstd) -> Vec<u8> {
+    let plain: Vec<u8> = []
+    compress.put_count(mut plain, shared.names.len())
+    for name in shared.names { compress.put_text(mut plain, name) }
+    compress.put_count(mut plain, shared.contexts.len())
+    for context in shared.contexts { put_fields(mut plain, context) }
+    compress.put_count(mut plain, shared.shapes.len())
+    for shape in shared.shapes {
+        plain.push(shape.presence)
+        compress.put_count(mut plain, shape.keys.len())
+        for key in shape.keys { compress.put_text(mut plain, key) }
+    }
+    let row: Vec<u8> = [SHARED_VERSION]
+    put_blob(mut row, plain, mut zstd)
+    seal(mut row)
+    row
+}
+
+fn read_shared(body: [u8], mut expander: Expander) -> Shared fails { base.Error } {
+    let row = unsealed(body, "a segment row")?
+    let version = row[0]
+    if version != SHARED_VERSION && version != SHARED_VERSION_WITHOUT_IDS { fail corrupt("a segment row's version") }
+    expander.left = MOST_SHARED_BYTES
+    let outer = compress.Reader.of(row[1..])
+    let plain = read_blob(mut outer, mut expander)
+    outer.finish()?
+
+    let reader = compress.Reader.of(plain)
+    let names = [reader.text(MOST_EVENT) for _ in 0..reader.count(SEGMENT_EVENTS)]
+    let contexts = [read_fields(mut reader) for _ in 0..reader.count(SEGMENT_EVENTS)]
+    let shapes: Vec<Shape> = []
+    let columns: Map<ColumnKey, u64> = []
+    for _ in 0..reader.count(MOST_SHAPES) {
+        let presence = reader.byte()
+        if presence > 0x7f || (version == SHARED_VERSION_WITHOUT_IDS && presence & HAS_ID != 0) { reader.stop("a shape's presence") }
+        let keys = [reader.text(MOST_EVENT) for _ in 0..reader.count(MOST_KEYS)]
+        shapes.push(new_shape(mut columns, presence, move keys))
+    }
+    if columns.len() > MOST_COLUMNS { reader.stop("more columns than a segment has") }
+    reader.finish()?
+    Shared { names, contexts, shapes, columns: columns.len() }
+}

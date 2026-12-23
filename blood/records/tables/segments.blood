@@ -1,0 +1,154 @@
+/// SQL for segments and their blocks. Each function is one statement or one
+/// row with what belongs to it.
+///
+/// A merged segment keeps its row as a place: `holder` names the segment that
+/// has its events now, and `start` where they begin there.
+namespace records
+
+/// Adds a segment with its blocks and keys. Returns its id.
+fn insert_segment(mut c: sqlite.Connection, stream: i64, made: MadeSegment) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into segments (stream, first_at, last_at, count, start, held, weight, body)
+        values (?1, ?2, ?3, ?4, 0, ?4, ?5, ?6)")?
+    insert.int(1, stream)?
+    insert.int(2, made.first_at)?
+    insert.int(3, made.last_at)?
+    insert.int(4, made.events.to_i64())?
+    insert.int(5, made.weight.to_i64())?
+    insert.blob(6, made.shared)?
+    let _ = insert.run("a segment added")?
+    let segment = c.last_rowid()
+    insert_blocks_and_keys(mut c, segment, stream, made)?
+    segment
+}
+
+fn insert_blocks_and_keys(mut c: sqlite.Connection, segment: i64, stream: i64, made: MadeSegment) needs { sqlite.Lib } fails { base.Error } {
+    for block in made.blocks { insert_block(mut c, segment, stream, block)? }
+    for key in made.keys { insert_key(mut c, segment, key)? }
+}
+
+priv fn insert_block(mut c: sqlite.Connection, segment: i64, stream: i64, block: MadeBlock) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into blocks (segment, stream, first_at, last_at, levels, count, size, body)
+        values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
+    insert.int(1, segment)?
+    insert.int(2, stream)?
+    insert.int(3, block.row.first_at)?
+    insert.int(4, block.row.last_at)?
+    insert.int(5, block.row.levels)?
+    insert.int(6, block.row.count.to_i64())?
+    insert.int(7, block.row.body.len().to_i64())?
+    insert.blob(8, block.row.body)?
+    let _ = insert.run("a block added")?
+    let id = c.last_rowid()
+    if !block.filters.traces.is_empty() {
+        let traces = c.statement("insert into block_traces (block, bloom) values (?1, ?2)")?
+        traces.int(1, id)?
+        traces.blob(2, block.filters.traces)?
+        let _ = traces.run("a block's trace filter added")?
+    }
+    for field in block.filters.fields {
+        let filter = c.statement("insert into block_filters (block, key, bloom) values (?1, ?2, ?3)")?
+        filter.int(1, id)?
+        filter.text(2, field.key)?
+        filter.blob(3, field.bloom)?
+        let _ = filter.run("a block's field filter added")?
+    }
+}
+
+priv fn insert_key(mut c: sqlite.Connection, segment: i64, key: KeyRow) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into segment_keys (segment, kind, key, events, kinds) values (?1, ?2, ?3, ?4, ?5)")?
+    insert.int(1, segment)?
+    insert.int(2, key.kind)?
+    insert.text(3, key.key)?
+    insert.int(4, key.events)?
+    insert.int(5, key.values)?
+    let _ = insert.run("a segment's key added")?
+}
+
+/// A segment that may be merged.
+@derive(Copy, Eq)
+struct SmallSegment {
+    id: i64
+    first_at: i64
+    last_at: i64
+    /// Its events and holes, with those of its places.
+    held: u64
+    weight: i64
+}
+
+fn select_small_segments(mut c: sqlite.Connection, stream: i64, most_held: i64, most_weight: i64) -> Vec<SmallSegment> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select id, first_at, last_at, held, weight from segments
+        where stream = ?1 and holder is null and held < ?2 and weight < ?3 order by id", [stream, most_held, most_weight])?
+    defer select.reset()
+    let small: Vec<SmallSegment> = []
+    while select.step("the segments to merge")? {
+        small.push(SmallSegment {
+            id: select.int_at(0)
+            first_at: select.int_at(1)
+            last_at: select.int_at(2)
+            held: select.int_at(3).to_u64()
+            weight: select.int_at(4)
+        })
+    }
+    small
+}
+
+/// The rows of a segment, not read yet.
+struct SegmentBodies {
+    shared: Vec<u8>
+    blocks: Vec<BlockBody>
+}
+
+struct BlockBody { id: i64, body: Vec<u8> }
+
+fn select_segment(mut c: sqlite.Connection, segment: i64) -> SegmentBodies needs { sqlite.Lib } fails { base.Error } {
+    let shared = select_shared(mut c, segment)?
+    let select = query_with(mut c, "select id, body from blocks where segment = ?1 order by id", [segment])?
+    defer select.reset()
+    let blocks: Vec<BlockBody> = []
+    while select.step("a segment's blocks")? { blocks.push(BlockBody { id: select.int_at(0), body: select.bytes_at(1) }) }
+    SegmentBodies { shared, blocks }
+}
+
+fn select_shared(mut c: sqlite.Connection, segment: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select body from segments where id = ?1", [segment])?
+    defer select.reset()
+    if !select.step("a segment's row")? { fail base.Error.new(.Internal, "segment $segment of a block is gone") }
+    select.bytes_at(0)
+}
+
+/// Removes what a segment holds, but not its own row.
+fn delete_segment_contents(mut c: sqlite.Connection, segment: i64) needs { sqlite.Lib } fails { base.Error } {
+    let what = "what a merged segment held removed"
+    let _ = run_with(mut c, "delete from block_traces where block in (select id from blocks where segment = ?1)", what, [segment])?
+    let _ = run_with(mut c, "delete from block_filters where block in (select id from blocks where segment = ?1)", what, [segment])?
+    let _ = run_with(mut c, "delete from blocks where segment = ?1", what, [segment])?
+    let _ = run_with(mut c, "delete from segment_keys where segment = ?1", what, [segment])?
+}
+
+const MOVE_PLACES: str = "update segments set holder = ?1, start = start + ?2 where holder = ?3"
+
+/// The places of `from` belong to `holder` now, `by` events further on.
+fn move_places(mut c: sqlite.Connection, from: i64, holder: i64, by: i64) needs { sqlite.Lib } fails { base.Error } {
+    let _ = run_with(mut c, MOVE_PLACES, "a merged segment's places moved", [holder, by, from])?
+}
+
+/// Turns a segment into a place of `holder`. Returns false if it is one
+/// already.
+fn make_place(mut c: sqlite.Connection, segment: i64, holder: i64, start: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    run_with(mut c, "update segments set holder = ?1, start = start + ?2, first_at = null,
+        last_at = null, held = 0, weight = 0, body = x'' where id = ?3 and holder is null", "a merged segment made a place", [holder, start, segment])? == 1
+}
+
+/// Returns false if the holder has become a place meanwhile.
+fn rewrite_holder(mut c: sqlite.Connection, merge: Merge, start: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update segments set first_at = ?2, last_at = ?3, start = start + ?4,
+        held = ?5, weight = ?6, body = ?7 where id = ?1 and holder is null")?
+    update.int(1, merge.holder)?
+    update.int(2, merge.first_at)?
+    update.int(3, merge.last_at)?
+    update.int(4, start)?
+    update.int(5, merge.held)?
+    update.int(6, merge.made.weight.to_i64())?
+    update.blob(7, merge.made.shared)?
+    update.run("a merged segment written")? == 1
+}

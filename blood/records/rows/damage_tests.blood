@@ -1,0 +1,117 @@
+/// Rows with changed bytes and a checksum that fits them, as a bug or somebody
+/// with a hex editor could leave them. Reading one gives some answer or
+/// `Corrupt`. It must never stop the program or allocate without a bound.
+namespace records
+
+/// How many damaged rows each test reads.
+priv const DAMAGED_ROWS: u64 = 3000
+
+/// One to three bytes changed, and now and then the end cut off.
+priv fn damaged(bytes: [u8], mut dice: Dice) -> Vec<u8> {
+    let other = bytes.to_vec()
+    if dice.roll(8) == 0 { other.truncate(1 + dice.roll(other.len() - 1)) }
+    for _ in 0..dice.roll(3) + 1 {
+        let at = dice.roll(other.len())
+        // small numbers, single bits and anything
+        other[at] = match dice.roll(3) {
+            0 => dice.roll(4).to_u8()
+            1 => other[at] ^ (1u8 << dice.roll(8).to_u8())
+            _ => dice.roll(256).to_u8()
+        }
+    }
+    other
+}
+
+priv fn sealed(move row: Vec<u8>) -> Vec<u8> {
+    seal(mut row)
+    row
+}
+
+priv fn damaged_row(row: [u8], mut dice: Dice) -> Vec<u8> { sealed(damaged(row[..row.len() - 4], mut dice)) }
+
+/// Reads all that a block has, in every way there is. False if some of it was
+/// refused.
+priv fn reads_whole(shared: Shared, body: [u8]) -> bool {
+    let expander = new_expander()
+    let read = try {
+        let block = open_block(shared, 1, body)?
+        let _ = block.holes()?
+        let _ = block.level_names()?
+        let _ = block.messages(mut expander)?
+        let keys: Vec<str> = ["ms", "n", "route", "tenant"]
+        for key in keys { let _ = block.values_of(key, mut expander)? }
+        let _ = block.events(mut expander)?
+    }
+    let narrow = Filter {
+        names: ["log", "spelled"]
+        min_level: .Some(Level { number: -4 })
+        trace: .Some(TraceId { bytes: [7; 16] })
+        conditions: [Condition.none_of("ms", ["1203"]), Condition.starts_with("route", "/n")]
+    }
+    read.is_ok() && (try read_block_times(body)).is_ok() && (try narrowed(shared, body, any_time(), narrow)).is_ok()
+}
+
+test "a block with any byte changed or cut gives its events or fails corrupt" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [3, 9])
+    // blocks of version 3 are from before there were ids
+    let old_events = [Event { id: .None, ..event.clone() } for event in events]
+    let (old_shared, old_row) = block_of(old_events, places(events), [])
+    let blocks: Vec<(Shared, Vec<u8>)> = [(shared.clone(), row.body.clone()), (shared.clone(), written_as(4, row.body)?), (old_shared, written_as(3, old_row.body)?)]
+    let dice = Dice { state: 5 }
+    for block in blocks {
+        assert reads_whole(block.0, block.1)
+        let read: u64 = 0
+        for _ in 0..DAMAGED_ROWS { if reads_whole(block.0, damaged_row(block.1, mut dice)) { read += 1 } }
+        // some changes only make other events, the most are refused
+        assert read > 0 && read < DAMAGED_ROWS / 2
+    }
+}
+
+test "a segment row with any byte changed or cut is another one or fails corrupt" {
+    let events = mixed_events()?
+    let zstd = compress.Zstd.new()
+    let (shared, block) = block_of(events, places(events), [])
+    let row = shared.to_row(mut zstd)
+    let expander = new_expander()
+    let reader = compress.Reader.of(row[1..row.len() - 4])
+    let plain = read_blob(mut reader, mut expander)
+    let dice = Dice { state: 6 }
+    let read: u64 = 0
+    for n in 0..DAMAGED_ROWS {
+        // every other time what the compressed part holds, not the part itself
+        let other = if n % 2 == 0 {
+            damaged_row(row, mut dice)
+        } else {
+            let made: Vec<u8> = [row[0]]
+            put_blob(mut made, damaged(plain, mut dice), mut zstd)
+            sealed(move made)
+        }
+        if (try read_shared(other, mut expander)) is .Ok(shared) {
+            read += 1
+            let _ = reads_whole(shared, block.body)
+        }
+    }
+    assert read > 0 && read < DAMAGED_ROWS / 2
+}
+
+test "a head row with any byte changed or cut gives its events or fails corrupt" {
+    let events = mixed_events()?
+    let zstd = compress.Zstd.new()
+    let row = head_row(events, mut zstd).body
+    // a version and a count of one byte each stand before the compressed part
+    let plain = zstd.expand(row[2..row.len() - 4], ROW_WEIGHT)?.clone()
+    let dice = Dice { state: 7 }
+    let read: u64 = 0
+    for n in 0..DAMAGED_ROWS {
+        let other = if n % 2 == 0 {
+            damaged_row(row, mut dice)
+        } else {
+            let made: Vec<u8> = [row[0], row[1]]
+            made.push_bytes(zstd.squeeze(damaged(plain, mut dice)))
+            sealed(move made)
+        }
+        if (try read_head(other, mut zstd)).is_ok() { read += 1 }
+    }
+    assert read > 0 && read < DAMAGED_ROWS / 2
+}

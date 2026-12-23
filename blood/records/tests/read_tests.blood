@@ -1,0 +1,381 @@
+namespace records
+
+/// `count` events a second apart, named by their place, the last one now.
+priv fn timeline(stream: Stream, count: i64) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let start = store.now_nanos() - (count - 1) * SECONDS
+    let _ = stream.append([event_at("$n", start + n * SECONDS) for n in 0i64..count])?
+}
+
+// contract: REC-04
+test "events come in the order of their times, and those of one time as they were written" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        let _ = api.append([event_at("c", now - SECONDS), event_at("a", now - 3 * SECONDS), event_at("b1", now - 2 * SECONDS)])?
+        let _ = api.append([event_at("b2", now - 2 * SECONDS), event_at("d", now)])?
+        assert api.names(Query {})? == ["a", "b1", "b2", "c", "d"]
+        assert api.names(Query { newest: true })? == ["d", "c", "b2", "b1", "a"]
+    }
+}
+
+// contract: REC-04, DUR-09
+test "events of one time come as appended across streams, late heads, packing, merges and a reopen" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let appended = try append_at_one_time(f)
+        let again = f.reopen()?
+        defer again.close()
+        assert again.reads(appended?)?
+    }
+}
+
+/// Ten rounds of events, most of them at one time, some late. Checks every
+/// read after each. Returns all of them in order, as `stream/name`.
+priv fn append_at_one_time(f: Fixture) -> Vec<str> needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let at = store.now_nanos() - 60 * SECONDS
+    let ahead = at + 20 * SECONDS
+    let round_of: Vec<(str, str, i64)> = [
+        ("api", "on", at)
+        ("web", "web", at)
+        ("api", "ahead", ahead)
+        ("api", "behind", at)
+        ("web", "web-ahead", ahead)
+        ("web", "web-behind", at)
+        ("api", "last", at)
+    ]
+    let first: Vec<str> = []
+    let then: Vec<str> = []
+    let merged: u64 = 0
+    let late: i64 = 0
+    for round in 0..10 {
+        for one in round_of {
+            let _ = f.stream(one.0)?.append([event_at("${one.1}-$round", one.2)])?
+            if one.2 == at { first.push("${one.0}/${one.1}-$round") } else { then.push("${one.0}/${one.1}-$round") }
+        }
+        late = std.num.max(late, f.rows("heads where late = 1")?)
+        let expected = first.clone()
+        expected.append_cloned(then)
+        if !f.reads(expected)? { fail base.Error.new(.Internal, "round $round reads otherwise") }
+        pass(40 * 60 * SECONDS)
+        merged += f.records.maintain()?.merged
+    }
+    pass(AN_HOUR)
+    merged += f.records.maintain()?.merged
+    if f.rows("heads")? > 0 || late == 0 || merged == 0 { fail base.Error.new(.Internal, "nothing was late, packed or merged") }
+    first.append_move(move then)
+    first
+}
+
+// contract: REC-05
+// contract: REC-05
+// contract: REC-05
+// contract: REC-05
+// contract: REC-04, REC-05
+test "a range is a span before now counted once, or a start in it and an end not" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        timeline(api, 10)?
+        let now = store.now_nanos()
+        assert api.names(Query { since: .Some(std.time.seconds(3)) })? == ["6", "7", "8", "9"]
+        assert api.names(Query { from: .Some(now - 5 * SECONDS), to: .Some(now - 2 * SECONDS) })? == ["4", "5", "6"]
+        let first = api.page(Query { since: .Some(std.time.seconds(5)), limit: .Some(2) })?
+        assert names(first.events) == ["4", "5"]
+        pass(3 * SECONDS)
+        assert api.names(Query { since: .Some(std.time.seconds(5)), limit: .Some(2), after: first.next.clone() })? == ["6", "7"]
+        let wrong: Vec<Query> = [
+            Query { since: .Some(std.time.seconds(1)), from: .Some(now) }
+            Query { after: .Some("yesterday") }
+            Query { limit: .Some(0) }
+            Query { limit: .Some(10_001) }
+        ]
+        for query in wrong { assert testing.kind_of(try api.page(query)) == .Some(base.Kind.Invalid) }
+    }
+}
+
+/// A logger's lines and events of other names.
+priv fn mixed(f: Fixture) -> Stream needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let api = f.stream("api")?
+    let _ = api.append([
+        NewEvent { level: .Some(Level.info()), message: .Some("listening"), ..event_with("log", r#"{"port":3000}"#)? }
+        NewEvent { level: .Some(Level.warn()), message: .Some("slow request"), ..event_with("log", r#"{"route":"/notes","ms":1200}"#)? }
+        NewEvent { level: .Some(Level.error()), message: .Some("Charge failed"), ..event_with("log", r#"{"order":7,"error":{"cause":["ECONNRESET",104]}}"#)? }
+        event_with("signup", r#"{"plan":"pro","user":42}"#)?
+        NewEvent { context: Fields.read(r#"{"user":42}"#)?, ..event_with("role.changed", r#"{"role":"admin"}"#)? }
+        NewEvent { trace: .Some(TraceId { bytes: [5; 16] }), ..event_with("click", r#"{"user":"42","x":42.0}"#)? }
+    ])?
+    api
+}
+
+test "a name, a level and a trace find their events" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = mixed(f)?
+        for _ in 0..2 {
+            assert api.names(Query { names: ["signup", "click"] })? == ["signup", "click"]
+            let grave = api.page(Query { min_level: .Some(Level.warn()) })?.events
+            assert [found.event.message.clone() ?? "" for found in grave] == ["slow request", "Charge failed"]
+            // an event without a level is found by none
+            assert api.count(Query { min_level: .Some(Level.trace()) })? == 3
+            assert api.names(Query { trace: .Some(TraceId { bytes: [5; 16] }) })? == ["click"]
+            assert api.names(Query { trace: .Some(TraceId { bytes: [9; 16] }) })?.is_empty()
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+        assert f.rows("heads")? == 0
+    }
+}
+
+// contract: REC-18
+test "a list finds any of its values, not finds an absent key, and a prefix a text, waiting and packed" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([
+            event_with("1", r#"{"op":"review.list","userId":1}"#)?
+            event_with("2", r#"{"op":"drafts.get","userId":2}"#)?
+            event_with("3", r#"{"op":"courses.list","userId":3,"env":"test"}"#)?
+            NewEvent { context: Fields.read(r#"{"env":"prod"}"#)?, ..event_with("4", r#"{"userId":4}"#)? }
+            event_with("5", r#"{"tags":["a","b"]}"#)?
+            event_with("6", r#"{"op":42}"#)?
+        ])?
+        let cases: Vec<(Condition, str)> = [
+            (Condition.one_of("op", ["\"review.list\"", "\"drafts.get\""]), "1 2")
+            (Condition.one_of("userId", ["1", "3", "99"]), "1 3")
+            (Condition.none_of("op", ["\"review.list\"", "\"nothing\""]), "2 3 4 5 6")
+            (Condition.none_of("env", ["\"test\""]), "1 2 4 5 6")
+            (Condition.starts_with("op", "courses."), "3")
+            (Condition.starts_with("op", "4"), "")
+            (Condition.equals("tags", r#"["a","b"]"#), "5")
+            (Condition.one_of("op", ["42", "\"42\""]), "6")
+            (Condition.equals("op", "42.0"), "")
+        ]
+        for _ in 0..2 {
+            for case in cases {
+                let query = Query { conditions: [case.0.clone()] }
+                assert std.text.join(api.names(query)?, " ") == case.1
+                assert api.count(query)? == api.names(query)?.len()
+            }
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+        let wrong: Vec<Condition> = [
+            Condition.one_of("op", [])
+            Condition.none_of("op", [])
+            Condition.starts_with("op", "")
+            Condition.one_of("op", ["$n" for n in 0..1001])
+        ]
+        for condition in wrong {
+            let refused = (try api.page(Query { conditions: [condition.clone()] })).err() ?? unexpected_answer()
+            assert refused.kind == .Invalid && "$refused".starts_with("events api: where \"op\": ")
+        }
+    }
+}
+
+// contract: REC-12
+test "a key written twice is found by its last value, waiting and packed" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([
+            NewEvent { context: Fields.read(r#"{"component": "http", "component": "access"}"#)?, ..event_with("log", r#"{"tag": "a", "tag": "b"}"#)? }
+            NewEvent { context: Fields.read(r#"{"component": "http"}"#)?, ..event_with("click", r#"{"tag": "a"}"#)? }
+        ])?
+        for _ in 0..2 {
+            assert api.names(Query { conditions: [Condition.equals("component", "\"access\"")] })? == ["log"]
+            assert api.names(Query { conditions: [Condition.equals("component", "\"http\"")] })? == ["click"]
+            assert api.names(Query { conditions: [Condition.equals("tag", "\"b\"")] })? == ["log"]
+            assert api.names(Query { conditions: [Condition.equals("tag", "\"a\"")] })? == ["click"]
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+test "a search finds its phrase in the message, the name and the values whatever its case" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = mixed(f)?
+        let cases: Vec<(str, str)> = [
+            ("charge FAILED", "log")
+            ("econnreset", "log")
+            ("104", "log")
+            ("Role.", "role.changed")
+            ("/NOTES", "log")
+            ("admin", "role.changed")
+            ("route", "")
+            ("cause", "")
+            ("failed charge", "")
+        ]
+        for _ in 0..2 {
+            for case in cases { assert std.text.join(api.names(Query { text: .Some(case.0.clone()) })?, " ") == case.1 }
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+test "a read passes a block whose segment or filters say it holds nothing asked" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let events: Vec<NewEvent> = []
+        for n in 10..42 {
+            let event = NewEvent {
+                context: Fields.read(r#"{"host":"web","user":"from-context"}"#)?
+                ..event_with("request", "{\"request\":\"r-0$n\",\"user\":\"u-0$n\"}")?
+            }
+            if n == 15 { event.trace = .Some(TraceId { bytes: [7; 16] }) }
+            events.push(move event)
+        }
+        let _ = api.append(move events)?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        // whether a window fetches the only block there is
+        let cases: Vec<(Query, bool)> = [
+            (Query { trace: .Some(TraceId { bytes: [7; 16] }) }, true)
+            (Query { trace: .Some(TraceId { bytes: [8; 16] }) }, false)
+            (Query { conditions: [Condition.equals("request", "\"r-015\"")] }, true)
+            (Query { conditions: [Condition.equals("request", "\"r-999\"")] }, false)
+            (Query { names: ["missing"] }, false)
+            (Query { conditions: [Condition.equals("tenant", "7")] }, false)
+            // a context has no filter, so it can hold any value
+            (Query { conditions: [Condition.equals("host", "\"nowhere\"")] }, true)
+            (Query { conditions: [Condition.equals("user", "\"from-context\"")] }, true)
+            (Query { names: ["missing", "request"], conditions: [Condition.equals("request", "\"r-041\"")] }, true)
+        ]
+        for case in cases {
+            let .Some(asked) = f.records.ask(.None, case.0, store.now_nanos())? else { fail unexpected_answer() }
+            let expander = Expander.take(f.records.zstds)
+            assert !f.records.next_window(asked, asked.range, 1000, mut expander)?.rows.is_empty() == case.1
+            expander.give_back(f.records.zstds)
+        }
+    }
+}
+
+test "a read finds the events of blocks of every size" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let counts: Vec<i64> = [1, 2, 1023, 1024, 1025, 2049]
+        for count in counts {
+            let stream = f.stream("s$count")?
+            let start = store.now_nanos() - count * 1_000_000
+            let _ = stream.append([event_at("e$n", start + n * 1_000_000) for n in 0i64..count])?
+            pass(AN_HOUR + SECONDS)
+            let _ = f.records.maintain()?
+            assert joined(stream.pages(Query {})?) == ["e$n" for n in 0i64..count]
+        }
+        assert f.rows("heads")? == 0
+    }
+}
+
+// contract: REC-09
+test "an event older than its stream keeps is never read, and maintenance removes its row" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let _ = api.append([NewEvent { name: "request" }])?
+        let _ = f.stream_keeping("audit", 30 * A_DAY)?.append([NewEvent { name: "role.changed" }])?
+        pass(A_DAY + SECONDS)
+        let _ = api.append([NewEvent { name: "fresh" }])?
+        assert api.names(Query {})? == ["fresh"] && api.count(Query {})? == 1
+        assert names(f.records.page(Query {})?.events) == ["role.changed", "fresh"]
+        assert f.rows("heads")? == 3
+        assert f.records.maintain()? == Maintenance { expired: 1, packed: 1, segments: 1 }
+        assert f.rows("heads")? == 1 && f.rows("segments")? == 1
+        assert names(f.records.page(Query {})?.events) == ["role.changed", "fresh"]
+        assert f.records.maintain()? == Maintenance {}
+    }
+}
+
+// contract: REC-04
+
+/// Events in the order of their times, those of one time as they are listed.
+priv fn in_order(events: Vec<(str, i64)>) -> Vec<str> {
+    let sorted = events.clone()
+    sorted.sort_by { a, b => a.1.cmp(b.1) }
+    [event.0.clone() for event in sorted]
+}
+
+// contract: REC-04
+test "a stream's events of one time come as appended while late ones and other streams pack and merge beside" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let web = f.stream("web")?
+        let at = store.now_nanos()
+        let appended: Vec<(str, i64)> = []
+        let merged: u64 = 0
+        // forty minutes apart, so a read finds events packed, merged and waiting
+        for round in 0..12 {
+            // once with one five seconds earlier: a segment that begins before the
+            // others and ends at their time
+            if round == 6 { appended.push(("early", at - 5 * SECONDS)) }
+            let on_time: Vec<NewEvent> = if round == 6 { [event_at("early", at - 5 * SECONDS)] } else { [] }
+            on_time.push(event_at("on-$round", at))
+            let _ = api.append(move on_time)?
+            let _ = web.append([event_at("web-$round", at)])?
+            let late = f.rows("heads where late = 1")?
+            let _ = api.append([event_at("late-$round", at - 60 * SECONDS)])?
+            assert f.rows("heads where late = 1")? == late + 1
+            appended.push(("on-$round", at))
+            appended.push(("late-$round", at - 60 * SECONDS))
+            assert api.names(Query {})? == in_order(appended)
+            assert api.names(Query { newest: true })? == reversed(in_order(appended))
+            assert web.names(Query {})? == ["web-$n" for n in 0..round + 1]
+            pass(40 * 60 * SECONDS)
+            merged += f.records.maintain()?.merged
+        }
+        pass(AN_HOUR)
+        merged += f.records.maintain()?.merged
+        assert f.rows("heads")? == 0 && merged > 0
+        assert api.names(Query {})? == in_order(appended)
+    }
+}
+
+test "a filter finds a key in the fields or the context by the json of its value" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = mixed(f)?
+        let cases: Vec<(str, str, Vec<str>)> = [
+            ("user", "42", ["signup", "role.changed"])
+            ("user", "\"42\"", ["click"])
+            ("x", "42.0", ["click"])
+            ("x", "42", [])
+            // nothing looks for a key inside a value
+            ("cause", "[\"ECONNRESET\"]", [])
+        ]
+        for _ in 0..2 {
+            for case in cases { assert api.names(Query { conditions: [Condition.equals(case.0, case.1)] })? == case.2 }
+            assert api.names(Query { conditions: [Condition.equals("user", "42"), Condition.equals("plan", "\"pro\"")] })? == ["signup"]
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+test "a read walks the time index from the end of its range it begins at" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let walks: Vec<(str, str)> = [
+            (HEADS_OLDEST, "heads_by_first (first_at<?)")
+            (HEADS_NEWEST, "heads_by_last (last_at>?)")
+            (BLOCKS_OLDEST, "blocks_by_first (first_at<?)")
+            (BLOCKS_NEWEST, "blocks_by_last (last_at>?)")
+        ]
+        for walk in walks { assert f.plan(walk.0)?.contains(walk.1) }
+    }
+}

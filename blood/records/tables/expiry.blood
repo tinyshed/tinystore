@@ -1,0 +1,84 @@
+/// SQL for removing what a stream no longer keeps. Each function is one
+/// statement, or the same condition on several tables.
+///
+/// Rows go as a whole, once their newest event is too old. Who polls the
+/// segments one after another must learn how many events it missed, so
+/// `expired` keeps the counts for thirty days.
+namespace records
+
+/// What the events of one head that are gone counted and weighed.
+@derive(Copy)
+struct GoneFromHead { late: bool, events: i64, weight: i64 }
+
+/// How many events of a stream are too old, waiting and packed.
+fn count_expired(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select
+    (select coalesce(sum(count), 0) from heads where stream = ?1 and last_at < ?2) +
+    (select coalesce(sum(count - erased), 0) from segments where stream = ?1 and (holder is null and last_at < ?2
+        or holder in (select id from segments where stream = ?1 and holder is null and last_at < ?2)))", [stream, cutoff])?
+    defer select.reset()
+    let _ = select.step("what a stream no longer keeps")?
+    select.int_at(0)
+}
+
+fn select_gone_from_heads(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> Vec<GoneFromHead> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select late, sum(count), sum(weight) from heads where stream = ?1 and last_at < ?2 group by late", [stream, cutoff])?
+    defer select.reset()
+    let gone: Vec<GoneFromHead> = []
+    while select.step("the head rows a stream no longer keeps")? {
+        gone.push(GoneFromHead { late: select.int_at(0) != 0, events: select.int_at(1), weight: select.int_at(2) })
+    }
+    gone
+}
+
+/// Notes how many events each old segment had, without the holes: a delete is
+/// not something keep removed.
+fn note_expired_segments(mut c: sqlite.Connection, stream: i64, cutoff: i64, now: i64) needs { sqlite.Lib } fails { base.Error } {
+    let _ = run_with(mut c, "insert or replace into expired (segment, events, at)
+    select id, count - erased, ?3 from segments where stream = ?1 and (holder is null and last_at < ?2
+    or holder in (select id from segments where stream = ?1 and holder is null and last_at < ?2))", "expired segments noted", [stream, cutoff, now])?
+}
+
+/// Head rows that were never packed have no segment to be noted under. We give
+/// them the next id, which then no segment will have.
+fn note_expired_head_rows(mut c: sqlite.Connection, stream: i64, events: i64, now: i64) needs { sqlite.Lib } fails { base.Error } {
+    let what = "expired head rows noted"
+    let _ = run_with(mut c, "insert into segments (stream, count, start, held, weight, body) values (?1, ?2, 0, ?2, 0, x'')", what, [stream, events])?
+    let id = c.last_rowid()
+    let _ = run_with(mut c, "delete from segments where id = ?1", what, [id])?
+    let _ = run_with(mut c, "insert into expired (segment, events, at) values (?1, ?2, ?3)", what, [id, events, now])?
+}
+
+fn forget_old_notes(mut c: sqlite.Connection, before: i64) needs { sqlite.Lib } fails { base.Error } {
+    let _ = run_with(mut c, "delete from expired where at < ?1", "old notes removed", [before])?
+}
+
+/// Removes the rows themselves, from the outside in: what belongs to a segment
+/// before the segment.
+fn delete_expired(mut c: sqlite.Connection, stream: i64, cutoff: i64) needs { sqlite.Lib } fails { base.Error } {
+    let deletes: Vec<str> = [
+        "delete from heads where stream = ?1 and last_at < ?2"
+        "delete from block_traces where block in (select id from blocks where segment in
+    (select id from segments where stream = ?1 and holder is null and last_at < ?2))"
+        "delete from block_filters where block in (select id from blocks where segment in
+    (select id from segments where stream = ?1 and holder is null and last_at < ?2))"
+        "delete from segment_keys where segment in
+    (select id from segments where stream = ?1 and holder is null and last_at < ?2)"
+        "delete from blocks where segment in
+    (select id from segments where stream = ?1 and holder is null and last_at < ?2)"
+        "delete from segments where holder in
+    (select id from segments where stream = ?1 and holder is null and last_at < ?2)"
+        "delete from segments where stream = ?1 and holder is null and last_at < ?2"
+    ]
+    for sql in deletes { let _ = run_with(mut c, sql, "what a stream no longer keeps removed", [stream, cutoff])? }
+}
+
+/// Forgets the ids of old events. An id stays as long as some row still spans
+/// its event's time, because that row may hold the event.
+fn forget_ids(mut c: sqlite.Connection, stream: i64, cutoff: i64) needs { sqlite.Lib } fails { base.Error } {
+    let _ = run_with(mut c, "delete from event_ids where stream = ?1 and at <= ?2
+    and not exists (select 1 from heads h
+        where h.stream = ?1 and h.first_at <= event_ids.at and h.last_at >= event_ids.at)
+    and not exists (select 1 from segments s
+        where s.stream = ?1 and s.holder is null and s.first_at <= event_ids.at and s.last_at >= event_ids.at)", "old event ids forgotten", [stream, cutoff])?
+}

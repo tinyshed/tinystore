@@ -1,0 +1,19 @@
+/// Rows that no longer read. Packing and merging pass them over, or one of them
+/// would stop its stream for good. Kept in memory: the next start looks again.
+namespace records
+
+struct Broken {
+    head_rows: Set<i64>
+    segments: Set<i64>
+}
+
+fn Records.broken_head_rows(records: Records) -> Set<i64> { records.broken.with { mut broken => broken.head_rows.clone() } }
+fn Records.broken_segments(records: Records) -> Set<i64> { records.broken.with { mut broken => broken.segments.clone() } }
+
+fn Records.saw_broken_head_row(records: Records, row: i64) {
+    records.broken.with { mut broken => { let _ = broken.head_rows.insert(row) } }
+}
+
+fn Records.saw_broken_segment(records: Records, segment: i64) {
+    records.broken.with { mut broken => { let _ = broken.segments.insert(segment) } }
+}

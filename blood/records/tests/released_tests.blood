@@ -1,0 +1,108 @@
+/// Files that the Rust wrote. The one of v0.1.0 has blocks of version 2, merged
+/// segments and events that still wait.
+namespace records
+
+/// Where the clock of v0.1.0 stood when it closed the file: four hours after its start.
+priv const CLOSED_AFTER: i64 = 14_400_000_000_000
+
+/// Every event as v0.1.0 read them.
+priv const READ_BY_V0_1_0: str = "api/late-0 api/api-0-a api/api-0-c api/api-1-0 web/web-0 api/api-1-a api/api-1-c api/api-2-0 web/web-1 api/api-2-a api/api-2-c api/api-3-0 web/web-2 api/wait-late api/api-3-a api/api-3-c web/web-3 api/wait-api web/wait-web"
+
+/// A store with the file of v0.1.0, at the time it was closed.
+priv fn released() -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    let f = with_file("v0.1.0.db")?
+    pass(CLOSED_AFTER)
+    f
+}
+
+/// A store with a file of `testdata`.
+priv fn with_file(name: str) -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    let home = testing.TempStore.new("released")?
+    let copied = try copy_file(home.store, name)
+    let f = open_in(move home)?
+    errdefer f.close()
+    copied?
+    f
+}
+
+priv fn copy_file(store: store.Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${store.dir}/records.db", std.sys.Fs.read("records/testdata/$name")?)?
+}
+
+// contract: REC-04, NOT-12
+test "a file v0.1.0 wrote reads as v0.1.0 read it" {
+    provide { testing.Services } {
+        let f = released()?
+        defer f.close()
+        assert f.reads(std.text.split(READ_BY_V0_1_0, " "))?
+        assert f.records.count(Query {})? == 19
+    }
+}
+
+// contract: REC-04, NOT-12
+test "events appended after v0.1.0 come after its own of one time in the order appended" {
+    provide { testing.Services } {
+        let f = released()?
+        let expected = std.text.split(READ_BY_V0_1_0, " ")
+        let merged = try append_to_released(f, mut expected)
+        let again = f.reopen()?
+        defer again.close()
+        assert merged? == 3
+        // v0.1.0's segment 8 holds the merge
+        assert again.number("select held from segments where id = 8 and holder is null")? == 8
+        assert again.rows("heads")? == 0
+        assert again.reads(expected)?
+    }
+}
+
+/// Appends events at the time of the newest that v0.1.0 has, and an hour after
+/// it, and packs them. Returns how many segments merged.
+priv fn append_to_released(f: Fixture, mut expected: Vec<str>) -> u64 needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let round_3 = testing.START * 1_000_000 + 3 * AN_HOUR
+    let first: Vec<(str, str)> = [("api", "new-1"), ("web", "new-2"), ("api", "new-3"), ("web", "new-4")]
+    for one in first { f.append_expected(one.0, one.1, round_3, mut expected)? }
+    let merged: u64 = 0
+    for round in 0i64..3 {
+        if round > 0 { f.append_expected("api", "more-$round", round_3 + (round - 1) * 2 * AN_HOUR, mut expected)? }
+        pass(AN_HOUR)
+        merged += f.records.maintain()?.merged
+        if !f.reads(expected)? { fail base.Error.new(.Internal, "round $round reads otherwise") }
+    }
+    merged
+}
+
+priv fn Fixture.append_expected(f: Fixture, stream: str, name: str, at: i64, mut expected: Vec<str>) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let _ = f.stream(stream)?.append([event_at(name, at)])?
+    expected.push("$stream/$name")
+}
+
+/// What `exchange/run.sh keep` said about `testdata/today.db`.
+priv const EVENTS_OF_TODAY: u64 = 2865
+priv const PRINTED_BY_THE_RUST: u32 = 1829616929
+
+// contract: REC-01, REC-04, REC-21
+test "a file today's Rust wrote reads as the Rust reads it, the holes of a delete in it" {
+    provide { testing.Services } {
+        let f = with_file("today.db")?
+        defer f.close()
+        assert f.rows("heads")? > 0 && f.rows("segments where holder is not null")? > 0 && f.rows("segments where erased > 0")? > 0
+        assert f.records.count(Query {})? == EVENTS_OF_TODAY
+        assert std.hash.crc32(f.printed()?) == PRINTED_BY_THE_RUST
+        pass(AN_HOUR)
+        assert f.records.maintain()?.segments > 0
+        assert std.hash.crc32(f.printed()?) == PRINTED_BY_THE_RUST
+    }
+}
+
+/// Every event of the file, a line each.
+priv fn Fixture.printed(f: Fixture) -> str needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let out = ""
+    let query = Query {}
+    while true {
+        let page = f.records.page(query)?
+        for found in page.events { out.push(one_line(found)) }
+        if page.next.is_none() { return out }
+        query.after = page.next.clone()
+    }
+    out
+}

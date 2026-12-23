@@ -1,0 +1,17 @@
+/// Every row ends with a checksum, so damage on the disk is noticed.
+namespace records
+
+/// Appends the CRC-32 of the row so far.
+fn seal(mut row: Vec<u8>) { row.push_u32_le(std.hash.crc32(row)) }
+
+/// The row without its checksum. Fails if the two don't match. `what` names
+/// the row in the error: "a block".
+fn unsealed(row: [u8], what: str) -> [u8] fails { base.Error } {
+    // a version and four bytes of checksum
+    if row.len() < 5 { fail corrupt("$what shorter than its checksum") }
+    let end = row.len() - 4
+    if std.hash.crc32(row[..end]) != std.bytes.load_u32_le(row, end) {
+        fail corrupt("$what's checksum")
+    }
+    row[..end]
+}

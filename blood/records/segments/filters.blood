@@ -1,0 +1,55 @@
+/// Which bloom filters a block gets: one for its trace ids, and one for every
+/// field whose values look like ids. Those are what people search one of.
+namespace records
+
+/// A field with fewer values in a block is not worth a filter.
+priv const ID_VALUES: u64 = 16
+/// Longer strings are not ids.
+priv const ID_WIDTH: u64 = 64
+
+struct BlockFilters {
+    /// Empty if no event has a trace.
+    traces: Vec<u8>
+    fields: Vec<FieldFilter>
+}
+
+struct FieldFilter { key: str, bloom: Vec<u8> }
+
+/// The values of one key so far.
+priv struct Seen {
+    hashes: Vec<u64>
+    /// Whether all of them could be ids.
+    ids: bool
+}
+
+fn filters_of(events: [Event]) -> BlockFilters {
+    let traces: Vec<u64> = []
+    let keys: Map<str, Seen> = []
+    for event in events {
+        if event.trace is .Some(trace) { traces.push(bloom_hash(trace.bytes)) }
+        for field in event.fields.view_of() { see(mut keys, field) }
+    }
+    let fields: Vec<FieldFilter> = []
+    keys.for_each { key, seen =>
+        if look_like_ids(seen) { fields.push(FieldFilter { key: key.clone(), bloom: bloom_of(seen.hashes) }) }
+    }
+    BlockFilters { traces: if traces.is_empty() { [] } else { bloom_of(traces) }, fields }
+}
+
+/// Once a key has a value that is no id, its other values don't matter.
+priv fn see(mut keys: Map<str, Seen>, field: Field) {
+    let could_be_id = field.json.len() <= ID_WIDTH && unquoted(field.json).is_some()
+    let at = keys.ensure_str(field.key, Seen { hashes: [], ids: true })
+    keys.with_value_mut(at) { mut seen =>
+        if !could_be_id { seen.ids = false }
+        if seen.ids { seen.hashes.push(bloom_hash(field.json)) }
+    }
+}
+
+/// Ids are nearly all different.
+priv fn look_like_ids(seen: Seen) -> bool {
+    if !seen.ids || seen.hashes.len() < ID_VALUES { return false }
+    let distinct: Set<u64> = []
+    for hash in seen.hashes { let _ = distinct.insert(hash) }
+    distinct.len() * 10 >= seen.hashes.len() * 9
+}

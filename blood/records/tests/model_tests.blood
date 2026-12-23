@@ -1,0 +1,111 @@
+/// Random events and reads, compared with a plain list of what was appended.
+namespace records
+
+priv struct Known { stream: str, name: str, at: i64, level: i32, user: i64 }
+
+/// One to thirty events of one stream. Their times are whole seconds of the
+/// last minute, so many share one.
+priv fn append_some(records: Records, mut dice: Dice, mut known: Vec<Known>) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let streams: Vec<str> = ["api", "web", "audit"]
+    let stream = streams[dice.roll(3)].clone()
+    let base = store.now_nanos()
+    let events: Vec<NewEvent> = []
+    for _ in 0..dice.roll(30) + 1 {
+        let one = Known {
+            stream: stream.clone()
+            name: "e${known.len()}"
+            at: base - dice.roll(60).to_i64() * SECONDS
+            level: (dice.roll(4) * 4 + 8).to_i32()
+            user: dice.roll(5).to_i64()
+        }
+        events.push(NewEvent { at: .Some(one.at), level: .Some(Level { number: one.level }), ..event_with(one.name, "{\"user\":${one.user}}")? })
+        known.push(move one)
+    }
+    let _ = records.stream(stream, StreamOptions {})?.append(move events)?
+}
+
+/// What a random read asks for.
+priv struct Wish { from: i64, to: i64, stream: Option<str>, level: Option<i32>, user: Option<i64>, newest: bool, limit: u64 }
+
+priv fn Wish.of(mut dice: Dice, start: i64) -> Wish needs { std.sys.Clock } {
+    let seconds = ((store.now_nanos() - start) / SECONDS).to_u64() + 120
+    let from = start + (dice.roll(seconds).to_i64() - 60) * SECONDS
+    let everything = dice.roll(3) == 0
+    Wish {
+        from: if everything { start - AN_HOUR } else { from }
+        to: if everything { store.now_nanos() + AN_HOUR } else { from + dice.roll(seconds).to_i64() * SECONDS }
+        stream: if dice.roll(2) == 0 { .Some("web") } else { .None }
+        level: if dice.roll(3) == 0 { .Some(12) } else { .None }
+        user: if dice.roll(3) == 0 { .Some(dice.roll(5).to_i64()) } else { .None }
+        newest: dice.roll(2) == 0
+        // no fewer than events may share a time
+        limit: 400 + dice.roll(200)
+    }
+}
+
+/// The names that a read must return, in order.
+priv fn Wish.expected(wish: Wish, known: Vec<Known>) -> Vec<str> {
+    let found: Vec<(i64, str)> = []
+    for one in known {
+        if one.at < wish.from || one.at >= wish.to { continue }
+        if wish.stream is .Some(stream) { if one.stream != stream { continue } }
+        if wish.level is .Some(least) { if one.level < least { continue } }
+        if wish.user is .Some(user) { if one.user != user { continue } }
+        found.push((one.at, one.name.clone()))
+    }
+    // stable: those of one time stay as they were appended
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    let names = [each.1.clone() for each in found]
+    if wish.newest { reversed(names) } else { names }
+}
+
+priv fn Wish.query(wish: Wish) -> Query {
+    Query {
+        from: .Some(wish.from)
+        to: .Some(wish.to)
+        streams: if wish.stream is .Some(stream) { [stream.clone()] } else { [] }
+        min_level: if wish.level is .Some(level) { .Some(Level { number: level }) } else { .None }
+        conditions: if wish.user is .Some(user) { [Condition.equals("user", "$user")] } else { [] }
+        newest: wish.newest
+        limit: .Some(wish.limit)
+    }
+}
+
+/// Reads page after page and counts. Returns what went wrong, if anything did.
+priv fn check_read(records: Records, wish: Wish, known: Vec<Known>) -> Option<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let expected = wish.expected(known)
+    let query = wish.query()
+    let read: Vec<str> = []
+    while true {
+        let page = records.page(query)?
+        read.append_move(names(page.events))
+        if page.next.is_none() { break }
+        query.after = page.next.clone()
+    }
+    if read != expected { return .Some("read ${read.len()} events, not the ${expected.len()} expected") }
+    let counted = records.count(Query { newest: false, limit: .None, ..wish.query() })?
+    if counted != expected.len() { return .Some("counted $counted events of ${expected.len()}") }
+    .None
+}
+
+// contract: REC-04, REC-05, REC-06, DUR-09
+test "random reads find what a plain list of all events holds, whatever was packed and merged" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let dice = Dice { state: 1 }
+        let start = store.now_nanos()
+        let known: Vec<Known> = []
+        let merged: u64 = 0
+        for step in 0..200 {
+            append_some(f.records, mut dice, mut known)?
+            pass(dice.roll(1500).to_i64() * SECONDS)
+            if dice.roll(3) == 0 { merged += f.records.maintain()?.merged }
+            for _ in 0..5 {
+                let wrong = check_read(f.records, Wish.of(mut dice, start), known)?
+                if wrong is .Some(why) { fail base.Error.new(.Internal, "step $step: $why") }
+            }
+        }
+        assert merged > 10
+    }
+}

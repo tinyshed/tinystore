@@ -1,0 +1,39 @@
+/// Bloom filters: small tables that say "no" for sure or "maybe". A read asks
+/// them if a block can hold a trace id or a request id, and skips the block
+/// without fetching it if not. About one "maybe" in a hundred is wrong.
+namespace records
+
+priv const BITS_PER_VALUE: u64 = 10
+priv const HASHES: u64 = 7
+
+/// A value is known to a filter only by this hash.
+fn bloom_hash(value: [u8]) -> u64 { std.hash.fnv1a(value) }
+
+fn bloom_of(hashes: Vec<u64>) -> Vec<u8> {
+    let distinct: Set<u64> = []
+    for hash in hashes { let _ = distinct.insert(hash) }
+    let bytes = std.num.max((distinct.len() * BITS_PER_VALUE + 7) / 8, 8)
+    let filter = Vec.zeroed_u8(bytes)
+    for hash in distinct.items_view() {
+        for n in 0..HASHES {
+            let bit = bloom_bit(hash, n, bytes * 8)
+            filter[bit / 8] |= 1u8 << (bit % 8).to_u8()
+        }
+    }
+    filter
+}
+
+fn may_hold(filter: [u8], hash: u64) -> bool {
+    if filter.len() == 0 { return false }
+    for n in 0..HASHES {
+        let bit = bloom_bit(hash, n, filter.len() * 8)
+        if filter[bit / 8] & (1u8 << (bit % 8).to_u8()) == 0 { return false }
+    }
+    true
+}
+
+/// The nth bit of a value: we make seven hashes out of two.
+priv fn bloom_bit(hash: u64, n: u64, bits: u64) -> u64 {
+    let second = (hash ^ (hash >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
+    hash.wrapping_add(n.wrapping_mul(second)) % bits
+}

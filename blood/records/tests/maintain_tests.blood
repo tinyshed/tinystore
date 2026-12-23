@@ -1,0 +1,133 @@
+namespace records
+
+test "a row goes once its newest event is past what its stream keeps" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let _ = api.append([event_at("early", store.now_nanos() - A_DAY + SECONDS), NewEvent { name: "late" }])?
+        pass(2 * SECONDS)
+        assert f.records.maintain()? == Maintenance {}
+        assert api.names(Query {})? == ["late"]
+        pass(A_DAY)
+        assert f.records.maintain()? == Maintenance { expired: 2 }
+        assert f.rows("heads")? == 0
+    }
+}
+
+/// Changes whenever another connection commits, as seen by one reader.
+priv fn Fixture.data_version(f: Fixture) -> i64 needs { sqlite.Lib } fails { base.Error } { f.number("pragma data_version")? }
+
+test "maintenance with nothing to remove commits nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "request" }])?
+        let before = f.data_version()?
+        let _ = f.records.maintain()?
+        assert f.data_version()? == before
+        // the number would show a commit
+        let _ = api.append([NewEvent { name: "request" }])?
+        assert f.data_version()? != before
+    }
+}
+
+test "a block's id is never given twice, though its block left" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let _ = api.append([NewEvent { name: "first" }])?
+        pass(AN_HOUR + SECONDS)
+        let _ = f.records.maintain()?
+        pass(A_DAY)
+        let _ = f.records.maintain()?
+        assert f.rows("blocks")? == 0
+        let _ = api.append([NewEvent { name: "second" }])?
+        pass(AN_HOUR + SECONDS)
+        let _ = f.records.maintain()?
+        assert f.number("select min(id) from blocks")? == 2 && f.number("select max(id) from blocks")? == 2
+    }
+}
+
+/// Reads all events. False if one came twice or a round of fifty in part.
+priv fn reads_whole_rounds(records: Records) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let events = records.page(Query {})?.events
+    let different: Set<str> = []
+    for found in events { let _ = different.insert(found.event.name.clone()) }
+    different.len() == events.len() && events.len() % 50 == 0
+}
+
+/// Appends and packs eight rounds of fifty events. Returns how many segments
+/// were merged.
+priv fn append_and_pack(records: Records) -> u64 needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let api = records.stream("api", StreamOptions {})?
+    let merged: u64 = 0
+    for round in 0..8 {
+        let _ = api.append([NewEvent { name: "$round-$n" } for n in 0..50])?
+        pass(AN_HOUR + SECONDS)
+        merged += records.maintain()?.merged
+    }
+    merged
+}
+
+// contract: DUR-08
+test "a reader finds each event once while heads pack and segments merge" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let done = Atomic.new(false)
+        let reads = Atomic.new(0u64)
+        let wrong = Atomic.new(0u64)
+        let merged = Atomic.new(0u64)
+        std.tasks.par_for([0u64, 1, 2]) { role =>
+            if role == 0 {
+                // the first pack waits until somebody reads
+                while reads.load(.Acquire) == 0 {}
+                merged.store(append_and_pack(f.records) ?? 0, .Relaxed)
+                done.store(true, .Release)
+            } else {
+                while !done.load(.Acquire) {
+                    if !(reads_whole_rounds(f.records) ?? false) { let _ = wrong.fetch_add(1, .Relaxed) }
+                    let _ = reads.fetch_add(1, .Release)
+                }
+            }
+        }
+        assert wrong.load(.Relaxed) == 0 && merged.load(.Relaxed) > 0
+        assert f.stream("api")?.count(Query {})? == 400
+    }
+}
+
+/// Copies the files as they are now, as a crash would leave them.
+priv fn Fixture.crash_image(f: Fixture) -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let image = std.r#test.TempDir.with_prefix("crash")?
+    errdefer std.r#test.TempDir.close_quiet(move image)
+    let files: Vec<str> = ["records.db", "records.db-wal"]
+    for name in files { std.sys.Fs.write("${image.path()}/$name", std.sys.Fs.read("${f.home.dir.path()}/$name")?)? }
+    image
+}
+
+priv fn names_after_crash(move image: std.r#test.TempDir) -> Vec<str> needs { std.sys.Fs, std.os.Libc, sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    defer std.r#test.TempDir.close_quiet(move image)
+    let store = store.Store.open(image.path(), store.Options {})?
+    defer store.close()
+    let records = Records.open(store)?
+    defer records.close()
+    names(records.page(Query {})?.events)
+}
+
+// contract: DUR-01, REC-03
+test "an abrupt exit loses no appended event before or after a pack" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let audit = f.stream("audit")?
+        let _ = audit.append([NewEvent { name: "a" }, NewEvent { name: "b" }])?
+        assert names_after_crash(f.crash_image()?)? == ["a", "b"]
+        pass(AN_HOUR + SECONDS)
+        assert f.records.maintain()?.segments == 1
+        let _ = audit.append([NewEvent { name: "c" }])?
+        assert names_after_crash(f.crash_image()?)? == ["a", "b", "c"]
+    }
+}

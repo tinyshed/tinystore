@@ -1,0 +1,195 @@
+/// The tables of records.db, and how they changed over time.
+///
+/// The texts are copied from the Rust, comments too: the file remembers them,
+/// and both programs refuse a file whose steps read differently. So never edit
+/// a step, add a new one.
+namespace records
+
+fn migrations() -> Vec<sqlite.Migration> {
+    [
+        sqlite.Migration { name: "0001_schema.sql", sql: STEP_0001_SCHEMA.clone() }
+        sqlite.Migration { name: "0002_arrivals.sql", sql: STEP_0002_ARRIVALS.clone() }
+        sqlite.Migration { name: "0003_ids.sql", sql: STEP_0003_IDS.clone() }
+        sqlite.Migration { name: "0004_counts.sql", sql: STEP_0004_COUNTS.clone() }
+        sqlite.Migration { name: "0005_holes.sql", sql: STEP_0005_HOLES.clone() }
+    ]
+}
+
+priv const STEP_0001_SCHEMA: str = r#"-- records.db has 1 KiB pages, chosen when the file is created: SQLite leaves
+-- a large row's remainder on a leaf page, and small pages waste little of it
+
+-- keep: how long the stream keeps its events, in milliseconds; null until an
+-- open gives one, and the engine's fourteen days till then
+create table streams (
+    id   integer primary key,
+    name text    not null unique,
+    keep integer
+) strict;
+
+-- a head row is one stream's events of one write, in the order they came,
+-- under zstd; late: they came more than ten seconds behind the newest event
+-- their stream showed on time, and wait in its late head; levels: a bit for
+-- each level its events have; weight: what its events weigh against a
+-- segment's bounds; size: the body's bytes; ids only grow, so a row reported
+-- damaged is never another row later
+create table heads (
+    id         integer primary key autoincrement,
+    stream     integer not null,
+    late       integer not null,
+    first_at   integer not null,
+    last_at    integer not null,
+    levels     integer not null,
+    count      integer not null,
+    weight     integer not null,
+    size       integer not null,
+    written_at integer not null,
+    body       blob    not null
+) strict;
+
+-- a read walks the rows of its range from either end without reading a body
+create index heads_by_first on heads (first_at, id, last_at, levels, stream, count, size);
+create index heads_by_last on heads (last_at, id, first_at, levels, stream, count, size);
+create index heads_by_stream on heads (stream, late, id);
+
+-- what waits in each head, a stream's on time or its late, so that finding
+-- what is ready to pack reads a row a head; since: when its oldest row was
+-- written
+create table head_state (
+    stream integer not null,
+    late   integer not null,
+    count  integer not null,
+    weight integer not null,
+    since  integer not null,
+    primary key (stream, late)
+) without rowid, strict;
+
+-- a segment is what one packing made of a stream's head rows: its count
+-- events in the order of their times, in blocks. Its id is its place in the
+-- order segments were packed, and only grows.
+--
+-- A merge moves small segments' events into the one of lowest id, the
+-- holder, and keeps the others' rows as places naming it: a place's events
+-- begin at start among the holder's, and a place holds nothing else. For a
+-- holder: start is where its own events begin; held counts its events with
+-- its places'; first_at and last_at are their earliest and latest times;
+-- weight is what they weigh; body is what its blocks share, the events'
+-- names, contexts and shapes, each once.
+create table segments (
+    id       integer primary key autoincrement,
+    stream   integer not null,
+    first_at integer,
+    last_at  integer,
+    count    integer not null,
+    holder   integer,
+    start    integer not null,
+    held     integer not null,
+    weight   integer not null,
+    body     blob    not null
+) strict;
+
+create index segments_by_stream on segments (stream, last_at) where holder is null;
+create index segments_by_size on segments (stream, held) where holder is null;
+-- a holder's places, found when it merges again or expires
+create index segments_by_holder on segments (holder) where holder is not null;
+
+-- the events each segment held that its stream's keep removed, so that a poll
+-- that comes after says how many it never read; kept thirty days from at
+create table expired (
+    segment integer primary key,
+    events  integer not null,
+    at      integer not null
+) strict;
+
+-- what a segment holds, so that a read passes one that cannot hold what it
+-- asks: kind 0 an event's name, 1 a field's key, 2 a context's key
+create table segment_keys (
+    segment integer not null,
+    kind    integer not null,
+    key     text    not null,
+    primary key (segment, kind, key)
+) without rowid, strict;
+
+-- a block is up to 1024 of its segment's events, the first block's times
+-- before the second's. Ids never repeat, so a block's bytes are known by its id
+create table blocks (
+    id       integer primary key autoincrement,
+    segment  integer not null,
+    stream   integer not null,
+    first_at integer not null,
+    last_at  integer not null,
+    levels   integer not null,
+    count    integer not null,
+    size     integer not null,
+    body     blob    not null
+) strict;
+
+-- cover every column a read picks its blocks by, so candidates cost no row
+create index blocks_by_first on blocks (first_at, id, last_at, levels, stream, segment, count, size);
+create index blocks_by_last on blocks (last_at, id, first_at, levels, stream, segment, count, size);
+create index blocks_by_segment on blocks (segment);
+
+-- a bloom filter of a block's trace ids, so that a read for a trace passes a
+-- block without it; a block without a trace has none
+create table block_traces (
+    block integer primary key,
+    bloom blob    not null
+) strict;
+
+-- a bloom filter of the values of each field of a block whose values look
+-- like ids, short strings nearly all distinct, which a read names one of
+create table block_filters (
+    block integer not null,
+    key   text    not null,
+    bloom blob    not null,
+    primary key (block, key)
+) without rowid, strict;
+"#
+
+priv const STEP_0002_ARRIVALS: str = r#"-- From here on a block is of version 3, which keeps each event's arrival
+-- beside its time: the head row's id it was appended in × 1024 and its place
+-- in that row. No table changes, and a block of version 2 reads as before.
+-- The step is here so that a program before it refuses the file, rather
+-- than reading a block of version 3 as damage that a drop would remove.
+"#
+
+priv const STEP_0003_IDS: str = r#"-- From here on an event may carry an id: a head row of version 2, a segment
+-- of version 2 and a block of version 4 keep it with the event, and the
+-- stream holds it here, so that an append of an id it holds writes nothing.
+-- at: the event's time. An id goes once no head row or segment of its stream
+-- can hold its event, older than the oldest they hold; its key stays on its
+-- 1 KiB page, since an id is 128 bytes at most.
+create table event_ids (
+    stream integer not null,
+    id     text    not null,
+    at     integer not null,
+    primary key (stream, id)
+) without rowid, strict;
+
+create index event_ids_by_time on event_ids (stream, at);
+"#
+
+priv const STEP_0004_COUNTS: str = r#"-- From here on each key a segment holds says how many of its events carry
+-- it, events, and the kinds of value they hold there, kinds, so that a
+-- stream says what its events carry without reading one. kinds has a bit a
+-- kind: 1 float, 2 integer, 4 text, 8 bool, 16 object, 32 list, 64 null;
+-- an event's name has none. A segment an earlier release packed has neither
+-- till a step of upkeep counts its events from its blocks.
+alter table segment_keys add column events integer;
+alter table segment_keys add column kinds integer;
+
+-- the segments whose keys upkeep has yet to count, none once it has
+create index segment_keys_uncounted on segment_keys (segment) where events is null;
+"#
+
+priv const STEP_0005_HOLES: str = r#"-- From here on a delete may take events out of a segment: a block of
+-- version 5 keeps the slot each one held as a hole, so that every other
+-- event keeps its place, and a segment's count, start and held go on
+-- counting slots. erased: how many of a segment's own slots, or a place's,
+-- are holes, so that what a stream holds, what keep removes and what a
+-- poll never read count its events without reading a block. A holder keeps
+-- first_at and last_at of its slots, holes among them, so that keep removes
+-- it when it would have, and the ids of its deleted events stay till then.
+-- A program before this step would read a block of version 5 as damage that
+-- a drop removes, and refuses the file.
+alter table segments add column erased integer not null default 0;
+"#

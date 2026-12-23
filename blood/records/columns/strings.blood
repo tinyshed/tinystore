@@ -1,0 +1,249 @@
+/// A column of strings.
+///
+/// If at least half of them repeat, each different one is written once, with a
+/// number per value that says which it is. Otherwise all are written in a row.
+/// Either way the text is compressed in one go:
+///
+///     "GET /a" "GET /a" "POST /b"    dictionary "GET /a\nPOST /b\n", ids 0 0 1
+///     "a1f3" "09bc" "77e0" …         lines "a1f3\n09bc\n77e0\n…"
+///     "one\ntwo" "three"             lengths 7 5, then the bytes
+///
+/// Hex strings and uuids are stored as the bytes they spell, half the size.
+namespace records
+
+priv const IN_A_ROW: u8 = 0
+priv const DICTIONARY_OF_STRINGS: u8 = 1
+
+priv const LINES: u8 = 0
+priv const LENGTHS: u8 = 1
+
+/// Up to this many different values a dictionary is fine in any case.
+priv const SMALL_DICTIONARY: u64 = 16
+
+/// How the bytes in a column become the strings we return.
+@derive(Copy)
+enum Spelling {
+    Text
+    /// Lowercase hex, two digits a byte. `width` is how many bytes.
+    Hex { width: u64 }
+    /// Sixteen bytes, written with a uuid's dashes.
+    Uuid
+}
+
+/// Whether a read wants the value at `place`. It gets empty strings for the
+/// others, which costs nothing.
+fn is_wanted(wanted: Option<[bool]>, place: u64) -> bool {
+    if wanted is .Some(chosen) { chosen[place] } else { true }
+}
+
+/// Appends a column. An empty one writes nothing.
+fn put_strings(mut out: Vec<u8>, values: Vec<view str>, spelling: Spelling, mut zstd: compress.Zstd) {
+    if values.is_empty() { return }
+    let ids: Vec<i64> = []
+    let distinct: Vec<view str> = []
+    let places: Map<view str, i64> = Map.new()
+    for i in 0..values.len() {
+        let value: view str = values[i]
+        if places.get_cloned(value) is .Some(place) {
+            ids.push(place)
+            continue
+        }
+        if distinct.len() * 2 >= values.len() && distinct.len() > SMALL_DICTIONARY {
+            out.push(IN_A_ROW)
+            put_in_a_row(mut out, values, spelling, mut zstd)
+            return
+        }
+        places.insert(value.clone(), distinct.len().to_i64())
+        ids.push(distinct.len().to_i64())
+        distinct.push(value)
+    }
+    out.push(DICTIONARY_OF_STRINGS)
+    compress.put_count(mut out, distinct.len())
+    put_in_a_row(mut out, distinct, spelling, mut zstd)
+    put_ints(mut out, ids)
+}
+
+priv fn put_in_a_row(mut out: Vec<u8>, values: Vec<view str>, spelling: Spelling, mut zstd: compress.Zstd) {
+    let bytes: Vec<u8> = []
+    let lengths: Vec<i64> = []
+    for value in values {
+        let before = bytes.len()
+        push_stored(mut bytes, value, spelling)
+        lengths.push((bytes.len() - before).to_i64())
+    }
+    if bytes.view_of().find_byte(0, bytes.len(), '\n') < bytes.len() {
+        out.push(LENGTHS)
+        put_ints(mut out, lengths)
+        put_blob(mut out, bytes, mut zstd)
+        return
+    }
+    let lines = Vec.with_capacity_u8(bytes.len() + values.len())
+    let from: u64 = 0
+    for length in lengths {
+        lines.push_bytes(bytes.view_of()[from..from + length.to_u64()])
+        lines.push('\n')
+        from += length.to_u64()
+    }
+    out.push(LINES)
+    put_blob(mut out, lines, mut zstd)
+}
+
+priv fn push_stored(mut out: Vec<u8>, value: str, spelling: Spelling) {
+    if spelling is .Text {
+        out.push_bytes(value)
+        return
+    }
+    let digits: [u8] = value
+    let at: u64 = 0
+    while at < digits.len() {
+        if digits[at] == '-' {
+            at += 1
+            continue
+        }
+        out.push(digit_value(digits[at]) << 4 | digit_value(digits[at + 1]))
+        at += 2
+    }
+}
+
+/// `digit` is a lowercase hex digit.
+priv fn digit_value(digit: u8) -> u8 { if digit <= '9' { digit - '0' } else { digit - 'a' + 10 } }
+
+/// A column as it lies in the file: strings, and which of them each value is.
+struct Strings {
+    bytes: Vec<u8>
+    /// Where each string starts and ends in `bytes`.
+    spans: Vec<Span>
+    /// Empty if every value has its own string.
+    ids: Vec<i64>
+}
+
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+
+/// Reads a column of `count` values. If the bytes make no sense the reader
+/// stops, and the column may have fewer: check the reader before you use it.
+fn read_strings(mut reader: compress.Reader, count: u64, mut expander: Expander) -> Strings {
+    if count == 0 { return Strings { bytes: [], spans: [], ids: [] } }
+    let kind = reader.byte()
+    if kind == IN_A_ROW { return read_in_a_row(mut reader, count, mut expander) }
+    if kind != DICTIONARY_OF_STRINGS {
+        reader.stop("a text column's kind")
+        return Strings { bytes: [], spans: [], ids: [] }
+    }
+    let distinct = reader.count(count)
+    let strings = read_in_a_row(mut reader, distinct, mut expander)
+    strings.ids = read_ints(mut reader, count)
+    for id in strings.ids {
+        if id.to_u64() >= strings.spans.len() {
+            reader.stop("a text column's id past its dictionary")
+            strings.ids = []
+            break
+        }
+    }
+    strings
+}
+
+priv fn read_in_a_row(mut reader: compress.Reader, count: u64, mut expander: Expander) -> Strings {
+    let layout = reader.byte()
+    let lengths = if layout == LENGTHS { read_ints(mut reader, count) } else { [] }
+    let bytes = read_blob(mut reader, mut expander)
+    let spans = if layout == LENGTHS { spans_of_lengths(lengths, bytes.len()) } else { spans_of_lines(bytes) }
+    if layout > LENGTHS || spans.len() != count {
+        reader.stop("a text column whose values are not its count")
+        spans = []
+    }
+    Strings { bytes, spans, ids: [] }
+}
+
+/// Every line must end with a line break, the last one too.
+priv fn spans_of_lines(bytes: [u8]) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    while from < bytes.len() {
+        let to = bytes.find_byte(from, bytes.len(), '\n')
+        if to == bytes.len() { return [] }
+        spans.push(Span { from, to })
+        from = to + 1
+    }
+    spans
+}
+
+/// The lengths must add up to exactly the bytes there are.
+priv fn spans_of_lengths(lengths: Vec<i64>, total: u64) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    for length in lengths {
+        if length < 0 || length.to_u64() > total - from { return [] }
+        spans.push(Span { from, to: from + length.to_u64() })
+        from += length.to_u64()
+    }
+    if from == total { spans } else { [] }
+}
+
+fn Strings.len(strings: Strings) -> u64 { if strings.ids.is_empty() { strings.spans.len() } else { strings.ids.len() } }
+
+priv fn Strings.at(strings: Strings, place: u64) -> [u8] {
+    let which = if strings.ids.is_empty() { place } else { strings.ids[place].to_u64() }
+    let span = strings.spans[which]
+    strings.bytes.view_of()[span.from..span.to]
+}
+
+/// The values as strings. Those not wanted are empty.
+fn Strings.spelled(strings: Strings, spelling: Spelling, wanted: Option<[bool]>, mut reader: compress.Reader) -> Vec<str> {
+    let values = Vec.with_capacity<str>(strings.len())
+    for place in 0..strings.len() {
+        if !is_wanted(wanted, place) {
+            values.push("")
+            continue
+        }
+        let .Some(value) = spell(strings.at(place), spelling) else {
+            reader.stop(if spelling is .Text { "text that is not UTF-8" } else { "hex values of a width other than their column's" })
+            return []
+        }
+        values.push(value)
+    }
+    values
+}
+
+/// For every value, whether it is one of `targets`. A dictionary is looked up
+/// once for each different string.
+fn Strings.are_among(strings: Strings, targets: Set<str>) -> Vec<bool> {
+    let found = [targets.contains_bytes(strings.bytes.view_of()[span.from..span.to]) for span in strings.spans]
+    if strings.ids.is_empty() { return found }
+    [found[id.to_u64()] for id in strings.ids]
+}
+
+priv fn spell(bytes: [u8], spelling: Spelling) -> Option<str> {
+    match spelling {
+        .Text => (try std.text.from_utf8_slice(bytes)).ok()
+        .Hex { width } => if bytes.len() == width && width > 0 { .Some(hex(bytes)) } else { .None }
+        .Uuid => if bytes.len() == 16 { .Some(dashed(bytes)) } else { .None }
+    }
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let text = std.text.with_capacity(bytes.len() * 2)
+    push_hex(mut text, bytes)
+    text
+}
+
+priv fn dashed(bytes: [u8]) -> str {
+    let text = std.text.with_capacity(36)
+    push_hex(mut text, bytes[0..4])
+    text.push("-")
+    push_hex(mut text, bytes[4..6])
+    text.push("-")
+    push_hex(mut text, bytes[6..8])
+    text.push("-")
+    push_hex(mut text, bytes[8..10])
+    text.push("-")
+    push_hex(mut text, bytes[10..16])
+    text
+}
+
+priv fn push_hex(mut text: str, bytes: [u8]) {
+    for byte in bytes {
+        std.text.push_byte(mut text, std.enc.hex_digit_lower((byte >> 4).to_u64()) & 127)
+        std.text.push_byte(mut text, std.enc.hex_digit_lower((byte & 15).to_u64()) & 127)
+    }
+}

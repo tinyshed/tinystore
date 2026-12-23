@@ -1,0 +1,65 @@
+/// The fields of an event, kept as they were written.
+///
+/// We never turn a value into a number and back: `1.2300`, an integer past
+/// 2^53 and a key written twice all come back as they went in.
+namespace records
+
+@derive(Eq, Hash)
+pub struct Field {
+    pub key: str
+    /// The value as JSON: `42`, `"text"`, `[1, 2]`.
+    pub json: str
+}
+
+@derive(Eq, Hash, Default)
+pub struct Fields { priv all: Vec<Field> }
+
+pub fn Fields.none() -> Fields { Fields { all: [] } }
+
+/// Reads a JSON object. `null` is no fields.
+pub fn Fields.read(object: str) -> Fields fails { base.Error } {
+    let read = read_object(object) catch { std.json.Bad { .. } => Option<Fields>.None }
+    let .Some(fields) = read else { fail base.Error.new(.Invalid, "fields that are no JSON object") }
+    fields
+}
+
+/// Nothing if something follows the object.
+priv fn read_object(object: str) -> Option<Fields> fails { std.json.Bad } {
+    if std.text.trim_view(object) == "null" { return .Some(Fields.none()) }
+    let cursor = std.json.Cursor.new(object)
+    let all: Vec<Field> = []
+    while cursor.next_field()? is .Some(field) {
+        let json = std.text.from_utf8_lossy(field.value.raw()?)
+        all.push(Field { key: field.key_str()?, json })
+    }
+    if cursor.at_end() { .Some(Fields { all }) } else { .None }
+}
+
+/// The value of a key as JSON. A key written twice has its last value.
+pub fn Fields.json(fields: Fields, key: str) -> Option<view str> {
+    for back in 1..=fields.all.len() {
+        let at = fields.all.len() - back
+        if fields.all[at].key == key { return .Some(fields.all[at].json) }
+    }
+    .None
+}
+
+/// All fields in the order they were written.
+pub fn Fields.view_of(fields: Fields) -> [Field] { fields.all.view_of() }
+pub fn Fields.len(fields: Fields) -> u64 { fields.all.len() }
+pub fn Fields.is_empty(fields: Fields) -> bool { fields.all.is_empty() }
+
+fn Fields.of(move all: Vec<Field>) -> Fields { Fields { all } }
+
+/// The fields as one JSON object, each value spelled as it was.
+pub fn Fields.to_json(fields: Fields) -> str {
+    let out = "{"
+    for i in 0..fields.all.len() {
+        if i > 0 { out.push(",") }
+        std.text.push_quoted(mut out, fields.all[i].key)
+        out.push(":")
+        out.push(fields.all[i].json)
+    }
+    out.push("}")
+    out
+}

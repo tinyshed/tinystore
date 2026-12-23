@@ -1,0 +1,300 @@
+namespace records
+
+fn small(id: i64, first_at: i64, last_at: i64, held: u64) -> SmallSegment {
+    SmallSegment { id, first_at, last_at, held, weight: 100 }
+}
+
+priv fn ids_to_merge(segments: Vec<SmallSegment>) -> Vec<i64> { [segment.id for segment in segments_to_merge(segments)] }
+
+test "small segments merge four of a size in the order of their times" {
+    let counts: Vec<u64> = [1, 3, 4, 15, 16, 63, 143, 593]
+    assert [size_of(count) for count in counts] == [1, 1, 2, 2, 3, 3, 4, 5]
+    let four: Vec<SmallSegment> = [small(1, 300, 310, 30), small(2, 100, 110, 40), small(3, 400, 410, 35), small(4, 200, 210, 38)]
+    let three: Vec<SmallSegment> = [small(5, 0, 5, 2), small(6, 10, 15, 3), small(7, 20, 25, 1)]
+    let both = four.clone()
+    both.append_cloned(three)
+    assert ids_to_merge(both) == [2, 4, 1, 3]
+    // the smaller size goes first
+    both.push(small(8, 30, 35, 2))
+    assert ids_to_merge(both) == [5, 6, 7, 8]
+    assert ids_to_merge([small(1, 300, 310, 30), small(2, 100, 110, 40), small(3, 400, 410, 35), small(4, 200, 210, 5)]).is_empty()
+}
+
+test "a merge leaves overlapping segments out" {
+    assert ids_to_merge([small(1, 100, 200, 30), small(2, 150, 160, 30), small(3, 200, 300, 30), small(4, 300, 400, 30), small(5, 400, 500, 30)]) == [1, 3, 4, 5]
+    assert ids_to_merge([small(1, 100, 200, 30), small(2, 150, 160, 30), small(3, 155, 300, 30), small(4, 300, 400, 30)]).is_empty()
+    assert ids_to_merge([small(1, 100, 100, 1), small(2, 95, 100, 2), small(3, 200, 210, 1), small(4, 300, 310, 1)]) == [2, 1, 3, 4]
+}
+
+/// Each segment's id, holder or 0, start, count and held.
+priv fn Fixture.segments(f: Fixture) -> Vec<[i64; 5]> needs { sqlite.Lib } fails { base.Error } {
+    f.records.file.read { mut c => try read_segments(mut c) }?
+}
+
+priv fn read_segments(mut c: sqlite.Connection) -> Vec<[i64; 5]> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, coalesce(holder, 0), start, count, held from segments order by id")?
+    defer select.reset()
+    let rows: Vec<[i64; 5]> = []
+    while select.step("the segments")? {
+        rows.push([select.int_at(0), select.int_at(1), select.int_at(2), select.int_at(3), select.int_at(4)])
+    }
+    rows
+}
+
+/// Appends events named `round-n` and packs them an hour later as one segment.
+priv fn Fixture.segment_of(f: Fixture, round: u64, events: u64) -> Maintenance needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let _ = f.stream("api")?.append([NewEvent { name: "$round-$n" } for n in 0..events])?
+    pass(AN_HOUR)
+    f.records.maintain()?
+}
+
+/// Packs each round's events, a name and its milliseconds from the start, as a
+/// segment of their own. Returns how many segments merged.
+priv fn Fixture.pack_rounds(f: Fixture, start: i64, rounds: Vec<Vec<(str, i64)>>) -> u64 needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let api = f.stream("api")?
+    let merged: u64 = 0
+    for round in rounds {
+        let _ = api.append([event_at(event.0, start + event.1 * 1_000_000) for event in round])?
+        pass(AN_HOUR)
+        merged += f.records.maintain()?.merged
+    }
+    merged
+}
+
+// contract: REC-04
+test "a merge after a member packed later that ends at its time keeps the order they were appended" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let merged = f.pack_rounds(store.now_nanos(), [[("a", 100)], [("e", 95), ("b", 100)], [("c", 200)], [("d", 300)]])?
+        // b lies before a in the merged blocks
+        assert merged == 3 && f.segments()?[0] == [1, 0, 2, 1, 5]
+        assert f.stream("api")?.names(Query {})? == ["e", "a", "b", "c", "d"]
+    }
+}
+
+// contract: REC-04
+test "a segment a merge leaves out for overlapping keeps its place among events of one time" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let larger = f.pack_rounds(store.now_nanos(), [
+            [("a", 100), ("a2", 110)]
+            [("x", 100), ("x2", 105)]
+            [("c", 200)]
+            [("d", 300)]
+            [("f", 400)]
+        ])?
+        assert larger == 3
+        assert f.stream("api")?.names(Query {})? == ["a", "x", "x2", "a2", "c", "d", "f"]
+    }
+}
+
+// contract: DUR-08
+test "four small segments merge into the one of lowest id and keep their places" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let sizes: Vec<u64> = [4, 6, 5]
+        for round in 0..3 { assert f.segment_of(round, sizes[round])?.merged == 0 }
+        assert f.segment_of(3, 7)? == Maintenance { packed: 7, segments: 1, merged: 3 }
+        assert f.segments()? == [[1, 0, 0, 4, 22], [2, 1, 4, 6, 0], [3, 1, 10, 5, 0], [4, 1, 15, 7, 0]]
+        assert f.rows("blocks")? == 1
+        let read = f.stream("api")?.names(Query {})?
+        assert read.len() == 22 && read[0] == "0-0" && read[4] == "1-0" && read[21] == "3-6"
+    }
+}
+
+// contract: REC-07
+test "a merged segment merges again and each place still names its own events" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let merged: u64 = 0
+        for round in 0..16 { merged += f.segment_of(round, 5)?.merged }
+        // four merges of four, then one of what they made
+        assert merged == 15
+        let segments = f.segments()?
+        assert segments[0] == [1, 0, 0, 5, 80]
+        let read = f.stream("api")?.names(Query {})?
+        for place in 1..16 {
+            let row = segments[place]
+            assert row[1] == 1 && row[4] == 0
+            for at in row[2]..row[2] + row[3] { assert read[at.to_u64()].starts_with("$place-") }
+        }
+    }
+}
+
+test "a merged segment expires whole with its places" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream_keeping("api", A_DAY)?
+        for round in 0..4 { let _ = f.segment_of(round, 4)? }
+        assert f.segments()?.len() == 4
+        pass(A_DAY)
+        assert f.records.maintain()? == Maintenance { expired: 16 }
+        assert f.rows("segments")? == 0 && f.rows("blocks")? == 0
+        assert f.number("select sum(events) from expired")? == 16
+    }
+}
+
+priv fn made_of(count: i64) -> MadeSegment {
+    let zstd = compress.Zstd.new()
+    let contents = Contents {
+        events: [Event { at: testing.START * 1_000_000 + n, name: "merged" } for n in 0i64..count]
+        arrivals: [n for n in 0i64..count]
+        holes: []
+    }
+    make_segment(contents, mut zstd)
+}
+
+// contract: DUR-08
+test "a merge that meets a changed segment leaves everything as it was" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for round in 0..4 { let _ = f.segment_of(round, 4)? }
+        let before = f.segments()?
+        // segment 2 is a place now
+        let merge = Merge.of(1, [small(1, 0, 1, 16), small(2, 2, 3, 4)], made_of(8))
+        let refused = (try f.records.write(.Merge(merge), 0)).err() ?? unexpected_answer()
+        assert "$refused".contains("segment 2 changed while it was merged")
+        assert f.segments()? == before
+        assert f.stream("api")?.count(Query {})? == 16
+    }
+}
+
+// contract: REC-07
+test "places move by where their holder's events begin when a holder is not the earliest" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let sizes: Vec<u64> = [4, 5, 6, 16]
+        for round in 0..4 { let _ = f.segment_of(round, sizes[round])? }
+        let _ = f.records.write(.Merge(Merge.of(1, [small(3, 0, 0, 6), small(2, 0, 0, 5)], made_of(11))), 0)?
+        assert f.segments()?[1] == [2, 0, 6, 5, 11] && f.segments()?[2] == [3, 2, 0, 6, 0]
+        let _ = f.records.write(.Merge(Merge.of(1, [small(4, 0, 0, 16), small(2, 0, 0, 11)], made_of(27))), 0)?
+        assert f.segments()? == [[1, 0, 0, 4, 4], [2, 0, 22, 5, 27], [3, 2, 16, 6, 0], [4, 2, 0, 16, 0]]
+        let _ = f.records.write(.Merge(Merge.of(1, [small(2, 0, 0, 27), small(1, 0, 0, 4)], made_of(31))), 0)?
+        assert f.segments()? == [[1, 0, 27, 4, 31], [2, 1, 22, 5, 0], [3, 1, 16, 6, 0], [4, 1, 0, 16, 0]]
+    }
+}
+
+test "a merge goes past a segment that no longer reads, and the other streams merge" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let web = f.stream("web")?
+        for round in 0..4 {
+            if round == 3 { f.run("update segments set body = x'00' where id = 1")? }
+            let _ = api.append([NewEvent { name: "$round-$n" } for n in 0..4])?
+            let _ = web.append([NewEvent { name: "$round-$n" } for n in 0..4])?
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+        // api's are 1, 3, 5 and 7: three that read are too few. web's merged into 2.
+        assert [row[0] for row in f.segments()? if row[1] == 0] == [1, 2, 3, 5, 7]
+        assert f.segments()?[1] == [2, 0, 0, 4, 16]
+    }
+}
+
+// contract: REC-04
+test "a merge written after a larger segment that holds one of its times keeps the order they were appended" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        // x's segment is of the next size, is written after a's and holds its time
+        let merged = f.pack_rounds(store.now_nanos(), [
+            [("a", 100)]
+            [("x", 100), ("x2", 101), ("x3", 102), ("x4", 103)]
+            [("c", 200)]
+            [("d", 300)]
+            [("f", 400)]
+        ])?
+        assert merged == 3
+        assert f.stream("api")?.names(Query {})? == ["a", "x", "x2", "x3", "x4", "c", "d", "f"]
+    }
+}
+
+// contract: REC-04
+test "a late segment merges after one that ends at its time" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let at = store.now_nanos() - 60 * SECONDS
+        let _ = api.append([event_at("z", at + 30 * SECONDS)])?
+        pass(AN_HOUR / 2)
+        // y is thirty seconds behind z, so it waits in the late head for an hour
+        let _ = api.append([event_at("y", at)])?
+        pass(AN_HOUR / 2)
+        assert f.records.maintain()?.segments == 1
+        // nothing waits on time now, so x comes on time at y's time
+        let _ = api.append([event_at("w", at - 5 * SECONDS), event_at("x", at)])?
+        pass(AN_HOUR / 2)
+        assert f.records.maintain()?.segments == 1
+        pass(AN_HOUR / 2)
+        assert f.records.maintain()?.segments == 1
+        assert api.names(Query {})? == ["w", "y", "x", "z"]
+        let _ = api.append([event_at("v", at + 60 * SECONDS)])?
+        pass(AN_HOUR)
+        assert f.records.maintain()?.merged == 3
+        assert [f.segments()?[n] for n in 0u64..3] == [[1, 0, 3, 1, 5], [2, 1, 2, 1, 0], [3, 1, 0, 2, 0]]
+        assert api.names(Query {})? == ["w", "y", "x", "z", "v"]
+    }
+}
+
+test "a merge reads its members alone, so a segment beside them that no longer reads stops nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let start = store.now_nanos()
+        // x's segment spans a's time, and is of the next size
+        let _ = f.pack_rounds(start, [[("a", 100)], [("x", 99), ("x2", 101), ("x3", 102), ("x4", 103)], [("c", 200)], [("d", 300)]])?
+        f.run("update segments set body = x'00' where id = 2")?
+        assert f.pack_rounds(start, [[("f", 400)]])? == 3
+        assert testing.kind_of(try f.stream("api")?.page(Query {})) == .Some(base.Kind.Corrupt)
+    }
+}
+
+test "a holder's places are found through an index" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert f.plan(MOVE_PLACES)?.contains("USING INDEX segments_by_holder")
+    }
+}
+
+/// Leaves a hole where the first segment's second event was. Only the Rust can
+/// delete, so we write what it would.
+priv fn Fixture.delete_second_event(f: Fixture) needs { sqlite.Lib } fails { base.Error, std.NotFound } {
+    let small = f.records.file.read { mut c => try select_small_segments(mut c, 1, 4096, SEGMENT_WEIGHT.to_i64()) }?
+    let .Some(contents) = f.records.read_members([small[0]])? else { fail unexpected_answer() }
+    let _ = contents.events.remove(1)?
+    let _ = contents.arrivals.remove(1)?
+    contents.holes.push(1)
+    let zstd = compress.Zstd.new()
+    let _ = f.records.write(.Merge(Merge.of(1, [small[0]], make_segment(contents, mut zstd))), 0)?
+    f.run("update segments set erased = 1 where id = 1")?
+}
+
+// contract: REC-21
+test "a merge keeps the holes of its members, and expiry counts only the events" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        for round in 0..3 { let _ = f.segment_of(round, 4)? }
+        f.delete_second_event()?
+        assert f.segment_of(3, 4)?.merged == 3
+        assert f.segments()?[0] == [1, 0, 0, 4, 16] && f.segments()?[1] == [2, 1, 4, 4, 0]
+        let .Some(merged) = f.records.read_members([small(1, 0, 0, 16)])? else { fail unexpected_answer() }
+        assert merged.holes == [1] && merged.events.len() == 15
+        assert api.count(Query {})? == 15 && !api.names(Query {})?.contains("0-1")
+        pass(A_DAY)
+        assert f.records.maintain()?.expired == 15
+        assert f.number("select sum(events) from expired")? == 15
+    }
+}

@@ -1,0 +1,70 @@
+/// What a read looks for in the events of a range.
+namespace records
+
+/// Times in nanoseconds, both ends included.
+@derive(Copy, Eq)
+struct Range { first: i64, last: i64 }
+
+fn Range.has(range: Range, at: i64) -> bool { at >= range.first && at <= range.last }
+
+struct Filter {
+    /// Any of these names. Empty for all.
+    names: Vec<str>
+    min_level: Option<Level> = .None
+    trace: Option<TraceId> = .None
+    conditions: Vec<Condition>
+    /// In lowercase.
+    text: Option<str> = .None
+}
+
+/// Whether every event is what the read looks for.
+fn Filter.finds_all(filter: Filter) -> bool {
+    filter.names.is_empty() && filter.min_level.is_none() && filter.trace.is_none() && filter.conditions.is_empty() && filter.text.is_none()
+}
+
+/// Whether an event is what the read looks for. A block does the same with its
+/// columns, see `Block.narrow`.
+fn Filter.finds(filter: Filter, event: Event) -> bool {
+    if !filter.names.is_empty() && !filter.names.contains(event.name) { return false }
+    if filter.min_level is .Some(least) { if (event.level ?? least_level()) < least { return false } }
+    if filter.trace is .Some(_) { if event.trace != filter.trace { return false } }
+    for condition in filter.conditions { if !condition.finds(event.fields, event.context) { return false } }
+    if filter.text is .Some(text) { says(event, text) } else { true }
+}
+
+/// Below any level there is, for events without one.
+fn least_level() -> Level { Level { number: std.i32.MIN } }
+
+/// Whether an event has `text` in its message, its name or in a value. Case
+/// does not matter, and `text` is in lowercase already.
+fn says(event: Event, text: str) -> bool {
+    if event.message is .Some(message) { if std.text.lower(message).contains(text) { return true } }
+    std.text.lower(event.name).contains(text) || fields_say(event.fields, text) || fields_say(event.context, text)
+}
+
+priv fn fields_say(fields: Fields, text: str) -> bool {
+    for field in fields.view_of() {
+        let said = json_says(std.json.Cursor.new(field.json), text) catch { std.json.Bad { .. } => false }
+        if said { return true }
+    }
+    false
+}
+
+/// Looks at every depth of a value. Strings are read first, so an escape is
+/// found as what it stands for. Keys don't count.
+priv fn json_says(value: std.json.Cursor, text: str) -> bool fails { std.json.Bad } {
+    match value.kind()? {
+        .Str => std.text.lower(value.as_str()?).contains(text)
+        .Array => {
+            let items = value
+            while items.next_elem()? is .Some(item) { if json_says(item, text)? { return true } }
+            false
+        }
+        .Object => {
+            let fields = value
+            while fields.next_field()? is .Some(field) { if json_says(field.value, text)? { return true } }
+            false
+        }
+        _ => std.text.lower(std.text.from_utf8_lossy(value.raw()?)).contains(text)
+    }
+}

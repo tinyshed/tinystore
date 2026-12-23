@@ -1,0 +1,149 @@
+/// Finding the events of a block that a read looks for, by reading only the
+/// columns it asks about.
+///
+/// It answers exactly what `Filter.finds` would for each event of the range. Only the text
+/// search is left out: a text can be anywhere, so it needs whole events.
+namespace records
+
+fn Block.narrow(mut block: Block, range: Range, filter: Filter, mut expander: Expander) fails { base.Error } {
+    for i in 0..block.times.len() { block.wanted[i] = range.has(block.times[i]) }
+    if !filter.names.is_empty() { block.narrow_to_names(filter.names)? }
+    if filter.min_level is .Some(least) { block.narrow_to_level(least)? }
+    if filter.trace is .Some(trace) { block.narrow_to_trace(trace)? }
+    for condition in filter.conditions {
+        // nothing left, so don't expand another column
+        if !block.wanted.contains(true) { return }
+        let named = block.events_named_by(condition, mut expander)?
+        for i in 0..named.len() { if named[i] == (condition.rule == .NoneOf) { block.wanted[i] = false } }
+    }
+}
+
+priv fn Block.narrow_to_names(mut block: Block, names: Vec<str>) fails { base.Error } {
+    let asked = [names.contains(name) for name in block.shared.names]
+    let own = block.names()?
+    for i in 0..own.len() { if !asked[own[i]] { block.wanted[i] = false } }
+}
+
+/// Events without a level are not found.
+priv fn Block.narrow_to_level(mut block: Block, least: Level) fails { base.Error } {
+    let having = block.having(HAS_LEVEL)
+    let levels = block.columns.ints(LEVELS, having.places.len(), "a block's levels")?
+    let found = Vec.filled(block.times.len(), false)
+    for i in 0..levels.len() { found[having.places[i]] = levels[i] >= least.number.to_i64() }
+    block.keep_only(found)
+}
+
+priv fn Block.narrow_to_trace(mut block: Block, trace: TraceId) fails { base.Error } {
+    let having = block.having(HAS_TRACE)
+    let traces = block.fixed(TRACES, having, 16, "a block's traces")?
+    let found = Vec.filled(block.times.len(), false)
+    for i in 0..having.places.len() { found[having.places[i]] = TraceId.of(traces[i * 16..i * 16 + 16]) == trace }
+    block.keep_only(found)
+}
+
+priv fn Block.keep_only(mut block: Block, found: Vec<bool>) {
+    for i in 0..found.len() { if !found[i] { block.wanted[i] = false } }
+}
+
+/// For every event, whether the condition names its field or its context's
+/// value.
+priv fn Block.events_named_by(block: Block, condition: Condition, mut expander: Expander) -> Vec<bool> fails { base.Error } {
+    let named = Vec.filled(block.times.len(), false)
+    block.contexts_named_by(condition, mut named)?
+    for column in block.last_columns(condition.key).items() {
+        let having = block.having_column(column)
+        if !having.has_wanted() { continue }
+        let found = block.column_named_by(condition, column, having, mut expander)?
+        for i in 0..found.len() {
+            let place = having.places[i]
+            // the column may be this key's first value in another shape
+            if found[i] && block.shape(place).last_column(condition.key) == .Some(column) { named[place] = true }
+        }
+    }
+    let whole = block.having(WHOLE_FIELDS)
+    if whole.has_wanted() {
+        let objects = block.whole_fields(whole, mut expander)?
+        for i in 0..objects.len() { if names_value(condition, objects[i].json(condition.key)) { named[whole.places[i]] = true } }
+    }
+    named
+}
+
+/// We look at every context once, however many events have it.
+priv fn Block.contexts_named_by(block: Block, condition: Condition, mut named: Vec<bool>) fails { base.Error } {
+    let having = block.having(HAS_CONTEXT)
+    if !having.has_wanted() { return }
+    let answers = [names_value(condition, context.json(condition.key)) for context in block.shared.contexts]
+    let ids = block.context_ids(having)?
+    for i in 0..ids.len() { if answers[ids[i]] { named[having.places[i]] = true } }
+}
+
+priv fn Block.column_named_by(block: Block, condition: Condition, column: u64, having: Having, mut expander: Expander) -> Vec<bool> fails { base.Error } {
+    if condition.rule == .StartsWith {
+        let values = block.values(FIELD_COLUMNS + column, having, "a block's values", mut expander)?
+        return [names_value(condition, .Some(lent(values[i]))) for i in 0..values.len()]
+    }
+    let reader = compress.Reader.of(block.columns.column(FIELD_COLUMNS + column))
+    let found = values_among(mut reader, having.times, condition.values, mut expander)
+    reader.finish()?
+    if found.len() != having.places.len() { fail corrupt("a block's values") }
+    found
+}
+
+/// The columns that hold what a read returns for `key`: its last value. Shapes
+/// may have it in different ones.
+fn Block.last_columns(block: Block, key: str) -> Set<u64> {
+    let columns: Set<u64> = []
+    for shape in block.shared.shapes {
+        if shape.last_column(key) is .Some(column) { let _ = columns.insert(column) }
+    }
+    columns
+}
+
+/// The value of `key` for every wanted event, as a read would show it: from
+/// its fields, or else from its context.
+fn Block.values_of(block: Block, key: str, mut expander: Expander) -> Vec<Option<str>> fails { base.Error } {
+    let found: Vec<Option<str>> = [.None for _ in 0..block.times.len()]
+    for column in block.last_columns(key).items() {
+        let having = block.having_column(column)
+        if !having.has_wanted() { continue }
+        let values = block.values(FIELD_COLUMNS + column, having, "a block's values", mut expander)?
+        having.for_wanted { i, _ =>
+            let place = having.places[i]
+            if block.shape(place).last_column(key) == .Some(column) { found[place] = .Some(std.mem.take(mut values[i])) }
+        }
+    }
+    let whole = block.having(WHOLE_FIELDS)
+    if whole.has_wanted() {
+        let objects = block.whole_fields(whole, mut expander)?
+        whole.for_wanted { i, _ => found[whole.places[i]] = owned(objects[i].json(key)) }
+    }
+    let having = block.having(HAS_CONTEXT)
+    let ids = block.context_ids(having)?
+    having.for_wanted { i, _ =>
+        let place = having.places[i]
+        if found[place].is_none() { found[place] = owned(block.shared.contexts[ids[i]].json(key)) }
+    }
+    [found[i].clone() for i in 0..found.len() if block.wanted[i]]
+}
+
+/// The message of every wanted event.
+fn Block.messages(block: Block, mut expander: Expander) -> Vec<Option<str>> fails { base.Error } {
+    let having = block.having(HAS_MESSAGE)
+    let messages = block.values(MESSAGES, having, "a block's messages", mut expander)?
+    let found: Vec<Option<str>> = [.None for wanted in block.wanted if wanted]
+    having.for_wanted { i, slot => found[slot] = .Some(std.mem.take(mut messages[i])) }
+    found
+}
+
+/// The level of every wanted event, its name as JSON.
+fn Block.level_names(block: Block) -> Vec<Option<str>> fails { base.Error } {
+    let having = block.having(HAS_LEVEL)
+    let levels = block.columns.ints(LEVELS, having.places.len(), "a block's levels")?
+    let found: Vec<Option<str>> = [.None for wanted in block.wanted if wanted]
+    having.for_wanted { i, slot => found[slot] = .Some("\"${Level { number: levels[i].to_i32() }.name()}\"") }
+    found
+}
+
+priv fn owned(value: Option<view str>) -> Option<str> {
+    if value is .Some(seen) { .Some(seen.to_owned()) } else { .None }
+}

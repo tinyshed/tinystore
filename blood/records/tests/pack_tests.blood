@@ -1,0 +1,233 @@
+namespace records
+
+/// The rows of the three tables events lie in.
+priv fn Fixture.lie(f: Fixture) -> [i64; 3] needs { sqlite.Lib } fails { base.Error } {
+    [f.rows("heads")?, f.rows("segments")?, f.rows("blocks")?]
+}
+
+test "a stream's events are packed once its oldest row has waited an hour" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "first" }])?
+        pass(AN_HOUR - SECONDS)
+        let _ = api.append([NewEvent { name: "second" }])?
+        assert f.records.maintain()? == Maintenance {}
+        assert f.lie()? == [2, 0, 0]
+        pass(SECONDS)
+        assert f.records.maintain()? == Maintenance { packed: 2, segments: 1 }
+        assert f.lie()? == [0, 1, 1]
+        assert api.names(Query {})? == ["first", "second"]
+        assert f.records.maintain()? == Maintenance {}
+    }
+}
+
+test "a segment's worth is packed at once and what is left waits" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        for batch in 0..17 {
+            let _ = api.append([NewEvent { name: "$batch-$n" } for n in 0..1000])?
+            pass(1_000_000)
+        }
+        assert f.records.maintain()? == Maintenance { packed: 16_000, segments: 1 }
+        assert f.lie()? == [1, 1, 16]
+        assert joined(api.pages(Query { limit: .Some(10_000) })?).len() == 17_000
+    }
+}
+
+// contract: REC-04
+test "a segment holds its events in the order of their times, those of one time as they were written" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        let ms: i64 = 1_000_000
+        let _ = api.append([event_at("buy", now + 300 * ms), event_at("menu", now + 100 * ms)])?
+        let _ = api.append([event_at("save", now + 200 * ms), event_at("menu again", now + 100 * ms)])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        assert f.lie()? == [0, 1, 1]
+        assert api.names(Query {})? == ["menu", "menu again", "save", "buy"]
+        assert api.names(Query { newest: true })? == ["buy", "save", "menu again", "menu"]
+        assert f.number("select last_at - first_at from segments")? == 200 * ms
+        // in the file too, not only after a read has sorted them
+        let .Some(contents) = f.records.read_members([small(1, now, now, 4)])? else { fail unexpected_answer() }
+        assert [event.name.clone() for event in contents.events] == ["menu", "menu again", "save", "buy"]
+    }
+}
+
+// contract: REC-04
+test "a read finds each event once in what is packed and what waits" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos()
+        let _ = api.append([
+            event_at("1", start + SECONDS)
+            event_at("3", start + 3 * SECONDS)
+            event_at("5", start + 5 * SECONDS)
+            event_at("same packed", start + 4 * SECONDS)
+        ])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        let _ = api.append([event_at("2", start + 2 * SECONDS), event_at("same fresh", start + 4 * SECONDS), event_at("6", start + 6 * SECONDS)])?
+        assert f.lie()? == [1, 1, 1]
+        let whole: Vec<str> = ["1", "2", "3", "same packed", "same fresh", "5", "6"]
+        assert api.names(Query {})? == whole
+        assert api.names(Query { newest: true })? == reversed(whole)
+        assert joined(api.pages(Query { limit: .Some(2) })?) == whole
+        let middle = Query { from: .Some(start + 2 * SECONDS), to: .Some(start + 5 * SECONDS) }
+        assert api.names(middle)? == ["2", "3", "same packed", "same fresh"]
+    }
+}
+
+test "a segment is cut into blocks of the events and the bytes a block holds" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        let _ = api.append([event_at("$n", now) for n in 0..2500])?
+        let _ = api.append([NewEvent { message: .Some(std.text.repeat("x", 102_400)), ..event_at("large", now) } for _ in 0..3])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        assert f.lie()? == [0, 1, 4]
+        let read = api.names(Query { limit: .Some(10_000) })?
+        assert read.len() == 2503 && read[0] == "0" && read[2499] == "2499" && read[2502] == "large"
+    }
+}
+
+test "a segment goes whole once its newest event is past what its stream keeps" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let _ = api.append([NewEvent { name: "early" }])?
+        pass(AN_HOUR)
+        let _ = api.append([NewEvent { name: "late" }])?
+        let _ = f.records.maintain()?
+        assert f.lie()? == [0, 1, 1]
+        pass(A_DAY - AN_HOUR + SECONDS)
+        // too old to read, but its segment stays for the late one
+        assert api.names(Query {})? == ["late"]
+        assert f.records.maintain()? == Maintenance {}
+        assert f.lie()? == [0, 1, 1]
+        pass(AN_HOUR)
+        assert f.records.maintain()? == Maintenance { expired: 2 }
+        assert f.lie()? == [0, 0, 0]
+        assert f.rows("segment_keys")? == 0
+    }
+}
+
+test "each stream is packed by itself" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream("api")?.append([NewEvent { name: "request" }])?
+        pass(AN_HOUR)
+        let _ = f.stream("web")?.append([NewEvent { name: "click" }])?
+        assert f.records.maintain()? == Maintenance { packed: 1, segments: 1 }
+        assert f.lie()? == [1, 1, 1]
+        assert names(f.records.page(Query {})?.events) == ["request", "click"]
+    }
+}
+
+// contract: DUR-01, DUR-09, REC-03
+test "a head row that left while it was packed fails the whole and leaves nothing written" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream("api")?.append([NewEvent { name: "request" }])?
+        let zstd = compress.Zstd.new()
+        let contents = Contents { events: [Event { at: 1, name: "x" }], arrivals: [1024], holes: [] }
+        let publish = Publish { head: Head { stream: 1, late: false }, rows: [1, 99], weight: 1, made: make_segment(contents, mut zstd) }
+        assert testing.kind_of(try f.records.write(.Publish(publish), 0)) == .Some(base.Kind.Internal)
+        assert f.lie()? == [1, 0, 0]
+    }
+}
+
+test "what each head holds is kept beside it as its rows come, are packed and expire" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let minute = 60 * SECONDS
+        let api = f.stream("api")?
+        let audit = f.stream_keeping("audit", A_DAY)?
+        let now = store.now_nanos()
+        let _ = audit.append([event_at("old", now - A_DAY + 15 * minute)])?
+        let _ = audit.append([NewEvent { name: "fresh" }])?
+        let _ = audit.append([event_at("behind", now - A_DAY + 10 * minute)])?
+        for batch in 0..17 {
+            let _ = api.append([NewEvent { name: "$batch-$n" } for n in 0..1000])?
+            pass(1_000_000)
+        }
+        // a difference between the counts and the rows they count
+        let wrong = "(select stream, late, count, weight, since from head_state except
+            select stream, late, sum(count), sum(weight), min(written_at) from heads group by stream, late)"
+        assert f.rows("head_state")? == 3 && f.rows(wrong)? == 0
+        pass(30 * minute)
+        assert f.records.maintain()? == Maintenance { expired: 2, packed: 16_000, segments: 1 }
+        assert f.rows("head_state")? == 2 && f.rows(wrong)? == 0
+        assert f.number("select sum(events) from expired")? == 2
+    }
+}
+
+test "a head row that no longer reads is passed over and the rest is packed" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "broken" }])?
+        let _ = api.append([NewEvent { name: "fine" }])?
+        f.run("update heads set body = x'00' where id = 1")?
+        pass(AN_HOUR)
+        assert f.records.maintain()? == Maintenance { packed: 1, segments: 1 }
+        assert f.lie()? == [1, 1, 1]
+        assert f.records.maintain()? == Maintenance {}
+    }
+}
+
+test "holes go to the block whose events they lie between" {
+    // _ a b _ _ c d _ in blocks of two events
+    assert holes_of_blocks([2, 4], [0, 3, 4, 7]) == [[0, 3, 4], [2]]
+    assert holes_of_blocks([2, 4], []) == [[], []]
+    assert holes_of_blocks([3], [0, 1, 5]) == [[0, 1, 5]]
+}
+
+test "a filter holds every value it was made of and few others" {
+    let hashes = [bloom_hash("\"request-$n\"") for n in 0..1000]
+    let filter = bloom_of(hashes)
+    assert filter.len() == 1250
+    assert hashes.all { hash => may_hold(filter, hash) }
+    let wrong: u64 = 0
+    for n in 1000..11_000 { if may_hold(filter, bloom_hash("\"request-$n\"")) { wrong += 1 } }
+    // about one in a hundred
+    assert wrong < 200
+    assert !may_hold([], bloom_hash("x"))
+}
+
+test "only short strings nearly all distinct look like ids" {
+    let events: Vec<Event> = []
+    for n in 0i64..16 {
+        let fields = "{\"id\":\"9f86d0${10 + n}\",\"n\":$n,\"route\":\"${if n % 2 == 0 { "/notes" } else { "/buy" }}\"}"
+        events.push(Event { at: n, name: "request", fields: Fields.read(fields)? })
+    }
+    let filters = filters_of(events)
+    assert filters.traces.is_empty()
+    assert [field.key.clone() for field in filters.fields] == ["id"]
+    assert filters_of(events.view_of()[..15]).fields.is_empty()
+}
+
+test "keys are counted once an event with every kind of value they have" {
+    let events = [
+        Event { at: 1, name: "a", fields: Fields.read(r#"{"n": 1, "n": 2.5, "s": "x"}"#)? }
+        Event { at: 2, name: "a", fields: Fields.read(r#"{"n": null}"#)?, context: Fields.read(r#"{"n": [1]}"#)? }
+    ]
+    let rows = keys_of(events)
+    assert ["${row.kind} ${row.key} ${row.events} ${row.values}" for row in rows] == ["0 a 2 0", "1 n 2 67", "1 s 1 4", "2 n 1 32"]
+}

@@ -1,0 +1,79 @@
+namespace records
+
+priv fn strings_column(values: Vec<str>) -> Vec<u8> {
+    let zstd = compress.Zstd.new()
+    let out: Vec<u8> = []
+    put_strings(mut out, lent_all(values), .Text, mut zstd)
+    out
+}
+
+priv fn read_strings_back(column: [u8], count: u64, mut expander: Expander) -> Vec<str> fails { base.Error } {
+    let reader = compress.Reader.of(column)
+    let read = read_strings(mut reader, count, mut expander).spelled(.Text, .None, mut reader)
+    reader.finish()?
+    read
+}
+
+priv fn room(left: u64) -> Expander { Expander { zstd: compress.Zstd.new(), left } }
+
+test "any texts come back" {
+    let columns: Vec<Vec<str>> = [
+        [""]
+        ["", "", ""]
+        ["one\ntwo", "three", "", "café\n"]
+        ["GET /notes", "GET /notes", "POST /buy", "GET /notes"]
+        ["request $n of a long enough line to squeeze" for n in 0..200]
+    ]
+    for values in columns {
+        let expander = room(1_048_576)
+        assert read_strings_back(strings_column(values), values.len(), mut expander)? == values
+    }
+}
+
+test "lines short of their count or their last break are refused" {
+    let wrong: Vec<(str, u64)> = [("a\nb", 1), ("a\nb", 2), ("a\nb\n", 3), ("", 1)]
+    for case in wrong {
+        let column: Vec<u8> = [IN_A_ROW, LINES, STORED]
+        compress.put_text(mut column, case.0)
+        let expander = room(1_048_576)
+        assert (try read_strings_back(column, case.1, mut expander)).is_err()
+    }
+}
+
+test "values that repeat are written once" {
+    let routes: Vec<str> = ["GET /notes", "POST /buy", "GET /login"]
+    let repeated = strings_column([routes[n * 7 % 3].clone() for n in 0..1024])
+    // two bits an id, and the three routes once
+    assert repeated.len() < 1024 / 4 + 64
+    assert repeated[0] == DICTIONARY_OF_STRINGS
+    assert strings_column(["${n * 7919}" for n in 0..64])[0] == IN_A_ROW
+}
+
+test "text past what a decoder may expand is refused before it is expanded" {
+    let expander = room(4000)
+    let refused = try read_strings_back(strings_column([std.text.repeat("x", 4096)]), 1, mut expander)
+    assert "${refused.err() ?? base.Error.new(.Internal, "")}" == "a count past its bound: corrupt"
+}
+
+test "what a decoder expands is counted across its columns" {
+    let column = strings_column([std.text.repeat("x", 3000)])
+    let expander = room(4000)
+    let _ = read_strings_back(column, 1, mut expander)?
+    let refused = try read_strings_back(column, 1, mut expander)
+    assert "${refused.err() ?? base.Error.new(.Internal, "")}" == "a count past its bound: corrupt"
+}
+
+test "a column whose bytes changed is said and never more" {
+    let columns: Vec<Vec<str>> = [["line $n of text\nwith a break" for n in 0..40], ["a", "b", "a", "a", "b"]]
+    for values in columns {
+        let column = strings_column(values)
+        for at in 0..column.len() {
+            let changed = column.clone()
+            changed[at] ^= 0x21
+            let expander = room(1_048_576)
+            // a changed letter is other text, only the row's checksum catches it
+            let _ = try read_strings_back(changed, values.len(), mut expander)
+            assert (try read_strings_back(column.view_of()[..at], values.len(), mut expander)).is_err()
+        }
+    }
+}

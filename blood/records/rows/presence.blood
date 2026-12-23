@@ -1,0 +1,41 @@
+/// Which optional parts an event has, one bit each. The bits are in the file,
+/// so they never change.
+namespace records
+
+const HAS_LEVEL: u8 = 1
+const HAS_MESSAGE: u8 = 2
+const HAS_TRACE: u8 = 4
+const HAS_SPAN: u8 = 8
+const HAS_CONTEXT: u8 = 16
+/// Used by blocks: the fields are kept as one JSON object, not in columns.
+const WHOLE_FIELDS: u8 = 32
+const HAS_ID: u8 = 64
+
+fn presence_of(event: Event) -> u8 {
+    let bits: u8 = 0
+    if event.level.is_some() { bits |= HAS_LEVEL }
+    if event.message.is_some() { bits |= HAS_MESSAGE }
+    if event.trace.is_some() { bits |= HAS_TRACE }
+    if event.span.is_some() { bits |= HAS_SPAN }
+    if !event.context.is_empty() { bits |= HAS_CONTEXT }
+    if event.id.is_some() { bits |= HAS_ID }
+    bits
+}
+
+/// Fields as a count, then every key and value.
+fn put_fields(mut out: Vec<u8>, fields: Fields) {
+    compress.put_count(mut out, fields.len())
+    for field in fields.view_of() {
+        compress.put_text(mut out, field.key)
+        compress.put_text(mut out, field.json)
+    }
+}
+
+fn read_fields(mut reader: compress.Reader) -> Fields {
+    let all: Vec<Field> = []
+    for _ in 0..reader.count(MOST_KEYS) {
+        let key = reader.text(MOST_EVENT)
+        all.push(Field { key, json: reader.text(MOST_EVENT) })
+    }
+    Fields.of(move all)
+}

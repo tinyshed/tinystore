@@ -1,0 +1,63 @@
+/// What the events of a segment have: their names and the keys of their fields
+/// and contexts, and how many events have each. A read skips a segment that
+/// lacks a key it asks for.
+namespace records
+
+// The kinds of keys. They are in the file.
+const NAME_KEY: i64 = 0
+const FIELD_KEY: i64 = 1
+const CONTEXT_KEY: i64 = 2
+
+struct KeyRow {
+    kind: i64
+    key: str
+    /// How many events have it. One that has it twice counts once.
+    events: i64
+    /// Which kinds of values it has, one bit each. See `value_kind`.
+    values: i64
+    /// The last event that counted, so that none counts twice.
+    priv last: u64
+}
+
+/// The counts, sorted by kind and key.
+fn keys_of(events: [Event]) -> Vec<KeyRow> {
+    let names: Map<str, KeyRow> = []
+    let fields: Map<str, KeyRow> = []
+    let contexts: Map<str, KeyRow> = []
+    for i in 0..events.len() {
+        count_key(mut names, NAME_KEY, events[i].name, 0, i + 1)
+        for field in events[i].fields.view_of() { count_key(mut fields, FIELD_KEY, field.key, value_kind(field.json), i + 1) }
+        for field in events[i].context.view_of() { count_key(mut contexts, CONTEXT_KEY, field.key, value_kind(field.json), i + 1) }
+    }
+    let rows = names.values()
+    rows.append_move(fields.values())
+    rows.append_move(contexts.values())
+    rows.sort_by { a, b => if a.kind != b.kind { a.kind.cmp(b.kind) } else { std.text.cmp(a.key, b.key) } }
+    rows
+}
+
+priv fn count_key(mut keys: Map<str, KeyRow>, kind: i64, key: str, value: i64, event: u64) {
+    let at = keys.ensure_str(key, KeyRow { kind, key: key.clone(), events: 0, values: 0, last: 0 })
+    keys.with_value_mut(at) { mut row =>
+        if row.last != event { row.events += 1 }
+        row.last = event
+        row.values |= value
+    }
+}
+
+/// The bit for what kind of JSON a value is, told by its first character.
+fn value_kind(json: str) -> i64 {
+    let value = std.text.trim_start_view(json)
+    let first: u8 = if value.is_empty() { 0 } else { value.byte(0) }
+    match first {
+        '{' => 16
+        '[' => 32
+        '"' => 4
+        't' | 'f' => 8
+        'n' => 64
+        _ => if is_fraction(value) { 1 } else { 2 }
+    }
+}
+
+/// `12.5` and `1e3` are, `42` is an integer.
+priv fn is_fraction(number: [u8]) -> bool { number.any { c => c == '.' || c == 'e' || c == 'E' } }

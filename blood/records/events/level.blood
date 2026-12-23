@@ -1,0 +1,36 @@
+/// How serious an event is.
+namespace records
+
+/// One of six names, or a number between two of them as Go's `slog` counts:
+/// -4 is debug, 0 info, 4 warn, 8 error.
+@derive(Copy, Eq, Ord)
+pub struct Level { pub number: i32 }
+
+pub fn Level.trace() -> Level { Level { number: -8 } }
+pub fn Level.debug() -> Level { Level { number: -4 } }
+pub fn Level.info() -> Level { Level { number: 0 } }
+pub fn Level.warn() -> Level { Level { number: 4 } }
+pub fn Level.error() -> Level { Level { number: 8 } }
+pub fn Level.fatal() -> Level { Level { number: 12 } }
+
+/// A number between two names reads as the lower one: 2 is info.
+pub fn Level.name(level: Level) -> str {
+    match step(level) {
+        0 => "trace"
+        1 => "debug"
+        2 => "info"
+        3 => "warn"
+        4 => "error"
+        _ => "fatal"
+    }
+}
+
+/// Which of the six names, counted from 0. Shifting rounds down, so -5 is
+/// trace and not debug.
+priv fn step(level: Level) -> i32 { std.num.clamp((level.number >> 2) + 2, 0, 5) }
+
+/// A row says which levels its events have, one bit for each name.
+fn level_bit(level: Level) -> i64 { 1i64 << step(level).to_i64() }
+
+/// The bits of this level and everything worse.
+fn level_bits_from(level: Level) -> i64 { 0b11_1111i64 & ~(level_bit(level) - 1) }

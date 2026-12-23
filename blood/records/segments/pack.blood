@@ -1,0 +1,123 @@
+/// Packing: the rows of a head become a segment, once there are enough of them
+/// or the oldest has waited an hour.
+///
+///     arrived  .300 buy   .100 menu   .200 save     three head rows
+///     packed   .100 menu  .200 save   .300 buy      one segment
+///
+/// The segment is added and the head rows are removed in one commit, so a read
+/// finds every event once, whenever it comes.
+namespace records
+
+/// How long events of a quiet stream wait. Longer makes fewer and larger
+/// segments.
+priv const MOST_WAIT: i64 = 3_600_000_000_000
+/// How many segments one pass makes of a stream at most. The rest waits for
+/// the next pass.
+priv const MOST_ROUNDS: u64 = 64
+
+/// Everything a commit needs to replace head rows by a segment.
+struct Publish {
+    head: Head
+    /// The ids of the rows, and what their events weigh.
+    rows: Vec<i64>
+    weight: i64
+    made: MadeSegment
+}
+
+struct Packed {
+    segments: u64
+    events: u64
+    /// The streams that got a new segment.
+    streams: Set<i64>
+}
+
+/// Packs every head that is ready, one segment after another.
+fn Records.pack(records: Records, now: i64) -> Packed needs { sqlite.Lib } fails { base.Error } {
+    let packed = Packed { segments: 0, events: 0, streams: [] }
+    // heads with nothing left that reads
+    let stuck: Set<Head> = []
+    for _ in 0..MOST_ROUNDS {
+        let ready = [head for head in records.ready_heads(now)? if !stuck.contains(head)]
+        if ready.is_empty() { break }
+        for head in ready {
+            let events = records.pack_head(head)?
+            if events == 0 {
+                let _ = stuck.insert(head)
+                continue
+            }
+            packed.segments += 1
+            packed.events += events
+            let _ = packed.streams.insert(head.stream)
+        }
+    }
+    packed
+}
+
+priv fn Records.ready_heads(records: Records, now: i64) -> Vec<Head> needs { sqlite.Lib } fails { base.Error } {
+    let states = records.file.read { mut c => try select_head_states(mut c) }?
+    let keeps = records.keeps()
+    [state.head for state in states if is_ready(state, keeps.get_cloned(state.head.stream) ?? std.i64.MAX, now)]
+}
+
+/// A stream that keeps its events only shortly packs them after half that
+/// time, or they would expire first.
+fn is_ready(state: HeadState, keep: i64, now: i64) -> bool {
+    let full = state.events >= SEGMENT_EVENTS.to_i64() || state.weight >= SEGMENT_WEIGHT.to_i64()
+    full || now.saturating_sub(state.since) >= std.num.min(MOST_WAIT, keep / 2)
+}
+
+/// Makes one segment of a head's oldest rows. Returns how many events it has. A
+/// row that no longer reads is left where it is and passed over from now on.
+priv fn Records.pack_head(records: Records, head: Head) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let broken = records.broken_head_rows()
+    let rows = records.file.read { mut c => try select_rows_to_pack(mut c, head, broken) }?
+    let zstd = records.zstds.take()
+    let arrived: Vec<Arrived> = []
+    let packed: Vec<i64> = []
+    let weight: i64 = 0
+    for row in rows {
+        match try read_head(row.body, mut zstd) {
+            .Ok(events) => {
+                arrived.append_move(arrived_in(row.id, move events))
+                packed.push(row.id)
+                weight += row.weight
+            }
+            .Err(_) => records.saw_broken_head_row(row.id)
+        }
+    }
+    if arrived.is_empty() { return 0 }
+    sort_by_time(mut arrived)
+    let contents = Contents.new()
+    contents.add(move arrived)
+    let made = make_segment(contents, mut zstd)
+    records.zstds.give_back(move zstd)
+    let events = made.events
+    let .Emptied(emptied) = records.write(.Publish(Publish { head, rows: packed, weight, made }), 0)? else { fail unexpected_answer() }
+    if emptied && !head.late { records.forget_newest(head.stream) }
+    events
+}
+
+/// By time, and events of one time as they arrived. Most rows come sorted, and
+/// then there is nothing to do.
+fn sort_by_time(mut arrived: Vec<Arrived>) {
+    for i in 1..arrived.len() {
+        if compare_times(arrived[i - 1], arrived[i]) is .Greater {
+            arrived.sort_by { a, b => compare_times(a, b) }
+            return
+        }
+    }
+}
+
+fn compare_times(a: Arrived, b: Arrived) -> Ordering {
+    if a.event.at != b.event.at { a.event.at.cmp(b.event.at) } else { a.arrival.cmp(b.arrival) }
+}
+
+/// Runs inside the commit. Fails as a whole if a row left meanwhile. Returns
+/// whether the head is empty now.
+fn apply_publish(mut c: sqlite.Connection, publish: Publish) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let _ = insert_segment(mut c, publish.head.stream, publish.made)?
+    for row in publish.rows {
+        if !delete_head_row(mut c, row)? { fail base.Error.new(.Internal, "head row $row left while it was packed") }
+    }
+    take_from_head_state(mut c, publish.head, publish.made.events.to_i64(), publish.weight)?
+}

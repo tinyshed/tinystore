@@ -1,0 +1,42 @@
+/// Everything the engine can write to its file.
+///
+/// A write is a value that holds all it needs. Whoever commits runs it, maybe
+/// together with writes of other threads, so it reads no clock and no engine.
+namespace records
+
+enum Write {
+    AddStream { name: str, keep: Option<i64> }
+    SetKeep { stream: i64, keep: i64 }
+    Append { append: Append }
+    Publish { publish: Publish }
+    Merge { merge: Merge }
+    Expire { expire: Expire }
+}
+
+@derive(Copy)
+enum Answer {
+    Done
+    /// The id of the stream that was added.
+    Stream { id: i64 }
+    /// How many events were written.
+    Written { events: u64 }
+    /// Whether nothing waits any more where the events came from.
+    Emptied { emptied: bool }
+}
+
+/// The only place that writes to the file. `bytes` is roughly how much, so
+/// that one commit does not grow too large.
+fn Records.write(records: Records, move write: Write, bytes: u64) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    records.file.write(move write, bytes, { mut c, write => try apply(mut c, write) }, { _ => .Ok(()) })?
+}
+
+priv fn apply(mut c: sqlite.Connection, write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
+    match write {
+        .AddStream { name, keep } => .Stream(insert_stream(mut c, name, keep)?)
+        .SetKeep { stream, keep } => { set_keep(mut c, stream, keep)?; .Done }
+        .Append(append) => .Written(apply_append(mut c, append)?)
+        .Publish(publish) => .Emptied(apply_publish(mut c, publish)?)
+        .Merge(merge) => { apply_merge(mut c, merge)?; .Done }
+        .Expire(expire) => { apply_expire(mut c, expire)?; .Done }
+    }
+}

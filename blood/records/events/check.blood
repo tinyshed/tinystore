@@ -1,0 +1,74 @@
+/// Checks events before they are written.
+namespace records
+
+/// The most keys in an event's fields, and in its context.
+const MOST_KEYS: u64 = 128
+/// The most one event may weigh.
+const MOST_EVENT: u64 = 262_144
+/// The most the events of one append may weigh. Send more in several appends.
+const MOST_APPEND: u64 = 4_194_304
+/// The longest id. Longer ones would not fit a 1 KiB page of the database.
+const MOST_ID: u64 = 128
+
+/// The times a stream accepts, both ends included.
+@derive(Copy)
+struct AcceptedTimes { oldest: i64, newest: i64 }
+
+/// How far ahead of our clock an event's time may be.
+priv const AHEAD: i64 = 600_000_000_000
+
+fn AcceptedTimes.of(keep: i64, now: i64) -> AcceptedTimes {
+    AcceptedTimes { oldest: now.saturating_sub(keep), newest: now.saturating_add(AHEAD) }
+}
+
+/// Checks the events of one append. Fails on the first bad one and says which
+/// it is. Of two events with one id the first stays.
+///
+/// Events without a time get `now`, each 100 ns after the one before, so they
+/// read back in the order they were given.
+fn checked_events(move events: Vec<NewEvent>, accepted: AcceptedTimes, now: i64) -> Vec<Event> fails { base.Error } {
+    let checked: Vec<Event> = []
+    let ids: Set<str> = []
+    let place: i64 = 0
+    let weight: u64 = 0
+    for event in move events {
+        let place_and_name = "event $place ${std.text.fmt_quoted(event.name)}"
+        let event = checked_event(move event, now.saturating_add(place * 100), accepted) catch {
+            error => fail error.within(place_and_name)
+        }
+        place += 1
+        if event.id is .Some(id) { if !ids.insert(id.clone()) { continue } }
+        weight += event.weight()
+        checked.push(move event)
+    }
+    if weight > MOST_APPEND {
+        fail base.Error.new(.Limit, "an append of $weight bytes, but it carries at most $MOST_APPEND")
+    }
+    checked
+}
+
+priv fn checked_event(move event: NewEvent, now: i64, accepted: AcceptedTimes) -> Event fails { base.Error } {
+    if event.name.is_empty() { fail base.Error.new(.Invalid, "an event needs a name") }
+    if event.id is .Some(id) {
+        if id.is_empty() || id.len() > MOST_ID {
+            fail base.Error.new(.Invalid, "an id of ${id.len()} bytes, not 1 to $MOST_ID")
+        }
+    }
+    check_keys("fields", event.fields)?
+    check_keys("context", event.context)?
+    let at = event.at ?? now
+    let NewEvent { name, id, level, message, fields, context, trace, span, .. } = move event
+    let checked = Event { at, name, id, level, message, fields, context, trace, span }
+    if checked.weight() > MOST_EVENT {
+        fail base.Error.new(.Limit, "${checked.weight()} bytes, but an event has at most $MOST_EVENT")
+    }
+    if at < accepted.oldest { fail base.Error.new(.TooOld, "older than its stream keeps") }
+    if at > accepted.newest { fail base.Error.new(.TooNew, "more than 10 minutes ahead of the store's clock") }
+    checked
+}
+
+priv fn check_keys(what: str, fields: Fields) fails { base.Error } {
+    if fields.len() > MOST_KEYS {
+        fail base.Error.new(.Invalid, "${fields.len()} keys in its $what, but at most $MOST_KEYS fit")
+    }
+}

@@ -1,0 +1,159 @@
+/// A column of texts with the times cut out of them. See `stamp.blood`.
+///
+///     the layouts, each once
+///     how many stamps each value has
+///     for every stamp: its layout, the bytes before it, how far behind it is
+///     the rest of the texts
+namespace records
+
+priv const MOST_LAYOUTS: u64 = 64
+priv const MOST_LAYOUT_BYTES: u64 = 64
+
+/// The columns that values are cut into.
+priv struct Cut {
+    layouts: Vec<Vec<u8>>
+    counts: Vec<i64>
+    /// Which layout, one entry a stamp. The same for the next two.
+    ids: Vec<i64>
+    /// The bytes since the stamp before it, or since the start.
+    gaps: Vec<i64>
+    behind: Vec<i64>
+    rest: Vec<str>
+}
+
+/// Cuts the stamps out if there are enough of them to pay for the extra
+/// columns: at least eight, and one for every eight values. Returns false, and
+/// writes nothing, if not. `times` are those of the events.
+fn put_stamped(mut out: Vec<u8>, kind: u8, values: Vec<view str>, times: [i64], mut zstd: compress.Zstd) -> bool {
+    let stamps: Vec<Stamp> = []
+    let ends: Vec<u64> = []
+    for i in 0..values.len() {
+        find_stamps(mut stamps, values[i], times[i])
+        ends.push(stamps.len())
+    }
+    if stamps.len() < 8 || stamps.len() * 8 < values.len() { return false }
+    let cut = cut_out(values, times, stamps, ends)
+    out.push(kind)
+    compress.put_count(mut out, cut.layouts.len())
+    for layout in cut.layouts {
+        compress.put_count(mut out, layout.len())
+        out.push_bytes(layout)
+    }
+    put_ints(mut out, cut.counts)
+    put_ints(mut out, cut.ids)
+    put_ints(mut out, cut.gaps)
+    put_ints(mut out, cut.behind)
+    put_strings(mut out, lent_all(cut.rest), .Text, mut zstd)
+    true
+}
+
+/// A stamp stays in the text if there is no room for its layout or if it is
+/// too far behind. Then so do the ones after it.
+priv fn cut_out(values: Vec<view str>, times: [i64], stamps: Vec<Stamp>, ends: Vec<u64>) -> Cut {
+    let cut = Cut { layouts: [], counts: [], ids: [], gaps: [], behind: [], rest: [] }
+    let next: u64 = 0
+    for i in 0..values.len() {
+        let rest = std.text.with_capacity(values[i].len())
+        let from: u64 = 0
+        let kept: i64 = 0
+        for stamp in stamps.view_of()[next..ends[i]] {
+            let .Some(behind) = time_behind(times[i], stamp.time, stamp.digits) else { break }
+            let .Some(id) = layout_id(mut cut.layouts, stamp) else { break }
+            rest.push(values[i][from..stamp.from])
+            cut.ids.push(id)
+            cut.gaps.push((stamp.from - from).to_i64())
+            cut.behind.push(behind)
+            from = stamp.to
+            kept += 1
+        }
+        rest.push(values[i][from..])
+        cut.rest.push(move rest)
+        cut.counts.push(kept)
+        next = ends[i]
+    }
+    cut
+}
+
+/// Columns have one or two layouts, so we just look through them.
+priv fn layout_id(mut layouts: Vec<Vec<u8>>, stamp: Stamp) -> Option<i64> {
+    let layout = stamp.layout()
+    for i in 0..layouts.len() { if layouts[i] == layout { return .Some(i.to_i64()) } }
+    if layouts.len() == MOST_LAYOUTS { return .None }
+    layouts.push(move layout)
+    .Some(layouts.len().to_i64() - 1)
+}
+
+/// The columns of stamps, read and checked.
+priv struct Stamps {
+    layouts: Vec<Vec<u8>>
+    counts: Vec<i64>
+    ids: Vec<i64>
+    gaps: Vec<i64>
+    behind: Vec<i64>
+}
+
+/// Reads what `put_stamped` wrote after its first byte.
+fn read_stamped(mut reader: compress.Reader, times: [i64], wanted: Option<[bool]>, mut expander: Expander) -> Vec<str> {
+    let stamps = read_stamps(mut reader, times.len())
+    let rest = read_strings(mut reader, times.len(), mut expander).spelled(.Text, wanted, mut reader)
+    if (try reader.check()).is_err() { return [] }
+    let added: u64 = 0
+    for id in stamps.ids { added += layout_width(stamps.layouts[id.to_u64()]) }
+    if !expander.allows(added, mut reader, "stamps past what their block may expand to") { return [] }
+
+    let values = Vec.with_capacity<str>(times.len())
+    let next: u64 = 0
+    for i in 0..times.len() {
+        let end = next + stamps.counts[i].to_u64()
+        let value: Option<str> = if is_wanted(wanted, i) { put_back(stamps, next, end, rest[i], times[i]) } else { .Some("") }
+        let .Some(whole) = value else {
+            reader.stop("a stamp's place or time")
+            return []
+        }
+        values.push(whole)
+        next = end
+    }
+    values
+}
+
+/// Puts stamps `from` to `to` back into a text. Nothing if they don't fit.
+priv fn put_back(stamps: Stamps, from: u64, to: u64, rest: str, at: i64) -> Option<str> {
+    let value = std.text.with_capacity(rest.len() + 32)
+    let copied: u64 = 0
+    for i in from..to {
+        if stamps.gaps[i] < 0 || stamps.gaps[i].to_u64() > rest.len() - copied { return .None }
+        let until = copied + stamps.gaps[i].to_u64()
+        let .Some(gap) = std.text.get_view(rest, copied, until) else { return .None }
+        value.push(gap)
+        if !push_stamp(mut value, stamps.layouts[stamps.ids[i].to_u64()], at, stamps.behind[i]) { return .None }
+        copied = until
+    }
+    value.push(rest[copied..])
+    .Some(value)
+}
+
+/// `count` is how many values the column has. Every stamp has a layout if the
+/// reader is still fine after this.
+priv fn read_stamps(mut reader: compress.Reader, count: u64) -> Stamps {
+    let layouts = read_layouts(mut reader)
+    let counts = read_ints(mut reader, count)
+    let total: u64 = 0
+    for own in counts {
+        if own < 0 || own.to_u64() > MOST_STAMPS { reader.stop("the stamps of one value") } else { total += own.to_u64() }
+    }
+    let ids = read_ints(mut reader, total)
+    for id in ids { if id.to_u64() >= layouts.len() { reader.stop("a stamp's layout past its column's") } }
+    let gaps = read_ints(mut reader, total)
+    let behind = read_ints(mut reader, total)
+    Stamps { layouts, counts, ids, gaps, behind }
+}
+
+priv fn read_layouts(mut reader: compress.Reader) -> Vec<Vec<u8>> {
+    let layouts: Vec<Vec<u8>> = []
+    for _ in 0..reader.count(MOST_LAYOUTS) {
+        let layout = reader.counted(MOST_LAYOUT_BYTES).to_vec()
+        if fraction_digits(layout).is_none() { reader.stop("a stamp's layout") }
+        layouts.push(move layout)
+    }
+    layouts
+}

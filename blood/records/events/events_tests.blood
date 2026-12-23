@@ -1,0 +1,39 @@
+namespace records
+
+test "fields keep their order and the spelling of each value" {
+    let fields = Fields.read(r#"{"b": 1.2300, "a": 9007199254740993, "b": {"x": [1, "y"]}}"#)?
+    let read = fields.view_of()
+    assert read.len() == 3
+    assert read[0] == Field { key: "b", json: "1.2300" }
+    assert read[1] == Field { key: "a", json: "9007199254740993" }
+    assert read[2] == Field { key: "b", json: r#"{"x": [1, "y"]}"# }
+    assert (fields.json("b") ?? "") == r#"{"x": [1, "y"]}"#
+    assert fields.json("none").is_none()
+    assert fields.to_json() == r#"{"b":1.2300,"a":9007199254740993,"b":{"x": [1, "y"]}}"#
+}
+
+test "fields are an object or none" {
+    assert Fields.read("null")?.is_empty()
+    assert Fields.read("{}")?.is_empty()
+    let refused: Vec<str> = ["[1]", "42", r#""text""#, "{", r#"{"a": 1} 2"#, ""]
+    for object in refused { assert (try Fields.read(object)).is_err() }
+}
+
+test "a level between two names reads as the one under it" {
+    assert Level { number: 2 }.name() == "info"
+    assert Level { number: -5 }.name() == "trace"
+    assert Level { number: -100 }.name() == "trace"
+    assert Level { number: 100 }.name() == "fatal"
+    assert Level.warn() < Level.error()
+    let worse = level_bit(Level.warn()) | level_bit(Level.error()) | level_bit(Level.fatal())
+    assert level_bits_from(Level.warn()) == worse
+}
+
+test "an integer is exact only when it spells itself" {
+    assert exact_integer("0") == .Some(0)
+    assert exact_integer("-390") == .Some(-390)
+    assert exact_integer("9223372036854775807") == .Some(std.i64.MAX)
+    assert exact_integer("-9223372036854775808") == .Some(std.i64.MIN)
+    let others: Vec<str> = ["", "-", "01", "-0", "1.0", "1e3", "+1", "9223372036854775808", "-9223372036854775809", "99999999999999999999", "null", " 1"]
+    for text in others { assert exact_integer(text) == .None }
+}

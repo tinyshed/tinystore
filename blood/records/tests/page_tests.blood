@@ -1,0 +1,208 @@
+namespace records
+
+test "pages go on without losing or repeating an event from either end" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        timeline(api, 10)?
+        assert api.pages(Query { limit: .Some(4) })? == [["0", "1", "2", "3"], ["4", "5", "6", "7"], ["8", "9"]]
+        assert api.pages(Query { limit: .Some(4), newest: true })? == [["9", "8", "7", "6"], ["5", "4", "3", "2"], ["1", "0"]]
+    }
+}
+
+test "a page never splits a time, and more at one time than it holds is limit" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        let two = now - 2 * SECONDS
+        let _ = api.append([event_at("a", now - 3 * SECONDS), event_at("b1", two), event_at("b2", two), event_at("b3", two), event_at("c", now - SECONDS)])?
+        assert api.pages(Query { limit: .Some(3) })? == [["a"], ["b1", "b2", "b3"], ["c"]]
+        assert api.pages(Query { limit: .Some(3), newest: true })? == [["c"], ["b3", "b2", "b1"], ["a"]]
+        let next = api.page(Query { limit: .Some(1) })?.next
+        assert testing.kind_of(try api.page(Query { limit: .Some(2), after: next })) == .Some(base.Kind.Limit)
+    }
+}
+
+test "pages of rare matches hold their limit but the last, and go on without losing or repeating one" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos() - 10 * SECONDS
+        // three thousand requests in appends of ten, every hundredth a search
+        for row in 0i64..300 {
+            let events: Vec<NewEvent> = []
+            for n in row * 10..row * 10 + 10 {
+                let path = if n % 100 == 0 { "/search" } else { "/health" }
+                events.push(NewEvent { fields: Fields.read("{\"path\":\"$path\"}")?, ..event_at("$n", start + n * 1_000_000) })
+            }
+            let _ = api.append(move events)?
+        }
+        let searches: Vec<str> = ["${n * 100}" for n in 0..30]
+        for _ in 0..2 {
+            let found = Query { conditions: [Condition.equals("path", "\"/search\"")], limit: .Some(4) }
+            let pages = api.pages(found.clone())?
+            assert joined(pages) == searches && pages.len() == 8 && pages[0].len() == 4
+            assert joined(api.pages(Query { newest: true, ..found })?) == reversed(searches)
+            // and again once all is packed
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+        assert f.rows("heads")? == 0
+    }
+}
+
+test "a page of rows of several events is whole up to its limit, and the next goes on from there" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        for second in 0..4 {
+            let _ = api.append([NewEvent { name: "${second}a" }, event_at("${second}b", store.now_nanos() + SECONDS / 2)])?
+            pass(SECONDS)
+        }
+        assert api.pages(Query { limit: .Some(3) })? == [["0a", "0b", "1a"], ["1b", "2a", "2b"], ["3a", "3b"]]
+        assert api.pages(Query { limit: .Some(3), min_level: .Some(Level.warn()) })? == [[]]
+    }
+}
+
+test "events at the time where a window ends are read once" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos() - 60 * SECONDS
+        // every row begins at the time that the row before it ends at
+        for n in 0i64..20 {
+            let _ = api.append([event_at("a$n", start + n * SECONDS), event_at("b$n", start + (n + 1) * SECONDS)])?
+        }
+        let expected: Vec<str> = ["a0"]
+        for n in 1..20 {
+            expected.push("b${n - 1}")
+            expected.push("a$n")
+        }
+        expected.push("b19")
+        let limits: Vec<u64> = [2, 3, 5, 7]
+        for limit in limits {
+            assert joined(api.pages(Query { limit: .Some(limit) })?) == expected
+            assert joined(api.pages(Query { limit: .Some(limit), newest: true })?) == reversed(expected)
+        }
+        // a window that finds little goes on by itself
+        assert api.names(Query { limit: .Some(4), text: .Some("a1") })? == ["a1", "a10", "a11", "a12"]
+        assert api.count(Query { text: .Some("a") })? == 20
+    }
+}
+
+test "rows that reach over a range's end are all read, so that the next page begins past this one" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        for n in 0i64..3 {
+            let _ = api.append([event_at("before", now - 60 * SECONDS), event_at("after", now + 60 * SECONDS), event_at("$n", now - (3 - n) * SECONDS)])?
+        }
+        let query = Query { from: .Some(now - 10 * SECONDS), to: .Some(now + 10 * SECONDS), limit: .Some(1) }
+        assert api.pages(query.clone())? == [["0"], ["1"], ["2"]]
+        assert api.pages(Query { newest: true, ..query })? == [["2"], ["1"], ["0"]]
+    }
+}
+
+test "a merge between two windows of a read changes nothing the read finds" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        for round in 0..4 {
+            let _ = api.append([event_with("$round", "{\"key$round\":$round}")?])?
+            pass(AN_HOUR)
+            if round < 3 { let _ = f.records.maintain()? }
+        }
+        let .Some(asked) = f.records.ask(.Some("api"), Query {}, store.now_nanos())? else { fail unexpected_answer() }
+        let expander = Expander.take(f.records.zstds)
+        let first = f.records.next_window(asked, asked.range, 1, mut expander)?
+        assert first.rows.len() == 1
+        let _ = first.events_of(asked, first.rows[0], mut expander)?
+        // segment 1 has all four events now
+        assert f.records.maintain()?.merged == 3
+        let second = f.records.next_window(asked, first.rest ?? asked.range, 10, mut expander)?
+        assert second.rows.len() == 1
+        assert [found.event.name.clone() for found in second.events_of(asked, second.rows[0], mut expander)?] == ["1", "2", "3"]
+        expander.give_back(f.records.zstds)
+    }
+}
+
+test "a page reads on past the events that match nothing until it holds its limit or the range ends" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let audit = f.stream("audit")?
+        let start = store.now_nanos() - SECONDS
+        // one user uploads a file, then two hundred others sign in, an append each
+        let _ = audit.append([NewEvent { at: .Some(start), ..event_with("upload", "{\"user\":1}")? }])?
+        for user in 2i64..202 {
+            let _ = audit.append([NewEvent { at: .Some(start + user * 1_000_000), ..event_with("signed.in", "{\"user\":$user}")? }])?
+        }
+        let uploads = Query { conditions: [Condition.equals("user", "1")], names: ["upload"], limit: .Some(50) }
+        for _ in 0..2 {
+            assert audit.pages(uploads.clone())? == [["upload"]]
+            assert audit.pages(Query { newest: true, ..uploads.clone() })? == [["upload"]]
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+// contract: REC-05
+test "a page several windows fill goes on by the times the file keeps to the nanosecond" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos()
+        // four rows of 1024 events a nanosecond apart, the last 24 of each wanted:
+        // a page of 50 takes three windows
+        let events: Vec<NewEvent> = []
+        for n in 0i64..4096 { events.push(NewEvent { at: .Some(start + n), ..event_with("$n", "{\"kept\":${n % 1024 >= 1000}}")? }) }
+        let _ = api.append(move events)?
+        assert f.rows("heads")? == 4
+        let wanted = ["$n" for n in 0i64..4096 if n % 1024 >= 1000]
+        let kept = Query { conditions: [Condition.equals("kept", "true")], limit: .Some(50) }
+        for _ in 0..2 {
+            assert joined(api.pages(kept.clone())?) == wanted
+            assert joined(api.pages(Query { newest: true, ..kept.clone() })?) == reversed(wanted)
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+test "a block that no longer reads fails a read after the events before it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos() - 600 * SECONDS
+        let events: Vec<NewEvent> = []
+        for n in 0i64..8000 {
+            let text = if n % 500 == 7 { "a needle" } else { "hay" }
+            events.push(NewEvent { message: .Some(text), ..event_at("log", start + n * 50_000_000) })
+        }
+        let _ = api.append(move events)?
+        pass(AN_HOUR + SECONDS)
+        let _ = f.records.maintain()?
+        // the fifth block of eight
+        f.run("update blocks set body = zeroblob(length(body)) where id = (select id from blocks order by first_at limit 1 offset 4)")?
+        let query = Query { text: .Some("needle") }
+        let found: u64 = 0
+        while (try api.page(query)) is .Ok(page) {
+            found += page.events.len()
+            assert page.next.is_some()
+            query.after = page.next.clone()
+        }
+        assert found == 9 && testing.kind_of(try api.page(query)) == .Some(base.Kind.Corrupt)
+    }
+}

@@ -1,0 +1,60 @@
+/// A piece of text, compressed if that makes it shorter.
+namespace records
+
+priv const STORED: u8 = 0
+priv const SQUEEZED: u8 = 1
+
+/// Shorter text is stored as it is: a compressed frame has a header of its own.
+priv const WORTH_SQUEEZING: u64 = 32
+
+/// Expands compressed text, up to a limit for all of it together. So a damaged
+/// block can't make us allocate gigabytes.
+struct Expander {
+    zstd: compress.Zstd
+    left: u64
+}
+
+/// Set how much it may expand before each row.
+fn Expander.take(pool: compress.ZstdPool) -> Expander { Expander { zstd: pool.take(), left: 0 } }
+
+fn Expander.give_back(move expander: Expander, pool: compress.ZstdPool) { pool.give_back(expander.zstd) }
+
+fn put_blob(mut out: Vec<u8>, plain: [u8], mut zstd: compress.Zstd) {
+    if plain.len() >= WORTH_SQUEEZING {
+        let squeezed = zstd.squeeze(plain)
+        if squeezed.len() + 4 < plain.len() {
+            out.push(SQUEEZED)
+            compress.put_count(mut out, plain.len())
+            compress.put_count(mut out, squeezed.len())
+            out.push_bytes(squeezed)
+            return
+        }
+    }
+    out.push(STORED)
+    compress.put_count(mut out, plain.len())
+    out.push_bytes(plain)
+}
+
+fn read_blob(mut reader: compress.Reader, mut expander: Expander) -> Vec<u8> {
+    let kind = reader.byte()
+    if kind > SQUEEZED { reader.stop("a blob's kind") }
+    let length = reader.count(expander.left)
+    expander.left -= length
+    if kind == STORED { return reader.take(length).to_vec() }
+    let left = reader.left()
+    let expanded = try expander.zstd.expand(reader.counted(left), length)
+    if expanded is .Ok(plain) { if plain.len() == length { return plain.clone() } }
+    reader.stop("a blob's frame")
+    []
+}
+
+/// Takes `bytes` from what may still be expanded. Call it before building text
+/// that is longer than what is stored.
+fn Expander.allows(mut expander: Expander, bytes: u64, mut reader: compress.Reader, why: str) -> bool {
+    if bytes > expander.left {
+        reader.stop(why)
+        return false
+    }
+    expander.left -= bytes
+    true
+}

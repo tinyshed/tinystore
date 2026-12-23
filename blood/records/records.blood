@@ -1,0 +1,70 @@
+/// The records engine: events and logs in named streams, kept in `records.db`.
+///
+///     let records = Records.open(store)?
+///     defer records.close()
+///     let audit = records.stream("audit", StreamOptions {})?
+///     let _ = audit.append([NewEvent { name: "role.changed" }])?
+///
+/// Appended events wait in head rows. `maintain` packs them into segments,
+/// which are smaller and faster to read, and removes what is too old. Call it
+/// about once a minute.
+namespace records
+
+pub linear struct Records {
+    priv file: sqlite.File<Write, Answer>
+    priv streams: Mutex<Map<str, StreamRow>>
+    /// The newest event waiting on time in each stream. Tells which events
+    /// come late.
+    priv newest: Mutex<Map<i64, i64>>
+    priv zstds: compress.ZstdPool
+    priv broken: Mutex<Broken>
+    /// Held by a pass of `maintain`, so that two never pack the same rows.
+    priv maintaining: Mutex<bool>
+}
+
+pub fn Records.open(store: store.Store) -> Records needs { sqlite.Lib } fails { base.Error } {
+    // small pages waste little of the last page of a large row
+    let file: sqlite.File<Write, Answer> = store.open_file("records.db", sqlite.Config {
+        page_size: 1024
+        incremental_vacuum: true
+        zero_freed: true
+    })?
+    errdefer file.close()
+    file.migrate("records", migrations())?
+    let streams = file.read { mut c => try select_streams(mut c) }?
+    let newest = file.read { mut c => try select_newest_waiting(mut c) }?
+    Records {
+        file
+        streams: Mutex.new(by_name(move streams))
+        newest: Mutex.new(newest)
+        zstds: compress.ZstdPool.new()
+        broken: Mutex.new(Broken { head_rows: [], segments: [] })
+        maintaining: Mutex.new(false)
+    }
+}
+
+pub fn Records.close(move records: Records) needs { sqlite.Lib } {
+    let Records { file, streams, newest, zstds, broken, maintaining } = move records
+    let _ = Mutex.into_inner(move streams)
+    let _ = Mutex.into_inner(move newest)
+    let _ = Mutex.into_inner(move broken)
+    let _ = Mutex.into_inner(move maintaining)
+    zstds.close()
+    file.close()
+}
+
+fn Records.newest_of(records: Records, stream: i64) -> Option<i64> {
+    records.newest.with { mut newest => newest.get_cloned(stream) }
+}
+
+/// Remembers the newest event of an append. Nothing to do if all were late.
+fn Records.saw_event_at(records: Records, stream: i64, newest_on_time: Option<i64>) {
+    let .Some(at) = newest_on_time else { return }
+    records.newest.with { mut newest => newest.insert(stream, std.num.max(newest.get_cloned(stream) ?? at, at)) }
+}
+
+/// Call it when nothing waits any more: the next event is late compared to
+/// nobody.
+fn Records.forget_newest(records: Records, stream: i64) {
+    records.newest.with { mut newest => { let _ = newest.remove(stream) } }
+}

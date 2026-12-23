@@ -1,0 +1,107 @@
+/// Reading events, a page at a time.
+namespace records
+
+priv const PAGE_EVENTS: u64 = 1000
+/// The most events we ask of one window when the ones before found little.
+priv const MOST_WINDOW_EVENTS: u64 = 65_536
+
+pub struct Page {
+    pub events: Vec<Found>
+    /// Pass it as `after` to get the next page. The last page has none.
+    pub next: Option<str>
+}
+
+pub struct Found {
+    pub stream: str
+    pub event: Event
+    /// Orders events of the same time.
+    priv arrival: i64
+}
+
+/// Reads events of this stream in the order of their times.
+///
+/// A page has as many events as its limit unless it is the last one, or unless
+/// events of one time would be split between two pages. Those all go to the
+/// next page.
+pub fn Stream.page(stream: Stream, query: Query) -> Page needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    find_page(stream.records, .Some(stream.name.clone()), query) catch { error => fail error.within("events ${stream.name}") }
+}
+
+/// Reads events of all streams, or of those that the query names.
+pub fn Records.page(records: Records, query: Query) -> Page needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    find_page(records, .None, query) catch { error => fail error.within("events") }
+}
+
+priv fn find_page(records: Records, stream: Option<str>, query: Query) -> Page needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let limit = query.limit ?? PAGE_EVENTS
+    if limit == 0 || limit > MOST_PAGE_EVENTS {
+        fail base.Error.new(.Invalid, "a page of $limit events: it has 1 to $MOST_PAGE_EVENTS")
+    }
+    let .Some(asked) = records.ask(stream, query, store.now_nanos())? else { return Page { events: [], next: .None } }
+    let expander = Expander.take(records.zstds)
+    let page = fill_page(records, asked, limit, mut expander)?
+    expander.give_back(records.zstds)
+    page
+}
+
+/// Reads windows until the page is full or the range ends.
+///
+/// If a window fails, the events before it are still a page. The next page
+/// begins at the bad row and fails.
+priv fn fill_page(records: Records, asked: Asked, limit: u64, mut expander: Expander) -> Page needs { sqlite.Lib } fails { base.Error } {
+    let found: Vec<Found> = []
+    let left = asked.range
+    let events = limit
+    while true {
+        match try read_window(records, asked, left, events, mut found, mut expander) {
+            .Err(error) => {
+                if found.is_empty() { fail error.clone() }
+                return Page { events: found, next: .Some(left.spelled()) }
+            }
+            .Ok(.None) => return cut_page(asked, limit, move found, .None)?
+            .Ok(.Some(rest)) => {
+                if found.len() >= limit { return cut_page(asked, limit, move found, .Some(rest))? }
+                left = rest
+            }
+        }
+        // it found few, so look at more next time
+        events = std.num.min(events * 2, MOST_WINDOW_EVENTS)
+    }
+    Page { events: [], next: .None }
+}
+
+/// Adds what one window finds, in order. Returns what is left of the range.
+priv fn read_window(records: Records, asked: Asked, left: Range, events: u64, mut found: Vec<Found>, mut expander: Expander) -> Option<Range> needs { sqlite.Lib } fails { base.Error } {
+    let window = records.next_window(asked, left, events, mut expander)?
+    let own: Vec<Found> = []
+    for one in window.rows {
+        let arrived = window.events_of(asked, one, mut expander)?
+        let stream = if asked.streams.get_view(one.row.stream) is .Some(known) { known.name.clone() } else { "" }
+        for each in move arrived {
+            let Arrived { arrival, event } = move each
+            own.push(Found { stream: stream.clone(), event, arrival })
+        }
+    }
+    own.sort_by { a, b => if asked.newest { compare_found(b, a) } else { compare_found(a, b) } }
+    found.append_move(move own)
+    window.rest
+}
+
+priv fn compare_found(a: Found, b: Found) -> Ordering {
+    if a.event.at != b.event.at { a.event.at.cmp(b.event.at) } else { a.arrival.cmp(b.arrival) }
+}
+
+/// Keeps `limit` events, less those of a time that would be split. `rest` is
+/// where the next page begins if we cut nothing.
+priv fn cut_page(asked: Asked, limit: u64, move found: Vec<Found>, rest: Option<Range>) -> Page fails { base.Error } {
+    if found.len() <= limit {
+        return Page { events: found, next: if rest is .Some(range) { .Some(range.spelled()) } else { .None } }
+    }
+    let whole = limit
+    while whole > 0 && found[whole].event.at == found[whole - 1].event.at { whole -= 1 }
+    if whole == 0 { fail base.Error.new(.Limit, "more events at one time than a page of $limit has") }
+    let last = found[whole - 1].event.at
+    found.truncate(whole)
+    let next = if asked.newest { Range { first: asked.range.first, last: last - 1 } } else { Range { first: last + 1, last: asked.range.last } }
+    Page { events: found, next: .Some(next.spelled()) }
+}

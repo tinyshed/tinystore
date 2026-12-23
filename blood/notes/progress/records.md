@@ -1,7 +1,7 @@
 # records
 
 All seven slices of the brief are done. `check.sh records` is green: 159 tests.
-About 3900 lines of engine and 2800 of tests.
+About 5200 lines of engine and 3400 of tests.
 
 ## Works
 
@@ -33,14 +33,14 @@ as is the file of v0.1.0. `run.sh keep` makes the first one anew.
 
 ## Tests
 
-The Rust has 276 in `records/`. 131 run here under the same name.
+The Rust has 276 in `records/`. 132 run here under the same name.
 
 | Not here | Why                                                                         |
 |---------:|-----------------------------------------------------------------------------|
-|       91 | whole files about what the brief leaves out                                 |
-|       54 | part of `gaps.md`, or here under another name                               |
+|       98 | in files that are only about what is left out                               |
+|       46 | one by one or by their part in `gaps.md`, some here under another name      |
 
-28 more are new here. Three of them say the most:
+27 more are new here. Three of them say the most:
 
 - `random reads find what a plain list of all events holds`: 200 random appends and
   1000 random reads, whatever was packed and merged in between.

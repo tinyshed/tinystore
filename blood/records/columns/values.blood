@@ -1,0 +1,274 @@
+/// A column of values: one field of many events, or their messages. Every value
+/// comes back byte for byte.
+///
+/// If all values are JSON strings, the quotes come off first. Then we look at
+/// what is inside:
+///
+///     1920 1366 390                            integers
+///     1727300000121, event at …000123456789    an integer that is a time: 2 ms behind
+///     9cbaf3d1-0c27-47bc-8fed-cb6e0763b9b2     a uuid: sixteen bytes
+///     a1f3c2e4 09bc77e0                        hex: four bytes each
+///     7 12 null 9 3 5 8 1                      integers, and null on its own
+///     2026-09-23 00:47:32,100 GET /notes       text with a time in it
+///     1920 "1366" 1.0 01 -0                    text
+namespace records
+
+// What the values are. The low four bits of a column's first byte.
+priv const TEXT: u8 = 0
+priv const INTEGERS: u8 = 1
+priv const STAMPED: u8 = 2
+priv const HEX: u8 = 3
+priv const UUID: u8 = 4
+// How they were changed. The high bits.
+priv const QUOTED: u8 = 0x10
+/// A few values are not integers. They are written apart, with their places.
+priv const EXCEPTIONS: u8 = 0x20
+/// Each integer is written as how far it is behind its event's time.
+priv const TIMED: u8 = 0x40
+
+/// Shorter columns are not worth trying as times or with exceptions.
+priv const TYPED_VALUES: u64 = 8
+/// How many values we look at to see if they are times.
+priv const SAMPLE: u64 = 16
+
+/// Appends a column. An empty one writes nothing. `times` are those of the
+/// events, one for each value.
+fn put_values(mut out: Vec<u8>, values: Vec<view str>, times: [i64], mut zstd: compress.Zstd) {
+    if values.is_empty() { return }
+    if all_unquoted(values) is .Some(inner) {
+        put_inner(mut out, QUOTED, inner, times, mut zstd)
+    } else {
+        put_inner(mut out, 0, values, times, mut zstd)
+    }
+}
+
+priv fn all_unquoted(values: Vec<view str>) -> Option<Vec<view str>> {
+    let inner = Vec.with_capacity<view str>(values.len())
+    for value in values {
+        let .Some(inside) = unquoted(value) else { return .None }
+        let inside: view str = inside
+        inner.push(inside)
+    }
+    .Some(inner)
+}
+
+priv fn put_inner(mut out: Vec<u8>, quoted: u8, values: Vec<view str>, times: [i64], mut zstd: compress.Zstd) {
+    let integers = integers_of(values)
+    if integers.len() == values.len() {
+        put_integers(mut out, quoted, integers, times)
+    } else if values.all({ value => is_uuid(value) }) {
+        out.push(quoted | UUID)
+        put_strings(mut out, values, .Uuid, mut zstd)
+    } else if values.all({ value => value.len() == values[0].len() && is_hex(value) }) {
+        let width = values[0].len() / 2
+        out.push(quoted | HEX)
+        compress.put_count(mut out, width)
+        put_strings(mut out, values, .Hex { width }, mut zstd)
+    } else if quoted == 0 && values.len() >= TYPED_VALUES && integers.len() * 8 >= values.len() * 7 {
+        out.push(INTEGERS | EXCEPTIONS)
+        put_exceptions(mut out, values, integers, mut zstd)
+    } else if !put_stamped(mut out, quoted | STAMPED, values, times, mut zstd) {
+        out.push(quoted | TEXT)
+        put_strings(mut out, values, .Text, mut zstd)
+    }
+}
+
+/// Those of the values that are integers, in their order.
+priv fn integers_of(values: Vec<view str>) -> Vec<i64> {
+    let integers: Vec<i64> = []
+    for value in values { if exact_integer(value) is .Some(integer) { integers.push(integer) } }
+    integers
+}
+
+/// Writes integers as they are or as times, whichever is shorter.
+priv fn put_integers(mut out: Vec<u8>, quoted: u8, integers: Vec<i64>, times: [i64]) {
+    let kind = quoted | INTEGERS
+    let best: Vec<u8> = []
+    put_ints(mut best, integers)
+    if integers.len() >= TYPED_VALUES {
+        // seconds, milliseconds, microseconds, nanoseconds
+        let units: [u8; 4] = [0, 3, 6, 9]
+        for digits in units {
+            let .Some(behind) = as_times(integers, times, digits) else { continue }
+            let timed: Vec<u8> = [digits]
+            put_ints(mut timed, behind)
+            if timed.len() < best.len() {
+                best = timed
+                kind = quoted | INTEGERS | TIMED
+            }
+        }
+    }
+    out.push(kind)
+    out.push_bytes(best)
+}
+
+/// How far each integer is behind its event, if they look like times in this
+/// unit: then the distances are at least four times closer together than the
+/// integers.
+priv fn as_times(integers: [i64], times: [i64], digits: u8) -> Option<Vec<i64>> {
+    let sample = std.num.min(SAMPLE, integers.len())
+    let .Some(first) = all_behind(integers[..sample], times, digits) else { return .None }
+    let apart = spread(integers[..sample])
+    if apart == 0 || spread(first) > (apart - 1) / 4 { return .None }
+    all_behind(integers, times, digits)
+}
+
+priv fn all_behind(integers: [i64], times: [i64], digits: u8) -> Option<Vec<i64>> {
+    let distances = Vec.with_capacity<i64>(integers.len())
+    for i in 0..integers.len() {
+        let .Some(distance) = time_behind(times[i], integers[i], digits) else { return .None }
+        distances.push(distance)
+    }
+    .Some(distances)
+}
+
+/// The largest less the smallest. Wraps into a u64, so it is always exact.
+priv fn spread(values: [i64]) -> u64 {
+    let low = values[0]
+    let high = values[0]
+    for value in values {
+        low = std.num.min(low, value)
+        high = std.num.max(high, value)
+    }
+    high.wrapping_sub(low).to_u64()
+}
+
+priv fn put_exceptions(mut out: Vec<u8>, values: Vec<view str>, integers: Vec<i64>, mut zstd: compress.Zstd) {
+    let places: Vec<i64> = []
+    let others: Vec<view str> = []
+    for i in 0..values.len() {
+        if exact_integer(values[i]).is_some() { continue }
+        places.push(i.to_i64())
+        let other: view str = values[i]
+        others.push(other)
+    }
+    compress.put_count(mut out, places.len())
+    put_direct(mut out, places)
+    put_strings(mut out, others, .Text, mut zstd)
+    put_ints(mut out, integers)
+}
+
+/// At least four bytes, spelled in lowercase.
+priv fn is_hex(text: [u8]) -> bool {
+    if text.len() < 8 || text.len() % 2 != 0 { return false }
+    text.all { digit => is_hex_digit(digit) }
+}
+
+/// Spelled in lowercase, with the dashes where a uuid has them.
+priv fn is_uuid(text: [u8]) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..36 {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (text[i] == '-') || (!dash && !is_hex_digit(text[i])) { return false }
+    }
+    true
+}
+
+priv fn is_hex_digit(digit: u8) -> bool { (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') }
+
+/// Reads a column with one value for each of `times`. Values not wanted are
+/// empty strings. If the bytes make no sense the reader stops, and there may be
+/// fewer values: check the reader before you use them.
+fn read_values(mut reader: compress.Reader, times: [i64], wanted: Option<[bool]>, mut expander: Expander) -> Vec<str> {
+    if times.len() == 0 { return [] }
+    let kind = reader.byte()
+    let values = read_inner(mut reader, kind & ~QUOTED, kind & QUOTED != 0, times, wanted, mut expander)
+    if kind & QUOTED == 0 { return values }
+    if !expander.allows(2 * values.len(), mut reader, "quotes past what their block may expand to") { return [] }
+    let quoted = Vec.with_capacity<str>(values.len())
+    for i in 0..values.len() { quoted.push(if is_wanted(wanted, i) { "\"${values[i]}\"" } else { "" }) }
+    quoted
+}
+
+/// For every value, whether it is in the list. The list has its values without
+/// quotes and as numbers too, so we compare them as they are stored.
+fn values_among(mut reader: compress.Reader, times: [i64], list: Values, mut expander: Expander) -> Vec<bool> {
+    if times.len() == 0 { return [] }
+    let kind = reader.byte()
+    let quoted = kind & QUOTED != 0
+    let texts: view Set<str> = if quoted { list.inside_quotes } else { list.json }
+    let plain = kind & ~QUOTED
+    if plain == TEXT { return read_strings(mut reader, times.len(), mut expander).are_among(texts) }
+    if plain == INTEGERS {
+        let integers: view Set<i64> = if quoted { list.quoted_integers } else { list.integers }
+        return [integers.contains(value) for value in read_ints(mut reader, times.len())]
+    }
+    [texts.contains_str(value) for value in read_inner(mut reader, plain, quoted, times, .None, mut expander)]
+}
+
+/// The values without their quotes. `kind` is without the bit for them.
+priv fn read_inner(
+    mut reader: compress.Reader,
+    kind: u8,
+    quoted: bool,
+    times: [i64],
+    wanted: Option<[bool]>,
+    mut expander: Expander,
+) -> Vec<str> {
+    let count = times.len()
+    if kind == TEXT { return read_strings(mut reader, count, mut expander).spelled(.Text, wanted, mut reader) }
+    if kind == INTEGERS { return spelled_integers(read_ints(mut reader, count), wanted) }
+    if kind == INTEGERS | TIMED { return read_timed(mut reader, times, wanted) }
+    if kind == INTEGERS | EXCEPTIONS && !quoted { return read_exceptions(mut reader, count, mut expander) }
+    if kind == STAMPED { return read_stamped(mut reader, times, wanted, mut expander) }
+    if kind == UUID { return read_hex(mut reader, count, 16, .Uuid, wanted, mut expander) }
+    if kind == HEX {
+        let width = reader.count(expander.left)
+        return read_hex(mut reader, count, width, .Hex { width }, wanted, mut expander)
+    }
+    reader.stop("a value column's kind")
+    []
+}
+
+priv fn spelled_integers(integers: Vec<i64>, wanted: Option<[bool]>) -> Vec<str> {
+    [if is_wanted(wanted, i) { "${integers[i]}" } else { "" } for i in 0..integers.len()]
+}
+
+priv fn read_timed(mut reader: compress.Reader, times: [i64], wanted: Option<[bool]>) -> Vec<str> {
+    let digits = reader.byte()
+    let behind = read_ints(mut reader, times.len())
+    if digits > MOST_DIGITS {
+        reader.stop("the unit integers count time in")
+        return []
+    }
+    if behind.len() != times.len() { return [] }
+    let .Some(integers) = all_behind(behind, times, digits) else {
+        reader.stop("an integer counting time past sixty-four bits")
+        return []
+    }
+    spelled_integers(integers, wanted)
+}
+
+priv fn read_exceptions(mut reader: compress.Reader, count: u64, mut expander: Expander) -> Vec<str> {
+    let apart = reader.count(count)
+    let places = read_direct(mut reader, apart)
+    let others = read_strings(mut reader, apart, mut expander).spelled(.Text, .None, mut reader)
+    let integers = read_ints(mut reader, count - apart)
+    if places.len() != apart || others.len() != apart || integers.len() != count - apart { return [] }
+    let values = Vec.with_capacity<str>(count)
+    for i in 0..apart {
+        let place = places[i].to_u64()
+        if place < values.len() || place >= count || place - i > integers.len() {
+            reader.stop("a value apart out of its place")
+            return []
+        }
+        while values.len() < place { values.push("${integers[values.len() - i]}") }
+        values.push(others[i].clone())
+    }
+    while values.len() < count { values.push("${integers[values.len() - apart]}") }
+    values
+}
+
+priv fn read_hex(
+    mut reader: compress.Reader,
+    count: u64,
+    width: u64,
+    spelling: Spelling,
+    wanted: Option<[bool]>,
+    mut expander: Expander,
+) -> Vec<str> {
+    let strings = read_strings(mut reader, count, mut expander)
+    // the digits are longer than the bytes, by up to four dashes
+    if !expander.allows(count.saturating_mul(width + 4), mut reader, "hex past what its block may expand to") { return [] }
+    strings.spelled(spelling, wanted, mut reader)
+}

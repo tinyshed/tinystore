@@ -1,0 +1,30 @@
+/// Integers and strings inside JSON.
+namespace records
+
+/// The integer a text spells, but only if writing it again gives the same
+/// text. So `7` is one, while `07`, `-0`, `1.0` and `+1` are not.
+fn exact_integer(text: [u8]) -> Option<i64> {
+    let negative = text.len() > 0 && text[0] == '-'
+    let digits = if negative { text[1..] } else { text }
+    // 19 digits always fit a u64, so the sum below can't overflow
+    if digits.len() == 0 || digits.len() > 19 { return .None }
+    if digits[0] == '0' { return if digits.len() == 1 && !negative { .Some(0) } else { .None } }
+    let value: u64 = 0
+    for digit in digits {
+        if digit < '0' || digit > '9' { return .None }
+        value = value * 10 + (digit - '0').to_u64()
+    }
+    let most = std.i64.MAX.to_u64()
+    if negative {
+        if value > most + 1 { .None } else { .Some(0i64.wrapping_sub(value.to_i64())) }
+    } else {
+        if value > most { .None } else { .Some(value.to_i64()) }
+    }
+}
+
+/// What is between the quotes of a JSON string, escapes left as they are.
+fn unquoted(json: view str) -> Option<view str> {
+    let len = json.len()
+    if len < 2 || json.byte(0) != '"' || json.byte(len - 1) != '"' { return .None }
+    .Some(json[1..len - 1])
+}

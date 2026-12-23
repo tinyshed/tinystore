@@ -1,0 +1,258 @@
+namespace records
+
+/// Sixty events three minutes apart from three hours ago, packed, and one more
+/// that waits: an error on `/notes`.
+priv fn counted_stream(f: Fixture) -> Stream needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let api = f.stream("api")?
+    let start = store.now_nanos() - 3 * AN_HOUR
+    let routes: Vec<str> = ["/notes", "/buy", "/login"]
+    let events: Vec<NewEvent> = []
+    for n in 0i64..60 {
+        events.push(NewEvent {
+            at: .Some(start + n * 180 * SECONDS)
+            level: .Some(if n % 10 == 9 { Level.error() } else { Level.info() })
+            ..event_with(if n % 5 == 0 { "cache" } else { "request" }, "{\"batch\":1,\"ms\":${n * 10},\"route\":\"${routes[n.to_u64() % 3]}\"}")?
+        })
+    }
+    let _ = api.append(move events)?
+    pass(AN_HOUR)
+    let _ = f.records.maintain()?
+    let _ = api.append([NewEvent { level: .Some(Level.error()), ..event_with("request", r#"{"ms":5,"route":"/notes"}"#)? }])?
+    api
+}
+
+// contract: REC-06
+test "a count finds what a list finds, packed and waiting" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = counted_stream(f)?
+        assert api.count(Query {})? == 61
+        assert api.count(Query { min_level: .Some(Level.error()) })? == 7
+        assert api.count(Query { names: ["cache"] })? == 12
+        assert api.count(Query { conditions: [Condition.equals("route", "\"/notes\"")] })? == 21
+        assert api.count(Query { text: .Some("LOGIN") })? == 20
+        assert api.count(Query { since: .Some(std.time.seconds(60)) })? == 1
+        let wrong: Vec<Query> = [Query { newest: true }, Query { limit: .Some(5) }, Query { after: .Some("1~2") }]
+        for query in wrong { assert testing.kind_of(try api.count(query)) == .Some(base.Kind.Invalid) }
+    }
+}
+
+priv fn spelled_top(tops: Vec<Top>) -> Vec<str> { ["${top.json} ${top.events}" for top in tops] }
+
+test "top gives a key's most frequent values first" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = counted_stream(f)?
+        assert spelled_top(api.top("route", Query {})?) == ["\"/notes\" 21", "\"/buy\" 20", "\"/login\" 20"]
+        assert spelled_top(api.top("name", Query { limit: .Some(1) })?) == ["\"request\" 49"]
+        assert spelled_top(api.top("level", Query {})?) == ["\"info\" 54", "\"error\" 7"]
+        // values as frequent as each other come in the order of their JSON
+        let ms = api.top("ms", Query { min_level: .Some(Level.error()) })?
+        assert [top.json.clone() for top in ms] == ["190", "290", "390", "490", "5", "590", "90"]
+        assert api.top("missing", Query {})?.is_empty()
+        assert spelled_top(f.records.top("stream", Query {})?) == ["\"api\" 61"]
+        assert testing.kind_of(try api.top("route", Query { limit: .Some(1001) })) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try api.top("route", Query { newest: true })) == .Some(base.Kind.Invalid)
+    }
+}
+
+// contract: REC-26
+test "top reads message as the event's own, and a field of that name without one" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([
+            NewEvent { message: .Some("own"), ..event_with("a", r#"{"message":"field"}"#)? }
+            event_with("b", r#"{"message":"field"}"#)?
+            NewEvent { name: "c", context: Fields.read(r#"{"message":"field"}"#)? }
+            NewEvent { name: "d" }
+        ])?
+        for _ in 0..2 {
+            assert spelled_top(api.top("message", Query {})?) == ["\"field\" 2", "\"own\" 1"]
+            pass(AN_HOUR)
+            let _ = f.records.maintain()?
+        }
+    }
+}
+
+// contract: REC-06, REC-24
+test "a count from rows finds what a list finds, packed, waiting and late" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = store.now_nanos() - 3 * AN_HOUR
+        // three blocks, two head rows and a late one
+        let _ = api.append([event_at("line", start + n * SECONDS) for n in 0i64..3072])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        let _ = api.append([event_at("waits", start + (3082 + n) * SECONDS) for n in 0i64..5])?
+        let _ = api.append([NewEvent { name: "now" }])?
+        let _ = api.append([event_at("late", start + 100 * SECONDS)])?
+        assert f.rows("blocks")? == 3 && f.rows("heads")? == 3
+        let edges: Vec<i64> = [-3600, 0, 1, 1023, 1024, 1025, 2048, 3071, 3072, 3084, 20_000]
+        for i in 0..edges.len() {
+            for j in i..edges.len() {
+                let query = Query { from: .Some(start + edges[i] * SECONDS), to: .Some(start + edges[j] * SECONDS) }
+                assert api.count(query)? == api.page(Query { limit: .Some(10_000), ..query.clone() })?.events.len()
+            }
+        }
+    }
+}
+
+/// Blocks of 1024 events a second apart, which began three hours ago or more.
+priv fn packed_blocks(f: Fixture, stream: Stream, blocks: i64) -> i64 needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let start = store.now_nanos() - 3 * AN_HOUR - blocks * 1024 * SECONDS
+    let events: Vec<NewEvent> = []
+    for n in 0i64..blocks * 1024 { events.push(NewEvent { at: .Some(start + n * SECONDS), ..event_with("line", "{\"user\":${n % 3}}")? }) }
+    let _ = stream.append(move events)?
+    pass(AN_HOUR)
+    let _ = f.records.maintain()?
+    start
+}
+
+/// Whether a count and a list agree in ranges that begin and end around the
+/// edges of blocks.
+priv fn counts_as_listed(stream: Stream, start: i64, blocks: i64) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let edges: Vec<i64> = [start - AN_HOUR]
+    for block in 0..blocks + 1 { for around in -1i64..2 { edges.push(start + (block * 1024 + around) * SECONDS) } }
+    for i in 0..edges.len() {
+        for j in i..edges.len() {
+            let query = Query { from: .Some(edges[i]), to: .Some(edges[j]) }
+            if stream.count(query)? != stream.page(Query { limit: .Some(10_000), ..query.clone() })?.events.len() { return false }
+        }
+    }
+    true
+}
+
+/// How many rows a count of a query must look into.
+priv fn rows_read(records: Records, query: Query) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let .Some(asked) = records.ask(.None, query, store.now_nanos())? else { return 0 }
+    let split = records.file.read { mut c => try split_rows(mut c, asked, MOST_CUT_BYTES) }?
+    if split is .Some(parts) { parts.1.len() } else { fail unexpected_answer() }
+}
+
+// contract: REC-24
+test "a count of a range reads no row the range holds whole, whatever the stream holds" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = packed_blocks(f, api, 4)?
+        assert api.count(Query {})? == 4096 && rows_read(f.records, Query {})? == 0
+        // from the middle of the second block to where the fourth begins
+        let cut = Query { from: .Some(start + 1500 * SECONDS), to: .Some(start + 3072 * SECONDS) }
+        assert api.count(cut)? == 3072 - 1500 && rows_read(f.records, cut)? == 1
+    }
+}
+
+// contract: REC-24
+test "a count reads the row its streams' keep cuts" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let short = f.stream_keeping("short", A_DAY)?
+        let long = f.stream("long")?
+        let start = packed_blocks(f, short, 2)?
+        let _ = packed_blocks(f, long, 2)?
+        // short keeps what came 1500 seconds after its first event, and later
+        pass(start + A_DAY + 1500 * SECONDS - store.now_nanos())
+        assert short.count(Query {})? == 2048 - 1500 && rows_read(f.records, Query {})? == 1
+        assert long.count(Query {})? == 2048 && f.records.count(Query {})? == 4096 - 1500
+        let short_only = Query { streams: ["short"] }
+        assert f.records.count(short_only)? == 2048 - 1500
+    }
+}
+
+test "a count over a row a read met damaged fails as the list does" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = packed_blocks(f, api, 3)?
+        f.run("update blocks set body = zeroblob(length(body)) where id = 2")?
+        assert testing.kind_of(try api.pages(Query {})) == .Some(base.Kind.Corrupt)
+        let cut = Query { from: .Some(start + 1500 * SECONDS) }
+        let refused = (try api.count(cut)).err() ?? unexpected_answer()
+        assert refused.kind == .Corrupt && "$refused".contains("segment 1 of api")
+        assert testing.kind_of(try api.count(Query { conditions: [Condition.none_of("user", ["7"])] })) == .Some(base.Kind.Corrupt)
+    }
+}
+
+/// Writes all blocks again as a release before did.
+priv fn write_blocks_as(mut c: sqlite.Connection, version: u8) needs { sqlite.Lib } fails { base.Error } {
+    for block in select_segment(mut c, 1)?.blocks {
+        let update = c.statement("update blocks set body = ?1 where id = ?2")?
+        update.blob(1, written_as(version, block.body)?)?
+        update.int(2, block.id)?
+        let _ = update.run("a block written as before")?
+    }
+}
+
+// contract: REC-24
+test "a count from rows finds what a list finds in blocks of every version" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = packed_blocks(f, api, 2)?
+        assert counts_as_listed(api, start, 2)?
+        let versions: Vec<u8> = [4, 3]
+        for version in versions {
+            f.records.file.transaction { mut c => try write_blocks_as(mut c, version) }?
+            assert counts_as_listed(api, start, 2)?
+        }
+    }
+}
+
+// contract: REC-24
+test "a count reads the rows of a segment a delete left holes in" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let start = packed_blocks(f, api, 2)?
+        // every third event deleted, as only the Rust can
+        let zstd = compress.Zstd.new()
+        let contents = Contents.new()
+        for n in 0i64..2048 {
+            if n % 3 == 1 {
+                contents.holes.push(n.to_u64())
+                continue
+            }
+            contents.events.push(Event { at: start + n * SECONDS, name: "line" })
+            contents.arrivals.push(n)
+        }
+        let whole = SmallSegment { id: 1, first_at: start, last_at: start + 2047 * SECONDS, held: 2048, weight: 0 }
+        let _ = f.records.write(.Merge(Merge.of(1, [whole], make_segment(contents, mut zstd))), 0)?
+        f.run("update segments set erased = 683")?
+        assert api.count(Query {})? == 1365 && rows_read(f.records, Query {})? == f.rows("blocks")?.to_u64()
+        assert counts_as_listed(api, start, 2)?
+        // too much to look into at once: then it goes window by window
+        let .Some(asked) = f.records.ask(.Some("api"), Query {}, store.now_nanos())? else { fail unexpected_answer() }
+        assert count_range(f.records, asked, 10)?.is_none()
+        let events: u64 = 0
+        scan(f.records, asked, .None) { _, times => events += times }?
+        assert events == 1365
+    }
+}
+
+test "top counts a string once however it is escaped" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let name = "say \"é\"\n"
+        for _ in 0..2 {
+            let _ = api.append([event_with(name, r#"{"place":"caf\u00e9"}"#)?, event_with(name, r#"{"place":"café"}"#)?])?
+            pass(AN_HOUR)
+            if f.rows("blocks")? == 0 { let _ = f.records.maintain()? }
+        }
+        assert f.rows("blocks")? == 1 && f.rows("heads")? == 1
+        assert spelled_top(api.top("place", Query {})?) == ["\"café\" 4"]
+        assert spelled_top(api.top("name", Query {})?) == [r#""say \"é\"\n" 4"#]
+    }
+}

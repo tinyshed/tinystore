@@ -1,0 +1,357 @@
+/// A column of integers, written in whichever way takes the fewest bytes.
+///
+/// There are five ways:
+///
+///     values      as they are
+///     steps       the difference from each value to the next
+///     trend       how far each value is from a straight line
+///     dictionary  the few different values once, and which one each is
+///     dominant    the value that nearly all share, and the others apart
+///
+/// In all of them the numbers are first made small: we subtract the smallest
+/// and divide by what divides them all. A clock that ticks in milliseconds:
+///
+///     times in ns              1000000000   1002000000   1005000000
+///     steps                                 2000000      3000000
+///     minus the smallest                    0            1000000
+///     divided by 1000000                    0            1            1 bit each
+///
+/// All arithmetic wraps around, so any 64 bits come back exactly.
+namespace records
+
+priv const VALUES: u8 = 0
+priv const STEPS: u8 = 1
+priv const TREND: u8 = 2
+priv const DICTIONARY: u8 = 3
+priv const DOMINANT: u8 = 4
+
+priv const FIXED_WIDTH: u8 = 0
+priv const RICE: u8 = 1
+
+/// Shorter columns are not worth looking for a trend.
+priv const TREND_VALUES: u64 = 16
+/// Shorter columns are not worth counting for the last two ways.
+priv const COUNTED_VALUES: u64 = 8
+priv const MOST_DISTINCT: u64 = 256
+
+/// Integers made small, with the length they will take. We compare lengths and
+/// write only the winner.
+priv struct Reduced {
+    smallest: i64
+    divisor: u64
+    quotients: Vec<u64>
+    packer: u8
+    /// The width in bits, or the `k` of the rice code.
+    parameter: u64
+    /// How many bytes the quotients take.
+    packed: u64
+}
+
+/// Some bytes, then reduced integers. A column is one or two of these.
+priv struct Piece {
+    header: Vec<u8>
+    integers: Reduced
+}
+
+/// Appends a column. An empty one writes nothing.
+fn put_ints(mut out: Vec<u8>, values: [i64]) {
+    if values.len() == 0 { return }
+    let best: Vec<Piece> = [direct(values)]
+    if values.len() >= COUNTED_VALUES && count_distinct(values) is .Some(counts) {
+        if dictionary(values, counts) is .Some(other) { if length(other) < length(best) { best = other } }
+        if dominant(values, counts) is .Some(other) { if length(other) < length(best) { best = other } }
+    }
+    write_pieces(mut out, best)
+}
+
+/// Appends a column in one of the first three ways. Columns inside a
+/// dictionary or beside a dominant value are written so.
+fn put_direct(mut out: Vec<u8>, values: [i64]) {
+    if values.len() > 0 { write_pieces(mut out, [direct(values)]) }
+}
+
+priv fn write_pieces(mut out: Vec<u8>, pieces: Vec<Piece>) {
+    for piece in pieces {
+        out.push_bytes(piece.header)
+        write_reduced(mut out, piece.integers)
+    }
+}
+
+priv fn length(pieces: Vec<Piece>) -> u64 {
+    let total: u64 = 0
+    for piece in pieces { total += piece_length(piece) }
+    total
+}
+
+priv fn piece_length(piece: Piece) -> u64 {
+    let numbers = count_length(compress.fold(piece.integers.smallest)) + count_length(piece.integers.divisor)
+    // two bytes for the packer and its parameter
+    piece.header.len() + numbers + 2 + piece.integers.packed
+}
+
+priv fn direct(values: [i64]) -> Piece {
+    let best = Piece { header: [VALUES], integers: reduced(values.to_vec()) }
+    if values.len() > 1 {
+        let header: Vec<u8> = [STEPS]
+        compress.put_int(mut header, values[0])
+        let steps = Piece { header, integers: reduced(steps_of(values)) }
+        if piece_length(steps) < piece_length(best) { best = steps }
+    }
+    if values.len() >= TREND_VALUES && trend_step(values) is .Some(step) {
+        let header: Vec<u8> = [TREND]
+        compress.put_int(mut header, values[0])
+        compress.put_int(mut header, step)
+        let trend = Piece { header, integers: reduced(distances_from_line(values, step)) }
+        if piece_length(trend) < piece_length(best) { best = trend }
+    }
+    best
+}
+
+priv fn steps_of(values: [i64]) -> Vec<i64> {
+    let steps = Vec.with_capacity<i64>(values.len())
+    for i in 1..values.len() { steps.push(values[i].wrapping_sub(values[i - 1])) }
+    steps
+}
+
+priv fn distances_from_line(values: [i64], step: i64) -> Vec<i64> {
+    let distances = Vec.with_capacity<i64>(values.len())
+    for i in 0..values.len() { distances.push(values[i].wrapping_sub(on_the_line(values[0], step, i))) }
+    distances
+}
+
+priv fn on_the_line(first: i64, step: i64, place: u64) -> i64 { first.wrapping_add(step.wrapping_mul(place.to_i64())) }
+
+/// The step of the straight line closest to the values, by least squares. The
+/// file depends on the result, so the order of the operations must stay.
+priv fn trend_step(values: [i64]) -> Option<i64> {
+    let count = values.len().to_f64()
+    let mean_place = (count - 1.0) / 2.0
+    let mean_value: f64 = 0.0
+    for value in values { mean_value += value.wrapping_sub(values[0]).to_f64() / count }
+    let covariance: f64 = 0.0
+    let variance: f64 = 0.0
+    for i in 0..values.len() {
+        let off = i.to_f64() - mean_place
+        covariance += off * (values[i].wrapping_sub(values[0]).to_f64() - mean_value)
+        variance += off * off
+    }
+    let step = std.f64.round(covariance / variance)
+    // 2^62: a steeper line can't be stored
+    if !step.is_finite() || step == 0.0 || step.abs() > 4_611_686_018_427_387_904.0 { return .None }
+    .Some(step.to_i64())
+}
+
+/// How often each value occurs, or nothing if there are too many different
+/// ones.
+priv fn count_distinct(values: [i64]) -> Option<Map<i64, u64>> {
+    let counts: Map<i64, u64> = []
+    for value in values {
+        let _ = counts.update_or_insert(value, { => 1u64 }, { mut count => count += 1 })
+        if counts.len() > MOST_DISTINCT { return .None }
+    }
+    .Some(counts)
+}
+
+priv fn dictionary(values: [i64], counts: Map<i64, u64>) -> Option<Vec<Piece>> {
+    if counts.len() * 4 > values.len() { return .None }
+    let words = counts.keys()
+    words.sort()
+    let place_of: Map<i64, i64> = []
+    for i in 0..words.len() { place_of.insert(words[i], i.to_i64()) }
+    let ids = [place_of.get_cloned(value) ?? 0 for value in values]
+    let first = direct(words)
+    let header: Vec<u8> = [DICTIONARY]
+    compress.put_count(mut header, words.len())
+    header.push_bytes(first.header)
+    .Some([Piece { header, integers: first.integers }, direct(ids)])
+}
+
+/// Used when at least seven of eight values are the same, but not all.
+priv fn dominant(values: [i64], counts: Map<i64, u64>) -> Option<Vec<Piece>> {
+    let (shared, times) = most_common(counts)
+    if times * 8 < values.len() * 7 || times == values.len() { return .None }
+    let places: Vec<i64> = []
+    let others: Vec<i64> = []
+    for i in 0..values.len() {
+        if values[i] == shared { continue }
+        places.push(i.to_i64())
+        others.push(values[i])
+    }
+    let first = direct(places)
+    let header: Vec<u8> = [DOMINANT]
+    compress.put_int(mut header, shared)
+    compress.put_count(mut header, places.len())
+    header.push_bytes(first.header)
+    .Some([Piece { header, integers: first.integers }, direct(others)])
+}
+
+/// The smallest one if several are equally common.
+priv fn most_common(counts: Map<i64, u64>) -> (i64, u64) {
+    let best: i64 = 0
+    let most: u64 = 0
+    counts.for_each { value, times =>
+        if times > most || (times == most && value < best) {
+            best = value
+            most = times
+        }
+    }
+    (best, most)
+}
+
+priv fn reduced(move values: Vec<i64>) -> Reduced {
+    let smallest = std.i64.MAX
+    for value in values { smallest = std.num.min(smallest, value) }
+    if values.is_empty() { smallest = 0 }
+    let quotients = [value.wrapping_sub(smallest).to_u64() for value in values]
+    let divisor = common_divisor(quotients)
+    let largest: u64 = 0
+    for quotient in mut quotients {
+        if divisor > 1 { quotient = quotient / divisor }
+        largest = std.num.max(largest, quotient)
+    }
+    let width = 64 - largest.leading_zeros()
+    let fixed = compress.packed_len(quotients.len(), width)
+    let choice = compress.RiceCost.of(quotients).cheapest()
+    let coded = (choice.bits + 7) / 8
+    // a rice code is stored with its length, a fixed width doesn't need one
+    let rice = coded + count_length(coded)
+    if rice < fixed {
+        Reduced { smallest, divisor, quotients, packer: RICE, parameter: choice.k, packed: rice }
+    } else {
+        Reduced { smallest, divisor, quotients, packer: FIXED_WIDTH, parameter: width, packed: fixed }
+    }
+}
+
+priv fn write_reduced(mut out: Vec<u8>, integers: Reduced) {
+    compress.put_int(mut out, integers.smallest)
+    compress.put_count(mut out, integers.divisor)
+    out.push(integers.packer)
+    out.push(integers.parameter.to_u8())
+    if integers.packer == FIXED_WIDTH {
+        compress.pack(mut out, integers.quotients, integers.parameter)
+        return
+    }
+    let bits = compress.BitWriter.onto(Vec.with_capacity_u8(integers.packed))
+    for quotient in integers.quotients { compress.write_rice(mut bits, quotient, integers.parameter) }
+    let code = compress.BitWriter.finish(move bits)
+    compress.put_count(mut out, code.len())
+    out.push_bytes(code)
+}
+
+/// The largest number that divides them all, at least 1.
+priv fn common_divisor(values: Vec<u64>) -> u64 {
+    let common: u64 = 0
+    for value in values {
+        let a = common
+        let b = value
+        while b != 0 {
+            let rest = a % b
+            a = b
+            b = rest
+        }
+        common = a
+        if common == 1 { break }
+    }
+    std.num.max(common, 1)
+}
+
+/// How many bytes `put_count` takes.
+fn count_length(count: u64) -> u64 { std.num.max((64 - count.leading_zeros() + 6) / 7, 1) }
+
+/// Reads a column of `count` integers. If the bytes make no sense the reader
+/// stops, and the result may be shorter: check the reader before you use it.
+fn read_ints(mut reader: compress.Reader, count: u64) -> Vec<i64> {
+    if count == 0 { return [] }
+    let kind = reader.byte()
+    match kind {
+        3 => read_dictionary(mut reader, count)
+        4 => read_dominant(mut reader, count)
+        _ => read_written(mut reader, kind, count)
+    }
+}
+
+/// Reads what `put_direct` wrote.
+fn read_direct(mut reader: compress.Reader, count: u64) -> Vec<i64> {
+    if count == 0 { return [] }
+    let kind = reader.byte()
+    read_written(mut reader, kind, count)
+}
+
+priv fn read_written(mut reader: compress.Reader, kind: u8, count: u64) -> Vec<i64> {
+    if kind == VALUES { return read_reduced(mut reader, count) }
+    if kind == STEPS {
+        let value = reader.int()
+        let values = Vec.with_capacity<i64>(count)
+        values.push(value)
+        for step in read_reduced(mut reader, count - 1) {
+            value = value.wrapping_add(step)
+            values.push(value)
+        }
+        return values
+    }
+    if kind == TREND {
+        let first = reader.int()
+        let step = reader.int()
+        let values = read_reduced(mut reader, count)
+        for i in 0..values.len() { values[i] = values[i].wrapping_add(on_the_line(first, step, i)) }
+        return values
+    }
+    reader.stop("an integer column's kind")
+    []
+}
+
+priv fn read_dictionary(mut reader: compress.Reader, count: u64) -> Vec<i64> {
+    let distinct = reader.count(std.num.min(MOST_DISTINCT, count))
+    let words = read_direct(mut reader, distinct)
+    let values = read_direct(mut reader, count)
+    for i in 0..values.len() {
+        let id = values[i].to_u64()
+        if id >= words.len() {
+            reader.stop("an integer column's id past its dictionary")
+            return []
+        }
+        values[i] = words[id]
+    }
+    values
+}
+
+priv fn read_dominant(mut reader: compress.Reader, count: u64) -> Vec<i64> {
+    let shared = reader.int()
+    let apart = reader.count(count)
+    let places = read_direct(mut reader, apart)
+    let others = read_direct(mut reader, apart)
+    let values = Vec.filled(count, shared)
+    let next: u64 = 0
+    for i in 0..std.num.min(places.len(), others.len()) {
+        let place = places[i].to_u64()
+        if place < next || place >= count {
+            reader.stop("an integer column's other value out of its place")
+            return []
+        }
+        values[place] = others[i]
+        next = place + 1
+    }
+    values
+}
+
+priv fn read_reduced(mut reader: compress.Reader, count: u64) -> Vec<i64> {
+    let smallest = reader.int()
+    let divisor = reader.uvarint()
+    if divisor == 0 { reader.stop("a divisor of zero") }
+    let packer = reader.byte()
+    let parameter = reader.byte().to_u64()
+    let quotients: Vec<u64> = []
+    if packer == FIXED_WIDTH && parameter <= 64 {
+        let packed = reader.take(compress.packed_len(count, parameter))
+        if packed.len() < compress.packed_len(count, parameter) { return [] }
+        quotients = compress.unpack(packed, count, parameter)
+    } else if packer == RICE && parameter < 64 {
+        let left = reader.left()
+        let bits = compress.BitReader.of(reader.counted(left))
+        quotients = [compress.read_rice(mut bits, parameter) for _ in 0..count]
+        if bits.is_short() { reader.stop("an integer column's rice code ends inside a value") }
+    } else {
+        reader.stop("an integer column's packer")
+    }
+    [smallest.wrapping_add(quotient.wrapping_mul(divisor).to_i64()) for quotient in quotients]
+}

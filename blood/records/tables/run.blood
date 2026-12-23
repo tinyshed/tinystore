@@ -1,0 +1,20 @@
+/// Running a statement whose parameters are all integers, as most of ours are.
+namespace records
+
+/// Binds `values` to ?1, ?2 and so on. Returns how many rows changed.
+fn run_with(mut c: sqlite.Connection, sql: str, what: str, values: Vec<i64>) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let statement = c.statement(sql)?
+    bind_all(statement, values)?
+    statement.run(what)?
+}
+
+/// Starts a query. Reset the statement when you are done with the rows.
+fn query_with(mut c: sqlite.Connection, sql: str, values: Vec<i64>) -> sqlite.Statement needs { sqlite.Lib } fails { base.Error } {
+    let statement = c.statement(sql)?
+    bind_all(statement, values)?
+    statement
+}
+
+priv fn bind_all(statement: sqlite.Statement, values: Vec<i64>) needs { sqlite.Lib } fails { base.Error } {
+    for i in 0..values.len() { statement.int(i.to_i32() + 1, values[i])? }
+}

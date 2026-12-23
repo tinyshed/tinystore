@@ -1,0 +1,31 @@
+/// The regular work on the file.
+namespace records
+
+/// What one pass did.
+@derive(Copy, Eq, Show)
+pub struct Maintenance {
+    /// Events that were too old and are gone.
+    pub expired: u64 = 0
+    /// Events that were packed, and the segments they became.
+    pub packed: u64 = 0
+    pub segments: u64 = 0
+    /// Segments that went into others.
+    pub merged: u64 = 0
+}
+
+/// Removes old events, packs what waited long enough, and merges small
+/// segments. Call it about once a minute. Two calls at once take turns.
+pub fn Records.maintain(records: Records) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    records.maintaining.with { mut _ => run_pass(records)? }
+}
+
+priv fn run_pass(records: Records) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let now = store.now_nanos()
+    let expired = records.expire(now)?
+    let packed = records.pack(now)?
+    let merged: u64 = 0
+    for stream in packed.streams.items_view() { merged += records.merge_stream(stream)? }
+    // a store that went quiet should not hold their tables
+    records.zstds.clear()
+    Maintenance { expired, packed: packed.events, segments: packed.segments, merged }
+}

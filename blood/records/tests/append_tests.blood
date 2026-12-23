@@ -1,0 +1,481 @@
+namespace records
+
+// contract: REC-03
+test "an appended event is read at once with what it carries" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let audit = f.stream("audit")?
+        let change = event_with("role.changed", r#"{"user":42,"role":"admin"}"#)?
+        let line = NewEvent {
+            name: "log"
+            level: .Some(Level.warn())
+            message: .Some("slow request")
+            fields: Fields.read(r#"{"route":"/notes","ms":1200}"#)?
+            context: Fields.read(r#"{"request":"9f86d0"}"#)?
+            trace: .Some(TraceId { bytes: [1; 16] })
+            span: .Some(SpanId { bytes: [2; 8] })
+        }
+        assert audit.append([change.clone()])? == 1
+        assert audit.append([line.clone()])? == 1
+        let page = audit.page(Query {})?
+        assert page.next.is_none() && page.events.len() == 2
+        let first = page.events[0]
+        assert first.stream == "audit" && first.event.name == "role.changed" && first.event.at == store.now_nanos()
+        assert first.event.fields == change.fields && first.event.level.is_none() && first.event.context.is_empty()
+        let second = page.events[1].event
+        assert second.level == .Some(Level.warn()) && second.message == .Some("slow request")
+        assert second.fields == line.fields && second.context == line.context
+        assert second.trace == line.trace && second.span == line.span
+    }
+}
+
+test "events are there after the store opens again" {
+    provide { testing.Services } {
+        let f = fixture()?
+        // `reopen` takes the fixture, so an error has to wait until after it
+        let first = try { f.stream("audit")?.append([NewEvent { name: "first" }])? }
+        let again = f.reopen()?
+        defer again.close()
+        assert first? == 1
+        let audit = again.stream("audit")?
+        let _ = audit.append([NewEvent { name: "second" }])?
+        assert audit.names(Query {})? == ["first", "second"]
+    }
+}
+
+// contract: REC-02
+test "a list is written whole or not at all, and a refused event names itself" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let audit = f.stream("audit")?
+        let refused = try audit.append([NewEvent { name: "kept" }, event_at("stale", store.now_nanos() - 15 * A_DAY)])
+        assert "${refused.err() ?? unexpected_answer()}" == "events audit: event 1 \"stale\": older than its stream keeps: too old"
+        assert f.rows("heads")? == 0
+        let _ = audit.append([NewEvent { name: "first" }, NewEvent { name: "second" }])?
+        assert f.rows("heads")? == 1 && audit.names(Query {})? == ["first", "second"]
+        assert audit.append([])? == 0
+        assert f.rows("heads")? == 1
+    }
+}
+
+// contract: REC-09, STORE-08
+test "an event's time is from as long ago as its stream keeps to ten minutes ahead" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let now = store.now_nanos()
+        let _ = api.append([event_at("oldest", now - A_DAY), event_at("newest", now + 600 * SECONDS)])?
+        assert testing.kind_of(try api.append([event_at("older", now - A_DAY - SECONDS)])) == .Some(base.Kind.TooOld)
+        assert testing.kind_of(try api.append([event_at("newer", now + 601 * SECONDS)])) == .Some(base.Kind.TooNew)
+    }
+}
+
+test "an event is refused without a name or past its keys" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let many = Fields.of([Field { key: "$key", json: "0" } for key in 0..129])
+        assert testing.kind_of(try api.append([NewEvent { name: "" }])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try api.append([NewEvent { name: "wide", fields: many.clone() }])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try api.append([NewEvent { name: "wide", context: many.clone() }])) == .Some(base.Kind.Invalid)
+        assert f.rows("heads")? == 0
+    }
+}
+
+priv fn long_event(bytes: u64) -> NewEvent { NewEvent { name: "fits", message: .Some(std.text.repeat("x", bytes)) } }
+
+test "an event and an append have the bytes they carry at most" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        assert testing.kind_of(try api.append([long_event(MOST_EVENT)])) == .Some(base.Kind.Limit)
+        let _ = api.append([long_event(204_800) for _ in 0..20])?
+        assert testing.kind_of(try api.append([long_event(204_800) for _ in 0..21])) == .Some(base.Kind.Limit)
+        assert api.page(Query {})?.events.len() == 20
+    }
+}
+
+// contract: REC-03, REC-05
+test "the events of one call that give no time take 100 ns each and read back in pages" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let now = store.now_nanos()
+        let _ = api.append([NewEvent { name: "$n" } for n in 0..1001])?
+        let page = api.page(Query {})?
+        assert page.events.len() == 1000 && page.events[999].event.name == "999"
+        assert page.events[0].event.at == now && page.events[999].event.at == now + 99_900
+        assert api.names(Query { after: page.next.clone() })? == ["1000"]
+        let many = f.stream("many")?
+        let _ = many.append([NewEvent { name: "$n" } for n in 0..10_001])?
+        assert many.count(Query {})? == 10_001
+        let largest = many.page(Query { limit: .Some(10_000) })?
+        assert largest.events.len() == 10_000 && largest.next.is_some()
+    }
+}
+
+// contract: REC-05
+test "a page several windows fill with one call's events goes on between any two of them" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        // four head rows of 1024 events, the last 24 of each are kept
+        let _ = api.append([event_with("$n", "{\"kept\":${n % 1024 >= 1000}}")? for n in 0..4096])?
+        assert f.rows("heads")? == 4
+        let query = Query { conditions: [Condition.equals("kept", "true")], limit: .Some(50) }
+        assert joined(api.pages(query)?) == ["$n" for n in 0..4096 if n % 1024 >= 1000]
+    }
+}
+
+test "an append is cut into rows of the events and the bytes a row holds" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "$n" } for n in 0..2500])?
+        assert f.rows("heads")? == 3
+        pass(SECONDS)
+        let _ = api.append([long_event(102_400) for _ in 0..3])?
+        assert f.rows("heads")? == 5
+        let read = api.names(Query { limit: .Some(10_000) })?
+        assert read.len() == 2503 && read[2499] == "2499" && read[2502] == "fits"
+    }
+}
+
+test "a row whose bytes changed is corrupt and names itself" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "click" }])?
+        f.run("update heads set body = x'0201000000000000000000'")?
+        let refused = (try api.page(Query {})).err() ?? unexpected_answer()
+        assert "$refused" == "events api: head row 1 of api: a row's checksum: corrupt"
+    }
+}
+
+test "every stream is read together and a stream reads its own" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream("api")?.append([NewEvent { name: "request" }])?
+        pass(SECONDS)
+        let _ = f.stream("audit")?.append([NewEvent { name: "role.changed" }])?
+        pass(SECONDS)
+        let _ = f.stream("web")?.append([NewEvent { name: "click" }])?
+        assert shown(f.records.page(Query {})?.events) == ["api/request", "audit/role.changed", "web/click"]
+        assert names(f.records.page(Query { streams: ["web", "api", "none"] })?.events) == ["request", "click"]
+        assert f.records.page(Query { streams: ["none"] })?.events.is_empty()
+        assert f.stream("audit")?.names(Query {})? == ["role.changed"]
+        assert testing.kind_of(try f.stream("audit")?.page(Query { streams: ["api"] })) == .Some(base.Kind.Invalid)
+    }
+}
+
+/// How many events each head row has, in order. Minus for late ones.
+priv fn Fixture.heads(f: Fixture) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    f.records.file.read { mut c => try read_heads(mut c) }?
+}
+
+priv fn read_heads(mut c: sqlite.Connection) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select case when late then -count else count end from heads order by id")?
+    defer select.reset()
+    let heads: Vec<i64> = []
+    while select.step("the heads")? { heads.push(select.int_at(0)) }
+    heads
+}
+
+test "an event more than ten seconds behind its stream's newest is late" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let now = store.now_nanos()
+        let web = f.stream("web")?
+        let _ = web.append([event_at("a", now - 20 * SECONDS)])?
+        let _ = web.append([
+            event_at("b", now - 25 * SECONDS)
+            event_at("c", now - 19 * SECONDS)
+            event_at("late", now - 658 * SECONDS)
+            event_at("d", now - 15 * SECONDS)
+        ])?
+        assert f.heads()? == [1, 3, -1]
+        // a list in the order of its times makes none of its own late
+        let _ = f.stream("api")?.append([event_at("a", now - 150 * SECONDS), event_at("b", now - 110 * SECONDS), event_at("c", now - 15 * SECONDS)])?
+        // one that comes fifteen seconds behind the one before it is
+        let _ = f.stream("db")?.append([event_at("a", now - 10 * SECONDS), event_at("b", now - 25 * SECONDS)])?
+        assert f.heads()? == [1, 3, -1, 3, 1, -1]
+    }
+}
+
+test "an event appended alone can be late, and a producer ahead of the clock makes no one late" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let now = store.now_nanos()
+        let web = f.stream("web")?
+        let _ = web.append([event_at("a", now - 20 * SECONDS)])?
+        let _ = web.append([event_at("b", now - 40 * SECONDS)])?
+        let ahead = f.stream("ahead")?
+        let _ = ahead.append([event_at("a", now + 300 * SECONDS)])?
+        let _ = ahead.append([event_at("b", now - 5 * SECONDS)])?
+        assert f.heads()? == [1, -1, 1, 1]
+    }
+}
+
+test "late events are packed from their own head" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let now = store.now_nanos()
+        let web = f.stream("web")?
+        let _ = web.append([event_at("waiting", now - 20 * SECONDS)])?
+        let _ = web.append([event_at("on time", now - 15 * SECONDS), event_at("late", now - 658 * SECONDS)])?
+        pass(AN_HOUR)
+        assert f.records.maintain()? == Maintenance { packed: 3, segments: 2 }
+        // the events on time span five seconds, not eleven minutes
+        assert f.number("select last_at - first_at from segments where id = 1")? == 5 * SECONDS
+        assert web.names(Query {})? == ["late", "waiting", "on time"]
+    }
+}
+
+test "a reopened store knows what its heads hold" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let now = store.now_nanos()
+        let waiting = try { f.stream("web")?.append([event_at("waiting", now)])? }
+        let again = f.reopen()?
+        defer again.close()
+        assert waiting? == 1
+        let _ = again.stream("web")?.append([event_at("behind", now - 30 * SECONDS)])?
+        assert again.heads()? == [1, -1]
+    }
+}
+
+test "a head packed empty forgets the newest event it held" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let web = f.stream("web")?
+        let _ = web.append([NewEvent { name: "waiting" }])?
+        pass(AN_HOUR)
+        assert f.records.maintain()?.segments == 1
+        let _ = web.append([event_at("behind", store.now_nanos() - AN_HOUR - 30 * SECONDS)])?
+        assert f.heads()? == [1]
+    }
+}
+
+priv const DELIVERY: str = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+
+priv fn with_id(name: str, id: str) -> NewEvent { NewEvent { name: name.clone(), id: .Some(id.clone()) } }
+
+/// What each append wrote, and before the last one how many events were packed.
+priv fn push_and_pack(records: Records) -> Vec<u64> needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let deploys = records.stream("deploys", StreamOptions {})?
+    let counts: Vec<u64> = []
+    counts.push(deploys.append([with_id("push", DELIVERY)])?)
+    counts.push(deploys.append([with_id("push", DELIVERY)])?)
+    counts.push(deploys.append([with_id("rebase", DELIVERY)])?)
+    counts.push(deploys.append([NewEvent { name: "tick" }])?)
+    counts.push(deploys.append([NewEvent { name: "tick" }])?)
+    pass(AN_HOUR + SECONDS)
+    counts.push(records.maintain()?.packed)
+    counts.push(deploys.append([with_id("push", DELIVERY)])?)
+    counts
+}
+
+// contract: REC-11, REC-01
+test "an event whose id its stream holds is written as nothing, packed or not" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let counts = try push_and_pack(f.records)
+        let again = f.reopen()?
+        defer again.close()
+        assert counts? == [1, 0, 0, 1, 1, 3, 0]
+        let reopened = again.stream("deploys")?
+        assert reopened.append([with_id("push", DELIVERY)])? == 0
+        let read = reopened.page(Query {})?.events
+        assert read.len() == 3 && read[0].event.id == .Some(DELIVERY) && read[1].event.id.is_none()
+    }
+}
+
+// contract: REC-11, REC-02
+test "of a list the first event of an id is written, and the rest of it whole" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let deploys = f.stream("deploys")?
+        assert deploys.append([with_id("a", "x"), NewEvent { name: "b" }, with_id("c", "x"), with_id("d", "y")])? == 3
+        pass(SECONDS)
+        assert deploys.append([with_id("e", "y"), with_id("f", "z")])? == 1
+        pass(SECONDS)
+        // a refused event refuses the list, and holds none of its ids
+        assert (try deploys.append([with_id("g", "w"), NewEvent { name: "" }])).is_err()
+        assert deploys.append([with_id("h", "w")])? == 1
+        assert deploys.names(Query {})? == ["a", "b", "d", "f", "h"]
+        assert f.rows("event_ids")? == 4
+        // an id is its stream's own
+        assert f.stream("audit")?.append([with_id("push", "x")])? == 1
+    }
+}
+
+// contract: REC-11
+test "an event on time is written beside a late one its stream holds" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let deploys = f.stream("deploys")?
+        let late = store.now_nanos() - AN_HOUR
+        let _ = deploys.append([NewEvent { name: "now" }])?
+        assert deploys.append([NewEvent { at: .Some(late), ..with_id("old", "b") }])? == 1
+        assert deploys.append([NewEvent { at: .Some(late), ..with_id("again", "b") }, with_id("next", "a")])? == 1
+        assert deploys.names(Query {})? == ["old", "now", "next"]
+    }
+}
+
+// contract: REC-11
+test "appends of one id at once write it once" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let deploys = f.stream("deploys")?
+        let written = Atomic.new(0u64)
+        let failed = Atomic.new(0u64)
+        let callers: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 7]
+        std.tasks.par_for(callers) { _ =>
+            match try deploys.append([with_id("push", DELIVERY)]) {
+                .Ok(count) => { let _ = written.fetch_add(count, .Relaxed) }
+                .Err(_) => { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+        }
+        assert written.load(.Relaxed) == 1 && failed.load(.Relaxed) == 0
+        assert deploys.count(Query {})? == 1
+    }
+}
+
+test "an id is 1 to 128 bytes" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let deploys = f.stream("deploys")?
+        assert testing.kind_of(try deploys.append([with_id("push", "")])) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try deploys.append([with_id("push", std.text.repeat("x", 129))])) == .Some(base.Kind.Invalid)
+        assert deploys.append([with_id("push", std.text.repeat("x", 128))])? == 1
+    }
+}
+
+// contract: REC-11, REC-09
+test "an id is held while its stream holds its event" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let deploys = f.stream_keeping("deploys", A_DAY)?
+        let _ = deploys.append([NewEvent { name: "boot" }])?
+        pass(AN_HOUR + SECONDS)
+        assert f.records.maintain()?.segments == 1
+        assert deploys.append([with_id("push", DELIVERY)])? == 1
+        pass(AN_HOUR / 2)
+        let _ = deploys.append([NewEvent { name: "tick" }])?
+        pass(AN_HOUR)
+        assert f.records.maintain()?.segments == 1
+        // the push is too old to read, but its segment stays for the tick
+        pass(A_DAY - AN_HOUR - AN_HOUR / 4)
+        assert f.records.maintain()?.expired == 1
+        assert deploys.names(Query {})? == ["tick"]
+        assert deploys.append([with_id("push", DELIVERY)])? == 0
+        pass(A_DAY)
+        assert f.records.maintain()?.expired == 2
+        assert f.rows("event_ids")? == 0
+        assert deploys.append([with_id("push", DELIVERY)])? == 1
+    }
+}
+
+// contract: REC-09
+test "a stream keeps what an open gave it across runs, and an open that gives none changes nothing" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let keeps = try { [f.stream("api")?.keep(), f.stream_keeping("audit", 365 * A_DAY)?.keep(), f.stream("audit")?.keep()] }
+        let again = f.reopen()?
+        defer again.close()
+        assert keeps? == [14 * A_DAY, 365 * A_DAY, 365 * A_DAY]
+        assert again.stream("audit")?.keep() == 365 * A_DAY
+        // a new run may say another
+        assert again.stream_keeping("audit", 30 * A_DAY)?.keep() == 30 * A_DAY
+    }
+}
+
+test "a stream has a name as a bucket has and keeps for more than no time" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let wrong: Vec<str> = ["", "Api", "a b", "-a", std.text.repeat("a", 65)]
+        for name in wrong { assert testing.kind_of(try f.stream(name)) == .Some(base.Kind.Invalid) }
+        assert testing.kind_of(try f.stream_keeping("api", 0)) == .Some(base.Kind.Invalid)
+        assert testing.kind_of(try f.stream_keeping("api", 500_000)) == .Some(base.Kind.Invalid)
+        let _ = f.stream("a-1_b")?
+        assert f.rows("streams")? == 1
+    }
+}
+
+// contract: REC-11
+test "an id is its stream's own" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert f.stream("deploys")?.append([with_id("push", DELIVERY)])? == 1
+        assert f.stream("audit")?.append([with_id("push", DELIVERY)])? == 1
+    }
+}
+
+test "a stream nobody gave a keep keeps fourteen days" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        assert f.stream("api")?.keep() == 14 * A_DAY
+    }
+}
+
+// contract: REC-09
+test "another keep while the store is open is invalid and names both" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for _ in 0..2 { let _ = f.stream_keeping("api", 30 * A_DAY)? }
+        let refused = (try f.stream_keeping("api", 365 * A_DAY)).err() ?? unexpected_answer()
+        assert "$refused" == "events api: keep 365d, where the stream is open with keep 30d: invalid"
+        assert f.stream("api")?.keep() == 30 * A_DAY
+    }
+}
+
+test "a head packed in part keeps its newest event until the store opens again" {
+    provide { testing.Services } {
+        let f = fixture()?
+        let newest = store.now_nanos() - 60 * SECONDS
+        let behind = newest - 12 * SECONDS
+        let heads = try pack_in_part(f, newest, behind)
+        let again = f.reopen()?
+        defer again.close()
+        // behind what was packed, but not far behind what waits
+        assert heads? == [1000, -1]
+        let _ = again.stream("api")?.append([event_at("behind", behind)])?
+        assert again.heads()? == [1000, -1, 1]
+    }
+}
+
+/// Sixteen rows of a thousand events at `newest` become a segment. A
+/// seventeenth, five seconds before it, waits.
+priv fn pack_in_part(f: Fixture, newest: i64, behind: i64) -> Vec<i64> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let api = f.stream("api")?
+    for row in 0..17 {
+        let at = if row < 16 { newest } else { newest - 5 * SECONDS }
+        let _ = api.append([event_at("$row-$n", at) for n in 0..1000])?
+    }
+    let _ = f.records.maintain()?
+    let _ = api.append([event_at("behind", behind)])?
+    f.heads()?
+}

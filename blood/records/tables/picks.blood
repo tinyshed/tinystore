@@ -1,0 +1,143 @@
+/// SQL for finding the rows a read needs. Each function is one statement, but
+/// for `RowWalk`, which goes through head rows and blocks side by side.
+///
+/// Two indexes hold everything we ask for here, so picking a row never touches
+/// its body.
+namespace records
+
+/// A head row or a block, as its index describes it.
+@derive(Copy)
+struct Picked {
+    is_block: bool
+    id: i64
+    /// Of a block.
+    segment: i64
+    stream: i64
+    first_at: i64
+    last_at: i64
+    events: u64
+    bytes: u64
+}
+
+/// Which rows to walk over.
+struct RowsAsked {
+    range: Range
+    /// The bits of the levels a row must have one of, or 0 for any.
+    levels: i64
+    /// The ids of the streams as a JSON list. Nothing for all streams.
+    streams: Option<str>
+    newest: bool
+}
+
+/// Goes through the rows of a range in the order of the end a read meets
+/// first: of their first events, or with `newest` of their last ones.
+struct RowWalk {
+    heads: sqlite.Statement
+    blocks: sqlite.Statement
+    head: Option<Picked>
+    block: Option<Picked>
+    newest: bool
+}
+
+priv const HEADS_OLDEST: str = "select id, stream, first_at, last_at, count, size, 0 from heads
+    where last_at >= ?1 and first_at <= ?2 and (?3 = 0 or levels & ?3 != 0)
+    and (?4 is null or stream in (select value from json_each(?4))) order by first_at, id"
+priv const HEADS_NEWEST: str = "select id, stream, first_at, last_at, count, size, 0 from heads
+    where last_at >= ?1 and first_at <= ?2 and (?3 = 0 or levels & ?3 != 0)
+    and (?4 is null or stream in (select value from json_each(?4))) order by last_at desc, id desc"
+priv const BLOCKS_OLDEST: str = "select id, stream, first_at, last_at, count, size, segment from blocks
+    where last_at >= ?1 and first_at <= ?2 and (?3 = 0 or levels & ?3 != 0)
+    and (?4 is null or stream in (select value from json_each(?4))) order by first_at, id"
+priv const BLOCKS_NEWEST: str = "select id, stream, first_at, last_at, count, size, segment from blocks
+    where last_at >= ?1 and first_at <= ?2 and (?3 = 0 or levels & ?3 != 0)
+    and (?4 is null or stream in (select value from json_each(?4))) order by last_at desc, id desc"
+
+/// Call `end` when you are done.
+fn RowWalk.start(mut c: sqlite.Connection, asked: RowsAsked) -> RowWalk needs { sqlite.Lib } fails { base.Error } {
+    let heads = c.statement(if asked.newest { HEADS_NEWEST } else { HEADS_OLDEST })?
+    let blocks = c.statement(if asked.newest { BLOCKS_NEWEST } else { BLOCKS_OLDEST })?
+    bind_asked(heads, asked)?
+    bind_asked(blocks, asked)?
+    let walk = RowWalk { heads, blocks, head: .None, block: .None, newest: asked.newest }
+    walk.head = step_to_row(heads, false)?
+    walk.block = step_to_row(blocks, true)?
+    walk
+}
+
+fn RowWalk.next(mut walk: RowWalk) -> Option<Picked> needs { sqlite.Lib } fails { base.Error } {
+    let takes_block = match (walk.block, walk.head) {
+        (.Some(block), .Some(head)) => if walk.newest { block.last_at >= head.last_at } else { block.first_at <= head.first_at }
+        (block, _) => block.is_some()
+    }
+    if takes_block {
+        let row = walk.block
+        walk.block = step_to_row(walk.blocks, true)?
+        return row
+    }
+    let row = walk.head
+    if row.is_some() { walk.head = step_to_row(walk.heads, false)? }
+    row
+}
+
+fn RowWalk.end(walk: RowWalk) needs { sqlite.Lib } {
+    walk.heads.reset()
+    walk.blocks.reset()
+}
+
+priv fn bind_asked(select: sqlite.Statement, asked: RowsAsked) needs { sqlite.Lib } fails { base.Error } {
+    select.int(1, asked.range.first)?
+    select.int(2, asked.range.last)?
+    select.int(3, asked.levels)?
+    if asked.streams is .Some(ids) { select.text(4, ids)? } else { select.null(4)? }
+}
+
+priv fn step_to_row(select: sqlite.Statement, is_block: bool) -> Option<Picked> needs { sqlite.Lib } fails { base.Error } {
+    if !select.step("the rows of a read")? { return .None }
+    .Some(Picked {
+        is_block
+        id: select.int_at(0)
+        stream: select.int_at(1)
+        first_at: select.int_at(2)
+        last_at: select.int_at(3)
+        events: select.int_at(4).to_u64()
+        bytes: select.int_at(5).to_u64()
+        segment: select.int_at(6)
+    })
+}
+
+fn select_body(mut c: sqlite.Connection, row: Picked) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let sql = if row.is_block { "select body from blocks where id = ?1" } else { "select body from heads where id = ?1" }
+    let select = query_with(mut c, sql, [row.id])?
+    defer select.reset()
+    if !select.step("a row of a read")? { fail base.Error.new(.Internal, "a row that its index has is gone") }
+    select.bytes_at(0)
+}
+
+fn segment_has_key(mut c: sqlite.Connection, segment: i64, kind: i64, key: str) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select 1 from segment_keys where segment = ?1 and kind = ?2 and key = ?3", [segment, kind])?
+    defer select.reset()
+    select.text(3, key)?
+    select.step("a segment's keys")?
+}
+
+/// Whether a delete left holes in a segment or in one merged into it.
+fn segment_has_holes(mut c: sqlite.Connection, segment: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select 1 from segments where (id = ?1 or holder = ?1) and erased > 0", [segment])?
+    defer select.reset()
+    select.step("a segment's holes")?
+}
+
+/// The filter of a block's trace ids. Empty if it has none.
+fn select_trace_filter(mut c: sqlite.Connection, block: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select bloom from block_traces where block = ?1", [block])?
+    defer select.reset()
+    if select.step("a block's trace filter")? { select.bytes_at(0) } else { [] }
+}
+
+/// The filter of a field, if its values look like ids in this block.
+fn select_field_filter(mut c: sqlite.Connection, block: i64, key: str) -> Option<Vec<u8>> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select bloom from block_filters where block = ?1 and key = ?2", [block])?
+    defer select.reset()
+    select.text(2, key)?
+    if select.step("a block's field filter")? { .Some(select.bytes_at(0)) } else { .None }
+}

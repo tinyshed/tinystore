@@ -189,3 +189,68 @@ sums would have to live in it, as `registered` does.
   under a good checksum are found only by whoever reads those samples.
 
 **Known from reading. Not measured.**
+
+## records: `top` and aggregates count events twice while segments merge
+
+A bug, in the released code. `records/rows.rs`, `Rows`, walked by `walk/fold.rs`,
+`run`. **Known from running the unmodified crate.**
+
+`sh /src/blood/records/exchange/double-count/run.sh` writes 24,000 events in 24
+streams, asks `top` and an aggregate of one name in a loop, and calls `maintain`
+once beside it. Nothing is appended, so every answer must add up to 24,000. In
+four runs with 15 MB of messages, 10 to 17 of the 22 answers of a run were 24,054,
+24,108, 24,152 or 24,304. At rest they are right. The same program with messages a
+tenth as long: no wrong answer in four runs. (Container on the owner's PC, release
+build, 24 December 2026.)
+
+**Why**, from reading. The walk copies 4 MiB in one snapshot, then goes on in a new
+one after the last row, by `(first_at, id)`, blocks first and head rows last. A merge
+in between makes new blocks with new ids:
+
+    snapshot 1    [A 0-9][B 10-19]  | goes on after B
+    merged        [ABCD 0-15][ABCD 16-39]
+    snapshot 2                  [ABCD 16-39]     16 to 19 are counted again
+
+If the new block begins before the place, its later events are missed instead. So may
+be head rows that are packed after the blocks were walked. I saw only too many.
+
+Below 4 MiB there is one snapshot, and so probably no test notices. `list` is not
+affected: its windows end at a time and take only events before it.
+
+**A second bug in the same place, only read, not seen.** `Each.schemas` keeps a
+segment's shared row by the segment's id for the whole call. A merge writes that row
+anew under the same id. A block of the next snapshot is then read with names and keys
+of the old one: refused as corrupt, or worse, a wrong name. The port had exactly this
+bug in its pages. `a merge between two windows of a read changes nothing the read
+finds` in `records/tests/page_tests.blood` shows it.
+
+To do: let the walk end a snapshot at a time instead of a row, as `read.rs` does with
+its horizon, and count only the events before it. Metrics walk with the same `fold.rs`
+over series, not over rows that merge. I did not check them.
+
+## records: appends compress one at a time
+
+`records/events.rs`, `Records::codec`. All appends share one zstd context behind a
+mutex and compress while they hold it. Eight threads that append wait for each other
+before they even get to the writer, where they could share a commit. The port has a
+pool, `compress/pool.blood`.
+**Known from reading. Not measured.**
+
+## records: small things in packing
+
+- `records/pack.rs`, `pack_one`, sorts all events of a segment. Head rows nearly
+  always come in order, so one pass that checks would do. The sort of Rust's library
+  finds sorted input itself, so the gain is small.
+- `records/ints.rs`, `put_direct`, writes a column in up to five ways and keeps the
+  shortest. `compress` can say what a way costs without writing it, `RiceCost`.
+- `records/ints.rs`, `gcd` over all values goes on after it reached 1, where nothing
+  can change any more.
+
+**Ideas from reading. Not measured.**
+
+## records: no test for a row that begins where a window ends
+
+I broke that edge in the port on purpose, by one nanosecond, and all ported tests
+passed. `events at the time where a window ends are read once` in
+`records/tests/page_tests.blood` catches it. The Rust is right there, only the test is
+missing. I looked for one in `read_tests.rs` and `ahead_tests.rs`.

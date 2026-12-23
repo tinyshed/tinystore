@@ -1,0 +1,71 @@
+/// An event: what a program writes and what a read returns.
+namespace records
+
+@derive(Copy, Eq)
+pub struct TraceId { pub bytes: [u8; 16] }
+
+@derive(Copy, Eq)
+pub struct SpanId { pub bytes: [u8; 8] }
+
+/// Bytes read from a row. A damaged row may have fewer, and then its reader
+/// reports it, so we just return zeros.
+fn TraceId.of(read: [u8]) -> TraceId {
+    let id = TraceId { bytes: [0; 16] }
+    if read.len() == 16 { let _ = std.slice.copy_bytes(mut id.bytes, read) }
+    id
+}
+
+fn SpanId.of(read: [u8]) -> SpanId {
+    let id = SpanId { bytes: [0; 8] }
+    if read.len() == 8 { let _ = std.slice.copy_bytes(mut id.bytes, read) }
+    id
+}
+
+/// An event to write. Only the name is required:
+///
+///     NewEvent { name: "role.changed", fields: Fields.read(r#"{"user": 42}"#)? }
+pub struct NewEvent {
+    pub name: str
+    /// Nanoseconds since 1970. Without it the event gets the current time.
+    pub at: Option<i64> = .None
+    /// Makes writing it twice harmless: a stream keeps one event of an id.
+    pub id: Option<str> = .None
+    pub level: Option<Level> = .None
+    pub message: Option<str> = .None
+    pub fields: Fields = Fields.none()
+    /// Where it happened: who asked, which request.
+    pub context: Fields = Fields.none()
+    pub trace: Option<TraceId> = .None
+    pub span: Option<SpanId> = .None
+}
+
+/// An event as the file keeps it.
+@derive(Eq)
+pub struct Event {
+    /// Nanoseconds since 1970.
+    pub at: i64
+    pub name: str
+    // bandage-ignore-next-line code-duplication -- two types, since only what you write may lack a time
+    pub id: Option<str> = .None
+    pub level: Option<Level> = .None
+    pub message: Option<str> = .None
+    pub fields: Fields = Fields.none()
+    pub context: Fields = Fields.none()
+    pub trace: Option<TraceId> = .None
+    pub span: Option<SpanId> = .None
+}
+
+/// How much the event counts towards the limits of an append, a row and a
+/// segment. Always more than the bytes it takes in any of them. The numbers
+/// are the Rust's: files written by both must be cut in the same places.
+fn Event.weight(event: Event) -> u64 {
+    let id = if event.id is .Some(id) { id.len() } else { 0 }
+    let message = if event.message is .Some(message) { message.len() } else { 0 }
+    64 + id + event.name.len() + message + weight_of_fields(event.fields) + weight_of_fields(event.context)
+}
+
+priv fn weight_of_fields(fields: Fields) -> u64 {
+    let total: u64 = 10
+    for field in fields.view_of() { total += field.key.len() + field.json.len() + 20 }
+    total
+}

@@ -1,0 +1,28 @@
+/// SQL for the streams themselves. Each function is one statement.
+namespace records
+
+/// Adds a stream and returns its id.
+fn insert_stream(mut c: sqlite.Connection, name: str, keep: Option<i64>) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into streams (name, keep) values (?1, ?2)")?
+    insert.text(1, name)?
+    insert.int_or_null(2, keep)?
+    let _ = insert.run("a stream added")?
+    c.last_rowid()
+}
+
+fn set_keep(mut c: sqlite.Connection, stream: i64, keep: i64) needs { sqlite.Lib } fails { base.Error } {
+    let update = c.statement("update streams set keep = ?2 where id = ?1")?
+    update.int(1, stream)?
+    update.int(2, keep)?
+    let _ = update.run("how long a stream keeps its events")?
+}
+
+fn select_streams(mut c: sqlite.Connection) -> Vec<StreamRow> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, name, keep from streams")?
+    defer select.reset()
+    let streams: Vec<StreamRow> = []
+    while select.step("the streams")? {
+        streams.push(StreamRow { id: select.int_at(0), name: select.text_at(1)?, keep: select.int_or_null_at(2) })
+    }
+    streams
+}

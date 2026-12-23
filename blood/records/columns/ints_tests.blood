@@ -1,0 +1,150 @@
+namespace records
+
+priv fn ints_column(values: Vec<i64>) -> Vec<u8> fails { base.Error } {
+    let out: Vec<u8> = []
+    put_ints(mut out, values)
+    let reader = compress.Reader.of(out)
+    let read = read_ints(mut reader, values.len())
+    reader.finish()?
+    if read != values { fail base.Error.new(.Internal, "other integers came back") }
+    out
+}
+
+priv fn direct_column(values: Vec<i64>) -> Vec<u8> fails { base.Error } {
+    let out: Vec<u8> = []
+    put_direct(mut out, values)
+    let reader = compress.Reader.of(out)
+    let read = read_direct(mut reader, values.len())
+    reader.finish()?
+    if read != values { fail base.Error.new(.Internal, "other integers came back") }
+    out
+}
+
+/// Numbers of at most `bits` bits, the same on every run.
+priv fn scattered(count: u64, bits: u64) -> Vec<i64> {
+    let x: u64 = 0x9e37_79b9_7f4a_7c15
+    let out: Vec<i64> = []
+    for _ in 0..count {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        out.push((x >> (64 - bits)).to_i64())
+    }
+    out
+}
+
+test "any integers come back" {
+    let _ = ints_column([])?
+    let _ = ints_column([7])?
+    let _ = ints_column([std.i64.MIN, std.i64.MAX, 0, -1, 1])?
+    let _ = ints_column([std.i64.MAX, std.i64.MIN])?
+    let _ = ints_column([5, 5, 5, 5])?
+    let _ = ints_column([-3, 9, -27, 81, -243])?
+    let widths: Vec<u64> = [1, 7, 20, 40, 63, 64]
+    for bits in widths {
+        let values = scattered(100, bits)
+        let _ = ints_column(values)?
+        values.sort()
+        let _ = ints_column(values)?
+    }
+    let _ = ints_column([if n % 2 == 0 { std.i64.MIN + n } else { std.i64.MAX - n } for n in 0i64..40])?
+    let _ = ints_column([if n % 9 == 4 { std.i64.MIN } else { std.i64.MAX } for n in 0i64..64])?
+}
+
+test "times of a millisecond clock take a few bits each" {
+    let times: Vec<i64> = [1_800_000_000_000_000_000 + (n * 7 % 5 + n * 3) * 1_000_000 for n in 0i64..1024]
+    times.sort()
+    // steps of 0 to 7 ms take three bits, a whole time takes 61
+    assert ints_column(times)?.len() < 1024 * 3 / 8 + 32
+}
+
+test "a column of one value takes no bit a value" {
+    assert ints_column(Vec.filled(1024, 42i64))?.len() <= 5
+    let counter: Vec<i64> = [n for n in 0i64..1024]
+    assert ints_column(counter)?.len() <= 7
+}
+
+test "small values among a few wide ones take a rice code" {
+    let gaps = Vec.filled(1000, 0i64)
+    gaps[17] = 40_000_001
+    gaps[230] = 39_999_999
+    gaps[555] = 40_000_003
+    gaps[931] = 39_999_991
+    let column = direct_column(gaps)?
+    assert column.len() < 1000 / 8 + 4 * 12 + 16
+    assert column[0] == VALUES && column[1] == 0 && column[2] == 1 && column[3] == RICE
+}
+
+test "values near a steady step are kept as how far off it they lie" {
+    let off = scattered(1024, 3)
+    let steady: Vec<i64> = [1_800_000_000 + place * 1000 + off[place.to_u64()] for place in 0i64..1024]
+    assert trend_step(steady) == .Some(1000)
+    assert trend_step(Vec.filled(32, 5i64)) == .None
+    let column = ints_column(steady)?
+    assert column[0] == TREND
+    assert column.len() <= 1024 * 3 / 8 + 16
+}
+
+test "a few distinct values take a dictionary" {
+    let statuses: Vec<i64> = [200, 404, 500, 302, 201, 301, 403, 503]
+    let column = ints_column([statuses[pick.to_u64()] for pick in scattered(1024, 3)])?
+    assert column[0] == DICTIONARY
+    assert column.len() <= 1024 * 3 / 8 + 32
+    let distinct: Vec<i64> = [n * n * 1000 for n in 0i64..64]
+    assert ints_column(distinct)?[0] != DICTIONARY
+}
+
+test "the value seven in eight share is kept once and the others apart" {
+    let column = Vec.filled(1024, 200i64)
+    let others = scattered(40, 10)
+    for i in 0..40 { column[i * 25 + 3] = 1000 + others[i] }
+    let dominant = ints_column(column)?
+    assert dominant[0] == DOMINANT
+    assert dominant.len() <= 40 * 3 + 24
+    // nine of 64 apart is more than one in eight
+    let fewer = Vec.filled(64, 200i64)
+    for i in 0..9 { fewer[i] = i.to_i64() + 1 }
+    assert ints_column(fewer)?[0] != DOMINANT
+}
+
+test "a column cut short or of a kind nobody wrote is said" {
+    let gaps = Vec.filled(64, 0i64)
+    gaps[9] = 1_000_001
+    gaps[40] = 999_999
+    let statuses: Vec<i64> = [200, 404, 500]
+    let columns: Vec<Vec<i64>> = [[1, 2, 4, 8, 16, 32, 64, 128, 256], gaps, scattered(40, 30), [statuses[n % 3] for n in 0..64]]
+    for values in columns {
+        let column = ints_column(values)?
+        for cut in 0..column.len() { assert is_refused(column.view_of()[..cut], values.len()) }
+    }
+    let unknown: Vec<Vec<u8>> = [[9, 0, 1, 0], [VALUES, 0, 1, 7, 0], [VALUES, 0, 1, FIXED_WIDTH, 65], [VALUES, 0, 1, RICE, 64, 0]]
+    for column in unknown { assert is_refused(column, 1) }
+}
+
+test "a dictionary or a dominant value read otherwise than written is refused" {
+    let nested: Vec<u8> = [DICTIONARY, 1]
+    put_direct(mut nested, [7])
+    put_direct(mut nested, Vec.filled(8, 0i64))
+    // a dictionary inside a dictionary: an inner column is always direct
+    let twice: Vec<u8> = [DICTIONARY, 1]
+    twice.push_bytes(nested)
+    put_direct(mut twice, Vec.filled(8, 0i64))
+    assert is_refused(twice, 8)
+    let past: Vec<u8> = [DICTIONARY, 1]
+    put_direct(mut past, [7])
+    put_direct(mut past, [0, 0, 1, 0, 0, 0, 0, 0])
+    assert is_refused(past, 8)
+    let wrong_places: Vec<Vec<i64>> = [[5, 3], [5, 8], [2, 2], [-1, 4]]
+    for places in wrong_places {
+        let placed: Vec<u8> = [DOMINANT, 0, 2]
+        put_direct(mut placed, places)
+        put_direct(mut placed, [1, 2])
+        assert is_refused(placed, 8)
+    }
+}
+
+priv fn is_refused(column: [u8], count: u64) -> bool {
+    let reader = compress.Reader.of(column)
+    let _ = read_ints(mut reader, count)
+    (try reader.finish()).is_err()
+}

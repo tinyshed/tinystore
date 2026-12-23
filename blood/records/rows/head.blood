@@ -1,0 +1,80 @@
+/// A head row: the events of one append, in the order they came. They wait in
+/// such rows until they are packed into a segment.
+///
+///     version | count | the events, compressed | checksum
+///     event = time | name | presence | level | message | trace | span | id | context | fields
+///
+/// Version 1 is from before events had ids. We still read it.
+namespace records
+
+priv const VERSION: u8 = 2
+priv const VERSION_WITHOUT_IDS: u8 = 1
+
+fn head_row(events: [Event], mut zstd: compress.Zstd) -> Row {
+    let plain: Vec<u8> = []
+    for event in events { put_event(mut plain, event) }
+    let row = Row.describing(events)
+    row.body.push(VERSION)
+    compress.put_count(mut row.body, events.len())
+    row.body.push_bytes(zstd.squeeze(plain))
+    seal(mut row.body)
+    row
+}
+
+priv fn put_event(mut out: Vec<u8>, event: Event) {
+    compress.put_int(mut out, event.at)
+    compress.put_text(mut out, event.name)
+    // The context is always written here, so its bit is not.
+    out.push(presence_of(event) & ~HAS_CONTEXT)
+    if event.level is .Some(level) { compress.put_int(mut out, level.number.to_i64()) }
+    if event.message is .Some(message) { compress.put_text(mut out, message) }
+    if event.trace is .Some(trace) { out.push_bytes(trace.bytes) }
+    if event.span is .Some(span) { out.push_bytes(span.bytes) }
+    if event.id is .Some(id) { compress.put_text(mut out, id) }
+    put_fields(mut out, event.context)
+    put_fields(mut out, event.fields)
+}
+
+/// The events of a row, in the order they were written.
+fn read_head(body: [u8], mut zstd: compress.Zstd) -> Vec<Event> fails { base.Error } {
+    let row = unsealed(body, "a row")?
+    if row[0] != VERSION && row[0] != VERSION_WITHOUT_IDS { fail corrupt("a row's version") }
+    let parts = HAS_LEVEL | HAS_MESSAGE | HAS_TRACE | HAS_SPAN | (if row[0] == VERSION { HAS_ID } else { 0 })
+    let outer = compress.Reader.of(row)
+    let _ = outer.byte()
+    let count = outer.count(ROW_EVENTS)
+    let left = outer.left()
+    let frame = outer.part(left)
+    outer.finish()?
+    if count == 0 { fail corrupt("a row of no event") }
+    let plain = zstd.expand(frame.of(row), ROW_WEIGHT + MOST_EVENT)?
+    let reader = compress.Reader.of(plain)
+    let events = Vec.with_capacity<Event>(count)
+    for _ in 0..count { events.push(read_event(mut reader, parts)) }
+    reader.finish()?
+    events
+}
+
+/// `parts` are the optional parts an event of this version can have.
+priv fn read_event(mut reader: compress.Reader, parts: u8) -> Event {
+    let at = reader.int()
+    if at < 0 { reader.stop("an event's time before 1970") }
+    let name = reader.text(MOST_EVENT)
+    let presence = reader.byte()
+    if presence & ~parts != 0 { reader.stop("an event's presence") }
+    let event = Event { at, name }
+    if presence & HAS_LEVEL != 0 { event.level = .Some(read_level(mut reader)) }
+    if presence & HAS_MESSAGE != 0 { event.message = .Some(reader.text(MOST_EVENT)) }
+    if presence & HAS_TRACE != 0 { event.trace = .Some(TraceId.of(reader.take(16))) }
+    if presence & HAS_SPAN != 0 { event.span = .Some(SpanId.of(reader.take(8))) }
+    if presence & HAS_ID != 0 { event.id = .Some(reader.text(MOST_ID)) }
+    event.context = read_fields(mut reader)
+    event.fields = read_fields(mut reader)
+    event
+}
+
+priv fn read_level(mut reader: compress.Reader) -> Level {
+    let number = reader.int()
+    if number != number.to_i32().to_i64() { reader.stop("a level out of range") }
+    Level { number: number.to_i32() }
+}

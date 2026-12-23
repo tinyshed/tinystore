@@ -1,0 +1,16 @@
+/// Collecting views of strings that stay where they are.
+///
+/// These two look pointless, but the compiler refuses to push `list[i].text`
+/// into a `Vec<view str>` directly. Through a function it works. See "A view of
+/// a string inside a list" in `notes/compiler.md`.
+namespace records
+
+fn lent(text: str) -> view str { text }
+
+fn lent_or_empty(text: Option<str>) -> view str { if text is .Some(given) { given } else { "" } }
+
+fn lent_all(strings: Vec<str>) -> Vec<view str> {
+    let views = Vec.with_capacity<view str>(strings.len())
+    for i in 0..strings.len() { views.push(lent(strings[i])) }
+    views
+}

@@ -1,0 +1,162 @@
+/// What the tests share: records in a store of its own, on a clock that the
+/// test moves.
+namespace records
+
+priv const SECONDS: i64 = 1_000_000_000
+priv const AN_HOUR: i64 = 3_600_000_000_000
+priv const A_DAY: i64 = 86_400_000_000_000
+
+linear struct Fixture {
+    home: testing.TempStore
+    records: Records
+}
+
+fn fixture() -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib } fails { base.Error, std.sys.IoError } {
+    open_in(testing.TempStore.new("records")?)?
+}
+
+priv fn open_in(move home: testing.TempStore) -> Fixture needs { std.sys.Fs, sqlite.Lib } fails { base.Error } {
+    errdefer home.close()
+    let records = Records.open(home.store)?
+    Fixture { home, records }
+}
+
+fn Fixture.close(move f: Fixture) needs { std.sys.Fs, sqlite.Lib } {
+    let Fixture { home, records } = move f
+    records.close()
+    home.close()
+}
+
+/// Closes everything and opens it again, as a restart does.
+fn Fixture.reopen(move f: Fixture) -> Fixture needs { std.sys.Fs, std.os.Libc, sqlite.Lib } fails { base.Error } {
+    let Fixture { home, records } = move f
+    records.close()
+    open_in(home.reopen()?)?
+}
+
+fn Fixture.stream(f: Fixture, name: str) -> Stream needs { sqlite.Lib } fails { base.Error } {
+    f.records.stream(name, StreamOptions {})?
+}
+
+fn Fixture.stream_keeping(f: Fixture, name: str, keep: i64) -> Stream needs { sqlite.Lib } fails { base.Error } {
+    f.records.stream(name, StreamOptions { keep: .Some(std.time.nanos(keep.to_u64())) })?
+}
+
+/// Moves the clock ahead.
+fn pass(nanos: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.nanos(nanos.to_u64())) }
+
+/// The rows of a table, counted. It may have a `where` behind it.
+fn Fixture.rows(f: Fixture, table: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    f.number("select count(*) from $table")?
+}
+
+fn Fixture.number(f: Fixture, sql: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    f.records.file.read { mut c => try testing.number(mut c, sql) }?
+}
+
+/// Runs SQL the engine never would, to break things.
+fn Fixture.run(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
+    f.records.file.transaction { mut c => try c.batch(sql) }?
+}
+
+/// An event at a time, with nothing else.
+fn event_at(name: str, at: i64) -> NewEvent { NewEvent { name: name.clone(), at: .Some(at) } }
+
+/// An event now, with fields.
+fn event_with(name: str, fields: str) -> NewEvent fails { base.Error } {
+    NewEvent { name: name.clone(), fields: Fields.read(fields)? }
+}
+
+fn names(events: Vec<Found>) -> Vec<str> { [found.event.name.clone() for found in events] }
+
+/// Each event as `stream/name`.
+fn shown(events: Vec<Found>) -> Vec<str> { ["${found.stream}/${found.event.name}" for found in events] }
+
+/// The names of all events a query finds, on one page.
+fn Stream.names(stream: Stream, query: Query) -> Vec<str> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    names(stream.page(query)?.events)
+}
+
+/// Every page of a read, as the names of its events.
+fn Stream.pages(stream: Stream, move query: Query) -> Vec<Vec<str>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let pages: Vec<Vec<str>> = []
+    while pages.len() < 200 {
+        let page = stream.page(query)?
+        pages.push(names(page.events))
+        if page.next.is_none() { return pages }
+        query.after = page.next.clone()
+    }
+    fail base.Error.new(.Internal, "the pages do not end")
+}
+
+fn joined(pages: Vec<Vec<str>>) -> Vec<str> {
+    let all: Vec<str> = []
+    for page in pages { all.append_cloned(page) }
+    all
+}
+
+fn reversed(list: Vec<str>) -> Vec<str> {
+    let back = list.clone()
+    back.reverse()
+    back
+}
+
+/// Checks every way of reading against the events as `stream/name`, in order.
+fn Fixture.reads(f: Fixture, expected: Vec<str>) -> bool needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let limited: Vec<str> = []
+    let query = Query { limit: .Some(100) }
+    while true {
+        let page = f.records.page(query)?
+        limited.append_move(shown(page.events))
+        if page.next.is_none() { break }
+        query.after = page.next.clone()
+    }
+    let fine = shown(f.records.page(Query {})?.events) == expected && limited == expected
+    fine = fine && shown(f.records.page(Query { newest: true })?.events) == reversed(expected)
+    let streams: Vec<str> = ["api", "web"]
+    for stream in streams {
+        let own = [name.clone() for name in expected if name.starts_with("$stream/")]
+        fine = fine && shown(f.stream(stream)?.page(Query {})?.events) == own
+    }
+    fine
+}
+
+/// How SQLite would find the rows of a statement.
+fn Fixture.plan(f: Fixture, sql: str) -> str needs { sqlite.Lib } fails { base.Error } {
+    f.records.file.read { mut c => try read_plan(mut c, sql) }?
+}
+
+priv fn read_plan(mut c: sqlite.Connection, sql: str) -> str needs { sqlite.Lib } fails { base.Error } {
+    let explain = c.statement("explain query plan $sql")?
+    defer explain.reset()
+    let steps: Vec<str> = []
+    while explain.step("a plan")? { steps.push(explain.text_at(3)?) }
+    std.text.join(steps, "; ")
+}
+
+priv fn or_dash(move text: Option<str>) -> str { text ?? "-" }
+
+priv fn pairs(fields: Fields) -> str {
+    let out = ""
+    for field in fields.view_of() { out.push("${field.key}=${field.json};") }
+    out
+}
+
+/// Everything an event has, as `exchange/src/main.rs` prints it.
+fn one_line(found: Found) -> str {
+    let e = found.event
+    let level = if e.level is .Some(level) { "${level.number}" } else { "-" }
+    let message = std.text.replace(or_dash(e.message.clone()), "\n", "~")
+    let trace = if e.trace is .Some(id) { std.text.to_hex(id.bytes[..].to_vec()) } else { "-" }
+    let span = if e.span is .Some(id) { std.text.to_hex(id.bytes[..].to_vec()) } else { "-" }
+    "${found.stream}|${e.at}|${e.name}|${or_dash(e.id.clone())}|$level|$message|${pairs(e.fields)}|${pairs(e.context)}|$trace|$span\n"
+}
+
+/// The same numbers for the same seed.
+@derive(Copy)
+struct Dice { state: u64 }
+
+fn Dice.roll(mut dice: Dice, sides: u64) -> u64 {
+    dice.state = dice.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (dice.state >> 33) % sides
+}

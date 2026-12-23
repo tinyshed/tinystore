@@ -1,0 +1,46 @@
+namespace records
+
+priv fn three_events() -> Vec<Event> fails { base.Error } {
+    [
+        Event { at: 2_000, name: "click", fields: Fields.read(r#"{"x": 812}"#)? }
+        Event {
+            at: 1_000
+            name: "log"
+            level: .Some(Level.warn())
+            message: .Some("slow request")
+            context: Fields.read(r#"{"request": "9f86d0"}"#)?
+            trace: .Some(TraceId { bytes: [7; 16] })
+            span: .Some(SpanId { bytes: [9; 8] })
+        }
+        Event { at: 1_500, name: "push", id: .Some("72d3162e-cc78-11e3-81ab-4c9367dc0958") }
+    ]
+}
+
+test "a row gives back its events in the order they were written" {
+    let zstd = compress.Zstd.new()
+    let written = three_events()?
+    let row = head_row(written, mut zstd)
+    assert row.first_at == 1_000 && row.last_at == 2_000 && row.count == 3
+    assert row.levels == level_bit(Level.warn())
+    assert read_head(row.body, mut zstd)? == written
+}
+
+// contract: REC-01
+test "a row of version 1 reads as it was written, its events without ids" {
+    // events `request` and `signup` at 1 and 2 ns, as v0.1.1 wrote them
+    let row = std.text.from_hex("010228b52ffd2017b9000002077265717565737400000004067369676e7570000000842ebcf3")?
+    let zstd = compress.Zstd.new()
+    let read = read_head(row, mut zstd)?
+    assert read == [Event { at: 1, name: "request" }, Event { at: 2, name: "signup" }]
+}
+
+test "a changed or missing byte is refused" {
+    let zstd = compress.Zstd.new()
+    let row = head_row(three_events()?, mut zstd)
+    for at in 0..row.body.len() {
+        let changed = row.body.clone()
+        changed[at] ^= 0x40
+        assert (try read_head(changed, mut zstd)).is_err()
+        assert (try read_head(row.body.view_of()[..at], mut zstd)).is_err()
+    }
+}

@@ -1,0 +1,246 @@
+namespace records
+
+priv fn spelled_event(name: str, at: i64, fields: str) -> Event fails { base.Error } {
+    Event { at, name: name.clone(), fields: Fields.read(fields)? }
+}
+
+/// Events of every kind a block holds, in the order of their times.
+priv fn mixed_events() -> Vec<Event> fails { base.Error } {
+    let events: Vec<Event> = []
+    for n in 0i64..20 {
+        events.push(Event {
+            at: 1000 + n
+            name: "log"
+            level: .Some(Level { number: (4 * (n % 3)).to_i32() })
+            message: .Some("request $n\nserved")
+            context: Fields.read(r#"{"request":"9f86d081","tenant":7}"#)?
+            fields: Fields.read("{\"route\":\"/notes\",\"ms\":${1200 + n},\"ok\":${n % 2 == 0}}")?
+        })
+    }
+    events.push(Event { at: 2000, name: "click", id: .Some("click-1"), trace: .Some(TraceId { bytes: [7; 16] }), span: .Some(SpanId { bytes: [9; 8] }) })
+    events.push(Event { at: 2000, name: "bare" })
+    events.push(spelled_event("spelled", 2001, r#"{"n": 1.2300, "big": 9007199254740993, "n": {"x": [1, "y\n"]}, "e": ""}"#)?)
+    events.push(spelled_event("spelled", 2002, r#"{"n": -0, "big": 12, "n": null, "e": "café"}"#)?)
+    events.push(Event { at: 2003, name: "log", level: .Some(Level.error()), message: .Some("") })
+    events.push(Event { at: 2003, name: "push", id: .Some("72d3162e-cc78-11e3-81ab-4c9367dc0958") })
+    events
+}
+
+priv fn block_of(events: Vec<Event>, arrivals: Vec<i64>, holes: Vec<u64>) -> (Shared, Row) {
+    let zstd = compress.Zstd.new()
+    let (shared, ids) = share(events)
+    let part = BlockPart { events, arrivals, names: ids.names, shapes: ids.shapes, contexts: ids.contexts, holes }
+    let row = block_row(shared, part, mut zstd)
+    (shared, row)
+}
+
+priv fn places(events: Vec<Event>) -> Vec<i64> { [i.to_i64() for i in 0..events.len()] }
+
+priv fn new_expander() -> Expander { Expander { zstd: compress.Zstd.new(), left: MOST_BLOCK_BYTES } }
+
+priv fn events_in(shared: Shared, body: [u8]) -> Vec<Event> fails { base.Error } {
+    let expander = new_expander()
+    [arrived.event.clone() for arrived in open_block(shared, 1, body)?.events(mut expander)?]
+}
+
+priv fn anything() -> Filter { Filter { names: [], conditions: [] } }
+priv fn any_time() -> Range { Range { first: 0, last: std.i64.MAX } }
+
+/// The places of the events a filter finds.
+priv fn narrowed(shared: Shared, body: [u8], range: Range, filter: Filter) -> Vec<u64> fails { base.Error } {
+    let expander = new_expander()
+    let block = open_block(shared, 1, body)?
+    block.narrow(range, filter, mut expander)?
+    [i for i in 0..block.wanted.len() if block.wanted[i]]
+}
+
+// contract: REC-01
+test "a block gives back its events, each value as it was spelled" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [])
+    assert events_in(shared, row.body)? == events
+    assert row.first_at == 1000 && row.last_at == 2003 && row.count == events.len()
+    assert row.levels == level_bit(Level.info()) | level_bit(Level.warn()) | level_bit(Level.error())
+}
+
+// contract: REC-04
+test "a block gives back each event's arrival with it, in the order it holds them" {
+    let events = mixed_events()?
+    let arrivals = [if n < 20 { (5i64 << 10) + n } else { (3i64 << 10) + 30 - n } for n in places(events)]
+    let (shared, row) = block_of(events, arrivals, [])
+    let expander = new_expander()
+    let read = open_block(shared, 9, row.body)?.events(mut expander)?
+    assert [arrived.arrival for arrived in read] == arrivals
+}
+
+test "arrivals appended in the order of their times take a few bytes a block" {
+    let events = [Event { at: 1000 + n, name: "log" } for n in 0i64..1024]
+    let arrivals = [arrival(7 + place.to_i64() / 1000, place % 1000) for place in 0..1024]
+    let (shared, row) = block_of(events, arrivals, [])
+    assert read_block_row(row.body)?.column(ARRIVALS).len() <= 24
+    let expander = new_expander()
+    assert [arrived.arrival for arrived in open_block(shared, 1, row.body)?.events(mut expander)?] == arrivals
+}
+
+/// Two events at 1 and 2 ns, as the releases before wrote them.
+priv fn two_events(id: Option<str>) -> Vec<Event> {
+    [Event { at: 1, name: "request", id: id.clone() }, Event { at: 2, name: "signup" }]
+}
+
+priv const SEGMENT_V1: str = "010014020772657175657374067369676e757000010000d42743b0"
+priv const SEGMENT_V2_WITH_IDS: str = "020016020772657175657374067369676e75700002400000009b504805"
+priv const BLOCK_V2: str = "02020906060000000000000000020100010200000100010255fb2be8"
+priv const BLOCK_V3: str = "03020a0607060000000000000000020100010282100002010000000001000102ff1bb2ee"
+priv const BLOCK_V4: str = "04020b060706060000000000000e000201000102821000020100000000010001020000010001020101000004722d310a00000100005e8f4327"
+
+priv fn read_golden(segment: str, block: str) -> Vec<Arrived> fails { base.Error, std.Malformed } {
+    let expander = new_expander()
+    let shared = read_shared(std.text.from_hex(segment)?, mut expander)?
+    open_block(shared, 9, std.text.from_hex(block)?)?.events(mut expander)?
+}
+
+test "a block of version 2 gives its events the arrivals of where they lie, below every head row's" {
+    let read = read_golden(SEGMENT_V1, BLOCK_V2)?
+    assert [arrived.event.clone() for arrived in read] == two_events(.None)
+    assert read[0].arrival == 9 * 1024 - (1i64 << 62)
+    assert read[1].arrival == 9 * 1024 + 1 - (1i64 << 62)
+}
+
+// contract: REC-01
+test "blocks of versions 3 and 4 read as they were written" {
+    let old = read_golden(SEGMENT_V1, BLOCK_V3)?
+    assert [arrived.event.clone() for arrived in old] == two_events(.None)
+    assert [arrived.arrival for arrived in old] == [1025, 1026]
+    let newer = read_golden(SEGMENT_V2_WITH_IDS, BLOCK_V4)?
+    assert [arrived.event.clone() for arrived in newer] == two_events(.Some("r-1"))
+    assert [arrived.arrival for arrived in newer] == [1025, 1026]
+}
+
+/// The columns of a block as a release before wrote them.
+priv fn written_as(version: u8, body: [u8]) -> Vec<u8> fails { base.Error } {
+    let columns = read_block_row(body)?
+    let kept: Vec<Vec<u8>> = []
+    for column in 0..FIELD_COLUMNS + (columns.keys() ?? 0) {
+        if column == HOLES || (column == IDS && version < 4) { continue }
+        kept.push(columns.column(column).to_vec())
+    }
+    write_block_row(version, columns.count, kept)
+}
+
+test "the bytes are the Rust's" {
+    let zstd = compress.Zstd.new()
+    let (shared, row) = block_of(two_events(.Some("r-1")), [1025, 1026], [])
+    assert std.text.to_hex(written_as(4, row.body)?) == BLOCK_V4
+    assert std.text.to_hex(shared.to_row(mut zstd)) == SEGMENT_V2_WITH_IDS
+    let (_, plain) = block_of(two_events(.None), [1025, 1026], [])
+    assert std.text.to_hex(written_as(3, plain.body)?) == BLOCK_V3
+}
+
+// contract: REC-21
+test "a block keeps its holes where its events were, and counts them among its slots" {
+    let events = mixed_events()?
+    let holes: Vec<u64> = [0, 3, 4, events.len() + 2]
+    let (shared, row) = block_of(events, places(events), holes)
+    assert row.count == events.len() + 4
+    assert open_block(shared, 1, row.body)?.holes()? == holes
+    assert events_in(shared, row.body)? == events
+    let wrong: Vec<Vec<u64>> = [[0, events.len() + 2], [3, 1]]
+    for broken in wrong {
+        let (shared, row) = block_of(events, places(events), broken)
+        assert (try open_block(shared, 1, row.body)?.holes()).is_err()
+    }
+}
+
+test "a segment of one name and one shape writes no column of them" {
+    let events = [Event { at: 1000 + n, name: "log", message: .Some("line $n") } for n in 0i64..64]
+    let (shared, row) = block_of(events, places(events), [])
+    let columns = read_block_row(row.body)?
+    assert columns.column(NAMES).len() == 0 && columns.column(SHAPES).len() == 0
+    assert events_in(shared, row.body)? == events
+}
+
+test "the fields of a shape past the segment's columns come back whole" {
+    let events: Vec<Event> = []
+    for n in 0i64..70 { events.push(spelled_event("event", n, "{\"key$n\": $n, \"s\": \"a\\\"b\"}")?) }
+    let (shared, row) = block_of(events, places(events), [])
+    assert shared.shapes.len() == 65
+    assert events_in(shared, row.body)? == events
+    let filter = Filter { conditions: [Condition.equals("key68", "68")], ..anything() }
+    assert narrowed(shared, row.body, any_time(), filter)? == [68]
+}
+
+test "a changed or missing byte of a block is refused" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [])
+    for at in 0..row.body.len() {
+        let changed = row.body.clone()
+        changed[at] ^= 0x04
+        assert (try events_in(shared, changed)).is_err()
+        assert (try events_in(shared, row.body.view_of()[..at])).is_err()
+    }
+}
+
+test "a block read with another segment's row is refused, and never more" {
+    let events = mixed_events()?
+    let (_, row) = block_of(events, places(events), [])
+    let (other, _) = share([Event { at: 1, name: "other" }])
+    assert (try events_in(other, row.body)).is_err()
+}
+
+test "a read finds the same events by a block's columns as by the events themselves" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [])
+    let filters: Vec<Filter> = [
+        Filter { conditions: [Condition.equals("route", "\"/notes\""), Condition.equals("ms", "1203")], ..anything() }
+        Filter { names: ["click", "bare"], ..anything() }
+        Filter { conditions: [Condition.equals("tenant", "7"), Condition.equals("ok", "true")], ..anything() }
+        Filter { conditions: [Condition.equals("e", "\"café\"")], ..anything() }
+        Filter { conditions: [Condition.equals("n", "null")], ..anything() }
+        Filter { conditions: [Condition.equals("n", "-0")], ..anything() }
+        Filter { conditions: [Condition.one_of("ms", ["1203", "1207", "99"])], ..anything() }
+        Filter { conditions: [Condition.none_of("ms", ["1203"])], ..anything() }
+        Filter { conditions: [Condition.starts_with("route", "/no")], ..anything() }
+        Filter { conditions: [Condition.starts_with("request", "9f")], ..anything() }
+        Filter { min_level: .Some(Level.error()), ..anything() }
+        Filter { trace: .Some(TraceId { bytes: [7; 16] }), ..anything() }
+    ]
+    let found: Vec<u64> = []
+    for filter in filters {
+        let expected = [i for i in 0..events.len() if filter.finds(events[i])]
+        assert narrowed(shared, row.body, any_time(), filter)? == expected
+        found.push(expected.len())
+    }
+    assert found == [1, 2, 10, 1, 1, 0, 2, 25, 20, 20, 7, 1]
+    let late = Range { first: 1005, last: 2000 }
+    assert narrowed(shared, row.body, late, anything())? == [i for i in 0..events.len() if late.has(events[i].at)]
+}
+
+test "a read that finds no event never reads the other columns" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [])
+    // a message column nobody can read, with a checksum that fits
+    let columns = read_block_row(row.body)?
+    let written = [columns.column(column).to_vec() for column in 0..columns.parts.len()]
+    written[MESSAGES][0] = 0x7f
+    let broken = write_block_row(BLOCK_VERSION, columns.count, written)
+    assert (try events_in(shared, broken)).is_err()
+    let expander = new_expander()
+    let block = open_block(shared, 1, broken)?
+    block.narrow(any_time(), Filter { conditions: [Condition.equals("tenant", "8")], ..anything() }, mut expander)?
+    assert block.events(mut expander)?.is_empty()
+}
+
+test "the values of a key are the ones a read shows" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [])
+    let expander = new_expander()
+    let block = open_block(shared, 1, row.body)?
+    let keys: Vec<str> = ["n", "ms", "tenant", "none"]
+    for key in keys {
+        let values = block.values_of(key, mut expander)?
+        for i in 0..events.len() {
+            let shown = events[i].fields.json(key) ?? (events[i].context.json(key) ?? "")
+            assert (values[i].clone() ?? "") == shown
+        }
+    }
+}

@@ -1,0 +1,70 @@
+/// What a head row and a block have in common: both hold up to 1024 events of
+/// one stream, and their tables say the same things about them.
+namespace records
+
+/// The most events in one row.
+const ROW_EVENTS: u64 = 1024
+/// What the events of one row may weigh. A single heavier event still gets a
+/// row of its own.
+const ROW_WEIGHT: u64 = 262_144
+
+struct Row {
+    first_at: i64
+    last_at: i64
+    /// See `level_bit`.
+    levels: i64
+    /// How many events, and in a block also the holes.
+    count: u64
+    weight: u64
+    body: Vec<u8>
+}
+
+/// A row that describes `events`. The body is still empty.
+fn Row.describing(events: [Event]) -> Row {
+    let row = Row { first_at: std.i64.MAX, last_at: std.i64.MIN, levels: 0, count: events.len(), weight: 0, body: [] }
+    for event in events {
+        row.first_at = std.num.min(row.first_at, event.at)
+        row.last_at = std.num.max(row.last_at, event.at)
+        if event.level is .Some(level) { row.levels |= level_bit(level) }
+        row.weight += event.weight()
+    }
+    row
+}
+
+/// A number that puts all events of the file in the order they were written:
+/// head rows get growing ids and have at most 1024 events.
+fn arrival(row: i64, place: u64) -> i64 {
+    row.wrapping_mul(ROW_EVENTS.to_i64()).wrapping_add(place.to_i64())
+}
+
+struct Arrived {
+    arrival: i64
+    event: Event
+}
+
+/// All events of a head row with their arrivals.
+fn arrived_in(row: i64, move events: Vec<Event>) -> Vec<Arrived> {
+    let arrived = Vec.with_capacity<Arrived>(events.len())
+    for event in move events { arrived.push(Arrived { arrival: arrival(row, arrived.len()), event: move event }) }
+    arrived
+}
+
+/// Cuts events into pieces that fit a row. Says where each piece ends.
+fn cut_into_rows(events: [Event]) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let from: u64 = 0
+    let weight: u64 = 0
+    for i in 0..events.len() {
+        let added = events[i].weight()
+        if i > from && (i - from == ROW_EVENTS || weight + added > ROW_WEIGHT) {
+            ends.push(i)
+            from = i
+            weight = 0
+        }
+        weight += added
+    }
+    if events.len() > 0 { ends.push(events.len()) }
+    ends
+}
+
+fn corrupt(what: str) -> base.Error { base.Error.new(.Corrupt, what.clone()) }

@@ -1,0 +1,109 @@
+/// How a block lies in its row. A block is up to 1024 events of a segment in
+/// the order of their times. Every kind of value is a column of its own, so
+/// that a read can skip the ones it does not need:
+///
+///     version | count | columns | the length of each | the columns | checksum
+///
+/// First come these twelve, then one for each key of the segment's shapes.
+///
+/// A delete leaves holes: the places of the events it removed stay counted, so
+/// that every other event keeps its place.
+///
+///     version 5   writes all columns
+///     version 4   no holes
+///     version 3   no ids either
+///     version 2   no arrivals either
+namespace records
+
+/// Every event's.
+const TIMES: u64 = 0
+/// Every event's, see `arrival`. They order events of the same time.
+const ARRIVALS: u64 = 1
+/// Every event's, as a number in the segment. Not written if there is only one
+/// name. The same for shapes.
+const NAMES: u64 = 2
+const SHAPES: u64 = 3
+/// Those of the events that have one. The same for the rest.
+const CONTEXTS: u64 = 4
+const LEVELS: u64 = 5
+const MESSAGES: u64 = 6
+const TRACES: u64 = 7
+const SPANS: u64 = 8
+/// Fields that have no columns, as a JSON object.
+const WHOLE: u64 = 9
+const IDS: u64 = 10
+const HOLES: u64 = 11
+/// The first column of a key.
+const FIELD_COLUMNS: u64 = 12
+
+const BLOCK_VERSION: u8 = 5
+
+/// The columns of a block, found but not read.
+struct BlockColumns {
+    data: [u8]
+    version: u8
+    count: u64
+    parts: Vec<compress.Part>
+}
+
+fn write_block_row(version: u8, count: u64, columns: Vec<Vec<u8>>) -> Vec<u8> {
+    let row: Vec<u8> = [version]
+    compress.put_count(mut row, count)
+    compress.put_count(mut row, columns.len())
+    for column in columns { compress.put_count(mut row, column.len()) }
+    for column in columns { row.push_bytes(column) }
+    seal(mut row)
+    row
+}
+
+fn read_block_row(body: [u8]) -> BlockColumns fails { base.Error } {
+    let row = unsealed(body, "a block")?
+    if row[0] < 2 || row[0] > BLOCK_VERSION { fail corrupt("a block's version") }
+    let reader = compress.Reader.of(row)
+    let version = reader.byte()
+    let count = reader.count(ROW_EVENTS)
+    let lengths = [reader.count(row.len()) for _ in 0..reader.count(FIELD_COLUMNS + MOST_COLUMNS)]
+    let parts = [reader.part(length) for length in lengths]
+    reader.finish()?
+    if count == 0 { fail corrupt("a block of no event") }
+    BlockColumns { data: row, version, count, parts }
+}
+
+/// The bytes of a column. Empty if this version doesn't have it.
+fn BlockColumns.column(columns: BlockColumns, column: u64) -> [u8] {
+    if is_missing(columns.version, column) { return columns.data[..0] }
+    columns.parts[column - missing_before(columns.version, column)].of(columns.data)
+}
+
+/// How many columns for keys there are. `None` if even the first ones are not
+/// all there.
+fn BlockColumns.keys(columns: BlockColumns) -> Option<u64> {
+    let first = FIELD_COLUMNS - missing_before(columns.version, FIELD_COLUMNS)
+    if columns.parts.len() < first { .None } else { .Some(columns.parts.len() - first) }
+}
+
+priv fn is_missing(version: u8, column: u64) -> bool {
+    (column == ARRIVALS && version < 3) || (column == IDS && version < 4) || (column == HOLES && version < 5)
+}
+
+priv fn missing_before(version: u8, column: u64) -> u64 {
+    let missing: u64 = 0
+    for before in 0..std.num.min(column, FIELD_COLUMNS) { if is_missing(version, before) { missing += 1 } }
+    missing
+}
+
+/// Only the times of a block. A count needs nothing else, not even the
+/// segment's shared row.
+fn read_block_times(body: [u8]) -> Vec<i64> fails { base.Error } {
+    let columns = read_block_row(body)?
+    if columns.parts.is_empty() { fail corrupt("a block without columns") }
+    columns.ints(TIMES, columns.count, "a block's times")?
+}
+
+fn BlockColumns.ints(columns: BlockColumns, column: u64, count: u64, what: str) -> Vec<i64> fails { base.Error } {
+    let reader = compress.Reader.of(columns.column(column))
+    let read = read_ints(mut reader, count)
+    reader.finish()?
+    if read.len() != count { fail corrupt(what) }
+    read
+}

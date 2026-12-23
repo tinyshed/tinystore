@@ -1,0 +1,137 @@
+/// SQL for events that are not packed yet, and for event ids. Each function is
+/// one statement.
+///
+/// A stream has two heads: one for events that came on time and one for late
+/// ones. `head_state` counts what waits in each.
+namespace records
+
+/// One of the two heads of a stream.
+@derive(Copy, Eq, Hash)
+struct Head { stream: i64, late: bool }
+
+fn insert_head_row(mut c: sqlite.Connection, head: Head, row: Row, now: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into heads
+        (stream, late, first_at, last_at, levels, count, weight, size, written_at, body)
+        values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
+    bind_head(insert, head)?
+    insert.int(3, row.first_at)?
+    insert.int(4, row.last_at)?
+    insert.int(5, row.levels)?
+    insert.int(6, row.count.to_i64())?
+    insert.int(7, row.weight.to_i64())?
+    insert.int(8, row.body.len().to_i64())?
+    insert.int(9, now)?
+    insert.blob(10, row.body)?
+    let _ = insert.run("a head row added")?
+}
+
+/// `since` stays as it is if the head already had rows: it is the time of the
+/// oldest one.
+fn add_to_head_state(mut c: sqlite.Connection, head: Head, row: Row, now: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into head_state (stream, late, count, weight, since) values (?1, ?2, ?3, ?4, ?5)
+        on conflict (stream, late) do update set count = count + excluded.count, weight = weight + excluded.weight")?
+    bind_head(insert, head)?
+    insert.int(3, row.count.to_i64())?
+    insert.int(4, row.weight.to_i64())?
+    insert.int(5, now)?
+    let _ = insert.run("a head's count")?
+}
+
+fn has_event_id(mut c: sqlite.Connection, stream: i64, id: str) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select 1 from event_ids where stream = ?1 and id = ?2")?
+    defer select.reset()
+    select.int(1, stream)?
+    select.text(2, id)?
+    select.step("an event's id")?
+}
+
+fn insert_event_id(mut c: sqlite.Connection, stream: i64, id: str, at: i64) needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into event_ids (stream, id, at) values (?1, ?2, ?3)")?
+    insert.int(1, stream)?
+    insert.text(2, id)?
+    insert.int(3, at)?
+    let _ = insert.run("an event's id added")?
+}
+
+/// The time of the newest event that waits in every stream's on-time head.
+fn select_newest_waiting(mut c: sqlite.Connection) -> Map<i64, i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select stream, max(last_at) from heads where late = 0 group by stream")?
+    defer select.reset()
+    let newest: Map<i64, i64> = []
+    while select.step("the newest waiting events")? { newest.insert(select.int_at(0), select.int_at(1)) }
+    newest
+}
+
+/// What waits in one head.
+@derive(Copy)
+struct HeadState {
+    head: Head
+    events: i64
+    weight: i64
+    /// When its oldest row was written.
+    since: i64
+}
+
+fn select_head_states(mut c: sqlite.Connection) -> Vec<HeadState> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select stream, late, count, weight, since from head_state")?
+    defer select.reset()
+    let states: Vec<HeadState> = []
+    while select.step("what waits in the heads")? {
+        let head = Head { stream: select.int_at(0), late: select.int_at(1) != 0 }
+        states.push(HeadState { head, events: select.int_at(2), weight: select.int_at(3), since: select.int_at(4) })
+    }
+    states
+}
+
+/// A head row as packing reads it.
+struct WaitingBody { id: i64, weight: i64, body: Vec<u8> }
+
+/// The oldest rows of a head, as many as fit a segment but at least one. Rows
+/// in `broken` are passed over.
+fn select_rows_to_pack(mut c: sqlite.Connection, head: Head, broken: Set<i64>) -> Vec<WaitingBody> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, count, weight, body from heads where stream = ?1 and late = ?2 order by id")?
+    defer select.reset()
+    bind_head(select, head)?
+    let rows: Vec<WaitingBody> = []
+    let events: i64 = 0
+    let weight: i64 = 0
+    while select.step("the head rows to pack")? {
+        if broken.contains(select.int_at(0)) { continue }
+        events += select.int_at(1)
+        weight += select.int_at(2)
+        if !rows.is_empty() && (events > SEGMENT_EVENTS.to_i64() || weight > SEGMENT_WEIGHT.to_i64()) { break }
+        rows.push(WaitingBody { id: select.int_at(0), weight: select.int_at(2), body: select.bytes_at(3) })
+    }
+    rows
+}
+
+/// Returns false if the row is gone already.
+fn delete_head_row(mut c: sqlite.Connection, id: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    run_with(mut c, "delete from heads where id = ?1", "a packed head row removed", [id])? == 1
+}
+
+/// Takes events that left a head out of its count. Returns true if nothing
+/// waits there any more.
+fn take_from_head_state(mut c: sqlite.Connection, head: Head, events: i64, weight: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let what = "a head's count"
+    let late = if head.late { 1 } else { 0 }
+    let _ = run_with(mut c, "update head_state set count = count - ?3, weight = weight - ?4 where stream = ?1 and late = ?2", what, [head.stream, late, events, weight])?
+    let .Some(since) = oldest_row_written_at(mut c, head)? else {
+        let _ = run_with(mut c, "delete from head_state where stream = ?1 and late = ?2", what, [head.stream, late])?
+        return true
+    }
+    let _ = run_with(mut c, "update head_state set since = ?3 where stream = ?1 and late = ?2", what, [head.stream, late, since])?
+    false
+}
+
+priv fn oldest_row_written_at(mut c: sqlite.Connection, head: Head) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select written_at from heads where stream = ?1 and late = ?2 order by id limit 1")?
+    defer select.reset()
+    bind_head(select, head)?
+    if select.step("a head's oldest row")? { .Some(select.int_at(0)) } else { .None }
+}
+
+priv fn bind_head(statement: sqlite.Statement, head: Head) needs { sqlite.Lib } fails { base.Error } {
+    statement.int(1, head.stream)?
+    statement.int(2, if head.late { 1 } else { 0 })?
+}

@@ -1,0 +1,168 @@
+/// Merging: four small segments of about the same size become one, so that an
+/// event is written again only a few times in its life.
+///
+///     30 40 35 38 events       become one of 143
+///     143 150 160 140 events   become one of 593
+///
+/// The one with the lowest id holds all events after that. The others stay as
+/// places that say where their events are now. So who follows the segments in
+/// the order they were packed still finds each event once.
+///
+/// We put the events of one segment after those of another and don't sort
+/// them, or places could not name a range. Events of one time may end up out
+/// of order that way, and a read puts them right by their arrivals.
+namespace records
+
+/// How many segments make one.
+priv const FAN_IN: u64 = 4
+
+/// Everything a commit needs to replace the members by one segment.
+struct Merge {
+    stream: i64
+    /// The lowest id of the members.
+    holder: i64
+    /// In the order of their events.
+    members: Vec<Member>
+    first_at: i64
+    last_at: i64
+    /// Events and holes.
+    held: i64
+    made: MadeSegment
+}
+
+@derive(Copy)
+struct Member {
+    id: i64
+    /// Where its events begin in the merged segment.
+    start: i64
+}
+
+/// Merges until no four small segments of a size are left. Returns how many
+/// segments went into others.
+fn Records.merge_stream(records: Records, stream: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let merged: u64 = 0
+    while true {
+        let small = records.small_segments(stream)?
+        let run = segments_to_merge(small)
+        if run.is_empty() { break }
+        // one that no longer reads is noted, and left out when we look again
+        let .Some(contents) = records.read_members(run)? else { continue }
+        records.merge_members(stream, run, contents)?
+        merged += FAN_IN - 1
+    }
+    merged
+}
+
+priv fn Records.small_segments(records: Records, stream: i64) -> Vec<SmallSegment> needs { sqlite.Lib } fails { base.Error } {
+    let most_held = (SEGMENT_EVENTS / FAN_IN).to_i64()
+    let most_weight = (SEGMENT_WEIGHT / FAN_IN).to_i64()
+    let small = records.file.read { mut c => try select_small_segments(mut c, stream, most_held, most_weight) }?
+    let broken = records.broken_segments()
+    [segment for segment in small if !broken.contains(segment.id)]
+}
+
+/// The next four to merge, or none. The smallest size goes first.
+fn segments_to_merge(small: Vec<SmallSegment>) -> Vec<SmallSegment> {
+    // the largest small segment has 4095 events
+    for size in 0..7 {
+        let same = [segment for segment in small if size_of(segment.held) == size]
+        let run = one_after_another(move same)
+        if run.len() == FAN_IN { return run }
+    }
+    []
+}
+
+/// The power of four that a number of events stays under: 1 to 3 is 1, 4 to 15
+/// is 2, 16 to 63 is 3.
+fn size_of(events: u64) -> u64 { (64 - events.leading_zeros() + 1) / 2 }
+
+/// Up to four segments that don't overlap in time, the earliest first.
+priv fn one_after_another(move segments: Vec<SmallSegment>) -> Vec<SmallSegment> {
+    segments.sort_by { a, b => if a.first_at != b.first_at { a.first_at.cmp(b.first_at) } else { a.id.cmp(b.id) } }
+    let run: Vec<SmallSegment> = []
+    for segment in segments {
+        if !run.is_empty() && segment.first_at < run[run.len() - 1].last_at { continue }
+        run.push(segment)
+        if run.len() == FAN_IN { break }
+    }
+    run
+}
+
+/// All events of the segments, one after another. Nothing if one of them no
+/// longer reads.
+fn Records.read_members(records: Records, run: Vec<SmallSegment>) -> Option<Contents> needs { sqlite.Lib } fails { base.Error } {
+    let members = records.file.read { mut c => try select_members(mut c, run) }?
+    let expander = Expander.take(records.zstds)
+    let contents = Contents.new()
+    for i in 0..run.len() {
+        if (try add_segment(mut contents, members[i], run[i].held, mut expander)).is_err() {
+            records.saw_broken_segment(run[i].id)
+            return .None
+        }
+    }
+    expander.give_back(records.zstds)
+    .Some(contents)
+}
+
+priv fn select_members(mut c: sqlite.Connection, run: Vec<SmallSegment>) -> Vec<SegmentBodies> needs { sqlite.Lib } fails { base.Error } {
+    let members: Vec<SegmentBodies> = []
+    for segment in run { members.push(select_segment(mut c, segment.id)?) }
+    members
+}
+
+/// Reads a whole segment. `held` is how many events and holes its row says it
+/// has.
+priv fn add_segment(mut contents: Contents, bodies: SegmentBodies, held: u64, mut expander: Expander) fails { base.Error } {
+    let shared = read_shared(bodies.shared, mut expander)?
+    let begin = contents.places()
+    for body in bodies.blocks {
+        expander.left = MOST_BLOCK_BYTES
+        let block = open_block(shared, body.id, body.body)?
+        let place = contents.places()
+        contents.add(block.events(mut expander)?)
+        for hole in block.holes()? { contents.holes.push(place + hole) }
+    }
+    if bodies.blocks.is_empty() {
+        // everything in it was deleted
+        for hole in 0..held { contents.holes.push(begin + hole) }
+    }
+    if contents.places() - begin != held { fail corrupt("a segment with another number of events than its row says") }
+}
+
+priv fn Records.merge_members(records: Records, stream: i64, run: Vec<SmallSegment>, contents: Contents) needs { sqlite.Lib } fails { base.Error } {
+    let zstd = records.zstds.take()
+    let made = make_segment(contents, mut zstd)
+    records.zstds.give_back(move zstd)
+    let _ = records.write(.Merge(Merge.of(stream, run, move made)), 0)?
+}
+
+fn Merge.of(stream: i64, run: Vec<SmallSegment>, move made: MadeSegment) -> Merge {
+    // the times of the members, not of the events: those of holes count for expiry
+    let merge = Merge { stream, holder: std.i64.MAX, members: [], first_at: std.i64.MAX, last_at: std.i64.MIN, held: 0, made }
+    for segment in run {
+        merge.members.push(Member { id: segment.id, start: merge.held })
+        merge.holder = std.num.min(merge.holder, segment.id)
+        merge.first_at = std.num.min(merge.first_at, segment.first_at)
+        merge.last_at = std.num.max(merge.last_at, segment.last_at)
+        merge.held += segment.held.to_i64()
+    }
+    merge
+}
+
+/// Runs inside the commit. Fails as a whole if a member changed meanwhile.
+fn apply_merge(mut c: sqlite.Connection, merge: Merge) needs { sqlite.Lib } fails { base.Error } {
+    for member in merge.members { delete_segment_contents(mut c, member.id)? }
+    insert_blocks_and_keys(mut c, merge.holder, merge.stream, merge.made)?
+    let holder_start: i64 = 0
+    for member in merge.members { if member.id == merge.holder { holder_start = member.start } }
+    // the holder's own places first, or the others' would move twice
+    move_places(mut c, merge.holder, merge.holder, holder_start)?
+    for member in merge.members {
+        if member.id == merge.holder { continue }
+        move_places(mut c, member.id, merge.holder, member.start)?
+        if !make_place(mut c, member.id, merge.holder, member.start)? { fail changed(member.id) }
+    }
+    if !rewrite_holder(mut c, merge, holder_start)? { fail changed(merge.holder) }
+}
+
+priv fn changed(segment: i64) -> base.Error { base.Error.new(.Internal, "segment $segment changed while it was merged") }

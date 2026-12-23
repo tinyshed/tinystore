@@ -1,0 +1,101 @@
+/// Making a segment: up to 16,384 events of a stream in the order of their
+/// times, cut into blocks. Packing and merging both end here.
+namespace records
+
+/// What the events of a segment may weigh.
+const SEGMENT_WEIGHT: u64 = 4_194_304
+
+/// A segment ready to write.
+struct MadeSegment {
+    first_at: i64
+    last_at: i64
+    events: u64
+    weight: u64
+    /// The row of what its blocks share.
+    shared: Vec<u8>
+    keys: Vec<KeyRow>
+    blocks: Vec<MadeBlock>
+}
+
+struct MadeBlock {
+    row: Row
+    filters: BlockFilters
+}
+
+/// The events that go into a segment, and the holes between them. A hole is
+/// the place of a deleted event. We keep it, so that others stay where they
+/// are.
+struct Contents {
+    events: Vec<Event>
+    arrivals: Vec<i64>
+    /// Counted among events and holes, in their order.
+    holes: Vec<u64>
+}
+
+fn Contents.new() -> Contents { Contents { events: [], arrivals: [], holes: [] } }
+
+/// Events and holes together.
+fn Contents.places(contents: Contents) -> u64 { contents.events.len() + contents.holes.len() }
+
+fn Contents.add(mut contents: Contents, move arrived: Vec<Arrived>) {
+    for one in move arrived {
+        let Arrived { arrival, event } = move one
+        contents.events.push(move event)
+        contents.arrivals.push(arrival)
+    }
+}
+
+/// The events must be in the order of their times.
+fn make_segment(contents: Contents, mut zstd: compress.Zstd) -> MadeSegment {
+    let events = contents.events.view_of()
+    let (shared, ids) = share(events)
+    let whole = Row.describing(events)
+    let made = MadeSegment {
+        first_at: whole.first_at
+        last_at: whole.last_at
+        events: events.len()
+        weight: whole.weight
+        shared: shared.to_row(mut zstd)
+        keys: keys_of(events)
+        blocks: []
+    }
+    let ends = cut_into_rows(events)
+    let holes = holes_of_blocks(ends, contents.holes)
+    let from: u64 = 0
+    for i in 0..ends.len() {
+        let to = ends[i]
+        let part = BlockPart {
+            events: events[from..to]
+            arrivals: contents.arrivals.view_of()[from..to]
+            names: ids.names.view_of()[from..to]
+            shapes: ids.shapes.view_of()[from..to]
+            contexts: ids.contexts.view_of()[from..to]
+            holes: holes[i].view_of()
+        }
+        made.blocks.push(MadeBlock { row: block_row(shared, part, mut zstd), filters: filters_of(events[from..to]) })
+        from = to
+    }
+    made
+}
+
+/// Gives each hole to the block it lies in. A block begins at its first event,
+/// so holes before that belong to the block before. The first block also gets
+/// those before all events:
+///
+///     places  _ a b _ _ c d _     two events a block
+///     blocks  [_ a b _ _] [c d _]    holes 0 3 4, and 2
+fn holes_of_blocks(ends: Vec<u64>, holes: Vec<u64>) -> Vec<Vec<u64>> {
+    let blocks: Vec<Vec<u64>> = [[] for _ in ends]
+    let block: u64 = 0
+    // the place where the current block begins
+    let begin: u64 = 0
+    for i in 0..holes.len() {
+        // with i holes before it, this hole has holes[i] - i events before it
+        while block + 1 < ends.len() && holes[i] - i > ends[block] {
+            begin = ends[block] + i
+            block += 1
+        }
+        blocks[block].push(holes[i] - begin)
+    }
+    blocks
+}

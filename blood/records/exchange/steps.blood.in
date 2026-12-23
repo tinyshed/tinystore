@@ -1,0 +1,110 @@
+/// The Blood side of the exchange, see `run.sh`. It copies the events of the
+/// Rust's store to one of its own, and asks what `src/main.rs` asks.
+namespace records
+
+priv const EXCHANGE: str = "/work/lanes/records-exchange"
+
+priv fn all_pages(records: Records) -> Vec<Found> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let all: Vec<Found> = []
+    let query = Query { limit: .Some(500) }
+    while true {
+        let page = records.page(query)?
+        query.after = page.next.clone()
+        let more = page.next.is_some()
+        all.append_move(move page.events)
+        if !more { break }
+    }
+    all
+}
+
+priv fn answers(records: Records) -> str needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let out = ""
+    for found in all_pages(records)? { out.push(one_line(found)) }
+    let hours_ago = [testing.START * 1_000_000 - 40 * AN_HOUR, testing.START * 1_000_000 - 30 * AN_HOUR]
+    let asked: Vec<Query> = [
+        Query {}
+        Query { min_level: .Some(Level { number: 4 }) }
+        Query { names: ["request", "log"] }
+        Query { conditions: [Condition.equals("user", "3")] }
+        Query { conditions: [Condition.one_of("user", ["1", "2"])] }
+        Query { conditions: [Condition.none_of("user", ["1"])] }
+        Query { conditions: [Condition.starts_with("route", "/p/1")] }
+        Query { text: .Some("SIGNED") }
+        Query { text: .Some("é") }
+        Query { conditions: [Condition.equals("user", "2")], min_level: .Some(Level { number: 0 }) }
+        Query { from: .Some(hours_ago[0]), to: .Some(hours_ago[1]) }
+    ]
+    for n in 0..asked.len() { out.push("count $n: ${records.count(asked[n])?}\n") }
+    let keys: Vec<str> = ["stream", "name", "level", "message", "host", "user", "route", "ok", "none", "big", "nowhere"]
+    for key in keys {
+        let queries: Vec<Query> = [Query {}, Query { min_level: .Some(Level { number: 4 }) }]
+        for query in queries {
+            let tops = ["${top.json} ${top.events}" for top in records.top(key, query)?]
+            out.push("top $key: ${std.text.join(tops, ", ")}\n")
+        }
+    }
+    out
+}
+
+/// Appends the events one by one, and packs now and then.
+priv fn copy_events(records: Records, all: Vec<Found>) needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let keep = std.time.nanos((365 * A_DAY).to_u64())
+    for n in 0..all.len() {
+        let e = all[n].event
+        let copy = NewEvent {
+            name: e.name.clone()
+            at: .Some(e.at)
+            id: e.id.clone()
+            level: e.level
+            message: e.message.clone()
+            fields: e.fields.clone()
+            context: e.context.clone()
+            trace: e.trace
+            span: e.span
+        }
+        let _ = records.stream(all[n].stream, StreamOptions { keep: .Some(keep) })?.append([copy])?
+        // the last few hundred wait, for the Rust to pack
+        if n % 211 == 0 && n + 400 < all.len() {
+            pass(AN_HOUR)
+            let _ = records.maintain()?
+        }
+    }
+}
+
+test "exchange: copy a store of rust" {
+    provide { testing.Services } {
+        pass(testing.START * 1_000_000 + AN_HOUR)
+        let rust = store.Store.open("$EXCHANGE/stores/rust-for-blood", store.Options {})?
+        defer rust.close()
+        let theirs = Records.open(rust)?
+        defer theirs.close()
+        std.sys.write_text("$EXCHANGE/blood-on-rust.txt", answers(theirs)?)?
+        let blood = store.Store.open("$EXCHANGE/stores/blood", store.Options { durability: .Os })?
+        defer blood.close()
+        let own = Records.open(blood)?
+        defer own.close()
+        copy_events(own, all_pages(theirs)?)?
+    }
+}
+
+test "exchange: go on with a store of rust" {
+    provide { testing.Services } {
+        pass(testing.START * 1_000_000 + 30 * A_DAY)
+        let rust = store.Store.open("$EXCHANGE/stores/rust-for-blood", store.Options {})?
+        defer rust.close()
+        let theirs = Records.open(rust)?
+        defer theirs.close()
+        let api = theirs.stream("api", StreamOptions {})?
+        for round in 0i64..6 {
+            let more: Vec<NewEvent> = []
+            for n in round * 100..round * 100 + 100 {
+                let at = testing.START * 1_000_000 + n * SECONDS
+                more.push(NewEvent { at: .Some(at), message: .Some("one more"), ..event_with("more", "{\"user\":${n % 6}}")? })
+            }
+            let _ = api.append(move more)?
+            pass(AN_HOUR)
+            let _ = theirs.maintain()?
+        }
+        std.sys.write_text("$EXCHANGE/blood-after.txt", answers(theirs)?)?
+    }
+}

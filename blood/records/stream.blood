@@ -1,0 +1,97 @@
+/// Streams: opening them, and how long they keep their events.
+namespace records
+
+/// Two weeks, unless an open says otherwise.
+priv const USUAL_KEEP_MILLIS: i64 = 1_209_600_000
+
+@derive(Copy)
+pub struct StreamOptions {
+    /// How long to keep events. The file remembers it, so an open without it
+    /// changes nothing.
+    pub keep: Option<std.time.Duration> = .None
+}
+
+/// What the file knows of a stream.
+struct StreamRow {
+    id: i64
+    name: str
+    /// In milliseconds. Nothing if nobody ever said.
+    keep: Option<i64>
+    /// The `keep` some part of this program asked for since it started.
+    asked: Option<i64> = .None
+}
+
+fn StreamRow.keep_nanos(row: StreamRow) -> i64 { (row.keep ?? USUAL_KEEP_MILLIS).saturating_mul(1_000_000) }
+
+/// A stream you can append to and read from. Get one from `Records.stream`.
+pub struct Stream {
+    priv records: view Records
+    priv id: i64
+    priv name: str
+}
+
+/// Opens a stream, and creates it the first time. Fails if another part of the
+/// program opened it with a different `keep`: one would shorten what the other
+/// relies on.
+pub fn Records.stream(records: Records, name: str, options: StreamOptions) -> Stream needs { sqlite.Lib } fails { base.Error } {
+    let id = try {
+        base.check_name(name)?
+        let keep = keep_millis(options)?
+        records.streams.with { mut streams => open_stream(records, mut streams, name, keep)? }
+    } catch { error => fail error.within("events $name") }
+    Stream { records, id, name: name.clone() }
+}
+
+fn Stream.keep(stream: Stream) -> i64 {
+    let row = stream.records.streams.with { mut streams => streams.get_cloned(stream.name) }
+    if row is .Some(row) { row.keep_nanos() } else { USUAL_KEEP_MILLIS * 1_000_000 }
+}
+
+/// How long every stream keeps its events, by its id, in nanoseconds.
+fn Records.keeps(records: Records) -> Map<i64, i64> {
+    let keeps: Map<i64, i64> = []
+    records.streams.with { mut streams => for row in streams.values_view() { keeps.insert(row.id, row.keep_nanos()) } }
+    keeps
+}
+
+fn by_name(move rows: Vec<StreamRow>) -> Map<str, StreamRow> {
+    let streams: Map<str, StreamRow> = []
+    for row in move rows { streams.insert(row.name.clone(), move row) }
+    streams
+}
+
+priv fn open_stream(records: Records, mut streams: Map<str, StreamRow>, name: str, keep: Option<i64>) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let .Some(row) = streams.get_cloned(name) else {
+        let .Stream(id) = records.write(.AddStream { name: name.clone(), keep }, name.len())? else { fail unexpected_answer() }
+        streams.insert(name.clone(), StreamRow { id, name: name.clone(), keep, asked: keep })
+        return id
+    }
+    let .Some(wanted) = keep else { return row.id }
+    if row.asked is .Some(asked) {
+        if asked != wanted {
+            fail base.Error.new(.Invalid, "keep ${span(wanted)}, where the stream is open with keep ${span(asked)}")
+        }
+    }
+    if row.keep != keep { let _ = records.write(.SetKeep { stream: row.id, keep: wanted }, 8)? }
+    streams.insert(name.clone(), StreamRow { id: row.id, name: name.clone(), keep, asked: keep })
+    row.id
+}
+
+/// `apply` and its caller disagree about what a write returns: a bug here.
+fn unexpected_answer() -> base.Error { base.Error.new(.Internal, "a write with another write's answer") }
+
+priv fn keep_millis(options: StreamOptions) -> Option<i64> fails { base.Error } {
+    let .Some(keep) = options.keep else { return .None }
+    let millis = keep.ns / 1_000_000
+    if millis <= 0 { fail base.Error.new(.Invalid, "a stream keeps its events for at least a millisecond") }
+    .Some(millis)
+}
+
+/// A span for people: 7d, 90s, 1500ms.
+priv fn span(millis: i64) -> str {
+    if millis % 86_400_000 == 0 { return "${millis / 86_400_000}d" }
+    if millis % 3_600_000 == 0 { return "${millis / 3_600_000}h" }
+    if millis % 60_000 == 0 { return "${millis / 60_000}m" }
+    if millis % 1000 == 0 { return "${millis / 1000}s" }
+    "${millis}ms"
+}
