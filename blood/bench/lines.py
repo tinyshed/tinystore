@@ -15,11 +15,23 @@ BLOOD = f"{HERE}/.."
 
 # Rust files of a part that hold only what the port leaves out.
 UNPORTED = {
-    "kv": ["locks/", "encrypted", "forward", "buffer", "fresh", "builds"],
-    "metrics": ["compare", "delete", "describe", "explain", "exposition", "instruments", "own", "prometheus", "recorder", "registry", "remote", "repeat", "replace", "system", "timer", "listing", "flush", "forward", "fuzzing", "spread", "rank"],
-    "records": [],
-    "search": [],
-    "sqlite": ["capture", "deferred", "division", "drafts", "given", "moment", "pages", "settle", "vacuum", "constraint", "prefix"],
+    "kv": ["locks/", "encrypted", "forward", "buffer", "fresh", "builds", "renewals", "batch"],
+    "metrics": [
+        "buckets", "budget", "compare", "describe", "explain", "exposition", "flush", "forward", "fuzzing", "grid", "held",
+        "instruments", "listing", "own", "page", "prometheus", "rank", "recorder", "registry_", "remote", "replace",
+        "spread", "system", "timer", "totals",
+    ],
+    "records": [
+        "ahead", "buffer", "carried", "delete", "fuzzing", "level", "lines", "logfmt", "logger", "outbox", "poll",
+        "sessions", "tail", "tx",
+    ],
+    "search": [
+        "aliases", "awaited", "clusters", "forward", "held", "hybrid", "layouts", "legacy", "many", "matches", "open",
+        "rabitq", "rebuild", "snippet", "synonyms", "table",
+    ],
+    "sqlite": [
+        "capture", "constraint", "deferred", "division", "drafts", "given", "moment", "pages", "prefix", "settle", "vacuum",
+    ],
     "compress": [],
 }
 

@@ -52,11 +52,19 @@ PowerShell on their way to `sh`.
       (15 pass), the rest in `notes/gaps.md`. The Rust has none of them.
 - [x] the Rust side of the benchmarks: `bench/rust`, scenes in `bench/scenes.md`,
       built by `bench/build-rust.sh`, every scene ran
-- [ ] the Blood side, `bench/*.blood`: kv done (`tools/b bench-kv`, `bench/quick-kv.sh`), the others as they get their API
-- [x] kv: read, committed, 99 tests; Neon reads the whole of it (`notes/reviews/kv-neon.md`)
-- [x] `testing`: the store every engine's tests open, once; kv uses it, the others were told
-- [ ] as slices land: read the code, Helium on files, Neon once on a whole engine
-- [ ] files read both ways: kv does (`bench/swap.sh kv`, both print the same after each has written); the others are to do
+- [x] the Blood side of the scenes, all four engines: every answer the same as the
+      Rust's on the first run (02:20). `bench/run.py`, `table.py`, `builds.py`,
+      `build-programs.sh`, `lines.py`
+- [x] kv: read, committed; Neon found 20 things, the agent fixed them, 114 tests
+- [x] files both ways: `bench/swap.sh kv`; `search/exchange/run.sh` and
+      `metrics/exchange/run.sh` by their agents
+- [x] `testing`: the store every engine's tests open
+- [x] search and metrics: committed at 02:40, all slices done
+- [ ] Neon reads search and metrics (since 02:35), then the same agents fix, as for kv:
+      `t3_thread_send` with the list, tests first
+- [ ] records: still being written; then Neon with `notes/reviews/records.md`
+- [ ] no C at all, on `bsqlite`: an agent since 02:45, `notes/briefs/bsqlite.md`. The
+      owner asked for it at 02:25. Through C it runs already: `bench/on-bsqlite.sh`
 - [ ] 06:45: agents stop, the lead reads the code
 - [ ] last: rename `Connection.batch` to `exec`, since it runs one statement
 - [ ] benchmarks, the tables, the report to the owner
@@ -73,6 +81,10 @@ thread. Thread ids are `thread:` + `delegated-task:command%3Amcp%3A4043ddd2-7bbe
 | metrics, `compress` | `6327044b-9bbe-4efc-be9e-e6d01afb8fa0` |
 | records             | `c658480d-8b25-4fb5-a7b3-28ae4d87c00a` |
 | search              | `1f61a02d-b69d-4370-8305-2e03889bdfe2` |
+
+The fifth, without C, has a thread of its own: `thread:` +
+`delegated-task:command%3Amcp%3A8c175fa5-e053-47d3-97f4-34019bf11f9c%3Adelegate-task%3A`
++ `d1f681f4-6bbd-4e99-acab-5da509517d50`.
 
 Reviews go to HOME, provider `antigravity`, project tinystore there:
 `1a6d6164-7187-4a3f-8fd6-7827e896f7db`.
@@ -94,6 +106,10 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
 - **SQLite takes our locks**, in `sqlite/shim.c`: with its own, 8 readers were
   nine times slower than the Rust. With ours and a kept `rollback`, a point read
   is level with it (a first look at 02:00, agents running beside).
+- **glibc's allocator is half of some differences**: it gives memory back after each
+  read. `run.py` runs `rust@kept` with that turned off, to tell the language from
+  the allocator. See `notes/rust.md`.
+- **Search**: the Rust's `maintain` is our `optimize`.
 - **The scenes must be fair**: in the Rust, bytes are `kv::Bytes`; `Vec<u8>` is
   JSON there and made it look eight times slower.
 - A C call holds its thread of the pool: a run with 64 callers sets
@@ -107,4 +123,7 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
   `a_command_runs_while_it_holds_the_key…` failed once on a slow Windows runner.
   The first hold lasts 4 s and each try beside it starts a process, so the tries
   can miss it. Have the hold last until the test has seen the refusal.
+- Branch `kv-finds`, a worktree at `.scratch/kv-finds`: a rate limit's overflow on a
+  damaged time, and a metrics read that allocates once. `just t kv` and `just t
+  metrics` pass; `just quick` still to run. Not pushed: ask the owner.
 - What the port found for the Rust: `notes/rust.md`.
