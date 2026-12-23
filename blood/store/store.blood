@@ -1,0 +1,55 @@
+/// A store is a directory that one program uses at a time.
+///
+/// Open it first, then open engines on it, and close them in reverse order:
+///
+///     let store = store.Store.open("data", store.Options {})?
+///     defer store.close()
+///     let kv = kv.Kv.open(store)?
+///     defer kv.close()
+namespace store
+
+@derive(Copy)
+pub struct Options {
+    pub durability: sqlite.Durability = .Full
+}
+
+pub linear struct Store {
+    priv dir: str
+    priv options: Options
+    /// While this file is open and locked, no other program can open the store.
+    priv lock: std.os.Fd
+}
+
+/// Opens the directory, creating it if needed. Fails with `InUse` if another
+/// program has it open, the Rust version included.
+pub fn Store.open(dir: str, options: Options) -> Store needs { std.sys.Fs, std.os.Libc } fails { base.Error } {
+    let path = std.path.join(dir, "LOCK")
+    let lock = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.open(path, .ReadWriteCreate)?
+    } catch { std.sys.IoError { kind, .. } => fail base.Error.new(.Io, "store $dir").because("$kind") }
+    try { std.os.flock(lock, .ExclusiveNonBlocking)? } catch {
+        std.os.Errno { .. } => {
+            std.sys.Fs.close_quiet(move lock)
+            fail base.Error.new(.InUse, "store $dir")
+        }
+    }
+    Store { dir: dir.clone(), options, lock }
+}
+
+/// Lets other programs in. Close the engines first.
+pub fn Store.close(move store: Store) needs { std.sys.Fs } {
+    let Store { lock, .. } = move store
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Opens an engine's file. `W` and `R` are the engine's writes and their
+/// answers, see `sqlite.File`.
+pub fn Store.open_file<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    store: Store,
+    name: str,
+    config: sqlite.Config,
+) -> sqlite.File<W, R> needs { sqlite.Lib } fails { base.Error } {
+    let path = std.path.join(store.dir, name)
+    sqlite.File.open(move path, sqlite.Config { durability: store.options.durability, ..config })?
+}

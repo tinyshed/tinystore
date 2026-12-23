@@ -1,7 +1,39 @@
 #!/bin/sh
-# blood for one lane: `b kv test kv` keeps its store in /work/store/kv, since a
-# store on the checkout's Windows mount made a run three times as long, and two
-# agents in one store would wait on each other.
+# Runs blood on one package: `b kv test kv`, `b kv check kv`, `b kv lint kv`.
+#
+# It copies the package and what it stands on to /work/lanes/kv and works
+# there. So a half-written file in another package can't break your run, and
+# builds don't wait for the slow Windows folder.
+#
+# Edit the files in the checkout, not the copy: the copy is replaced each time.
+set -e
 lane=$1
 shift
-cd /src/blood && mkdir -p /work/store && exec blood --db "/work/store/$lane" "$@"
+case $lane in
+    base) packages="base" ;;
+    sqlite) packages="base sqlite" ;;
+    store) packages="base sqlite store" ;;
+    compress) packages="base compress" ;;
+    kv) packages="base sqlite store kv" ;;
+    records | metrics | search) packages="base sqlite store compress $lane" ;;
+    all) packages="base sqlite store compress kv records metrics search bench" ;;
+    *) echo "b: no lane $lane" >&2; exit 2 ;;
+esac
+from=/src/blood
+to=/work/lanes/$lane
+mkdir -p "$to"
+members=
+for package in $packages; do
+    [ -d "$from/$package" ] || continue
+    rm -rf "${to:?}/$package"
+    mkdir "$to/$package"
+    # sqlite3.c is nine megabytes and already built into the library
+    tar -C "$from/$package" --exclude=sqlite3.c -cf - . | tar -C "$to/$package" -xf -
+    members="$members\"$package\", "
+done
+printf 'Workspace { members: [%s], toolchain: "0.0.21" }\n' "${members%, }" > "$to/workspace.blood"
+cp "$from/bandage.toml" "$to/"
+if [ "$lane" = all ]; then cat "$from/bandage-engines.toml" >> "$to/bandage.toml"; fi
+cd "$to"
+if [ "$1" = bandage ]; then exec /work/bandage "$lane"; fi
+exec blood "$@"

@@ -1,0 +1,10 @@
+/// Numbers over time: the metrics engine.
+Package {
+    name: "metrics"
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "compress" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true }
+    ]
+}

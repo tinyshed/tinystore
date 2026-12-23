@@ -1,0 +1,10 @@
+/// Events and logs, kept in order of time: the records engine.
+Package {
+    name: "records"
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "compress" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true }
+    ]
+}

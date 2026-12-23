@@ -1,0 +1,27 @@
+namespace store
+
+test "a store open in one place cannot be opened in another" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("data")?
+        let first = Store.open(path, Options {})?
+        let second = try Store.open(path, Options {})
+        let kind = match move second {
+            .Ok(opened) => { opened.close(); Option<base.Kind>.None }
+            .Err(error) => Option<base.Kind>.Some(error.kind)
+        }
+        assert kind == .Some(base.Kind.InUse)
+        first.close()
+        let again = Store.open(path, Options {})?
+        again.close()
+    }
+}
+
+test "the clock can be moved by hand" {
+    provide { std.sys.Clock.Test } {
+        let before = now_millis()
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert now_millis() - before == 5000
+    }
+}

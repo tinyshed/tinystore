@@ -1,0 +1,7 @@
+/// The directory all the data lives in. Engines open their files through it.
+Package {
+    name: "store"
+    deps: [Dep { name: "base" }, Dep { name: "sqlite", allow_ffi: true }]
+    // For `flock`, which std only has as a plain system call.
+    ffi: Ffi {}
+}

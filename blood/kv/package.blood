@@ -1,0 +1,5 @@
+/// Small values by key: the kv engine.
+Package {
+    name: "kv"
+    deps: [Dep { name: "base" }, Dep { name: "sqlite", allow_ffi: true }, Dep { name: "store", allow_ffi: true }]
+}

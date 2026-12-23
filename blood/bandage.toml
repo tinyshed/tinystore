@@ -1,4 +1,4 @@
-# each may use only the ones after it: an engine never names another engine
+# Each may use only the ones after it.
 layers = ["store", "sqlite", "base"]
 
 [[boundary]]

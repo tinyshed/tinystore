@@ -1,0 +1,10 @@
+/// Finding documents by their words: the search engine.
+Package {
+    name: "search"
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "compress" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true }
+    ]
+}

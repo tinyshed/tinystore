@@ -1,0 +1,23 @@
+# Added to bandage.toml when all engines are checked together: `b all bandage`.
+
+# Engines don't know about each other. What two of them need goes into a
+# package below them.
+[[boundary]]
+to = "kv"
+only_from = ["kv", "bench"]
+reason = "engines don't know about each other"
+
+[[boundary]]
+to = "records"
+only_from = ["records", "bench"]
+reason = "engines don't know about each other"
+
+[[boundary]]
+to = "metrics"
+only_from = ["metrics", "bench"]
+reason = "engines don't know about each other"
+
+[[boundary]]
+to = "search"
+only_from = ["search", "bench"]
+reason = "engines don't know about each other"

@@ -1,0 +1,9 @@
+/// The current time. All engines ask here, so a test can set it.
+namespace store
+
+/// Milliseconds since 1970. In tests provide `std.sys.Clock.Test` to move time
+/// by hand.
+pub fn now_millis() -> i64 needs { std.sys.Clock } { now_nanos() / 1_000_000 }
+
+/// Nanoseconds since 1970.
+pub fn now_nanos() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
