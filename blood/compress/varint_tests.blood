@@ -1,0 +1,64 @@
+namespace compress
+
+test "what is written reads back and nothing is left" {
+    let out: Vec<u8> = []
+    let numbers: Vec<i64> = [0, 1, -1, 63, -64, 64, 1i64 << 40, std.i64.MAX, std.i64.MIN]
+    for number in numbers { put_int(mut out, number) }
+    put_count(mut out, 300)
+    put_count(mut out, std.u64.MAX)
+    put_text(mut out, "café")
+    out.push_u64_le(0x0102_0304_0506_0708)
+    let reader = Reader.of(out)
+    for number in numbers { assert reader.int() == number }
+    assert reader.count(300) == 300
+    assert reader.uvarint() == std.u64.MAX
+    assert reader.text(16) == "café"
+    assert reader.word() == 0x0102_0304_0506_0708
+    reader.finish()?
+}
+
+priv fn failure_of(reader: Reader) -> str {
+    try { reader.finish()?; "no failure" } catch { error => "$error" }
+}
+
+test "a length past its bound or its bytes names what broke" {
+    let out: Vec<u8> = []
+    put_text(mut out, "four")
+    let bounded = Reader.of(out)
+    let _ = bounded.text(3)
+    assert failure_of(bounded) == "a count past its bound: corrupt"
+    let short = Reader.of(out.view_of()[..3])
+    let _ = short.text(16)
+    assert failure_of(short) == "a row ends inside a value: corrupt"
+    let left = Reader.of(out)
+    let _ = left.byte()
+    assert failure_of(left) == "bytes after a row's last value: corrupt"
+    let cut = Reader.of(b"\x80\x80\x80")
+    let _ = cut.uvarint()
+    assert failure_of(cut) == "a row ends inside a value: corrupt"
+    let wide = Reader.of(b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02")
+    let _ = wide.uvarint()
+    assert failure_of(wide) == "a count of more than 64 bits: corrupt"
+}
+
+test "several parts of a row can be held at once" {
+    let row: Vec<u8> = b"abcd"
+    let reader = Reader.of(row)
+    let first = reader.part(2)
+    let second = reader.part(1)
+    assert reader.rest() == b"d"
+    assert first.of(row) == b"ab" && second.of(row) == b"c"
+    reader.finish()?
+}
+
+/// Rows end with the checksum zlib uses. `std` has it, so we only check that
+/// it is the same one, and that it can go on over a second piece.
+test "the checksum is zlibs" {
+    assert std.hash.crc32(b"123456789") == 0xcbf4_3926
+    assert std.hash.crc32(b"") == 0
+    let data: Vec<u8> = [n.to_u8() for n in 0..100]
+    for cut in 0..data.len() {
+        let whole = data.view_of()
+        assert std.hash.crc32_from(std.hash.crc32(whole[..cut]), whole[cut..]) == std.hash.crc32(whole)
+    }
+}

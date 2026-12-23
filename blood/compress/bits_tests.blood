@@ -1,0 +1,102 @@
+namespace compress
+
+/// Numbers that look random and are the same on every run. As in the Rust.
+@overflow(wrap)
+priv fn scattered(n: u64) -> u64 { n * 0x9e37_79b9_7f4a_7c15 }
+
+test "values of every width come back in the bytes their bits take" {
+    let widths: Vec<u64> = [0, 1, 3, 7, 8, 13, 31, 32, 63, 64]
+    for width in widths {
+        let values: Vec<u64> = [scattered(n) & std.u64.mask_below(width) for n in 0..37]
+        let packed: Vec<u8> = []
+        pack(mut packed, values, width)
+        assert packed.len() == packed_len(37, width)
+        assert unpack(packed, 37, width) == values
+    }
+}
+
+test "fields of every width read back and end on zero padding" {
+    let bits = BitWriter.onto([])
+    for width in 0..65 {
+        let most = std.u64.mask_below(width)
+        bits.write(most, width)
+        bits.write(most / 3, width)
+        bits.write(0, width)
+    }
+    let bytes = BitWriter.finish(move bits)
+    let reader = BitReader.of(bytes)
+    for width in 0..65 {
+        let most = std.u64.mask_below(width)
+        assert reader.read(width) == most
+        assert reader.read(width) == most / 3
+        assert reader.read(width) == 0
+    }
+    assert reader.is_finished()
+}
+
+test "a value wider than its field does not spill into the next" {
+    let bits = BitWriter.onto([])
+    bits.write(0xff, 3)
+    bits.write(0, 5)
+    assert BitWriter.finish(move bits) == [7u8]
+}
+
+test "bits read past their end are zeros and said" {
+    let reader = BitReader.of(b"\xff")
+    assert reader.read(8) == 0xff && !reader.is_short()
+    assert reader.read(3) == 0 && reader.is_short()
+    let ones = BitReader.of(b"\xff\xff\xff")
+    let _ = read_rice(mut ones, 0)
+    assert ones.is_short()
+}
+
+test "a reader that left a field or found padding not zero has not finished" {
+    let packed: Vec<u8> = []
+    pack(mut packed, [5, 6, 7], 3)
+    let early = BitReader.of(packed)
+    let _ = early.read(3)
+    assert !early.is_finished()
+    let padded = BitReader.of(b"\x80")
+    let _ = padded.read(3)
+    assert !padded.is_finished()
+    // A field inside the padding reads zeros, one past the last byte is short.
+    let past = BitReader.of(packed)
+    for _ in 0..6 { let _ = past.read(3) }
+    assert past.is_short() && !past.is_finished()
+}
+
+priv fn ones_one_by_one(mut bits: BitReader, most: u64) -> u64 {
+    let ones: u64 = 0
+    while ones < most && bits.read(1) == 1 { ones += 1 }
+    ones
+}
+
+priv fn runs_of_ones() -> Vec<u8> {
+    let lengths: Vec<u64> = [n for n in 0..41]
+    lengths.append_copy([0, 63, 64, 1, 100, 7])
+    let bits = BitWriter.onto([])
+    for length in lengths {
+        for _ in 0..length { bits.write(1, 1) }
+        bits.write(0, 1)
+        bits.write(0b101, 3)
+    }
+    BitWriter.finish(move bits)
+}
+
+test "a run of ones reads as it does a bit at a time whole or cut anywhere" {
+    let coded = runs_of_ones()
+    let limits: Vec<u64> = [1, 5, 32, 63]
+    let same = true
+    for cut in 0..coded.len() + 1 {
+        for most in limits {
+            let counted = BitReader.of(coded.view_of()[..cut])
+            let slow = BitReader.of(coded.view_of()[..cut])
+            for _ in 0..80 {
+                same = same && counted.read_ones(most) == ones_one_by_one(mut slow, most)
+                same = same && counted.read(3) == slow.read(3) && counted.is_short() == slow.is_short()
+            }
+            same = same && counted.is_finished() == slow.is_finished()
+        }
+    }
+    assert same
+}

@@ -1,0 +1,60 @@
+namespace compress
+
+@overflow(wrap)
+priv fn scattered_rice(n: u64) -> u64 { n * 0x9e37_79b9_7f4a_7c15 }
+
+priv fn write_all(values: [u64], k: u64) -> Vec<u8> {
+    let bits = BitWriter.onto([])
+    for value in values { write_rice(mut bits, value, k) }
+    BitWriter.finish(move bits)
+}
+
+test "a rice code gives back any value at any parameter in the bits its cost says" {
+    let values: Vec<u64> = [0, 1, 5, 13, 31, 32, 1000, 1_000_000, 0xffff_ffff, std.u64.MAX, 1u64 << 63]
+    for n in 0..40u64 { values.push(scattered_rice(n) >> n) }
+    let cost = RiceCost.of(values)
+    for k in 0..64u64 {
+        let coded = write_all(values, k)
+        assert coded.len() == (cost.bits(k) + 7) / 8
+        let reader = BitReader.of(coded)
+        let read: Vec<u64> = [read_rice(mut reader, k) for _ in 0..values.len()]
+        assert !reader.is_short() && read == values
+    }
+}
+
+priv fn rice_field_by_field(mut bits: BitReader, k: u64) -> u64 {
+    let ones: u64 = 0
+    while ones < 32 && bits.read(1) == 1 { ones += 1 }
+    if ones == 32 { bits.read(64) } else { (ones << k) | bits.read(k) }
+}
+
+test "a rice code cut anywhere reads as it does a field at a time" {
+    let values: Vec<u64> = [scattered_rice(n) >> (n * 7 % 64) for n in 0..60]
+    values.push(0)
+    values.push(std.u64.MAX)
+    let parameters: Vec<u64> = [0, 1, 7, 11, 31, 32, 33, 62, 63]
+    let same = true
+    for k in parameters {
+        let coded = write_all(values, k)
+        for cut in 0..coded.len() + 1 {
+            let whole = BitReader.of(coded.view_of()[..cut])
+            let slow = BitReader.of(coded.view_of()[..cut])
+            for _ in 0..values.len() {
+                same = same && read_rice(mut whole, k) == rice_field_by_field(mut slow, k)
+                same = same && whole.is_short() == slow.is_short()
+            }
+            same = same && whole.is_finished() == slow.is_finished()
+        }
+    }
+    assert same
+}
+
+test "the cheapest parameter is priced and not guessed from the mean" {
+    let values: Vec<u64> = [0 for _ in 0..14]
+    values.append_copy([1_000_000, 1_000_000])
+    assert RiceCost.of(values).cheapest() == RiceChoice { k: 0, bits: 206 }
+    assert RiceCost.of(values).bits(16) == 302
+    assert RiceCost.of([]).cheapest() == RiceChoice { k: 0, bits: 0 }
+    let steady: Vec<u64> = [1000 + n % 7 for n in 0..100]
+    assert RiceCost.of(steady).cheapest().k == 9
+}

@@ -1,0 +1,107 @@
+/// Rice codes: small numbers take few bits, and any number can still be
+/// written. Good for a list of mostly small differences.
+///
+/// A code has one parameter `k` for the whole list. The number without its low
+/// `k` bits is written as that many ones and a zero, then the `k` bits follow:
+///
+///     k=2   5 -> 1 0 01     0 -> 0 00     13 -> 111 0 01
+namespace compress
+
+/// A number that would need this many ones is written as 32 ones and then its
+/// own 64 bits.
+priv const ESCAPE: u64 = 32
+
+/// Appends `value`. `k` is at most 63.
+@inline
+pub fn write_rice(mut bits: BitWriter, value: u64, k: u64) {
+    let ones = value >> k
+    if ones < ESCAPE {
+        // The zero after the ones is written with them.
+        bits.write(std.u64.mask_below(ones), ones + 1)
+        bits.write(value, k)
+    } else {
+        bits.write(std.u64.MAX, ESCAPE)
+        bits.write(value, 64)
+    }
+}
+
+@inline
+pub fn read_rice(mut bits: BitReader, k: u64) -> u64 {
+    let word = bits.peek()
+    let ones = (~word).trailing_zeros()
+    let width = ones + 1 + k
+    if ones >= ESCAPE || width > 64 { return read_long_rice(mut bits, k) }
+    bits.skip(width)
+    (ones << k) | ((word >> (ones + 1)) & std.u64.mask_below(k))
+}
+
+/// A code that does not fit in one word, or an escaped number.
+priv fn read_long_rice(mut bits: BitReader, k: u64) -> u64 {
+    let ones = bits.read_ones(ESCAPE)
+    if ones == ESCAPE { bits.read(64) } else { (ones << k) | bits.read(k) }
+}
+
+/// Tells how many bits a list takes for every `k`, without writing it.
+///
+/// Numbers are grouped by how many bits long they are. For a group longer than
+/// `k` by one to five bits we need the sum of `number >> k`, so we add those
+/// five sums up on the way. Longer ones are escaped and always take 96 bits.
+pub struct RiceCost {
+    priv counts: [u64; 65]
+    /// `sums[length * SHIFTS + above]`: the numbers of this length, each cut
+    /// to its top `above` bits, added up.
+    priv sums: [u64; 390]
+    priv longest: u64
+}
+
+priv const SHIFTS: u64 = 6
+
+pub fn RiceCost.of(values: [u64]) -> RiceCost {
+    let cost = RiceCost { counts: [0; 65], sums: [0; 390], longest: 0 }
+    for value in values {
+        let length = 64 - value.leading_zeros()
+        cost.counts[length] += 1
+        cost.longest = std.num.max(cost.longest, length)
+        for above in 1..std.num.min(length + 1, SHIFTS) {
+            cost.sums[length * SHIFTS + above] += value >> (length - above)
+        }
+    }
+    cost
+}
+
+/// The bits the whole list takes with this `k`.
+pub fn RiceCost.bits(cost: RiceCost, k: u64) -> u64 {
+    let total: u64 = 0
+    for length in 0..cost.longest + 1 {
+        let count = cost.counts[length]
+        total += if length <= k {
+            count * (1 + k)
+        } else if length < k + SHIFTS {
+            cost.sums[length * SHIFTS + length - k] + count * (1 + k)
+        } else {
+            count * (ESCAPE + 64)
+        }
+    }
+    total
+}
+
+@derive(Copy, Eq)
+pub struct RiceChoice {
+    pub k: u64
+    pub bits: u64
+}
+
+/// The `k` that takes the fewest bits, the smallest one if several do.
+///
+/// Don't guess it from the average: a few large numbers pull that up. For
+/// fourteen zeros and 1000000 twice, `k = 0` takes 206 bits and `k = 16`, which
+/// the average suggests, takes 302.
+pub fn RiceCost.cheapest(cost: RiceCost) -> RiceChoice {
+    let best = RiceChoice { k: 0, bits: cost.bits(0) }
+    // More than the longest number has never pays off.
+    for k in 1..std.num.min(cost.longest, 63) + 1 {
+        let bits = cost.bits(k)
+        if bits < best.bits { best = RiceChoice { k, bits } }
+    }
+    best
+}

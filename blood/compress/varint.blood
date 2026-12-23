@@ -1,0 +1,177 @@
+/// Numbers that take as many bytes as they need, and a reader for rows made of
+/// them.
+namespace compress
+
+/// Appends a number, 7 bits a byte, the lowest first. Under 128 it is one byte.
+@inline
+pub fn put_count(mut out: Vec<u8>, count: u64) {
+    let left = count
+    while left >= 0x80 {
+        out.push(left.to_u8() | 0x80)
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+/// Appends a number that may be negative. Small ones of either sign are short.
+@inline
+pub fn put_int(mut out: Vec<u8>, value: i64) { put_count(mut out, fold(value)) }
+
+/// Appends a text with its length in front.
+pub fn put_text(mut out: Vec<u8>, text: str) {
+    put_count(mut out, text.len())
+    out.push_bytes(text)
+}
+
+/// Turns 0, -1, 1, -2, 2 into 0, 1, 2, 3, 4, so that a small negative number
+/// becomes a small positive one.
+@inline
+pub fn fold(value: i64) -> u64 { ((value << 1) ^ (value >> 63)).to_u64() }
+
+@inline
+pub fn unfold(value: u64) -> i64 { (value >> 1).to_i64() ^ -((value & 1).to_i64()) }
+
+/// Reads a row's bytes from start to end.
+///
+/// Reads never fail one by one. The first bad one stops the reader, and all
+/// after it return zeros and empty slices. Call `finish` at the end: it fails
+/// with what was wrong first. Never use a length you read without a limit.
+pub struct Reader {
+    priv data: [u8]
+    priv at: u64
+    /// What went wrong first, or empty.
+    priv broken: str
+}
+
+pub fn Reader.of(data: [u8]) -> Reader { Reader { data, at: 0, broken: "" } }
+
+/// Stops the reader. Call it when a value reads fine but makes no sense.
+@cold
+pub fn Reader.stop(mut r: Reader, why: str) {
+    if r.broken.is_empty() { r.broken = why.clone() }
+    r.at = r.data.len()
+}
+
+pub fn Reader.byte(mut r: Reader) -> u8 {
+    if r.at == r.data.len() {
+        r.stop("a row ends inside a value")
+        return 0
+    }
+    let byte = r.data[r.at]
+    r.at += 1
+    byte
+}
+
+/// Where some bytes lie in a row.
+@derive(Copy)
+pub struct Part {
+    priv from: u64
+    priv to: u64
+}
+
+/// The bytes themselves. Pass the same `data` the reader got.
+pub fn Part.of(part: Part, data: [u8]) -> [u8] { data[part.from..part.to] }
+
+/// Skips `length` bytes and remembers where they are. Use it to hold several
+/// pieces of a row at once: a slice from `take` blocks the reader while you
+/// use it, a part does not.
+pub fn Reader.part(mut r: Reader, length: u64) -> Part {
+    if length > r.left() {
+        r.stop("a row ends inside a value")
+        return Part { from: r.at, to: r.at }
+    }
+    r.at += length
+    Part { from: r.at - length, to: r.at }
+}
+
+/// Everything read since the reader was at `from`.
+pub fn Reader.part_since(r: Reader, from: u64) -> Part { Part { from, to: r.at } }
+
+/// The bytes of a part, when you don't have the row itself at hand.
+pub fn Reader.look_at(r: Reader, part: Part) -> [u8] { r.data[part.from..part.to] }
+
+/// The next `length` bytes.
+pub fn Reader.take(mut r: Reader, length: u64) -> [u8] {
+    let part = r.part(length)
+    r.look_at(part)
+}
+
+/// Bytes with their length in front, at most `most` of them.
+pub fn Reader.counted(mut r: Reader, most: u64) -> [u8] {
+    let length = r.count(most)
+    r.take(length)
+}
+
+/// All bytes that are left.
+pub fn Reader.rest(mut r: Reader) -> [u8] {
+    let left = r.left()
+    r.take(left)
+}
+
+/// Where the next read starts, counted from the first byte.
+pub fn Reader.at(r: Reader) -> u64 { r.at }
+
+/// How many bytes are left.
+pub fn Reader.left(r: Reader) -> u64 { r.data.len() - r.at }
+
+/// A number of any size.
+@inline
+pub fn Reader.uvarint(mut r: Reader) -> u64 {
+    if r.at < r.data.len() && r.data[r.at] < 0x80 {
+        r.at += 1
+        return r.data[r.at - 1].to_u64()
+    }
+    r.long_uvarint()
+}
+
+priv fn Reader.long_uvarint(mut r: Reader) -> u64 {
+    let count: u64 = 0
+    for i in 0..10 {
+        let byte = r.byte().to_u64()
+        // Nine bytes hold 63 bits, so the tenth may only add one more.
+        if i == 9 && byte > 1 { break }
+        count |= (byte & 0x7f) << (i * 7)
+        if byte < 0x80 { return count }
+    }
+    r.stop("a count of more than 64 bits")
+    0
+}
+
+/// A number that is at most `most`.
+pub fn Reader.count(mut r: Reader, most: u64) -> u64 {
+    let count = r.uvarint()
+    if count <= most { return count }
+    r.stop("a count past its bound")
+    0
+}
+
+pub fn Reader.int(mut r: Reader) -> i64 { unfold(r.uvarint()) }
+
+/// Eight bytes as one number, the lowest first.
+pub fn Reader.word(mut r: Reader) -> u64 {
+    if r.left() < 8 {
+        r.stop("a row ends inside a value")
+        return 0
+    }
+    r.at += 8
+    std.bytes.load_u64_le(r.data, r.at - 8)
+}
+
+/// A text of at most `most` bytes.
+pub fn Reader.text(mut r: Reader, most: u64) -> str {
+    let bytes = r.counted(most)
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => { r.stop("text that is not UTF-8"); "" }
+    }
+}
+
+/// Fails if something went wrong so far. Bytes may still be left.
+pub fn Reader.check(r: Reader) fails { base.Error } {
+    if !r.broken.is_empty() { fail base.Error.new(.Corrupt, r.broken.clone()) }
+}
+
+/// Fails if something went wrong or if bytes are left over.
+pub fn Reader.finish(r: Reader) fails { base.Error } {
+    r.check()?
+    if r.at < r.data.len() { fail base.Error.new(.Corrupt, "bytes after a row's last value") }
+}

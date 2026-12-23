@@ -1,0 +1,41 @@
+namespace compress
+
+priv fn error_of(outcome: Result<Vec<u8>, base.Error>) -> base.Kind {
+    match outcome { .Ok(_) => .Internal, .Err(error) => error.kind }
+}
+
+test "a frame reads back within its bound and not past it" {
+    let plain: Vec<u8> = [(n % 7).to_u8() for n in 0..4000]
+    let zstd = Zstd.new()
+    let frame = zstd.squeeze(plain)
+    assert frame.len() < plain.len()
+    assert zstd.expand(frame, plain.len())? == plain
+    assert error_of(try zstd.expand(frame, plain.len() - 1)) == .Corrupt
+    assert error_of(try zstd.expand(frame.view_of()[..frame.len() - 1], 8192)) == .Corrupt
+    // and it works again after a failure
+    assert zstd.expand(frame, plain.len())? == plain
+}
+
+test "frames of any length read back" {
+    let zstd = Zstd.new()
+    for length in 0..300u64 {
+        let same: Vec<u8> = [7u8 for _ in 0..length]
+        let mixed: Vec<u8> = [(n * n % 11).to_u8() for n in 0..length]
+        assert zstd.expand(zstd.squeeze(same), length)? == same
+        assert zstd.expand(zstd.squeeze(mixed), length)? == mixed
+    }
+}
+
+test "a pool hands out what it was given back" {
+    let pool = ZstdPool.new()
+    defer pool.close()
+    let plain: Vec<u8> = [(n % 7).to_u8() for n in 0..4000]
+    for _ in 0..20 {
+        let one = pool.take()
+        let other = pool.take()
+        assert one.expand(other.squeeze(plain), 4000)? == plain
+        pool.give_back(move one)
+        pool.give_back(move other)
+    }
+    pool.clear()
+}

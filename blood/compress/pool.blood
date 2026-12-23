@@ -1,0 +1,31 @@
+/// Compressors to share between threads. Each keeps tables that take longer to
+/// set up than a small row takes to compress.
+///
+///     let zstd = pool.take()
+///     defer pool.give_back(move zstd)
+namespace compress
+
+pub linear struct ZstdPool { priv idle: Mutex<Vec<Zstd>> }
+
+/// How many wait for the next caller. More than this are let go.
+priv const MOST_IDLE: u64 = 8
+
+pub fn ZstdPool.new() -> ZstdPool { ZstdPool { idle: Mutex.new([]) } }
+
+pub fn ZstdPool.take(pool: ZstdPool) -> Zstd {
+    if pool.idle.with({ mut idle => idle.try_pop() }) is .Some(zstd) { return zstd }
+    Zstd.new()
+}
+
+pub fn ZstdPool.give_back(pool: ZstdPool, move zstd: Zstd) {
+    pool.idle.with { mut idle => if idle.len() < MOST_IDLE { idle.push(move zstd) } }
+}
+
+/// Frees the memory of those that wait. Call it when there is no more work for
+/// a while.
+pub fn ZstdPool.clear(pool: ZstdPool) { pool.idle.with { mut idle => idle.clear() } }
+
+pub fn ZstdPool.close(move pool: ZstdPool) {
+    let ZstdPool { idle } = move pool
+    let _ = Mutex.into_inner(move idle)
+}

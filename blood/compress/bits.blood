@@ -1,0 +1,138 @@
+/// Numbers packed bit by bit, the lowest bit first, so that a value that needs
+/// 3 bits takes 3 bits. Written with a `BitWriter`, read with a `BitReader`.
+namespace compress
+
+/// Collects bits and appends them to a byte buffer, eight bytes at a time.
+///
+///     let bits = BitWriter.onto(move out)
+///     bits.write(5, 3)
+///     out = BitWriter.finish(move bits)
+pub struct BitWriter {
+    priv out: Vec<u8>
+    /// Bits not in `out` yet. There are `held` of them, never 64.
+    priv word: u64
+    priv held: u64
+}
+
+/// Continues after what `out` already has.
+pub fn BitWriter.onto(move out: Vec<u8>) -> BitWriter { BitWriter { out, word: 0, held: 0 } }
+
+/// Appends the low `width` bits of `value`, at most 64.
+@inline
+pub fn BitWriter.write(mut w: BitWriter, value: u64, width: u64) {
+    let low = value & std.u64.mask_below(width)
+    let word = w.word | (low << w.held)
+    let held = w.held + width
+    if held < 64 {
+        w.word = word
+        w.held = held
+        return
+    }
+    w.out.push_u64_le(word)
+    // A shift by 64 traps, and then nothing is left over anyway.
+    let written = 64 - w.held
+    w.word = if written == 64 { 0 } else { low >> written }
+    w.held = held - 64
+}
+
+/// The buffer back. Unused bits of the last byte are zero.
+pub fn BitWriter.finish(move w: BitWriter) -> Vec<u8> {
+    let BitWriter { out, word, held } = move w
+    for i in 0..(held + 7) / 8 { out.push((word >> (i * 8)).to_u8()) }
+    out
+}
+
+/// Reads bits back in the order they were written. Reading past the end gives
+/// zeros and sets `is_short`, so check that once after the last read.
+@derive(Copy)
+pub struct BitReader {
+    priv data: [u8]
+    /// The next bit, counted from the start of `data`.
+    priv at: u64
+    priv end: u64
+    priv short: bool
+}
+
+pub fn BitReader.of(data: [u8]) -> BitReader { BitReader { data, at: 0, end: data.len() * 8, short: false } }
+
+/// The next `width` bits, at most 64.
+@inline
+pub fn BitReader.read(mut r: BitReader, width: u64) -> u64 {
+    let value = r.peek() & std.u64.mask_below(width)
+    r.skip(width)
+    value
+}
+
+/// Counts the 1 bits that come next, stopping at `most`, which is at most 63.
+/// If it stopped at a 0, that 0 is read too.
+@inline
+pub fn BitReader.read_ones(mut r: BitReader, most: u64) -> u64 {
+    let ones = (~r.peek()).trailing_zeros()
+    if ones >= most {
+        r.skip(most)
+        return most
+    }
+    r.skip(ones + 1)
+    ones
+}
+
+/// True if a read went past the end.
+pub fn BitReader.is_short(r: BitReader) -> bool { r.short }
+
+/// True if everything was read and only the zero padding of the last byte is
+/// left. Anything else means the bytes are not what the writer wrote.
+pub fn BitReader.is_finished(r: BitReader) -> bool { !r.short && r.end - r.at < 8 && r.peek() == 0 }
+
+/// The next 64 bits without moving on. Bits past the end are zero.
+@inline
+fn BitReader.peek(r: BitReader) -> u64 {
+    let byte = r.at / 8
+    if byte + 9 > r.data.len() { return r.peek_near_the_end() }
+    // The word starts inside a byte, so its top bits are in a ninth byte. Two
+    // shifts, because one by 64 traps.
+    let shift = r.at % 8
+    let low = std.bytes.load_u64_le(r.data, byte) >> shift
+    low | ((r.data[byte + 8].to_u64() << 1) << (63 - shift))
+}
+
+@cold
+fn BitReader.peek_near_the_end(r: BitReader) -> u64 {
+    let word: u64 = 0
+    let first = r.at / 8
+    for byte in first..r.data.len() {
+        let bits = r.data[byte].to_u64()
+        let place = (byte - first) * 8
+        word |= if place == 0 { bits >> (r.at % 8) } else if place - r.at % 8 < 64 { bits << (place - r.at % 8) } else { 0 }
+    }
+    word
+}
+
+@inline
+fn BitReader.skip(mut r: BitReader, width: u64) {
+    if width > r.end - r.at {
+        r.short = true
+        r.at = r.end
+        return
+    }
+    r.at += width
+}
+
+/// How many bytes `count` values of `width` bits take.
+pub fn packed_len(count: u64, width: u64) -> u64 { (count * width + 7) / 8 }
+
+/// Appends `values`, each in `width` bits. A value that needs more loses its
+/// high bits, so pick the width from the largest one.
+pub fn pack(mut out: Vec<u8>, values: [u64], width: u64) {
+    let bits = BitWriter.onto(std.mem.take(mut out))
+    for value in values { bits.write(value, width) }
+    out = BitWriter.finish(move bits)
+}
+
+/// Reads `count` values of `width` bits. Check first that `data` has
+/// `packed_len` bytes, or the missing values come back as zeros.
+pub fn unpack(data: [u8], count: u64, width: u64) -> Vec<u64> {
+    let bits = BitReader.of(data)
+    let values = Vec.with_capacity<u64>(count)
+    for _ in 0..count { values.push(bits.read(width)) }
+    values
+}

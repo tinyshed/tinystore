@@ -1,0 +1,42 @@
+/// General compression, in the format of zstd. The Rust reads what we write
+/// and we read what it wrote.
+namespace compress
+
+/// Keep one of these and use it again: setting up its tables costs more than
+/// compressing a small row.
+pub struct Zstd {
+    priv squeezing: std.compress.zstd.CompressScratch
+    priv expanding: std.compress.zstd.DecompressScratch
+}
+
+pub fn Zstd.new() -> Zstd {
+    Zstd {
+        squeezing: std.compress.zstd.CompressScratch.new()
+        expanding: std.compress.zstd.DecompressScratch.new()
+    }
+}
+
+/// `plain` as one frame.
+pub fn Zstd.squeeze(mut zstd: Zstd, plain: [u8]) -> Vec<u8> {
+    let frame = std.compress.zstd.compress_with_scratch(plain, mut zstd.squeezing)
+    drop_checksum(mut frame)
+    frame
+}
+
+/// Reads a frame back. Fails if it holds more than `most` bytes, so a damaged
+/// one can't make us allocate gigabytes.
+pub fn Zstd.expand(mut zstd: Zstd, frame: [u8], most: u64) -> Vec<u8> fails { base.Error } {
+    let plain: Vec<u8> = []
+    let _ = std.compress.zstd.decompress_with_scratch_into(frame, most, mut zstd.expanding, mut plain) catch {
+        why => fail base.Error.new(.Corrupt, "a row's frame").because("$why")
+    }
+    plain
+}
+
+/// `std` ends every frame with a checksum of four bytes. Our rows have one of
+/// their own, so we drop it and clear the bit in the header that announces it.
+priv fn drop_checksum(mut frame: Vec<u8>) {
+    let header = 4
+    frame[header] = frame[header] & 0b1111_1011
+    frame.truncate(frame.len() - 4)
+}
