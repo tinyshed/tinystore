@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, HashSet};
 use rusqlite::Connection;
 
 use super::legacy;
-use super::merge::{drop_run, note_lists, read_run, write_run};
-use super::packed::{self, Directory, Placed, Run, encode_best};
+use super::merge::{drop_run, next_run, note_lists, read_run, write_run};
+use super::packed::{self, Directory, Placed, RUN_BYTES, Run, encode_best};
 use super::postings::{Posting, decode_keys};
 use super::segments::{self, Piece, Segment, Written};
 use super::write::execute;
@@ -136,7 +136,7 @@ fn take_out_of_piece(
             (postings.len() as i64, Written::Short(postings))
         }
         Piece::Packed(directory, mut best) => {
-            let (kept, taken) = take_out_of_runs(tx, directory, docs, gone)?;
+            let (kept, taken) = take_out_of_runs(tx, segment, directory, (docs, gone))?;
             best.retain(|posting| !gone.contains(&posting.doc));
             let best = if best.is_empty() { Vec::new() } else { encode_best(&best) };
             (count - taken, Written::Packed(kept, best))
@@ -154,13 +154,13 @@ fn take_out_of_piece(
 }
 
 /// Takes `docs` out of the blocks that may hold them, each run that holds
-/// one written again; says the directory it keeps and how many postings it
-/// took.
+/// one written again, as more than one once it grew past what a run holds;
+/// says the directory it keeps and how many postings it took.
 fn take_out_of_runs(
     connection: &Connection,
+    segment: &Segment,
     directory: Directory,
-    docs: &[u32],
-    gone: &HashSet<u32>,
+    (docs, gone): (&[u32], &HashSet<u32>),
 ) -> Result<(Directory, i64)> {
     let blocks = &directory.blocks;
     let mut touched: Vec<usize> = docs
@@ -177,9 +177,8 @@ fn take_out_of_runs(
     let (mut kept, mut taken) = (Directory::default(), 0);
     for (place, run) in directory.runs.iter().enumerate() {
         let range = directory.blocks_of(place);
-        let first_block = kept.blocks.len() as u32;
         if !touched.iter().any(|at| range.contains(at)) {
-            kept.runs.push(Run { first_block, ..*run });
+            kept.runs.push(Run { first_block: kept.blocks.len() as u32, ..*run });
             kept.blocks.extend_from_slice(&blocks[range]);
             continue;
         }
@@ -187,31 +186,52 @@ fn take_out_of_runs(
         taken += took;
         if written.is_empty() {
             drop_run(connection, run.id)?;
-        } else {
-            write_run(connection, run.id, &written)?;
-            kept.runs.push(Run { first_block, ..*run });
+        }
+        for (part, Rewritten { first_block, bytes }) in written.into_iter().enumerate() {
+            let id = if part == 0 { run.id } else { next_run(connection, segment)? };
+            write_run(connection, id, &bytes)?;
+            kept.runs.push(Run { id, first_block });
         }
     }
     Ok((kept, taken))
+}
+
+/// A run written again, or a part of one: its bytes, and the place among the
+/// piece's blocks of the first it holds.
+struct Rewritten {
+    first_block: u32,
+    bytes: Vec<u8>,
 }
 
 /// The bytes of the run at `place` once the gone are out of its `touched`
 /// blocks, a block left empty dropped, and how many postings it took; each
 /// block it keeps onto `kept`, at its new place. A block keeps its bound,
 /// which fewer postings never pass, so that no length is read again.
+///
+/// A posting taken out widens the gap between its neighbours, and a block
+/// packs every gap as wide as its widest: 128 documents in a row take 3
+/// bytes, and 19 once one of them is gone. So a run may grow past what a
+/// block's place can say, and is cut as a merge cuts one: it comes back as one
+/// run or more.
 fn take_out_of_run(
     connection: &Connection,
     (directory, place): (&Directory, usize),
     (touched, gone): (&[usize], &HashSet<u32>),
     kept: &mut Vec<Placed>,
-) -> Result<(Vec<u8>, i64)> {
+) -> Result<(Vec<Rewritten>, i64)> {
     let run = directory.runs[place].id;
     let bytes = read_run(connection, run)?;
+    let mut runs = Vec::new();
     let mut written = Vec::with_capacity(bytes.len());
+    let mut first_block = kept.len() as u32;
     let (mut held, mut taken) = (Vec::new(), 0);
     for at in directory.blocks_of(place) {
         let block = directory.blocks[at];
         let lying = directory.bytes_of(at, bytes.len())?;
+        if written.len() >= RUN_BYTES {
+            runs.push(Rewritten { first_block, bytes: std::mem::take(&mut written) });
+            first_block = kept.len() as u32;
+        }
         let start = written.len() as u16;
         if touched.binary_search(&at).is_err() {
             written.extend_from_slice(&bytes[lying]);
@@ -226,5 +246,8 @@ fn take_out_of_run(
             kept.push(Placed { first: first.doc, last: last.doc, at: start, ..block });
         }
     }
-    Ok((written, taken))
+    if !written.is_empty() {
+        runs.push(Rewritten { first_block, bytes: written });
+    }
+    Ok((runs, taken))
 }

@@ -9,6 +9,7 @@ use super::*;
 use crate::ErrorKind;
 use crate::search::document::{self, Analyzed};
 use crate::search::fixture::{Fixture, Random, fixture, open};
+use crate::search::packed::RUN_BYTES;
 use crate::search::read::{checked, forms};
 use crate::search::score::{Part, average, idf, points, score};
 use crate::search::settings::Settings;
@@ -1299,6 +1300,31 @@ fn merging_and_purging_change_no_answer() {
         .search
         .purge_in_steps(&articles.open, 25, || assert_eq!(answers(&articles), before, "a step of purging"))
         .unwrap();
+}
+
+// contract: SRCH-04
+#[test]
+fn a_purge_cuts_a_run_that_grew_past_its_bound() {
+    let fixture = fixture();
+    let notes = fixture.store.index::<String>("notes").typo_tolerance(false).open().unwrap();
+    // One word in every document, once or twice: 128 of them pack into 19 bytes.
+    let documents: Vec<(String, String)> = (0..8_000).map(|n| (n.to_string(), "bread ".repeat(1 + n % 2))).collect();
+    for some in documents.chunks(1000) {
+        notes.set_many(some.iter().map(|(id, text)| (id, text))).unwrap();
+    }
+    maintain(&fixture.store).unwrap();
+    // Two neighbours gone of every 128 leave a gap that takes 2 bits a document, so 51 bytes.
+    for n in (60..8_000).step_by(128) {
+        notes.delete(n).unwrap();
+        notes.delete(n + 1).unwrap();
+    }
+    maintain(&fixture.store).unwrap();
+    let file = rusqlite::Connection::open(fixture.dir.path().join("search.db")).unwrap();
+    let longest: i64 =
+        file.query_row("select max(length(blocks)) from _tinystore_search_runs", [], |row| row.get(0)).unwrap();
+    assert!((longest as usize) < RUN_BYTES + 1023, "{longest} bytes: a block may start past what its place can say");
+    let total = checked(|| notes.search("bread").total().run()).unwrap().total.unwrap();
+    assert_eq!(total, Total { count: 8_000 - 2 * 63, at_least: false });
 }
 
 #[test]
