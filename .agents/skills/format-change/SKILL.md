@@ -89,6 +89,9 @@ Every old format stays until `1.0`, and leaves then (the owner's decision,
 
 ## Tests
 
+`just t <engine>` runs them in seconds while you work; `just quick` before
+the commit.
+
 - **The bytes a release wrote**, as hex constants beside the legacy module
   (`BLOCK_OF_V0_5`), each naming the release and its commit, and a test that
   the test writer still writes exactly them.

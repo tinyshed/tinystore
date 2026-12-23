@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Use before committing or pushing a change to TinyStore, when reporting which checks ran, and whenever a test fails or seems flaky - just quick and just check, CI on Linux, macOS and Windows, lint for each platform and feature set, every SDK's suites, timings, and how to tell a flaky test from a broken one.
+description: Use while working on an engine, to run its tests in seconds with just t, before committing or pushing a change to TinyStore, when reporting which checks ran, and whenever a test fails or seems flaky - just quick and just check, CI on Linux, macOS and Windows, lint for each platform and feature set, every SDK's suites, timings, and how to tell a flaky test from a broken one.
 ---
 
 # Verifying a change
@@ -14,6 +14,17 @@ job checks formatting, that every codec and vector is what `protocol/*.wire`
 writes, that a test names every contract, each SDK's lint and types, and the
 workflows. The Site workflow checks and tests `web/` on `main`, as `just web`
 does here. Say in your report which checks ran, where, and which could not.
+
+## While you work
+
+- `just t kv`: one engine's tests with the library built for that engine
+  alone, a rebuild of 2-3 s where every feature takes 14-27 s (Ryzen 7 7700,
+  Windows 11, Rust 1.100.1, five jobs). `just t kv,backup` builds a part that
+  needs another and runs the last one's tests; a second argument is a filter
+  of your own, `just t kv bucket`. It is not the check before a commit: tests
+  behind other features are not built, and `just t kv` runs 120 of kv's 223.
+- Not `just t wire`: the wire speaks for every engine, and the test of its
+  vectors fails without them all. `just quick` runs it.
 
 ## Before every commit
 

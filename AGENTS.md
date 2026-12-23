@@ -654,6 +654,7 @@ own type: the evidence and the feature are read by different people.
 ## Build and checks
 
 ```sh
+just t kv        # one engine's tests, built alone: seconds, while you work
 just test        # every crate's tests
 just lint        # clippy, a warning failing it
 just fmt         # rustfmt

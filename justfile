@@ -34,6 +34,13 @@ default:
 quick:
     bun tools/quick.ts
 
+# just t kv,backup for a part that needs another, just t kv bucket for a filter of your own. Tests that need other
+# features are not built, so just quick still runs before a commit; the wire speaks for every engine, and its vectors
+# fail without them all
+# run one engine's tests with the library built for it alone, seconds while you work: just t kv
+t features filter=(replace_regex(features, '.*,', '') + "::"):
+    cargo test -p tinystore --no-default-features --features "{{features}}" --lib --locked -- {{filter}}
+
 # run every crate's tests, the async API's among them, which no default feature turns on
 test:
     cargo test --workspace --locked --features tinystore/async,tinystore/testing

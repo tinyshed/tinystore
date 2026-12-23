@@ -172,6 +172,8 @@ Each line has broken a fast path once:
   and `sql`, `kv` and `wire` when a root file moved.
 - **Lint once with every feature before the sets one by one.** A loop over
   five sets prints one mistake five times, and each costs a build.
+- **Try each step with `just t metrics`**, or the engine the read is of: its
+  tests with the library built for it alone, in seconds.
 - **`just quick` may skip `just sdk`.** Run it when a core read changed:
   every SDK reads through it.
 - **`&dyn Fn(&str) -> Option<&T>` ties the answer to the key's lifetime.**

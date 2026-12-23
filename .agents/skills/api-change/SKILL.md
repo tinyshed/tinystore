@@ -91,5 +91,6 @@ git grep -n -e 'oldName' -e 'old_name' -e 'OldName'
 
 ## Checks
 
-`just quick` before the commit, which runs every SDK a change reaches, then
+`just t <engine>` while you work, its tests in seconds, and `just quick`
+before the commit, which runs every SDK a change reaches, then
 push and watch CI. The `verify` skill has the rest.
