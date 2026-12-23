@@ -258,3 +258,18 @@ test "an index with lists of an old release is refused" {
         assert told(try f.articles("articles")).contains("lists of an old release")
     }
 }
+
+// contract: SRCH-05
+test "set many refuses a document that cannot be read even when a later one replaces it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Index<Loose> = f.search.index("notes", Options { fields: [Field { path: "title" }] })?
+        let refused = try notes.set_many([
+            Document { id: "a", value: Loose { title: std.json.Value.from_i64(7) } }
+            Document { id: "a", value: Loose { title: .Str("fine") } }
+        ])
+        assert told(refused) == "index notes: document 0, id \"a\": field title holds a number, not text: invalid"
+        assert notes.get("a")?.is_none()
+    }
+}

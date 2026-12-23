@@ -1,49 +1,59 @@
-/// From the words of a search to the lists of their postings.
+/// From a word of a search to the lists of its postings.
 namespace search
 
-/// Every way a document may have one of the words: in each field, as written or
-/// by its stem.
-fn forms_of(words: [Word], settings: Settings) -> Vec<IndexWord> {
-    let forms: Map<IndexWord, ()> = Map.new()
-    for word in words {
-        for field in settings.fields {
-            let written = Part.written(field.number)
-            forms.insert(IndexWord { part: written, text: word.text.clone() }, ())
+/// Every way a document may have the word: in each field, as written or by its
+/// stem.
+fn forms_of(word: Word, settings: Settings) -> Vec<IndexWord> {
+    let forms: Vec<IndexWord> = []
+    for field in settings.fields {
+        let written = Part.written(field.number)
+        let stems = Part.stems(field.number)
+        forms.push(IndexWord { part: written, text: word.text.clone() })
+        if word.stem is .Some(stem) {
+            forms.push(IndexWord { part: stems, text: stem.clone() })
+            forms.push(IndexWord { part: written, text: stem.clone() })
+        } else {
             // a word that is its own stem still matches the stems of others
-            let stem = stem_or_word(word)
-            forms.insert(IndexWord { part: Part.stems(field.number), text: stem.clone() }, ())
-            forms.insert(IndexWord { part: written, text: stem }, ())
+            forms.push(IndexWord { part: stems, text: word.text.clone() })
         }
     }
-    forms.keys()
+    forms
 }
 
-priv fn stem_or_word(word: Word) -> str { if word.stem is .Some(stem) { stem.clone() } else { word.text.clone() } }
-
-/// The lists of all forms that any document has.
-fn lists_of(mut c: sqlite.Connection, s: Snapshot, settings: Settings, words: [Word]) -> Vec<List> needs { sqlite.Lib } fails { base.Error } {
+/// A list for each form that some document has. None if the word is unknown.
+fn lists_of(mut c: sqlite.Connection, s: Snapshot, settings: Settings, word: Word) -> Vec<List> needs { sqlite.Lib } fails { base.Error } {
     let lists: Vec<List> = []
-    for form in forms_of(words, settings) {
+    for form in forms_of(word, settings) {
         let .Some(row) = find_key(mut c, s.index, form.part, form.text)? else { continue }
-        let holding = s.holding(mut c, row)?
-        if holding == 0 { continue }
-        let scale = settings.weight_of(form.part) * rarity(s.documents, holding)
-        let list = List.new(row.key, form.part, scale, s.average_length(form.part))
-        for segment in s.segments {
-            let found = read_piece(mut c, segment, row.key) catch { error => fail error.within("key ${row.key}") }
-            if move found is .Some(row) { list.add_piece(s, row.piece) }
+        let found = list_of(mut c, s, row, form.part, settings.weight_of(form.part)) catch {
+            error => fail error.within("key ${row.key}")
         }
-        lists.push(list)
+        if move found is .Some(list) { lists.push(list) }
     }
     lists
 }
 
-/// In how many documents a word is found, in any form. A document counts once
-/// for each form.
-fn documents_with(mut c: sqlite.Connection, s: Snapshot, settings: Settings, word: Word) -> u64 needs { sqlite.Lib } fails { base.Error } {
-    let documents: u64 = 0
-    for form in forms_of([word.clone()], settings) {
-        if find_key(mut c, s.index, form.part, form.text)? is .Some(row) { documents += s.holding(mut c, row)? }
+/// Reads a word's piece of every segment. We need them all before we know how
+/// rare the word is: the newer segments count their documents themselves.
+priv fn list_of(mut c: sqlite.Connection, s: Snapshot, row: KeyRow, part: Part, weight: f64) -> Option<List> needs { sqlite.Lib } fails { base.Error } {
+    let pieces: Vec<Piece> = []
+    let documents = row.documents
+    for segment in s.segments {
+        if move read_piece(mut c, segment, row.key)? is .Some(found) {
+            if !segment.folded { documents += found.count.to_i64() }
+            pieces.push(found.piece)
+        }
     }
+    if documents <= 0 { return .None }
+    let holding = documents.to_u64()
+    let list = List.new(row.key, part, holding, weight * rarity(s.documents, holding), s.average_length(part))
+    for piece in move pieces { list.add_piece(s, piece)? }
+    .Some(list)
+}
+
+/// In how many documents a word is, counted once for each of its forms.
+fn documents_in(lists: [List]) -> u64 {
+    let documents: u64 = 0
+    for list in lists { documents += list.holding }
     documents
 }

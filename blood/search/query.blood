@@ -76,21 +76,18 @@ priv fn Query.check(query: Query) fails { base.Error } {
     if query.filter is .Some(filter) { filter.check()? }
 }
 
-priv fn read_hits<T: std.Json>(mut c: sqlite.Connection, index: Index<T>, normal: str, words: Vec<Word>, query: Query) -> (Vec<RawHit>, Option<str>) needs { sqlite.Lib } fails { base.Error } {
-    let s = Snapshot.read(mut c, index.id, index.engine.norms)?
-    let read = if index.settings.typo_tolerance { correct_words(mut c, s, index.settings, index.engine.words, normal, words)? } else {
-        Corrected { words: words.clone(), text: .None }
-    }
-    let lists = lists_of(mut c, s, index.settings, read.words)?
+priv fn read_hits<T: std.Json>(mut c: sqlite.Connection, index: Index<T>, normal: str, words: [Word], query: Query) -> (Vec<RawHit>, Option<str>) needs { sqlite.Lib } fails { base.Error } {
+    let s = Snapshot.read(mut c, index.id, index.engine.caches)?
+    let read = read_words(mut c, s, index.settings, normal, words)?
     let passing = query.passing(mut c, s, index.settings)?
     let hits: Vec<RawHit> = []
-    let best = rank(mut c, s, mut lists, query.offset + query.limit, passing)?
+    let best = rank(mut c, s, mut read.lists, query.offset + query.limit, passing)?
     for i in query.offset..best.len() { hits.push(read_hit(mut c, s, best[i].doc, score_of(best[i].points))?) }
-    (hits, read.text)
+    (hits, read.corrected)
 }
 
 priv fn read_nearest<T: std.Json>(mut c: sqlite.Connection, index: Index<T>, question: Question, query: Query) -> Vec<RawHit> needs { sqlite.Lib } fails { base.Error } {
-    let s = Snapshot.read(mut c, index.id, index.engine.norms)?
+    let s = Snapshot.read(mut c, index.id, index.engine.caches)?
     let passing = query.passing(mut c, s, index.settings)?
     let hits: Vec<RawHit> = []
     let best = nearest_documents(mut c, s, question, query.offset + query.limit, passing)?

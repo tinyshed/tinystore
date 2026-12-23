@@ -41,8 +41,8 @@ fn pack_block(mut out: Vec<u8>, postings: [Posting]) requires postings.len() > 0
 
 priv fn width_of(value: u32) -> u64 { 32 - value.leading_zeros().to_u64() }
 
-/// Reads a block whose first document is `first`.
-fn Block.unpack(mut block: Block, bytes: [u8], first: u32) fails { base.Error } {
+/// Reads the block of a directory's entry.
+fn Block.unpack(mut block: Block, bytes: [u8], entry: Entry) fails { base.Error } {
     if bytes.len() < HEADER { fail broken_block("no header") }
     let count = bytes[0].to_u64() + 1
     let gap_width = bytes[1].to_u64()
@@ -53,8 +53,22 @@ fn Block.unpack(mut block: Block, bytes: [u8], first: u32) fails { base.Error } 
     if body.len() != (gap_bits + count * times_width + 7) / 8 {
         fail broken_block("its bytes are not its count's at its widths")
     }
-    block.read_docs(body, first, count, gap_width)?
+    block.read_docs(body, entry.first, count, gap_width)?
+    if block.docs[count - 1] != entry.last { fail broken_block("it ends with another document") }
     block.read_times(body, gap_bits, count, times_width)?
+}
+
+/// Leaves out the postings of some documents.
+fn Block.retain(mut block: Block, keep: u32 -> bool) {
+    let kept: u64 = 0
+    for i in 0..block.docs.len() {
+        if !keep(block.docs[i]) { continue }
+        block.docs[kept] = block.docs[i]
+        block.times[kept] = block.times[i]
+        kept += 1
+    }
+    block.docs.truncate(kept)
+    block.times.truncate(kept)
 }
 
 priv fn Block.read_docs(mut block: Block, body: [u8], first: u32, count: u64, width: u64) fails { base.Error } {

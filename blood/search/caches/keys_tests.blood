@@ -1,0 +1,33 @@
+namespace search
+
+priv fn word(text: str) -> IndexWord { IndexWord { part: Part.written(0), text: text.clone() } }
+
+/// `count` words that begin with `prefix`, with keys from 1 on.
+priv fn learned(cache: KeyCache, prefix: str, count: u64) -> LearnedKeys {
+    LearnedKeys { time: cache.time(), index: 1, keys: [(word("$prefix$n"), n.to_i64() + 1) for n in 0..count] }
+}
+
+test "a full cache starts over with the words that did not fit" {
+    let cache = KeyCache.new()
+    defer cache.close()
+    cache.learn(learned(cache, "a", 60_000))
+    cache.learn(learned(cache, "b", 10_000))
+    assert cache.look_up(1, [word("a5"), word("b5")]) == [UNKNOWN_KEY, 6]
+}
+
+test "words learned twice count once" {
+    let cache = KeyCache.new()
+    defer cache.close()
+    for _ in 0..3 { cache.learn(learned(cache, "a", 30_000)) }
+    cache.learn(learned(cache, "b", 30_000))
+    assert cache.look_up(1, [word("a5"), word("b5")]) == [6, 6]
+}
+
+test "keys from before a purge are not learned" {
+    let cache = KeyCache.new()
+    defer cache.close()
+    let before = learned(cache, "a", 10)
+    cache.clear()
+    cache.learn(before)
+    assert cache.look_up(1, [word("a5")]) == [UNKNOWN_KEY]
+}

@@ -1,0 +1,86 @@
+/// The lengths of documents, kept in memory for the next searches: they need one
+/// for every posting they score.
+namespace search
+
+struct KeptNorms {
+    /// Every document below this number has its length here.
+    normed: u32
+    lengths: Vec<u8>
+}
+
+/// The rows kept in memory, shared by all searches.
+struct NormCache { priv rows: Mutex<Map<NormRow, KeptNorms>> }
+
+/// When the cache holds this many rows, about 64 MiB, it starts over.
+priv const MOST_ROWS: u64 = 512
+
+fn NormCache.new() -> NormCache { NormCache { rows: Mutex.new(Map.new()) } }
+
+fn NormCache.close(move cache: NormCache) {
+    let NormCache { rows } = move cache
+    let _ = Mutex.into_inner(move rows)
+}
+
+/// Fills in the lengths of some documents, given in order. `normed` is the
+/// index's own, read in the same moment as the documents.
+fn NormCache.lengths_into(cache: NormCache, mut c: sqlite.Connection, index: i64, part: Part, normed: u32, docs: [u32], mut lengths: Vec<u32>) needs { sqlite.Lib } fails { base.Error } {
+    lengths.clear()
+    if part.is_filter() {
+        for _ in docs { lengths.push(0) }
+        return
+    }
+    let from: u64 = 0
+    while from < docs.len() {
+        let row = NormRow { index, part, chunk: docs[from] / NORMS }
+        let to = end_of_chunk(docs, from, row.chunk)
+        if !cache.copy_kept(row, normed, docs[from..to], mut lengths) {
+            let read = KeptNorms { normed, lengths: read_norms(mut c, row)? }
+            copy_lengths(read.lengths, docs[from..to], mut lengths)
+            cache.keep(row, move read)
+        }
+        from = to
+    }
+}
+
+priv fn end_of_chunk(docs: [u32], from: u64, chunk: u32) -> u64 {
+    // nearly always all of them
+    if docs[docs.len() - 1] / NORMS == chunk { return docs.len() }
+    let to = from
+    while docs[to] / NORMS == chunk { to += 1 }
+    to
+}
+
+/// Returns false if the row is not here, or was read before the documents
+/// got their lengths.
+priv fn NormCache.copy_kept(cache: NormCache, row: NormRow, normed: u32, docs: [u32], mut lengths: Vec<u32>) -> bool {
+    let end = (row.chunk + 1).saturating_mul(NORMS)
+    cache.rows.with { mut rows =>
+        let .Some(kept) = rows.get_view(row) else { return false }
+        if kept.normed < std.num.min(normed, end) { return false }
+        copy_lengths(kept.lengths, docs, mut lengths)
+        true
+    }
+}
+
+priv fn NormCache.keep(cache: NormCache, row: NormRow, move read: KeptNorms) {
+    cache.rows.with { mut rows =>
+        if rows.len() >= MOST_ROWS { rows.clear() }
+        rows.insert(row, read)
+    }
+}
+
+/// A document past the end of the row has no words in the part.
+priv fn copy_lengths(row: [u8], docs: [u32], mut lengths: Vec<u32>) {
+    for doc in docs {
+        let at = (doc % NORMS).to_u64() * 2
+        lengths.push(if at + 2 <= row.len() { std.bytes.load_u16_le(row, at).to_u32() } else { 0 })
+    }
+}
+
+priv fn read_norms(mut c: sqlite.Connection, row: NormRow) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    // a posting gets into a block only after its length is written here
+    let .Some(lengths) = find_norms(mut c, row)? else {
+        fail base.Error.new(.Corrupt, "lengths of part ${row.part.number} chunk ${row.chunk}: none")
+    }
+    lengths
+}

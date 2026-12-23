@@ -71,10 +71,11 @@ fn merge_under_way(segments: [Segment]) -> Option<Merge> {
 /// The segments to merge and the level of the new one. They must be neighbours,
 /// because a segment holds one range of documents.
 priv fn due_merge(segments: [Segment], everything: bool) -> Option<(Vec<Segment>, i64)> {
-    let highest: i64 = 0
-    for segment in segments { highest = std.num.max(highest, segment.level) }
+    let levels = [segment.level for segment in segments]
+    levels.sort()
+    levels.dedup()
     let full = if segments.len() > 0 && segments[segments.len() - 1].is_open() { segments[..segments.len() - 1] } else { segments }
-    for level in 0..=highest {
+    for level in levels {
         for from in 0..full.len() {
             let to = from + MERGE_AT
             if to > full.len() { break }
@@ -83,12 +84,12 @@ priv fn due_merge(segments: [Segment], everything: bool) -> Option<(Vec<Segment>
     }
     let nothing_to_do = segments.is_empty() || (segments.len() == 1 && segments[0].folded)
     if !everything || nothing_to_do { return .None }
-    .Some((segments.to_vec(), std.num.max(highest + 1, FOLDED_LEVEL)))
+    .Some((segments.to_vec(), std.num.max(levels[levels.len() - 1] + 1, FOLDED_LEVEL)))
 }
 
 /// Packs about the next `most_words` words of the merge under way.
-fn pack_merge_step(mut c: sqlite.Connection, index: i64, norms: NormCache, most_words: u64) -> Option<MergeStep> needs { sqlite.Lib } fails { base.Error } {
-    let s = Snapshot.read(mut c, index, norms)?
+fn pack_merge_step(mut c: sqlite.Connection, index: i64, caches: Caches, most_words: u64) -> Option<MergeStep> needs { sqlite.Lib } fails { base.Error } {
+    let s = Snapshot.read(mut c, index, caches)?
     let .Some(merge) = merge_under_way(s.segments) else { return .None }
     let after = merge.output.written_through ?? 0
     let (rows, through) = next_rows(mut c, merge, after, most_words)?
@@ -162,6 +163,7 @@ priv fn merge_word(mut c: sqlite.Connection, s: Snapshot, merge: Merge, rows: [I
         }
     }
     let packed = writer.finish()
+    if packed.count > counted { fail wrong_count(counted, packed.count) }
     // From the folded level on, the word's row counts what pieces counted
     // themselves. Below it, a delete was already taken from the row, and now
     // that the piece has one less too, the row gets it back.
@@ -169,19 +171,26 @@ priv fn merge_word(mut c: sqlite.Connection, s: Snapshot, merge: Merge, rows: [I
     MergedWord { key, packed, count_change, old_runs }
 }
 
+/// A piece had more postings than it said.
+fn wrong_count(said: u64, found: u64) -> base.Error {
+    base.Error.new(.Corrupt, "a piece that counts $said postings, not $found")
+}
+
 priv fn push_kept(mut writer: PieceWriter, s: Snapshot, postings: [Posting]) fails { base.Error } {
     for posting in postings { if !s.is_gone(posting.doc) { writer.push(posting)? } }
 }
 
-/// The postings of one run's blocks, with their lengths.
+/// The postings of one run's blocks, with their lengths. Without the documents
+/// that are gone: one deleted before a merge had written its length has none.
 priv fn postings_of_run(mut c: sqlite.Connection, s: Snapshot, part: Part, directory: Directory, run: u64) -> Vec<Posting> needs { sqlite.Lib } fails { base.Error } {
     let bytes = read_run(mut c, directory.runs[run].id)?
     let block = Block.new()
     let lengths: Vec<u32> = []
     let postings: Vec<Posting> = []
     for i in directory.runs[run].first_block.to_u64()..directory.end_of_run(run) {
-        block.unpack(directory.bytes_of(i, bytes)?, directory.blocks[i].first)?
-        s.norms.lengths_into(mut c, s.index, part, s.normed, block.docs, mut lengths)?
+        block.unpack(directory.bytes_of(i, bytes)?, directory.blocks[i])?
+        if !s.gone.is_empty() { block.retain { doc => !s.is_gone(doc) } }
+        s.caches.norms.lengths_into(mut c, s.index, part, s.normed, block.docs, mut lengths)?
         for at in 0..block.docs.len() {
             postings.push(Posting { doc: block.docs[at], times: block.times[at], length: lengths[at] })
         }

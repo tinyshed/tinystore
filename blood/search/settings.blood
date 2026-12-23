@@ -147,6 +147,9 @@ fn Settings.filter_part(settings: Settings, path: str) -> Option<Part> {
     .None
 }
 
+/// The parts with the words of the fields as written.
+fn Settings.written_parts(settings: Settings) -> Vec<Part> { [Part.written(field.number) for field in settings.fields] }
+
 /// What a word found in this part is worth.
 fn Settings.weight_of(settings: Settings, part: Part) -> f64 {
     for field in settings.fields {

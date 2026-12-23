@@ -30,7 +30,7 @@ priv struct Windows {
 
 /// The `most` best documents that pass the filter, the best first.
 fn best_documents(mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, most: u64, passing: Option<Vec<u32>>) -> Vec<Scored> needs { sqlite.Lib } fails { base.Error } {
-    if most == 0 { return [] }
+    if most == 0 || lists.is_empty() { return [] }
     let windows = Windows {
         best: Best.new(most, sure_floor(lists, most, passing))
         sums: Vec.filled(WINDOW.to_u64(), 0)
@@ -59,7 +59,7 @@ fn best_among(mut c: sqlite.Connection, s: Snapshot, mut lists: Vec<List>, most:
             if lists[i].most_at(mut blocks[i], doc) == 0 { continue }
             if lists[i].seek(mut c, s, doc)? == doc { points += lists[i].points_here(mut c, s)? }
         }
-        if points > 0 { best.offer(Scored { points, doc }) }
+        best.offer(Scored { points, doc })
     }
     best.found
 }

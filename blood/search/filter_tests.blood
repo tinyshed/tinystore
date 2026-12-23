@@ -7,6 +7,9 @@ test "a value is a term by its type" {
     assert term_of(.Huge(std.u64.MAX), "c")? == "i:18446744073709551615"
     assert term_of(.Bool(true), "c")? == "b:true"
     assert term_of(.Float(4.5), "c")? == "r0:c012000000000000"
+    for odd in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        assert told(try term_of(.Float(odd), "c")) == "filter c: $odd is not a number to filter by: invalid"
+    }
     assert (try term_of(.Text("x".repeat(257)), "c")) is .Err(error) && error.kind == .Limit
 }
 

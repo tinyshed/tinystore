@@ -33,11 +33,18 @@ fn Model.set(mut model: Model, id: str, value: Article) fails { base.Error } {
     model.documents.insert(id.clone(), ModelDocument { number: model.next, value: value.clone(), times, lengths })
 }
 
+/// Each form of each word once.
+priv fn forms_of_all(words: [Word], settings: Settings) -> Vec<IndexWord> {
+    let forms: Map<IndexWord, ()> = Map.new()
+    for word in words { for form in move forms_of(word, settings) { forms.insert(form, ()) } }
+    forms.keys()
+}
+
 /// The best hits among the documents to keep. All documents count for how rare
 /// a word is.
 fn Model.best(model: Model, text: str, keep: Article -> bool, most: u64) -> Vec<Expected> {
     let all = model.documents.values_view()
-    let forms = forms_of(words(text), model.settings)
+    let forms = forms_of_all(words(text), model.settings)
     let scales: Vec<f64> = []
     let averages: Vec<f64> = []
     for form in forms {

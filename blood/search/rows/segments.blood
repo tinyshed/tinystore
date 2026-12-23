@@ -46,7 +46,7 @@ fn segments_of(mut c: sqlite.Connection, index: i64) -> Vec<Segment> needs { sql
     defer select.reset()
     select.int(1, index)?
     let segments: Vec<Segment> = []
-    while select.step("the segments")? { segments.push(segment_at(select)) }
+    while select.step("the segments")? { segments.push(segment_at(select)?) }
     segments
 }
 
@@ -57,17 +57,17 @@ fn open_segment(mut c: sqlite.Connection, index: i64) -> Option<Segment> needs {
     defer select.reset()
     select.int(1, index)?
     if !select.step("the newest segment")? { return .None }
-    let newest = segment_at(select)
+    let newest = segment_at(select)?
     if newest.is_open() { .Some(newest) } else { .None }
 }
 
-priv fn segment_at(row: sqlite.Statement) -> Segment needs { sqlite.Lib } {
+priv fn segment_at(row: sqlite.Statement) -> Segment needs { sqlite.Lib } fails { base.Error } {
     Segment {
         id: row.int_at(0)
-        level: row.int_at(1)
-        first: row.int_at(2).to_u32()
-        past: row.int_at(3).to_u32()
-        documents: row.int_at(4).to_u64()
+        level: count_at(row, 1, "a segment's level")?.to_i64()
+        first: document_at(row, 2, "a segment's first document")?
+        past: document_at(row, 3, "a segment's end")?
+        documents: count_at(row, 4, "a segment's count of documents")?
         folded: row.int_at(5) != 0
         merging_into: row.int_or_null_at(6)
         written_through: row.int_or_null_at(7)

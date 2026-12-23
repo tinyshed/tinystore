@@ -1,6 +1,6 @@
 # search
 
-All seven slices of the brief are done. `check.sh search` is green: 82 tests,
+All seven slices of the brief are done. `check.sh search` is green: 102 tests,
 three of them with eight seeds each.
 
 ## Works
@@ -35,9 +35,10 @@ run here under the same name, 54 do not:
   and dropping an index, or are timings;
 - the rest are one by one in `gaps.md`.
 
-28 more are new here.
+48 more are new here, 20 of them from the review.
 
-Eight mistakes put into the code by hand, one at a time, are all noticed.
+Mistakes put into the code by hand, one at a time, are all noticed: eight before
+the review, six after it (two of those the same as before).
 
 ## Decided
 
@@ -60,5 +61,48 @@ Eight mistakes put into the code by hand, one at a time, are all noticed.
 
 - Nothing of the brief. Speed was not measured, as the brief asks.
 - If speed is wanted, I would look first at: many pieces in one `insert` (the Rust
-  writes 64), directories kept between searches, blob handles, and reading codes
-  into one buffer: `bytes_at` makes a new one for every row of a scan.
+  writes 64), directories kept between searches, and blob handles.
+
+## After the review
+
+`notes/reviews/search-neon.md`, by its numbers. "Failed first" means that a test
+failed before the fix.
+
+1. **Fixed.** A purge begins a new run when the next block's place no longer fits
+   16 bits. The test builds one word in 230,000 documents. Failed first.
+2. **Fixed.** Maintenance leaves an index with lists from before the migration
+   0002 alone. Failed first.
+3. **Fixed.** Merges and searches drop documents that are gone before they read
+   lengths. Failed first.
+4. **Fixed.** A document with zero points is never found, with a filter or
+   without, and the subtraction stops at 0. Failed first.
+5. **Fixed at the source, not with `saturating_add`.** A block's bound is at most
+   2.3 or the row is damaged, and `most_points` never goes past what the formula
+   can give. Then no sum can overflow. Tests of both.
+6. **Fixed, all five.** `rows/numbers.blood` reads counts and document numbers,
+   and refuses what can't be. A piece, a block and a vector's cosine are checked
+   once, when they are read. The tests are in `damage_tests.blood`, with the one
+   for 5. All eight failed first.
+7. **Fixed.** A document that a later one of the same call replaces is checked
+   too. Failed first.
+8. **Fixed.** `Eq` and `In` refuse NaN and infinity. Failed first.
+9. **Fixed.** A dictionary knows its fields. Another opening with other fields
+   makes a new one. Failed first.
+10. **Fixed.** One lock, a full cache starts again with the new keys, and only new
+    keys are counted. Failed first.
+11. **Nothing to do.** The review found no bug. The rare Cyrillic blocks stay with
+    Cyrillic.
+12. **Speed.** Not measured.
+    - Done: a word's key and pieces are read once, also for a misspelt word. A
+      word under five letters never makes a dictionary. The documents gone are
+      kept between searches by `gone_version`. `set_many` moves ids, values and
+      words where it copied them. Runs and vector codes are read into one buffer,
+      with the new `Statement.bytes_into` in `sqlite`. A search with no known word
+      makes no buffer of sums.
+    - Left, more code than it seems to save: see `gaps.md`.
+13. **Fixed.** The SQL of `find/snapshot.blood` is in `rows/indexes.blood`. The
+    caches are together in `caches/`, and a search takes one `Caches`.
+    `rounded_up` has a file of its own. The `s` in `purge.blood` is renamed.
+
+After all of it `exchange/run.sh` says the same as before: 19 tables with the same
+rows, and the same answers on both sides.

@@ -1,0 +1,26 @@
+/// Reading numbers that must be in some range to make sense.
+///
+/// A damaged file can have any number anywhere. If we refuse it here, all other
+/// code may count on it: sums can't overflow and documents have numbers.
+namespace search
+
+/// How many there are of something. No count goes past the numbers of documents.
+fn count_at(row: sqlite.Statement, at: i32, what: str) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    number_between(row, at, 0, what)?.to_u64()
+}
+
+/// A document's number, or the one after the last.
+fn document_at(row: sqlite.Statement, at: i32, what: str) -> u32 needs { sqlite.Lib } fails { base.Error } {
+    number_between(row, at, 1, what)?.to_u32()
+}
+
+/// A count that others are still added to, so it may be below zero for now.
+fn partial_count_at(row: sqlite.Statement, at: i32, what: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    number_between(row, at, -END.to_i64(), what)?
+}
+
+priv fn number_between(row: sqlite.Statement, at: i32, least: i64, what: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let number = row.int_at(at)
+    if number < least || number > END.to_i64() { fail base.Error.new(.Corrupt, "$what is $number") }
+    number
+}

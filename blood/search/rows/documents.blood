@@ -18,7 +18,7 @@ fn find_document(mut c: sqlite.Connection, index: i64, id: str) -> Option<Docume
     select.text(2, id)?
     if !select.step("a document")? { return .None }
     .Some(DocumentRow {
-        doc: select.int_at(0).to_u32()
+        doc: document_at(select, 0, "a document's number")?
         keys: unpack_keys(select.bytes_at(1))?
         lengths: unpack_lengths(select.bytes_at(2))?
     })
@@ -74,7 +74,7 @@ fn gone_documents(mut c: sqlite.Connection, index: i64) -> Vec<u32> needs { sqli
     defer select.reset()
     select.int(1, index)?
     let gone: Vec<u32> = []
-    while select.step("the documents gone")? { gone.push(select.int_at(0).to_u32()) }
+    while select.step("the documents gone")? { gone.push(document_at(select, 0, "a gone document's number")?) }
     gone
 }
 

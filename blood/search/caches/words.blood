@@ -1,0 +1,39 @@
+/// The dictionaries of the indexes, kept in memory for the next misspelt word.
+/// Making one reads every word of the index.
+namespace search
+
+/// Words that come after a dictionary was made are not in it until `maintain`
+/// makes a new one.
+struct WordCache { priv of_index: Mutex<Map<i64, IndexWords>> }
+
+fn WordCache.new() -> WordCache { WordCache { of_index: Mutex.new(Map.new()) } }
+
+fn WordCache.close(move cache: WordCache) {
+    let WordCache { of_index } = move cache
+    let _ = Mutex.into_inner(move of_index)
+}
+
+/// The nearest words that the index has in its fields, see `IndexWords.nearest`.
+fn WordCache.nearest(cache: WordCache, mut c: sqlite.Connection, s: Snapshot, settings: Settings, word: str) -> Vec<str> needs { sqlite.Lib } fails { base.Error } {
+    let parts = settings.written_parts()
+    if !cache.has(s.index, parts) { cache.keep(s.index, IndexWords.read(mut c, s, parts)?) }
+    cache.of_index.with { mut kept => if kept.get_view(s.index) is .Some(words) { words.nearest(word) } else { [] } }
+}
+
+/// Another opening of the index may read other fields. Their words would push
+/// the right ones out of the few candidates we look at.
+fn WordCache.has(cache: WordCache, index: i64, parts: Vec<Part>) -> bool {
+    cache.of_index.with { mut kept => if kept.get_view(index) is .Some(words) { words.parts == parts } else { false } }
+}
+
+priv fn WordCache.keep(cache: WordCache, index: i64, move words: IndexWords) {
+    cache.of_index.with { mut kept => kept.insert(index, words) }
+}
+
+/// Forgets the words of an index if they are out of date.
+fn WordCache.drop_older(cache: WordCache, index: i64, version: i64) {
+    cache.of_index.with { mut kept =>
+        let is_old = if kept.get_view(index) is .Some(words) { words.version != version } else { false }
+        if is_old { let _ = kept.remove(index) }
+    }
+}

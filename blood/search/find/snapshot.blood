@@ -11,23 +11,20 @@ struct Snapshot {
     segments: Vec<Segment>
     /// Deleted or replaced, but still in the pieces. In order.
     gone: Vec<u32>
-    norms: view NormCache
+    caches: view Caches
     priv part_words: Vec<(Part, u64)>
 }
 
-fn Snapshot.read(mut c: sqlite.Connection, index: i64, norms: NormCache) -> Snapshot needs { sqlite.Lib } fails { base.Error } {
-    let select = c.statement("select documents, normed, words_version from _tinystore_search_indexes where id = ?1")?
-    defer select.reset()
-    select.int(1, index)?
-    if !select.step("an index")? { fail base.Error.new(.Invalid, "the index was dropped") }
+fn Snapshot.read(mut c: sqlite.Connection, index: i64, caches: Caches) -> Snapshot needs { sqlite.Lib } fails { base.Error } {
+    let counts = read_counts(mut c, index)?
     Snapshot {
         index
-        documents: select.int_at(0).to_u64()
-        normed: select.int_at(1).to_u32()
-        words_version: select.int_at(2)
+        documents: counts.documents
+        normed: counts.normed
+        words_version: counts.words_version
         segments: segments_of(mut c, index)?
-        gone: gone_documents(mut c, index)?
-        norms
+        gone: caches.gone.at(mut c, index, counts.gone_version)?
+        caches
         part_words: part_words(mut c, index)?
     }
 }
@@ -40,14 +37,4 @@ fn Snapshot.average_length(s: Snapshot, part: Part) -> f64 {
 
 fn Snapshot.is_gone(s: Snapshot, doc: u32) -> bool {
     !s.gone.is_empty() && (try s.gone.binary_search(doc)).is_ok()
-}
-
-/// How many documents have a word: those its row counts and those the newer
-/// segments count themselves.
-fn Snapshot.holding(s: Snapshot, mut c: sqlite.Connection, row: KeyRow) -> u64 needs { sqlite.Lib } fails { base.Error } {
-    let holding = row.documents
-    for segment in s.segments {
-        if !segment.folded { holding += count_piece(mut c, segment.id, row.key)?.to_i64() }
-    }
-    if holding < 0 { 0 } else { holding.to_u64() }
 }

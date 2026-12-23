@@ -31,6 +31,9 @@ every event, 11 counts and 22 lists of most frequent values:
 A smaller store of the Rust is kept in `testdata/today.db` and read by the tests,
 as is the file of v0.1.0. `run.sh keep` makes the first one anew.
 
+While comparing I found a bug in the Rust: `top` and aggregates count events twice
+while segments merge. See `rust.md`; `exchange/double-count/run.sh` shows it.
+
 ## Tests
 
 The Rust has 276 in `records/`. 132 run here under the same name.
@@ -43,7 +46,8 @@ The Rust has 276 in `records/`. 132 run here under the same name.
 27 more are new here. Three of them say the most:
 
 - `random reads find what a plain list of all events holds`: 200 random appends and
-  1000 random reads, whatever was packed and merged in between.
+  1000 random reads, whatever was packed and merged in between. Once with 700 appends
+  and 3500 reads, and with two other seeds.
 - the damaged rows: 3000 of each kind with a checksum that fits, 40,000 once.
 - `a merge between two windows of a read changes nothing the read finds`. I had
   that bug, see below.

@@ -13,12 +13,12 @@ pub fn Search.optimize(search: Search) needs { sqlite.Lib } fails { base.Error }
 priv fn Search.keep_up(search: Search, everything: bool) needs { sqlite.Lib } fails { base.Error } {
     search.maintaining.acquire(1)
     defer search.maintaining.release(1)
-    let indexes = search.read { mut c => try all_indexes(mut c) }?
+    let indexes = search.read { mut c => try indexes_to_maintain(mut c) }?
     for index in indexes {
         search.merge_segments(index, everything)?
         search.purge(index, everything)?
         let version = search.read { mut c => try words_version(mut c, index) }?
-        search.words.drop_older(index, version)
+        search.caches.words.drop_older(index, version)
     }
 }
 
@@ -29,7 +29,7 @@ priv fn Search.merge_segments(search: Search, index: i64, everything: bool) need
         while !last {
             // The slow part runs beside other writers, only the result waits
             // for its turn.
-            let packed = search.read { mut c => try pack_merge_step(mut c, index, search.norms, MERGE_STEP) }?
+            let packed = search.read { mut c => try pack_merge_step(mut c, index, search.caches, MERGE_STEP) }?
             let .Some(step) = packed else { return }
             last = step.is_last()
             let _ = search.write(.MergeStep(step))?

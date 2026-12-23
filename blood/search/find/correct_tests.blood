@@ -3,13 +3,13 @@ namespace search
 priv fn nearest(words: [str], word: str) -> Vec<str> {
     let latin = [each.clone() for each in words if alphabet_of(each) is .Latin]
     let cyrillic = [each.clone() for each in words if alphabet_of(each) is .Cyrillic]
-    IndexWords { version: 0, latin: Dictionary.of(latin), cyrillic: Dictionary.of(cyrillic), others: Dictionary.of([]) }.nearest(word)
+    IndexWords { version: 0, parts: [], latin: Dictionary.of(latin), cyrillic: Dictionary.of(cyrillic), others: Dictionary.of([]) }.nearest(word)
 }
 
 test "a word is read with one edit from five letters and two from nine" {
     let words = ["hello", "help", "replication", "репликация"]
-    assert nearest(words, "hell").is_empty()
-    assert nearest(words, "helo").is_empty()
+    assert !can_be_corrected("helo")
+    assert can_be_corrected("hellp")
     assert nearest(words, "hellp") == ["hello", "help"]
     assert nearest(words, "replicaiton") == ["replication"]
     assert nearest(words, "rplicatin") == ["replication"]
@@ -83,5 +83,43 @@ test "a word new since the dictionary was built is read once maintenance builds 
         assert articles.delete("a")?
         let gone = articles.search("sourdugh")?
         assert gone.hits.is_empty() && gone.corrected.is_none()
+    }
+}
+
+test "the words of a removed field do not hide the right correction" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let both = f.articles("articles")?
+        // eight words of the body that are as near to "helpo" as "hello" is, and
+        // come before it
+        both.set("a", article("hello", "aelpo belpo celpo delpo eelpo felpo gelpo halpo"))?
+        let _ = both.search("helpo")?
+        let title: Index<Article> = f.search.index("articles", Options { fields: [Field { path: "title" }] })?
+        assert title.search("helpo")?.corrected == .Some("hello")
+    }
+}
+
+test "a short unknown word reads no dictionary" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("sourdough"))?
+        let _ = articles.search("bun")?
+        assert !f.search.caches.words.has(articles.id, articles.settings.written_parts())
+        let _ = articles.search("sourdugh")?
+        assert f.search.caches.words.has(articles.id, articles.settings.written_parts())
+    }
+}
+
+test "a word given twice counts once" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("sourdough"))?
+        let once = articles.search("sourdough")?.hits[0].score
+        assert articles.search("sourdough Sourdough sourdugh")?.hits[0].score == once
     }
 }

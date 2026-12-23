@@ -1,0 +1,118 @@
+/// Files whose rows say what can't be, as a flipped bit or another program could
+/// leave them. Every call must fail `Corrupt`, never stop the program or answer
+/// wrongly.
+namespace search
+
+/// Runs some SQL on the file, behind the engine's back.
+priv fn damage(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
+    f.search.file.transaction { mut c => try c.batch(sql) }?
+}
+
+/// Twenty documents with the word "bread", in one segment, and one more in a
+/// segment of its own.
+priv fn two_segments(f: Fixture) -> Index<Article> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    let articles = f.articles("articles")?
+    let documents = [Document { id: "$n", value: article("bread") } for n in 0..20]
+    articles.set_many(documents)?
+    f.search.optimize()?
+    articles.set("last", article("bread"))?
+    articles
+}
+
+/// What a search says after the damage, and what maintenance says.
+priv fn after_damage(sql: str) -> (Option<base.Kind>, Option<base.Kind>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl, std.os.Libc, sqlite.Lib }
+    fails { base.Error, std.sys.IoError }
+{
+    let f = fixture()?
+    defer f.close()
+    let articles = two_segments(f)?
+    damage(f, sql)?
+    let searched = testing.kind_of(try articles.search("bread"))
+    (searched, testing.kind_of(try f.search.optimize()))
+}
+
+priv const CORRUPT: Option<base.Kind> = .Some(base.Kind.Corrupt)
+
+// contract: ERR-04
+test "a piece without postings is corrupt" {
+    provide { testing.Services } {
+        let (searched, maintained) = after_damage("update _tinystore_search_pieces set postings = x'' where postings is not null")?
+        assert searched == CORRUPT && maintained == CORRUPT
+    }
+}
+
+// contract: ERR-04
+test "a piece that counts wrongly is corrupt" {
+    provide { testing.Services } {
+        let (searched, maintained) = after_damage("update _tinystore_search_pieces set count = -1")?
+        assert searched == CORRUPT && maintained == CORRUPT
+        let (_, too_few) = after_damage("update _tinystore_search_pieces set count = 1")?
+        assert too_few == CORRUPT
+    }
+}
+
+// contract: ERR-04
+test "a segment with documents of an earlier one is corrupt" {
+    provide { testing.Services } {
+        let (searched, _) = after_damage("update _tinystore_search_segments set first = 2, past = 3 where level = 0")?
+        assert searched == CORRUPT
+    }
+}
+
+// contract: ERR-04
+test "a segment of an impossible level is corrupt" {
+    provide { testing.Services } {
+        for level in ["-1", "9223372036854775807"] {
+            let (searched, maintained) = after_damage("update _tinystore_search_segments set level = $level where level > 0")?
+            assert searched == CORRUPT && maintained == CORRUPT
+        }
+        // levels that are only high are fine, and gone through in no time
+        let (_, maintained) = after_damage("update _tinystore_search_segments set level = 1000000000 where level > 0")?
+        assert maintained == .None
+    }
+}
+
+// contract: ERR-04
+test "numbers no document can have are corrupt" {
+    provide { testing.Services } {
+        let (searched, _) = after_damage("update _tinystore_search_segments set first = -5 where level > 0")?
+        assert searched == CORRUPT
+        let (of_index, _) = after_damage("update _tinystore_search_indexes set documents = -3")?
+        assert of_index == CORRUPT
+        let (of_word, _) = after_damage("update _tinystore_search_keys set documents = 9223372036854775807")?
+        assert of_word == CORRUPT
+    }
+}
+
+// contract: ERR-04
+test "a bound no posting can reach is corrupt" {
+    let entry = Entry { first: 1, last: 2, bound: 1.5, average: 3, place: 0 }
+    for bound in [std.f32.INFINITY, std.f32.NAN, 1e20f32, -1.0f32] {
+        let directory = Directory { runs: [Run { id: 1, first_block: 0 }], blocks: [Entry { bound, ..entry }] }
+        assert told(try Directory.unpack(directory.pack())) == "a piece's directory: a block's range or bound out of bounds: corrupt"
+    }
+}
+
+// contract: ERR-04
+test "a block whose last document is not the one its entry says is corrupt" {
+    let bytes: Vec<u8> = []
+    pack_block(mut bytes, [Posting { doc: 3, times: 1, length: 0 }, Posting { doc: 9, times: 1, length: 0 }])
+    let block = Block.new()
+    let entry = Entry { first: 3, last: 9, bound: 1.0, average: 3, place: 0 }
+    block.unpack(bytes, entry)?
+    assert told(try block.unpack(bytes, Entry { last: 8, ..entry })) == "a packed block: it ends with another document: corrupt"
+}
+
+// contract: ERR-04
+test "a stored vector that is not a number is corrupt" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let notes: Index<str> = f.search.index("notes", Options { dimensions: .Some(2) })?
+        notes.set("a", "note", .Given([1.0, 2.0]))?
+        // the first number becomes a NaN
+        damage(f, "update _tinystore_search_vectors set vector = x'0000C07F00000040'")?
+        assert testing.kind_of(try notes.nearest([1.0, 0.0])) == CORRUPT
+    }
+}

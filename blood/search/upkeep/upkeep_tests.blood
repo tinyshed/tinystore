@@ -37,7 +37,7 @@ test "merging and purging change no answer" {
         let steps = 0u64
         let last = false
         while !last {
-            let packed = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.norms, 60) }?
+            let packed = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.caches, 60) }?
             let .Some(step) = packed else { break }
             last = step.is_last()
             let _ = f.search.write(.MergeStep(step))?
@@ -113,7 +113,7 @@ priv fn stop_in_a_merge(f: Fixture, texts: [str], mut random: Random) -> Vec<Vec
     half_gone(f, articles, mut random)?
     let before = answers(articles, texts)?
     let _ = f.search.write(.BeginMerge { index: articles.id, everything: true })?
-    let step = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.norms, 50) }?
+    let step = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.caches, 50) }?
     if step is .Some(step) { let _ = f.search.write(.MergeStep(step))? }
     before
 }
@@ -136,5 +136,77 @@ test "deleted documents among the best of a word hide nobody" {
         for n in 0..10 { assert articles.delete("$n")? }
         let found = articles.search("bread")?.ids()
         assert found == ["10", "11", "12", "13", "14", "15", "16", "17", "18", "19"]
+    }
+}
+
+/// One segment whose word "bread" is in every document from 1 on, once or twice
+/// in turns. That packs so well that one run holds 1725 blocks.
+priv fn write_dense_piece(mut c: sqlite.Connection, index: i64, documents: u32) -> (Segment, PieceRow) needs { sqlite.Lib } fails { base.Error } {
+    let segment = insert_segment(mut c, index, 2, 1, documents + 1, documents.to_u64())?
+    let key = insert_key(mut c, index, IndexWord { part: Part.written(0), text: "bread" })?
+    let writer = PieceWriter.new(1, 2, segment.first_run())
+    for doc in 1..=documents { writer.push(Posting { doc, times: 1 + doc % 2, length: 2 })? }
+    let packed = writer.finish()
+    for run in packed.runs { write_run(mut c, run.id, run.blocks)? }
+    let .Some(piece) = packed.piece else { fail base.Error.new(.Internal, "no piece") }
+    write_piece(mut c, segment, key, packed.count, piece)?
+    (segment, PieceRow { key, count: packed.count, piece })
+}
+
+/// Purges two neighbours of every 128 documents, and reads back what is left.
+priv fn purge_dense_piece(mut c: sqlite.Connection, index: i64, documents: u32) -> Vec<u32> needs { sqlite.Lib } fails { base.Error } {
+    let (segment, row) = write_dense_piece(mut c, index, documents)?
+    let gone: Vec<u32> = [doc for doc in 1..=documents if doc % 128 == 60 || doc % 128 == 61]
+    let _ = purge_piece(mut c, segment, row, gone)?
+    let left: Vec<u32> = []
+    push_documents(mut c, segment, row.key, mut left)?
+    left
+}
+
+// Without a posting its neighbours are further apart, so a block may need more
+// bits than before, and a full run more than the 64 KiB a place can name.
+test "a purged run that grows past its bound goes on in another run" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let documents = 230_000u32
+        let left = f.search.file.transaction { mut c => try purge_dense_piece(mut c, articles.id, documents) }?
+        assert left == [doc for doc in 1..=documents if doc % 128 != 60 && doc % 128 != 61]
+    }
+}
+
+// contract: SRCH-04
+test "maintenance leaves an index with lists of an old release alone" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        articles.set("a", article("bread"))?
+        f.search.optimize()?
+        f.search.file.transaction { mut c => try c.batch("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
+        assert articles.delete("a")?
+        f.search.optimize()?
+        // the old lists may still have the document, so it must stay known as gone
+        assert f.search.read { mut c => try gone_documents(mut c, articles.id) }?.len() == 1
+    }
+}
+
+test "documents deleted while a merge packs them do not stop the next merge" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let articles = f.articles("articles")?
+        let documents = [Document { id: "$n", value: article("apple") } for n in 0..17]
+        articles.set_many(documents)?
+        let _ = f.search.write(.BeginMerge { index: articles.id, everything: true })?
+        let packed = f.search.read { mut c => try pack_merge_step(mut c, articles.id, f.search.caches, 1000) }?
+        for n in 0..17 { assert articles.delete("$n")? }
+        let .Some(step) = packed else { fail base.Error.new(.Internal, "nothing to merge") }
+        let _ = f.search.write(.MergeStep(step))?
+        articles.set("late", article("pear"))?
+        f.search.optimize()?
+        assert articles.search("pear")?.ids() == ["late"]
+        assert articles.search("apple")?.hits.is_empty()
     }
 }

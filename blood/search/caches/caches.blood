@@ -1,0 +1,26 @@
+/// What is kept in memory between calls. Everything here can also be read from the
+/// file, so any of it may be dropped at any time.
+namespace search
+
+struct Caches {
+    /// Lengths of documents, for searches.
+    norms: NormCache
+    /// Which documents are gone, for searches.
+    gone: GoneCache
+    /// Dictionaries for misspelt words.
+    words: WordCache
+    /// Keys of words, for sets.
+    keys: KeyCache
+}
+
+fn Caches.new() -> Caches {
+    Caches { norms: NormCache.new(), gone: GoneCache.new(), words: WordCache.new(), keys: KeyCache.new() }
+}
+
+fn Caches.close(move caches: Caches) {
+    let Caches { norms, gone, words, keys } = move caches
+    norms.close()
+    gone.close()
+    words.close()
+    keys.close()
+}

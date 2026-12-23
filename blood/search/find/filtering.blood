@@ -50,7 +50,7 @@ priv fn documents_with_terms(mut c: sqlite.Connection, s: Snapshot, settings: Se
     sorted_once(docs)
 }
 
-priv fn push_documents(mut c: sqlite.Connection, segment: Segment, key: i64, mut docs: Vec<u32>) needs { sqlite.Lib } fails { base.Error } {
+fn push_documents(mut c: sqlite.Connection, segment: Segment, key: i64, mut docs: Vec<u32>) needs { sqlite.Lib } fails { base.Error } {
     let .Some(row) = read_piece(mut c, segment, key)? else { return }
     match row.piece {
         .Short(postings) => { for posting in postings { docs.push(posting.doc) } }
@@ -59,7 +59,7 @@ priv fn push_documents(mut c: sqlite.Connection, segment: Segment, key: i64, mut
             for number in 0..directory.runs.len() {
                 let run = read_run(mut c, directory.runs[number].id)?
                 for i in directory.runs[number].first_block.to_u64()..directory.end_of_run(number) {
-                    block.unpack(directory.bytes_of(i, run)?, directory.blocks[i].first)?
+                    block.unpack(directory.bytes_of(i, run)?, directory.blocks[i])?
                     docs.append_copy(block.docs)
                 }
             }

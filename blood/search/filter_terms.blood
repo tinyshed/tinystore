@@ -47,6 +47,7 @@ fn term_of(value: Value, path: str) -> str fails { base.Error } {
         .Huge(whole) => "i:$whole"
         .Bool(on) => "b:$on"
         .Float(number) => {
+            if !number.is_finite() { fail base.Error.new(.Invalid, "filter $path: $number is not a number to filter by") }
             // past this a whole number no longer fits in an i64
             let whole = number.fract() == 0.0 && number.abs() < 9.2e18
             if whole { "i:${number.to_i64()}" } else { range_term(0, sortable(number)) }

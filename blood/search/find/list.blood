@@ -24,6 +24,8 @@ struct ListBlock {
 struct List {
     key: i64
     part: Part
+    /// How many documents have the word.
+    holding: u64
     blocks: Vec<ListBlock>
     /// Points that some documents get for sure: the word's best postings, known
     /// before any block is read.
@@ -49,10 +51,11 @@ struct List {
 }
 
 /// `scale` is the word's weight and rarity together.
-fn List.new(key: i64, part: Part, scale: f64, average: f64) -> List {
+fn List.new(key: i64, part: Part, holding: u64, scale: f64, average: f64) -> List {
     List {
         key
         part
+        holding
         blocks: []
         sure: []
         scale
@@ -70,8 +73,10 @@ fn List.new(key: i64, part: Part, scale: f64, average: f64) -> List {
     }
 }
 
-/// Adds a segment's postings. Segments must come in order.
-fn List.add_piece(mut list: List, s: Snapshot, move piece: Piece) {
+/// Adds a segment's postings. Segments must come in order: a search only moves
+/// forward and would miss what comes too late.
+fn List.add_piece(mut list: List, s: Snapshot, move piece: Piece) fails { base.Error } {
+    let before = list.blocks.len()
     let number = list.pieces.len().to_u32()
     match piece {
         .Short(postings) => {
@@ -91,6 +96,9 @@ fn List.add_piece(mut list: List, s: Snapshot, move piece: Piece) {
                 if !s.is_gone(posting.doc) { list.sure.push(Scored { points: list.points_of(posting), doc: posting.doc }) }
             }
         }
+    }
+    if before > 0 && list.blocks[before].first <= list.blocks[before - 1].last {
+        fail base.Error.new(.Corrupt, "a segment with documents of an earlier one")
     }
     list.pieces.push(move piece)
 }
@@ -188,27 +196,29 @@ priv fn List.read_block(mut list: List, mut c: sqlite.Connection, s: Snapshot) n
     let block = list.blocks[list.block]
     list.has_lengths = false
     match list.pieces[block.piece.to_u64()] {
-        .Short(postings) => list.take_short(postings)
+        .Short(postings) => list.take_short(s, postings)
         .Long { directory, .. } => {
             let inside = block.inside.to_u64()
             let run = directory.runs[directory.run_of(inside)].id
             if list.run != run {
-                list.run_bytes = read_run(mut c, run)?
+                read_run_into(mut c, run, mut list.run_bytes)?
                 list.run = run
             }
             let bytes = directory.bytes_of(inside, list.run_bytes) catch { error => fail error.within("key ${list.key}") }
-            list.postings.unpack(bytes, block.first) catch { error => fail error.within("key ${list.key}: run $run") }
+            list.postings.unpack(bytes, directory.blocks[inside]) catch { error => fail error.within("key ${list.key}: run $run") }
+            if !s.gone.is_empty() { list.postings.retain { doc => !s.is_gone(doc) } }
         }
     }
-    if !s.gone.is_empty() { list.leave_out_gone(s) }
     list.read = .Some(list.block)
 }
 
-priv fn List.take_short(mut list: List, postings: [Posting]) {
+/// A short piece has the lengths too.
+priv fn List.take_short(mut list: List, s: Snapshot, postings: [Posting]) {
     list.postings.docs.clear()
     list.postings.times.clear()
     list.lengths.clear()
     for posting in postings {
+        if s.is_gone(posting.doc) { continue }
         list.postings.docs.push(posting.doc)
         list.postings.times.push(posting.times)
         list.lengths.push(posting.length)
@@ -216,22 +226,8 @@ priv fn List.take_short(mut list: List, postings: [Posting]) {
     list.has_lengths = true
 }
 
-priv fn List.leave_out_gone(mut list: List, s: Snapshot) {
-    let kept: u64 = 0
-    for i in 0..list.postings.docs.len() {
-        if s.is_gone(list.postings.docs[i]) { continue }
-        list.postings.docs[kept] = list.postings.docs[i]
-        list.postings.times[kept] = list.postings.times[i]
-        if list.has_lengths { list.lengths[kept] = list.lengths[i] }
-        kept += 1
-    }
-    list.postings.docs.truncate(kept)
-    list.postings.times.truncate(kept)
-    if list.has_lengths { list.lengths.truncate(kept) }
-}
-
 priv fn List.read_lengths(mut list: List, mut c: sqlite.Connection, s: Snapshot) needs { sqlite.Lib } fails { base.Error } {
     if list.has_lengths { return }
-    s.norms.lengths_into(mut c, s.index, list.part, s.normed, list.postings.docs, mut list.lengths)?
+    s.caches.norms.lengths_into(mut c, s.index, list.part, s.normed, list.postings.docs, mut list.lengths)?
     list.has_lengths = true
 }

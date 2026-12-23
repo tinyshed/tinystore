@@ -107,7 +107,8 @@ priv fn Directory.check(directory: Directory) fails { base.Error } {
     for i in 0..blocks.len() {
         let block = blocks[i]
         // written so that a bound that is not a number is refused too
-        if block.first > block.last || block.average == 0 || !(block.bound >= 0.0) {
+        let bound_is_fine = block.bound >= 0.0 && block.bound.to_f64() <= MOST_BOUND
+        if block.first > block.last || block.average == 0 || !bound_is_fine {
             fail broken_directory("a block's range or bound out of bounds")
         }
         if i > 0 && blocks[i - 1].last >= block.first { fail broken_directory("its blocks out of order") }

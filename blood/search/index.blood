@@ -51,8 +51,8 @@ priv fn open_index(mut c: sqlite.Connection, name: str, options: Options, now: i
 }
 
 /// Saves a document in place of the one with this id. The next search finds it.
-pub fn Index.set<T: std.Json>(index: Index<T>, id: str, value: T, vector: DocumentVector = .Unsaid) needs { sqlite.Lib } fails { base.Error } {
-    index.save([Incoming { id: id.clone(), json: std.json.encode(value), vector: vector.clone() }])?
+pub fn Index.set<T: std.Json>(index: Index<T>, id: str, value: T, move vector: DocumentVector = .Unsaid) needs { sqlite.Lib } fails { base.Error } {
+    index.save([Incoming { id: id.clone(), json: std.json.encode(value), vector }])?
 }
 
 /// What one `set_many` may hold. Everybody else's writes wait for it.
@@ -67,12 +67,12 @@ pub fn Index.set_many<T: std.Json>(index: Index<T>, documents: [Document<T>]) ne
     index.save(incoming)?
 }
 
-priv fn Index.save<T: std.Json>(index: Index<T>, documents: [Incoming]) needs { sqlite.Lib } fails { base.Error } {
+priv fn Index.save<T: std.Json>(index: Index<T>, move documents: Vec<Incoming>) needs { sqlite.Lib } fails { base.Error } {
     try {
         check_size(documents)?
-        let batch = Batch.of(index.id, index.settings, documents)?
+        let batch = Batch.of(index.id, index.settings, move documents)?
         // only now: a write that was undone must not leave its keys behind
-        if index.engine.write(.Set(move batch))? is .Saved(learned) { index.engine.keys.learn(learned) }
+        if move index.engine.write(.Set(move batch))? is .Saved(learned) { index.engine.caches.keys.learn(learned) }
     } catch { error => fail index.within(error) }
 }
 

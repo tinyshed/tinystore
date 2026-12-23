@@ -61,3 +61,22 @@ test "of equal scores the lower document comes first" {
         }
     }
 }
+
+priv fn weighing(f: Fixture, weight: f64) -> Index<Article> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    f.search.index("weights", Options { fields: [Field { path: "body", weight }], filters: ["price"], typo_tolerance: false })?
+}
+
+test "a weight so small that nothing scores finds nothing and with a filter neither" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let index = weighing(f, 1e-12)?
+        let documents = [Document { id: "$n", value: Article { price: .Some(n.to_i64()), ..article("", "hello") } } for n in 0..300]
+        index.set_many(documents)?
+        let one = Query { filter: .Some(.Eq { path: "price", value: .Int(7) }) }
+        for merged in [false, true] {
+            if merged { f.search.optimize()? }
+            assert index.search("hello")?.ids() == index.search("hello", one)?.ids()
+        }
+    }
+}

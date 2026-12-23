@@ -14,7 +14,7 @@ fn find_index(mut c: sqlite.Connection, name: str) -> Option<IndexRow> needs { s
     select.text(1, name)?
     if !select.step("an index")? { return .None }
     if select.int_at(3) != 0 { fail base.Error.new(.Invalid, "the index still reads its table, which only the Rust version can do") }
-    .Some(IndexRow { id: select.int_at(0), settings: select.text_at(1)?, documents: select.int_at(2).to_u64() })
+    .Some(IndexRow { id: select.int_at(0), settings: select.text_at(1)?, documents: count_at(select, 2, "an index's count of documents")? })
 }
 
 fn insert_index(mut c: sqlite.Connection, name: str, settings: str) -> i64 needs { sqlite.Lib } fails { base.Error } {
@@ -49,12 +49,17 @@ fn is_being_rebuilt(mut c: sqlite.Connection, index: i64) -> bool needs { sqlite
     select.step("an index")?
 }
 
-/// The ids of all indexes, to maintain them.
-fn all_indexes(mut c: sqlite.Connection) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+/// The ids of the indexes we can maintain. Not those with lists of an old
+/// release: we would forget which documents are gone while those lists still have
+/// them.
+fn indexes_to_maintain(mut c: sqlite.Connection) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement("select id from _tinystore_search_indexes where dropping = 0 order by id")?
     defer select.reset()
     let ids: Vec<i64> = []
-    while select.step("the indexes")? { ids.push(select.int_at(0)) }
+    while select.step("the indexes")? {
+        let index = select.int_at(0)
+        if !has_old_lists(mut c, index)? { ids.push(index) }
+    }
     ids
 }
 
@@ -66,7 +71,7 @@ fn next_document(mut c: sqlite.Connection, index: i64) -> i64 needs { sqlite.Lib
     select.int(1, index)?
     // rows of a dropped index are gone while a handle may still be there
     if !select.step("an index")? { fail base.Error.new(.Invalid, "the index was dropped") }
-    select.int_at(0)
+    document_at(select, 0, "the next document's number")?.to_i64()
 }
 
 /// What a set or a delete changes in an index's row.
@@ -124,7 +129,7 @@ fn count_documents(mut c: sqlite.Connection, index: i64) -> u64 needs { sqlite.L
     let select = c.statement("select documents from _tinystore_search_indexes where id = ?1")?
     defer select.reset()
     select.int(1, index)?
-    if select.step("an index")? { select.int_at(0).to_u64() } else { 0 }
+    if select.step("an index")? { count_at(select, 0, "an index's count of documents")? } else { 0 }
 }
 
 /// Grows whenever a word comes to the index or leaves it.
@@ -144,4 +149,28 @@ fn has_old_lists(mut c: sqlite.Connection, index: i64) -> bool needs { sqlite.Li
     defer select.reset()
     select.int(1, index)?
     select.step("old lists")? && select.int_at(0) != 0
+}
+
+/// The numbers of an index that a search begins with.
+@derive(Copy)
+struct IndexCounts {
+    documents: u64
+    /// Every document below this number has its lengths in the norms.
+    normed: u32
+    /// Grow with every change of the words, and of the documents that are gone.
+    words_version: i64
+    gone_version: i64
+}
+
+fn read_counts(mut c: sqlite.Connection, index: i64) -> IndexCounts needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select documents, normed, words_version, gone_version from _tinystore_search_indexes where id = ?1")?
+    defer select.reset()
+    select.int(1, index)?
+    if !select.step("an index")? { fail base.Error.new(.Invalid, "the index was dropped") }
+    IndexCounts {
+        documents: count_at(select, 0, "an index's count of documents")?
+        normed: document_at(select, 1, "the first document without lengths")?
+        words_version: select.int_at(2)
+        gone_version: select.int_at(3)
+    }
 }

@@ -19,7 +19,7 @@ struct Batch {
 struct Prepared {
     id: str
     /// The document as it was given, in JSON.
-    value: Vec<u8>
+    value: str
     words: Vec<HeldWord>
     lengths: Vec<PartLength>
     vector: Option<Vector>
@@ -54,17 +54,23 @@ pub enum DocumentVector {
 /// The longest length a part can have. It is stored in two bytes.
 priv const MOST_LENGTH: u32 = 65535
 
-fn Batch.of(index: i64, settings: Settings, documents: [Incoming]) -> Batch fails { base.Error } {
+fn Batch.of(index: i64, settings: Settings, move documents: Vec<Incoming>) -> Batch fails { base.Error } {
     let words: Map<IndexWord, ()> = Map.new()
     let prepared: Vec<Prepared> = []
     let last = last_places(documents)
-    for i in 0..documents.len() {
-        let document = documents[i]
-        // given twice, only the later one counts
-        if last.get_cloned(document.id) != .Some(i) { continue }
-        prepared.push(prepare(document, settings, mut words) catch {
-            error => fail error.within(if documents.len() == 1 { "id \"${document.id}\"" } else { "document $i, id \"${document.id}\"" })
-        })
+    let alone = documents.len() == 1
+    let i: u64 = 0
+    for document in move documents {
+        let shown = if alone { "id \"${document.id}\"" } else { "document $i, id \"${document.id}\"" }
+        try {
+            // Given twice, only the later one is saved. But we refuse all if any
+            // can't be read.
+            if last.get_cloned(document.id) == .Some(i) { prepared.push(prepare(move document, settings, mut words)?) } else {
+                let not_saved: Map<IndexWord, ()> = Map.new()
+                let _ = prepare(move document, settings, mut not_saved)?
+            }
+        } catch { error => fail error.within(shown) }
+        i += 1
     }
     in_order(index, words.keys(), move prepared)
 }
@@ -89,7 +95,7 @@ priv fn Incoming.check(document: Incoming) fails { base.Error } {
     }
 }
 
-priv fn prepare(document: Incoming, settings: Settings, mut words: Map<IndexWord, ()>) -> Prepared fails { base.Error } {
+priv fn prepare(move document: Incoming, settings: Settings, mut words: Map<IndexWord, ()>) -> Prepared fails { base.Error } {
     document.check()?
     let held: Vec<HeldWord> = []
     let lengths: Vec<PartLength> = []
@@ -105,7 +111,8 @@ priv fn prepare(document: Incoming, settings: Settings, mut words: Map<IndexWord
     }
     lengths.sort_by_key { length => length.part }
     let vector = vector_of(document, settings)?
-    Prepared { id: document.id.clone(), value: std.bytes.of_str(document.json), words: held, lengths, vector }
+    let Incoming { id, json, .. } = move document
+    Prepared { id, value: json, words: held, lengths, vector }
 }
 
 /// Counts the words of a field, and their stems beside them.
@@ -148,7 +155,7 @@ priv fn in_order(index: i64, move words: Vec<IndexWord>, move documents: Vec<Pre
     for document in mut documents {
         for held in mut document.words { held.word = moved[held.word.to_u64()] }
     }
-    Batch { index, words: [words[place].clone() for place in order], documents }
+    Batch { index, words: [IndexWord { part: words[place].part, text: std.mem.take(mut words[place].text) } for place in order], documents }
 }
 
 priv fn vector_of(document: Incoming, settings: Settings) -> Option<Vector> fails { base.Error } {

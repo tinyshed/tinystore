@@ -13,12 +13,7 @@ namespace search
 /// One for the whole program: open it once and lend it to everybody.
 pub linear struct Search {
     priv file: sqlite.File<Write, Answer>
-    /// Lengths of documents, kept for the next searches.
-    norms: NormCache
-    /// Keys of words, kept for the next sets.
-    keys: KeyCache
-    /// Dictionaries for misspelt words.
-    words: IndexWordsCache
+    caches: Caches
     /// One permit: only one caller maintains at a time. A purge beside a merge
     /// could forget a deleted document that the merge then writes again.
     maintaining: std.sync.Semaphore
@@ -28,21 +23,19 @@ pub fn Search.open(store: store.Store) -> Search needs { sqlite.Lib } fails { ba
     let file: sqlite.File<Write, Answer> = store.open_file("search.db", sqlite.Config {})?
     errdefer file.close()
     file.migrate("search", migrations())?
-    Search { file, norms: NormCache.new(), keys: KeyCache.new(), words: IndexWordsCache.new(), maintaining: std.sync.Semaphore.new(1) }
+    Search { file, caches: Caches.new(), maintaining: std.sync.Semaphore.new(1) }
 }
 
 pub fn Search.close(move search: Search) needs { sqlite.Lib } {
-    let Search { file, norms, keys, words, .. } = move search
-    norms.close()
-    keys.close()
-    words.close()
+    let Search { file, caches, .. } = move search
+    caches.close()
     file.close()
 }
 
 /// Saves one write, together with others that arrive at the same time.
 fn Search.write(search: Search, move write: Write) -> Answer needs { sqlite.Lib } fails { base.Error } {
     let size = write.size()
-    search.file.write(move write, size, { mut c, write => try apply(mut c, search.keys, write) }, { _ => .Ok(()) })?
+    search.file.write(move write, size, { mut c, write => try apply(mut c, search.caches.keys, write) }, { _ => .Ok(()) })?
 }
 
 /// Everything `body` reads comes from one moment.

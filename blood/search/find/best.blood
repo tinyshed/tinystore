@@ -15,7 +15,8 @@ struct Best {
 
 fn Best.new(most: u64, floor: u64) -> Best { Best { most, floor, found: Vec.with_capacity(most) } }
 
-/// What a document has to beat.
+/// What a document has to beat. Never less than 0, so one without any points is
+/// not found.
 fn Best.threshold(best: Best) -> u64 {
     if best.found.len() < best.most { best.floor } else { std.num.max(best.floor, best.found[best.most - 1].points) }
 }
@@ -24,7 +25,7 @@ fn Best.threshold(best: Best) -> u64 {
 fn Best.can_skip(best: Best) -> bool { best.floor > 0 || best.found.len() == best.most }
 
 fn Best.offer(mut best: Best, scored: Scored) {
-    if best.can_skip() && scored.points <= best.threshold() { return }
+    if scored.points <= best.threshold() { return }
     best.found.insert_top_k(scored, best.most) { a, b => a.points > b.points }
 }
 
@@ -41,7 +42,7 @@ fn sure_floor(lists: [List], most: u64, passing: Option<Vec<u32>>) -> u64 {
     if most == 0 || sums.len() < most { return 0 }
     let points = sums.values()
     points.sort_u64()
-    points[points.len() - most] - 1
+    points[points.len() - most].saturating_sub(1)
 }
 
 /// Whether a filter lets a document through. No filter lets all.

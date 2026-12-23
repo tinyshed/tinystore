@@ -18,24 +18,36 @@ fn read_piece(mut c: sqlite.Connection, segment: Segment, key: i64) -> Option<Pi
 
 /// A row of `key, count, postings, directory, best`.
 fn piece_at(row: sqlite.Statement, segment: Segment) -> PieceRow needs { sqlite.Lib } fails { base.Error } {
-    let piece = try {
+    try {
         if row.is_null(2) == row.is_null(3) {
             fail base.Error.new(.Corrupt, "a piece holds neither postings nor a directory")
         }
-        if row.is_null(3) { Piece.Short(unpack_piece(row.bytes_at(2), segment.first)?) } else {
+        let piece = if row.is_null(3) { Piece.Short(unpack_piece(row.bytes_at(2), segment.first)?) } else {
             Piece.Long { directory: Directory.unpack(row.bytes_at(3))?, best: unpack_best(row.bytes_at(4))? }
         }
+        let count = count_at(row, 1, "a piece's count")?
+        check_piece(piece, count, segment)?
+        PieceRow { key: row.int_at(0), count, piece }
     } catch { error => fail error.within("segment ${segment.id}") }
-    PieceRow { key: row.int_at(0), count: row.int_at(1).to_u64(), piece }
 }
 
-/// How many documents of a segment have the word.
-fn count_piece(mut c: sqlite.Connection, segment: i64, key: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
-    let select = c.statement("select count from _tinystore_search_pieces where segment = ?1 and key = ?2")?
-    defer select.reset()
-    select.int(1, segment)?
-    select.int(2, key)?
-    if select.step("a piece")? { select.int_at(0).to_u64() } else { 0 }
+/// Everybody who gets a piece relies on this: it has postings, as many as it
+/// says, and all of them are its segment's.
+priv fn check_piece(piece: Piece, count: u64, segment: Segment) fails { base.Error } {
+    let (last, fewest, most) = match piece {
+        .Short(postings) => {
+            if postings.is_empty() { fail base.Error.new(.Corrupt, "a piece without postings") }
+            (postings[postings.len() - 1].doc, postings.len(), postings.len())
+        }
+        .Long { directory, .. } => {
+            let blocks = directory.blocks.len()
+            if blocks == 0 { fail base.Error.new(.Corrupt, "a piece without postings") }
+            if directory.blocks[0].first < segment.first { fail base.Error.new(.Corrupt, "a piece with documents of another segment") }
+            (directory.blocks[blocks - 1].last, blocks, blocks * BLOCK)
+        }
+    }
+    if last >= segment.past { fail base.Error.new(.Corrupt, "a piece with documents of another segment") }
+    if count < fewest || count > most { fail base.Error.new(.Corrupt, "a piece that counts $count postings, but has others") }
 }
 
 /// Adds postings behind those a short piece has, or starts one.
@@ -80,11 +92,17 @@ fn delete_piece(mut c: sqlite.Connection, segment: i64, key: i64) needs { sqlite
 
 /// The blocks of a run, one after another.
 fn read_run(mut c: sqlite.Connection, id: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {
+    let blocks: Vec<u8> = []
+    read_run_into(mut c, id, mut blocks)?
+    blocks
+}
+
+fn read_run_into(mut c: sqlite.Connection, id: i64, mut blocks: Vec<u8>) needs { sqlite.Lib } fails { base.Error } {
     let select = c.statement("select blocks from _tinystore_search_runs where id = ?1")?
     defer select.reset()
     select.int(1, id)?
     if !select.step("a run")? { fail base.Error.new(.Corrupt, "run $id a directory names is missing") }
-    select.bytes_at(0)
+    select.bytes_into(0, mut blocks)
 }
 
 /// Up to `most` pieces of a segment whose key is above `after`, by key.

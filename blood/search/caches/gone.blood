@@ -1,0 +1,33 @@
+/// The numbers of the documents that are gone, kept in memory for the next
+/// searches. There can be one for every 200 documents before they are purged.
+namespace search
+
+struct GoneCache { priv of_index: Mutex<Map<i64, KeptGone>> }
+
+priv struct KeptGone {
+    /// The index's `gone_version`, which grows with every change of the list.
+    version: i64
+    docs: Vec<u32>
+}
+
+fn GoneCache.new() -> GoneCache { GoneCache { of_index: Mutex.new(Map.new()) } }
+
+fn GoneCache.close(move cache: GoneCache) {
+    let GoneCache { of_index } = move cache
+    let _ = Mutex.into_inner(move of_index)
+}
+
+/// The documents gone at this version, in order. `version` must come from the
+/// same moment that `c` reads.
+fn GoneCache.at(cache: GoneCache, mut c: sqlite.Connection, index: i64, version: i64) -> Vec<u32> needs { sqlite.Lib } fails { base.Error } {
+    if cache.kept(index, version) is .Some(docs) { return docs }
+    let docs = gone_documents(mut c, index)?
+    cache.of_index.with { mut kept => kept.insert(index, KeptGone { version, docs: docs.clone() }) }
+    docs
+}
+
+priv fn GoneCache.kept(cache: GoneCache, index: i64, version: i64) -> Option<Vec<u32>> {
+    cache.of_index.with { mut kept =>
+        if kept.get_view(index) is .Some(gone) && gone.version == version { .Some(gone.docs.clone()) } else { .None }
+    }
+}

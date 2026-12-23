@@ -89,3 +89,23 @@ test "a mistake in the SQL is an error, not a crash" {
         }
     }
 }
+
+test "one buffer takes a column of every row" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
+        defer c.close()
+        c.script("create table t (id integer primary key, v blob) strict;
+            insert into t values (1, x'0102030405'), (2, x'06'), (3, x''), (4, x'0708')")?
+        let get = c.statement("select v from t order by id")?
+        defer get.reset()
+        let buffer: Vec<u8> = []
+        let read: Vec<Vec<u8>> = []
+        while get.step("a get")? {
+            get.bytes_into(0, mut buffer)
+            read.push(buffer.clone())
+        }
+        assert read == [[1, 2, 3, 4, 5], [6], [], [7, 8]]
+    }
+}

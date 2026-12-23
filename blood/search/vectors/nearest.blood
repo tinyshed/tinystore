@@ -63,9 +63,12 @@ priv fn Candidates.read_some(mut candidates: Candidates, mut c: sqlite.Connectio
 priv fn Candidates.read_all(mut candidates: Candidates, mut c: sqlite.Connection, s: Snapshot, question: Question, passing: Option<Vec<u32>>) needs { sqlite.Lib } fails { base.Error } {
     let codes = select_codes(mut c, s.index)?
     defer codes.reset()
+    let code: Vec<u8> = []
     while codes.step("vectors' codes")? {
         let doc = document_of(codes.int_at(0))
-        if passes(passing, doc) { candidates.offer(question, doc, codes.bytes_at(1))? }
+        if !passes(passing, doc) { continue }
+        codes.bytes_into(1, mut code)
+        candidates.offer(question, doc, code)?
     }
 }
 

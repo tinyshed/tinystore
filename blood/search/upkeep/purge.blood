@@ -17,8 +17,7 @@ priv const ONE_IN: u64 = 200
 
 /// What to purge, or nothing if it is not worth it yet. `any` purges always.
 fn plan_purge(mut c: sqlite.Connection, index: i64, any: bool) -> Purge needs { sqlite.Lib } fails { base.Error } {
-    let s = gone_documents(mut c, index)?
-    let purge = Purge { docs: s, keys: [] }
+    let purge = Purge { docs: gone_documents(mut c, index)?, keys: [] }
     if !any && purge.docs.len() * ONE_IN <= count_documents(mut c, index)? { return Purge { docs: [], keys: [] } }
     let docs_of_key: Map<i64, Vec<u32>> = Map.new()
     for doc in purge.docs {
@@ -55,7 +54,7 @@ priv fn purge_key(mut c: sqlite.Connection, segments: [Segment], gone: KeyWithGo
 }
 
 /// Returns how many postings the piece still has.
-priv fn purge_piece(mut c: sqlite.Connection, segment: Segment, row: PieceRow, gone: [u32]) -> u64 needs { sqlite.Lib } fails { base.Error } {
+fn purge_piece(mut c: sqlite.Connection, segment: Segment, row: PieceRow, gone: [u32]) -> u64 needs { sqlite.Lib } fails { base.Error } {
     let kept: u64 = 0
     let piece = match row.piece {
         .Short(postings) => {
@@ -64,7 +63,8 @@ priv fn purge_piece(mut c: sqlite.Connection, segment: Segment, row: PieceRow, g
             Piece.Short { postings: left }
         }
         .Long { directory, best } => {
-            let (left, taken) = purge_runs(mut c, directory, gone)?
+            let (left, taken) = purge_runs(mut c, segment, directory, gone)?
+            if taken > row.count { fail wrong_count(row.count, taken) }
             kept = row.count - taken
             Piece.Long { directory: left, best: best.filter { posting => !contains(gone, posting.doc) } }
         }
@@ -79,57 +79,77 @@ priv fn purge_piece(mut c: sqlite.Connection, segment: Segment, row: PieceRow, g
 
 /// Rewrites the runs that have a gone document. Returns the new directory and
 /// how many postings were taken out.
-priv fn purge_runs(mut c: sqlite.Connection, directory: Directory, gone: [u32]) -> (Directory, u64) needs { sqlite.Lib } fails { base.Error } {
+priv fn purge_runs(mut c: sqlite.Connection, segment: Segment, directory: Directory, gone: [u32]) -> (Directory, u64) needs { sqlite.Lib } fails { base.Error } {
     let left = Directory.new()
     let taken: u64 = 0
     for number in 0..directory.runs.len() {
-        let run = directory.runs[number]
-        let entries = directory.blocks[run.first_block.to_u64()..directory.end_of_run(number)]
-        let first_block = left.blocks.len()
+        let entries = directory.blocks[directory.runs[number].first_block.to_u64()..directory.end_of_run(number)]
         if entries.any({ entry => covers_any(entry, gone) }) {
-            let blocks: Vec<u8> = []
-            taken += purge_run(mut c, directory, number, gone, mut left.blocks, mut blocks)?
-            if blocks.is_empty() {
-                delete_runs(mut c, run.id, run.id + 1)?
-                continue
-            }
-            write_run(mut c, run.id, blocks)?
-        } else { for entry in entries { left.blocks.push(entry) } }
-        left.runs.push(Run { id: run.id, first_block: first_block.to_u32() })
+            taken += purge_run(mut c, segment, directory, number, gone, mut left)?
+            continue
+        }
+        left.runs.push(Run { id: directory.runs[number].id, first_block: left.blocks.len().to_u32() })
+        for entry in entries { left.blocks.push(entry) }
     }
     (left, taken)
 }
 
+/// The last place in a run where a block can start: it is stored in two bytes.
+priv const LAST_PLACE: u64 = 65_535
+
 /// Packs the blocks of one run again, those without a gone document as they
 /// are. A block keeps its bound: with fewer postings it is still not too low.
+///
+/// A block can need more bytes than before, because the gaps between the
+/// documents that stay are wider. If the run gets too long, the rest goes into a
+/// new one.
 priv fn purge_run(
     mut c: sqlite.Connection,
+    segment: Segment,
     directory: Directory,
     number: u64,
     gone: [u32],
-    mut entries: Vec<Entry>,
-    mut blocks: Vec<u8>,
+    mut left: Directory,
 ) -> u64 needs { sqlite.Lib } fails { base.Error } {
-    let run = read_run(mut c, directory.runs[number].id)?
+    let old = read_run(mut c, directory.runs[number].id)?
+    let run = Run { id: directory.runs[number].id, first_block: left.blocks.len().to_u32() }
+    let blocks: Vec<u8> = []
     let taken: u64 = 0
     let block = Block.new()
     for i in directory.runs[number].first_block.to_u64()..directory.end_of_run(number) {
         let entry = directory.blocks[i]
-        let bytes = directory.bytes_of(i, run)?
-        let place = blocks.len().to_u16()
-        if !covers_any(entry, gone) {
-            blocks.push_bytes(bytes)
-            entries.push(Entry { place, ..entry })
-            continue
+        let bytes = directory.bytes_of(i, old)?
+        let postings: Vec<Posting> = []
+        let untouched = !covers_any(entry, gone)
+        if !untouched {
+            block.unpack(bytes, entry)?
+            postings = postings_without(block, gone)
+            taken += block.docs.len() - postings.len()
+            if postings.is_empty() { continue }
         }
-        block.unpack(bytes, entry.first)?
-        let left = postings_without(block, gone)
-        taken += block.docs.len() - left.len()
-        if left.is_empty() { continue }
-        pack_block(mut blocks, left)
-        entries.push(Entry { first: left[0].doc, last: left[left.len() - 1].doc, place, ..entry })
+        if blocks.len() > LAST_PLACE {
+            end_run(mut c, run, blocks, mut left)?
+            run = Run { id: next_run(mut c, segment)?, first_block: left.blocks.len().to_u32() }
+            blocks.clear()
+        }
+        let place = blocks.len().to_u16()
+        if untouched {
+            blocks.push_bytes(bytes)
+            left.blocks.push(Entry { place, ..entry })
+        } else {
+            pack_block(mut blocks, postings)
+            left.blocks.push(Entry { first: postings[0].doc, last: postings[postings.len() - 1].doc, place, ..entry })
+        }
     }
+    end_run(mut c, run, blocks, mut left)?
     taken
+}
+
+/// Writes a run, or deletes it if nothing is left of it.
+priv fn end_run(mut c: sqlite.Connection, run: Run, blocks: [u8], mut left: Directory) needs { sqlite.Lib } fails { base.Error } {
+    if blocks.is_empty() { return delete_runs(mut c, run.id, run.id + 1)? }
+    write_run(mut c, run.id, blocks)?
+    left.runs.push(run)
 }
 
 /// Lengths are not in a block, so they stay 0 here.

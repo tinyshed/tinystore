@@ -2,6 +2,8 @@ namespace search
 
 priv fn posting(doc: u32, times: u32, length: u32) -> Posting { Posting { doc, times, length } }
 
+priv fn entry_of(block: [Posting]) -> Entry { entry(block[0].doc, block[block.len() - 1].doc, 0) }
+
 priv fn random_block(mut random: Random, count: u64) -> Vec<Posting> {
     let doc = 1 + random.below(1000).to_u32()
     let widest: u64 = 1 << random.below(20)
@@ -43,7 +45,7 @@ test "a block reads back as written at any widths" {
         let written = random_block(mut random, count)
         let bytes: Vec<u8> = []
         pack_block(mut bytes, written)
-        block.unpack(bytes, written[0].doc)?
+        block.unpack(bytes, entry_of(written))?
         assert block.docs == [posting.doc for posting in written]
         assert block.times == [posting.times for posting in written]
     }
@@ -54,7 +56,7 @@ test "a block of the widest numbers reads back" {
     let bytes: Vec<u8> = []
     pack_block(mut bytes, widest)
     let block = Block.new()
-    block.unpack(bytes, 1)?
+    block.unpack(bytes, entry_of(widest))?
     assert block.docs == [1, std.u32.MAX]
     assert block.times == [std.u32.MAX, 1]
 }
@@ -64,8 +66,8 @@ test "a damaged block says what is wrong" {
     pack_block(mut bytes, [posting(3, 2, 1), posting(9, 1, 1)])
     bytes.push(0)
     let block = Block.new()
-    assert told(try block.unpack(bytes, 3)) == "a packed block: its bytes are not its count's at its widths: corrupt"
-    assert told(try block.unpack([0, 0, 40], 3)) == "a packed block: a count or a width out of bounds: corrupt"
+    assert told(try block.unpack(bytes, entry(3, 9, 0))) == "a packed block: its bytes are not its count's at its widths: corrupt"
+    assert told(try block.unpack([0, 0, 40], entry(3, 9, 0))) == "a packed block: a count or a width out of bounds: corrupt"
 }
 
 priv fn entry(first: u32, last: u32, place: u16) -> Entry { Entry { first, last, bound: 1.5, average: 40, place } }
@@ -193,8 +195,16 @@ test "a long piece goes into several runs and each block is where its entry says
     let block = Block.new()
     let docs: Vec<u32> = []
     for i in 0..directory.blocks.len() {
-        block.unpack(directory.bytes_of(i, packed.runs[directory.run_of(i)].blocks)?, directory.blocks[i].first)?
+        block.unpack(directory.bytes_of(i, packed.runs[directory.run_of(i)].blocks)?, directory.blocks[i])?
         docs.append_copy(block.docs)
     }
     assert docs == [posting.doc for posting in postings]
+}
+
+// Bounds of all words are added up, so one far too high could overflow the sum.
+test "a bound is never above what any posting could get" {
+    let endless = points(5.0, std.u32.MAX, 1, 1.0)
+    // packed when documents had one word on average, asked when they have 65,000
+    assert most_points(5.0, 2.2, 1, 65_000.0) <= endless + endless / 1000
+    assert most_points(5.0, 1.1, 1, 65_000.0) <= endless + endless / 1000
 }

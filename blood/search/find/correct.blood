@@ -1,4 +1,5 @@
-/// Reads a word that no document has as the nearest one that some have.
+/// Looks up the words of a search. One that no document has is read as the nearest
+/// one that some have.
 namespace search
 
 /// The words of an index, by their alphabet: a Latin word is never a misspelt
@@ -6,6 +7,8 @@ namespace search
 struct IndexWords {
     /// The index's `words_version` when they were read.
     version: i64
+    /// Where they come from.
+    parts: Vec<Part>
     priv latin: Dictionary
     priv cyrillic: Dictionary
     priv others: Dictionary
@@ -14,12 +17,12 @@ struct IndexWords {
 /// Of the nearest words we look at this many.
 priv const MOST_CANDIDATES: u64 = 8
 
-fn IndexWords.read(mut c: sqlite.Connection, s: Snapshot, settings: Settings) -> IndexWords needs { sqlite.Lib } fails { base.Error } {
+fn IndexWords.read(mut c: sqlite.Connection, s: Snapshot, parts: [Part]) -> IndexWords needs { sqlite.Lib } fails { base.Error } {
     let latin: Vec<str> = []
     let cyrillic: Vec<str> = []
     let others: Vec<str> = []
-    for field in settings.fields {
-        for word in move words_in_use(mut c, s.index, Part.written(field.number))? {
+    for part in parts {
+        for word in move words_in_use(mut c, s.index, part)? {
             match alphabet_of(word) {
                 .Latin => latin.push(word)
                 .Cyrillic => cyrillic.push(word)
@@ -29,6 +32,7 @@ fn IndexWords.read(mut c: sqlite.Connection, s: Snapshot, settings: Settings) ->
     }
     IndexWords {
         version: s.words_version
+        parts: parts.to_vec()
         latin: Dictionary.of(latin)
         cyrillic: Dictionary.of(cyrillic)
         others: Dictionary.of(others)
@@ -45,12 +49,12 @@ priv fn alphabet_of(word: str) -> Alphabet {
     if is_cyrillic(first) { .Cyrillic } else { .Other }
 }
 
-/// The nearest words, all equally near. A short word has too many neighbours to
-/// guess, a long one may have two mistakes.
+/// A short word has too many neighbours to guess.
+fn can_be_corrected(word: str) -> bool { std.text.char_count(word) >= 5 }
+
+/// The nearest words, all equally near. A long word may have two mistakes.
 fn IndexWords.nearest(words: IndexWords, word: str) -> Vec<str> {
-    let letters = std.text.char_count(word)
-    if letters < 5 { return [] }
-    let edits = if letters < 9 { 1 } else { 2 }
+    let edits = if std.text.char_count(word) < 9 { 1 } else { 2 }
     let near = match alphabet_of(word) {
         .Latin => words.latin.within(word, edits)
         .Cyrillic => words.cyrillic.within(word, edits)
@@ -61,52 +65,62 @@ fn IndexWords.nearest(words: IndexWords, word: str) -> Vec<str> {
     nearest
 }
 
-/// The words of a search as they were read.
-struct Corrected {
-    words: Vec<Word>
-    /// The whole text with the new words in it, if there are any.
-    text: Option<str>
+/// The words of a search, looked up in the index.
+struct ReadWords {
+    lists: Vec<List>
+    /// The whole text as it was read, if a misspelt word was read as another.
+    corrected: Option<str>
 }
 
 /// `normal` is the text the words were cut from.
-fn correct_words(mut c: sqlite.Connection, s: Snapshot, settings: Settings, known: IndexWordsCache, normal: str, words: [Word]) -> Corrected needs { sqlite.Lib } fails { base.Error } {
-    let read: Vec<Word> = []
-    let text = ""
-    let copied: u64 = 0
-    let changed = false
+fn read_words(mut c: sqlite.Connection, s: Snapshot, settings: Settings, normal: str, words: [Word]) -> ReadWords needs { sqlite.Lib } fails { base.Error } {
+    let lists: Vec<List> = []
+    let better: Vec<Word> = []
     for word in words {
-        let better = if documents_with(mut c, s, settings, word)? > 0 { Option<Word>.None } else { better_word(mut c, s, settings, known, word)? }
-        let .Some(better) = better else {
-            read.push(word.clone())
-            continue
+        let found = lists_of(mut c, s, settings, word)?
+        if found.is_empty() && settings.typo_tolerance && can_be_corrected(word.text) {
+            if move better_word(mut c, s, settings, word)? is .Some((read, its)) {
+                better.push(read)
+                found = its
+            }
         }
-        changed = true
-        // Pairs of Chinese letters overlap: of two changed ones only the first
-        // can be shown.
-        if word.from >= copied {
-            text.push(normal[copied..word.from])
-            text.push(better.text)
-            copied = word.to
+        for list in move found {
+            // a word given twice counts once
+            if !lists.any({ known => known.key == list.key }) { lists.push(list) }
         }
-        read.push(better)
     }
-    if !changed { return Corrected { words: read, text: .None } }
-    text.push(normal[copied..])
-    Corrected { words: read, text: .Some(text) }
+    ReadWords { lists, corrected: if better.is_empty() { .None } else { .Some(with_better(normal, better)) } }
 }
 
-/// Of the nearest words the one most documents have.
-priv fn better_word(mut c: sqlite.Connection, s: Snapshot, settings: Settings, known: IndexWordsCache, word: Word) -> Option<Word> needs { sqlite.Lib } fails { base.Error } {
-    let better: Option<Word> = .None
+/// Of the nearest words the one most documents have, and its lists.
+priv fn better_word(mut c: sqlite.Connection, s: Snapshot, settings: Settings, word: Word) -> Option<(Word, Vec<List>)> needs { sqlite.Lib } fails { base.Error } {
+    let better: Option<(Word, Vec<List>)> = .None
     let most: u64 = 0
-    for candidate in known.nearest(mut c, s, settings, word.text)? {
+    for candidate in s.caches.words.nearest(mut c, s, settings, word.text)? {
         let read = Word { stem: stem_of(candidate), text: candidate.clone(), from: word.from, to: word.to }
-        // the dictionary may be older than this search, so this can be 0
-        let documents = documents_with(mut c, s, settings, read)?
+        // the dictionary may be older than this search, then this can be empty
+        let lists = lists_of(mut c, s, settings, read)?
+        let documents = documents_in(lists)
         if documents > most {
             most = documents
-            better = .Some(read)
+            better = .Some((read, lists))
         }
     }
     better
+}
+
+/// The text with some words in place of those that stood there.
+priv fn with_better(normal: str, words: [Word]) -> str {
+    let text = ""
+    let copied: u64 = 0
+    for word in words {
+        // Pairs of Chinese letters overlap: of two changed ones only the first
+        // can be shown.
+        if word.from < copied { continue }
+        text.push(normal[copied..word.from])
+        text.push(word.text)
+        copied = word.to
+    }
+    text.push(normal[copied..])
+    text
 }

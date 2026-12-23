@@ -101,6 +101,24 @@ among the batch's. The port counts the words of the whole batch in one map: a wo
 is hashed once and is a number from then on (`blood/search/batch.blood`).
 **Known from reading. Not measured in either.**
 
+## search: with typo tolerance a word's keys are looked up twice
+
+`search/read.rs`. `correct` calls `held` for every word of five letters or more,
+only to learn whether any document has it. `held` reads the index's segments, and
+for each form of the word its key and its counts in the segments not folded yet.
+Then `lists` finds the same keys again. The port reads a word's lists first, and
+looks for a nearer word only when there are none (`read_words` in
+`blood/search/find/correct.blood`). Most words are spelt right, so most searches
+could save this. **Known from reading. Not measured.**
+
+## search: a damaged vector can give a score of NaN
+
+`search/vectors.rs`, `scored`. It checks a vector's size and its length, but not
+the numbers in it. If one of them is damaged into NaN or infinity, so is the
+cosine, and the hit gets it as its score instead of the search failing as
+corrupt. One `is_finite` on the cosine would do. **Known from reading. Not
+reproduced.** It takes a damaged file: a set refuses such numbers.
+
 ## unicode-segmentation joins an emoji to a word
 
 Version 1.12, `word.rs`: after a letter and one of `. : '`, a joiner (U+200D) and an

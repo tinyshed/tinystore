@@ -74,6 +74,14 @@ pub fn Statement.bytes_at(s: Statement, at: i32) -> Vec<u8> needs { Lib } {
     bytes.into_vec()
 }
 
+/// The same into a buffer of yours, whose old content is lost. For many rows in
+/// a row this saves making a new one each time.
+pub fn Statement.bytes_into(s: Statement, at: i32, mut into: Vec<u8>) needs { Lib } {
+    let len = Lib.column_bytes(s.raw, at).to_u64()
+    into.resize_u8(len, 0)
+    Lib.column_copy(s.raw, at, mut into.slice_mut(0, len))
+}
+
 pub fn Statement.text_at(s: Statement, at: i32) -> str needs { Lib } fails { base.Error } {
     std.text.from_utf8(s.bytes_at(at)) catch {
         std.Malformed { .. } => fail base.Error.new(.Corrupt, "a text column that is not UTF-8")

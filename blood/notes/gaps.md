@@ -77,8 +77,24 @@ above:
 - **Free pages** are not given back to the disk after a purge.
 - **Dropping an index**, and listing them.
 - **Memory** kept between searches is not counted against a limit of the store:
-  lengths up to 512 rows, 65,536 keys, one dictionary an index.
+  lengths up to 512 rows, 65,536 keys, one dictionary an index, and the numbers
+  of its documents that are gone.
 - **Maintenance does not run by itself**: call `Search.maintain`.
+
+Speed the review asked for and we left, because each needs more code than it
+seems to save. None of it was measured:
+
+- **One pass over a document's JSON** for all fields and filters. Each field reads
+  the JSON again from its start. One pass needs a tree of paths beside the parser.
+- **64 pieces in one `insert`**, as the Rust has it, and one buffer for all of them.
+- **Directories kept between searches**, by `lists_version`. It needs a limit on
+  their memory.
+- **A block read without its run.** It needs blob handles in `sqlite`.
+- **One length read alone.** The lock and the lookup cost about as much as copying
+  the 128 lengths of a block, I think.
+- **A cursor in the filter's documents, a summary of the marked words of a window,
+  and one query for all terms of a filter.** Each is a second way to do what a
+  search or a loop does now.
 
 Tests of the Rust with no test of the same name here, besides those of the parts
 above:

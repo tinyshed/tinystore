@@ -15,7 +15,7 @@ fn find_key(mut c: sqlite.Connection, index: i64, part: Part, word: str) -> Opti
     select.int(2, part.number.to_i64())?
     select.text(3, word)?
     if !select.step("a word")? { return .None }
-    .Some(KeyRow { key: select.int_at(0), documents: select.int_at(1) })
+    .Some(KeyRow { key: select.int_at(0), documents: partial_count_at(select, 1, "a word's count of documents")? })
 }
 
 fn insert_key(mut c: sqlite.Connection, index: i64, word: IndexWord) -> i64 needs { sqlite.Lib } fails { base.Error } {
@@ -33,7 +33,7 @@ fn read_key(mut c: sqlite.Connection, key: i64) -> (Part, i64) needs { sqlite.Li
     defer select.reset()
     select.int(1, key)?
     if !select.step("a word")? { fail base.Error.new(.Corrupt, "key $key is missing") }
-    (Part { number: select.int_at(0).to_u32() }, select.int_at(1))
+    (Part { number: select.int_at(0).to_u32() }, partial_count_at(select, 1, "a word's count of documents")?)
 }
 
 fn add_key_documents(mut c: sqlite.Connection, key: i64, change: i64) needs { sqlite.Lib } fails { base.Error } {

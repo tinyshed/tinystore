@@ -1,5 +1,5 @@
-/// Remembers the keys of words, so that a set asks the file only for words it
-/// has not met lately. Most words of a text are common ones.
+/// The keys of words, kept in memory so that a set asks the file only for words
+/// it has not met lately. Most words of a text are common ones.
 namespace search
 
 /// No key: real ones start at 1.
@@ -13,7 +13,7 @@ priv struct KeptKeys {
     /// By index, then by word.
     of_index: Map<i64, Map<IndexWord, i64>>
     count: u64
-    /// How often it was cleared.
+    /// Grows with each purge.
     time: u64
 }
 
@@ -52,13 +52,19 @@ fn KeyCache.clear(cache: KeyCache) {
 }
 
 /// Keys from before a purge are dropped: it may have deleted some of them.
-fn KeyCache.learn(cache: KeyCache, learned: LearnedKeys) {
+fn KeyCache.learn(cache: KeyCache, move learned: LearnedKeys) {
     if learned.keys.len() > MOST_KEYS { return }
-    if cache.kept.with({ mut kept => kept.count + learned.keys.len() > MOST_KEYS }) { cache.clear() }
     cache.kept.with { mut kept =>
         if kept.time != learned.time { return }
-        let place = kept.of_index.ensure(learned.index, Map.new())
-        kept.count += learned.keys.len()
-        kept.of_index.with_value_mut(place) { mut known => for (word, key) in learned.keys { known.insert(word.clone(), key) } }
+        if kept.count + learned.keys.len() > MOST_KEYS {
+            kept.of_index.clear()
+            kept.count = 0
+        }
+        let known = kept.of_index.take_or(learned.index, Map.new())
+        let before = known.len()
+        for (word, key) in learned.keys { known.insert(word.clone(), key) }
+        // not all of them need to be new: another set may have learned them too
+        kept.count += known.len() - before
+        kept.of_index.insert(learned.index, known)
     }
 }
