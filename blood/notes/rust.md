@@ -1,6 +1,6 @@
 # What the Rust could do better
 
-## search: a purge can damage a large index. **A bug, in every release since 0.10.0**
+## search: a purge can damage a large index. **A bug, in every release since 0.5.1**
 
 `search/purge.rs`, `take_out_of_run`: `written.len() as u16`. Taking a document
 out widens the gap between its neighbours, and a block packs every gap as wide as
