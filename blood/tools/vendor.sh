@@ -5,9 +5,11 @@
 #   vendor.sh          the newest SQLite, which the port runs on
 #   vendor.sh crate    the one Cargo.lock pins for the Rust: the control run,
 #                      which tells what the language gave from what SQLite did
+#
+# A second word is the folder to write to, this checkout's own otherwise.
 set -eu
 cd "$(dirname "$0")/../.."
-to=blood/sqlite/vendor
+to=${2:-blood/sqlite/vendor}
 mkdir -p $to
 if [ "${1:-new}" = crate ]; then
     cargo fetch --locked
