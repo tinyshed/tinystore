@@ -105,6 +105,9 @@ fn Connection.is_clean(c: Connection) -> bool needs { Lib } { !c.broken && c.is_
 /// How long to wait for another program's lock on the file.
 priv const BUSY_MS: i32 = 5000
 
+/// What our `ts_prepare` says of a text with no statement or with several.
+priv const NOT_ONE: i32 = 21
+
 /// A hint to SQLite that we keep the query around.
 priv const PERSISTENT: u32 = 1
 
@@ -115,7 +118,7 @@ priv fn open_file(path: str, role: Role) -> Db needs { Lib } fails { base.Error 
     let shared: i32 = 0x2 | 0x8000 | 0x2000000
     let flags = if role == .Writer { shared | 0x4 } else { shared }
     let db = Db.none()
-    let code = provide { std.mem.Arena } { Lib.open(c_text(path)?, mut db, flags, .None) }
+    let code = provide { std.mem.Arena } { Lib.open(c_text(path)?, mut db, flags) }
     if code != OK {
         let failed = failure(db, code, path)
         let _ = Lib.close(db)
@@ -129,6 +132,7 @@ priv fn compile(db: Db, sql: str, flags: u32) -> Stmt needs { Lib } fails { base
     // that is what happens when the SQL has a mistake.
     let raw: u64 = 0
     let code = provide { std.mem.Arena } { Lib.prepare(db, c_text(sql)?, flags, mut raw) }
+    if code == NOT_ONE { fail base.Error.new(.Invalid, "$sql: one statement is wanted here, no more and no less") }
     checked(db, code, sql)?
     Stmt { raw }
 }
@@ -171,8 +175,9 @@ fn Connection.commit(mut c: Connection) needs { Lib } fails { base.Error } {
 /// Does nothing if SQLite already cancelled the transaction.
 fn Connection.roll_back(mut c: Connection) needs { Lib } {
     if c.is_idle() { return }
-    c.batch("rollback") ?? ()
-    if !c.is_idle() { c.broken = true }
+    // Every read ends here, so the statement is kept.
+    let undone = try { c.statement("rollback")?.run("a rollback")? }
+    if undone.is_err() && !c.is_idle() { c.broken = true }
 }
 
 priv fn is_new(mut c: Connection) -> bool needs { Lib } fails { base.Error } {

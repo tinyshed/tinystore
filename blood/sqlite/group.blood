@@ -57,16 +57,30 @@ fn Line.len<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line
 /// your turn to lead.
 fn Line.wait<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, move write: W, bytes: u64) -> Turn<W, R> fails { base.Error } {
     let news: std.sync.Channel<Turn<W, R>> = std.sync.Channel.new(1)
-    defer std.sync.Channel.release(move news)
     if line.waiting.try_send(Waiting { write, bytes, caller: news.sink() }) is .Err(refused) {
         give_up(move refused)
+        std.sync.Channel.release(move news)
         fail base.Error.new(.Closed, "a write")
     }
     // The last leader may have left just before we got in line.
     if line.try_lead() { line.pass_lead() }
-    // Closed means our task was cancelled. The write is in line already, so
-    // someone may still save it.
-    news.recv() catch { std.sync.ChannelClosed { .. } => fail base.Error.new(.OutcomeUnknown, "a cancelled write") }
+    let heard = try news.recv()
+    line.leave(move news)
+    match move heard {
+        .Ok(turn) => turn
+        // Our task was cancelled. The write is in line already, so someone may
+        // still save it.
+        .Err(_) => fail base.Error.new(.OutcomeUnknown, "a cancelled write")
+    }
+}
+
+/// Stops listening. If we were just told to lead but were cancelled before we
+/// heard it, the next caller must lead, or everybody would wait forever.
+fn Line.leave<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(line: Line<W, R>, move news: std.sync.Channel<Turn<W, R>>) {
+    std.sync.Channel.close(news)
+    for turn in std.sync.Channel.into_vec(move news) {
+        if turn is .Lead { .. } { line.pass_lead() }
+    }
 }
 
 /// Starts a batch with the leader's own write and adds those in line.

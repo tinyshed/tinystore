@@ -1,0 +1,12 @@
+namespace sqlite
+
+test "a caller that leaves just as it is told to lead passes the lead on" {
+    let line: Line<u64, u64> = Line.new()
+    defer line.close()
+    assert line.try_lead()
+    let news: std.sync.Channel<Turn<u64, u64>> = std.sync.Channel.new(1)
+    assert news.try_send(Turn<u64, u64>.Lead { own: 1, bytes: 8 }).is_ok()
+    // It was cancelled and never looked at its news.
+    line.leave(move news)
+    assert !line.is_led()
+}

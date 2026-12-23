@@ -1,6 +1,6 @@
 # What we measure
 
-Two programs, `bench/rust` and `bench/blood`, run the same scenes on the same
+Two programs, `bench/rust` and the package beside it in Blood, run the same scenes on the same
 made-up data. `bench <scene> <directory> [callers]` runs one scene and prints
 one line of JSON. Scenes that read expect the scene that fills to have run.
 

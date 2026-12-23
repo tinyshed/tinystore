@@ -15,6 +15,10 @@ fn commit_batch<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(
     // Usually one round. A second one runs if SQLite cancelled the first
     // transaction halfway, for the writes that had not run yet.
     while answers.len() < writes.len() {
+        if !c.is_clean() {
+            answers.append_move(same_error(base.Error.new(.Unavailable, "the connection is stuck, try again"), writes.len() - answers.len()))
+            break
+        }
         answers.append_move(commit_from(mut c, writes, answers.len(), apply, finish))
     }
     answers
@@ -40,6 +44,7 @@ priv fn commit_from<W: std.Portable + std.Storable, R: std.Portable + std.Storab
     if alone && answers[0].is_err() { return answers }
     let saved = try {
         finish(mut c)?
+        if !c.in_transaction() { fail base.Error.new(.Internal, "the transaction ended before its commit") }
         c.commit()?
     }
     match move saved {

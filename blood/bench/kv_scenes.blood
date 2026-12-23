@@ -1,0 +1,78 @@
+namespace bench
+
+priv const KEYS: u64 = 100_000
+priv const BIG_KEYS: u64 = 1_000
+
+pub fn kv_start(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let times = Times.start("start")
+    defer times.close()
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    let small = kv.bucket<Vec<u8>>("small")?
+    let found = small.get(key(7))?
+    let check = if found is .Some(value) { value.len() } else { 0 }
+    times.print(.Some(1), check)
+}
+
+pub fn kv_fill(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    let small = kv.bucket<Vec<u8>>("small")?
+    let times = Times.start("kv-fill")
+    defer times.close()
+    std.tasks.par_for(callers(64)) { caller =>
+        let random = Random.new(42 + caller)
+        times.repeat((KEYS - caller + 63) / 64, { i => must(try small.set(key(caller + i * 64), random.bytes(100))) })
+    }
+    times.print(.None, small.count()?)
+    let big = kv.bucket<Vec<u8>>("big")?
+    let random = Random.new(7)
+    for number in 0..BIG_KEYS { big.set(key(number), random.bytes(8192))? }
+}
+
+pub fn kv_get(store: store.Store, count: u64) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    let small = kv.bucket<Vec<u8>>("small")?
+    let read = Atomic.new(0u64)
+    let times = Times.start("kv-get")
+    defer times.close()
+    std.tasks.par_for(callers(count)) { caller =>
+        let random = Random.new(42 + caller)
+        times.repeat(200_000 / count, { _ =>
+            let found = small.get(key(random.pick(KEYS))) ?? .None
+            if found is .Some(value) { let _ = read.fetch_add(value.len(), .Relaxed) }
+        })
+    }
+    times.print(.None, read.load(.Relaxed))
+}
+
+pub fn kv_get_big(store: store.Store) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    let big = kv.bucket<Vec<u8>>("big")?
+    let random = Random.new(42)
+    let bytes: u64 = 0
+    let times = Times.start("kv-get-big")
+    defer times.close()
+    times.repeat(20_000, { _ => if big.get(key(random.pick(BIG_KEYS)))? is .Some(value) { bytes += value.len() } })?
+    times.print(.None, bytes)
+}
+
+pub fn kv_set(store: store.Store, scene: str, count: u64) needs { sqlite.Lib, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { base.Error } {
+    let kv = kv.Kv.open(store)?
+    defer kv.close()
+    let small = kv.bucket<Vec<u8>>("small")?
+    let times = Times.start(scene)
+    defer times.close()
+    std.tasks.par_for(callers(count)) { caller =>
+        let random = Random.new(42 + caller)
+        times.repeat_for_five_seconds({ => must(try small.set(key(random.pick(KEYS)), random.bytes(100))) })
+    }
+    times.print(.None, small.count()?)
+}
+
+priv fn callers(count: u64) -> Vec<u64> { [i for i in 0..count] }
+
+/// A failed call would make the times a lie.
+priv fn must(done: Result<(), base.Error>) { assert done.is_ok() }

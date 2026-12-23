@@ -16,6 +16,7 @@ case $lane in
     compress) packages="base compress" ;;
     kv) packages="base sqlite store kv" ;;
     records | metrics | search) packages="base sqlite store compress $lane" ;;
+    bench-kv) packages="base sqlite store kv bench" ;;
     all) packages="base sqlite store compress kv records metrics search bench" ;;
     *) echo "b: no lane $lane" >&2; exit 2 ;;
 esac

@@ -1,0 +1,12 @@
+/// Measures the engines on the scenes of scenes.md. Not part of the library.
+Package {
+    name: "bench"
+    entry: "bench.main"
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true }
+        Dep { name: "kv", allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

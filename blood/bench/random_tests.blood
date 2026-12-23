@@ -1,0 +1,9 @@
+namespace bench
+
+test "the generator gives the numbers the Rust side gives" {
+    // SplitMix64 from the seed 42, first value as published for it.
+    let random = Random.new(42)
+    assert random.next() == 0xbdd732262feb6e95
+    assert key(7) == "user-000007"
+    assert key(123456) == "user-123456"
+}

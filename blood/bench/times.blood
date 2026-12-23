@@ -1,0 +1,77 @@
+/// Timing a scene and printing its line of JSON.
+namespace bench
+
+pub struct Times {
+    priv scene: str
+    priv began: u64
+    /// How long each call took, in nanoseconds.
+    priv calls: Mutex<Vec<u32>>
+}
+
+pub fn Times.start(scene: str) -> Times {
+    Times { scene: scene.clone(), began: std.perf.now_ns(), calls: Mutex.new([]) }
+}
+
+/// Runs `call` `count` times here and times each one.
+pub fn Times.repeat(times: Times, count: u64, call: (u64) -> () from {} fails E) fails E {
+    let calls: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let began = std.perf.now_ns()
+        call(i)?
+        calls.push((std.perf.now_ns() - began).to_u32())
+    }
+    times.keep(move calls)
+}
+
+/// Runs `call` again and again for five seconds.
+pub fn Times.repeat_for_five_seconds(times: Times, call: () -> () from {} fails E) fails E {
+    let calls: Vec<u32> = []
+    let ends = times.began + 5_000_000_000
+    while std.perf.now_ns() < ends {
+        let began = std.perf.now_ns()
+        call()?
+        calls.push((std.perf.now_ns() - began).to_u32())
+    }
+    times.keep(move calls)
+}
+
+pub fn Times.close(move times: Times) {
+    let Times { calls, .. } = move times
+    let _ = Mutex.into_inner(move calls)
+}
+
+priv fn Times.keep(times: Times, move calls: Vec<u32>) {
+    times.calls.with { mut all => all.append_copy(calls) }
+}
+
+/// `ops` is how many things were done, if that is not one a call. `check` must
+/// come out the same on the Rust side.
+pub fn Times.print(times: Times, ops: Option<u64>, check: u64, file_bytes: u64 = 0) needs { std.sys.Fs, std.sys.Stdio } {
+    let seconds = (std.perf.now_ns() - times.began).to_f64() / 1e9
+    let all: Vec<u32> = times.calls.with { mut all => std.mem.take(mut all) }
+    all.sort()
+    let done = ops ?? all.len()
+    let line = "{\"scene\":\"${times.scene}\",\"ops\":$done,\"seconds\":$seconds,\"per_second\":${(done.to_f64() / seconds).to_u64()}"
+    line.push(",\"p50_us\":${at(all, 50)},\"p99_us\":${at(all, 99)}")
+    line.push(",\"peak_kb\":${memory("VmHWM:")},\"rss_kb\":${memory("VmRSS:")}")
+    line.push(",\"file_bytes\":$file_bytes,\"check\":$check}\n")
+    std.sys.Stdio.write_out(line) ?? ()
+}
+
+/// The call that is slower than `percent` of all, in microseconds.
+priv fn at(sorted: Vec<u32>, percent: u64) -> f64 {
+    if sorted.is_empty() { return 0.0 }
+    sorted[sorted.len() * percent / 100].to_f64() / 1000.0
+}
+
+/// A line of `/proc/self/status`, in KiB.
+priv fn memory(field: str) -> u64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for line in status.lines() {
+        if line.starts_with(field) {
+            let number = line.replace(field, "").replace("kB", "")
+            return std.num.parse_u64(number.trim()) ?? 0
+        }
+    }
+    0
+}

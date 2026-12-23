@@ -1,0 +1,11 @@
+namespace base
+
+test "a name starts with a letter or a digit and is not too long" {
+    for good in ["a", "7days", "sign-in_codes"] { assert (try check_name(good)).is_ok() }
+    for bad in ["", "_a", "-a", "Caps", "a b", "имя", "a/b"] { assert (try check_name(bad)).is_err() }
+    let long = ""
+    for _ in 0..64 { long.push("a") }
+    assert (try check_name(long)).is_ok()
+    long.push("a")
+    assert (try check_name(long)).is_err()
+}

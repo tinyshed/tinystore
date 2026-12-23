@@ -11,7 +11,7 @@ struct Stmt { priv raw: u64 }
 fn Db.none() -> Db { Db { raw: 0 } }
 
 pub shareable extern service Lib {
-    fn open(path: std.ffi.CStr, mut db: Db, flags: i32, vfs: Option<std.ffi.CStr>) -> i32 = "sqlite3_open_v2"
+    fn open(path: std.ffi.CStr, mut db: Db, flags: i32) -> i32 = "ts_open"
     fn close(db: Db) -> i32 = "sqlite3_close_v2"
     fn busy_timeout(db: Db, millis: i32) -> i32 = "sqlite3_busy_timeout"
     fn autocommit(db: Db) -> i32 = "sqlite3_get_autocommit"

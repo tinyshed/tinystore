@@ -140,9 +140,9 @@ priv fn File.take_writer<W: std.Portable + std.Storable, R: std.Portable + std.S
 /// If a failed rollback left the connection stuck, the next one gets a new
 /// connection. If even that can't be opened, writes fail as `Closed`.
 priv fn File.put_back<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>, move c: Connection) needs { Lib } {
-    file.checkpoints.after_commit(mut c)
     file.writing.store(0, .Release)
     if c.is_clean() {
+        file.checkpoints.after_commit(mut c)
         hand_over(file.writer, move c)
         return
     }

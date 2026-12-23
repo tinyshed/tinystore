@@ -1,4 +1,5 @@
 /* Small helpers for the parts of SQLite's C API that Blood can't call itself. */
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sqlite3.h"
@@ -66,4 +67,79 @@ int ts_prepare(sqlite3 *db, const char *sql, unsigned flags, sqlite3_stmt **stat
     }
     *statement = compiled;
     return SQLITE_OK;
+}
+
+/* SQLite's locks, replaced.
+ *
+ * Every read takes its file's lock twice, for well under a microsecond. The
+ * standard lock puts a waiting thread to sleep at once, and waking it takes
+ * far longer than the read did, so several readers were slower than one. Ours
+ * looks again a few hundred times before it goes to sleep. */
+struct sqlite3_mutex {
+    pthread_mutex_t lock;
+};
+
+enum { STATIC_LOCKS = 16, SPINS = 300 };
+static sqlite3_mutex static_locks[STATIC_LOCKS];
+
+static void make_lock(sqlite3_mutex *mutex, int recursive) {
+    pthread_mutexattr_t kind;
+    pthread_mutexattr_init(&kind);
+    pthread_mutexattr_settype(&kind, recursive ? PTHREAD_MUTEX_RECURSIVE : PTHREAD_MUTEX_NORMAL);
+    pthread_mutex_init(&mutex->lock, &kind);
+    pthread_mutexattr_destroy(&kind);
+}
+
+static int locks_start(void) {
+    static int made;
+    if (!made) {
+        for (int i = 0; i < STATIC_LOCKS; i++) make_lock(&static_locks[i], 0);
+        made = 1;
+    }
+    return SQLITE_OK;
+}
+
+static int locks_stop(void) { return SQLITE_OK; }
+
+static sqlite3_mutex *lock_new(int kind) {
+    /* 0 is a plain one, 1 a recursive one, the rest are SQLite's shared ones */
+    if (kind > 1) return kind - 2 < STATIC_LOCKS ? &static_locks[kind - 2] : NULL;
+    sqlite3_mutex *mutex = malloc(sizeof *mutex);
+    if (mutex) make_lock(mutex, kind == SQLITE_MUTEX_RECURSIVE);
+    return mutex;
+}
+
+static void lock_free(sqlite3_mutex *mutex) {
+    pthread_mutex_destroy(&mutex->lock);
+    free(mutex);
+}
+
+static int lock_try(sqlite3_mutex *mutex) {
+    return pthread_mutex_trylock(&mutex->lock) == 0 ? SQLITE_OK : SQLITE_BUSY;
+}
+
+static void lock_enter(sqlite3_mutex *mutex) {
+    for (int i = 0; i < SPINS; i++) {
+        if (pthread_mutex_trylock(&mutex->lock) == 0) return;
+        __builtin_ia32_pause();
+    }
+    pthread_mutex_lock(&mutex->lock);
+}
+
+static void lock_leave(sqlite3_mutex *mutex) { pthread_mutex_unlock(&mutex->lock); }
+
+static pthread_once_t set_up = PTHREAD_ONCE_INIT;
+
+static void use_our_locks(void) {
+    static const sqlite3_mutex_methods ours = {
+        locks_start, locks_stop, lock_new, lock_free, lock_enter, lock_try, lock_leave, NULL, NULL,
+    };
+    sqlite3_config(SQLITE_CONFIG_MUTEX, &ours);
+}
+
+/* Opens a file, with our locks from the first one on: SQLite takes them only
+ * before it starts. */
+int ts_open(const char *path, sqlite3 **db, int flags) {
+    pthread_once(&set_up, use_our_locks);
+    return sqlite3_open_v2(path, db, flags, NULL);
 }

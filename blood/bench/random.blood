@@ -1,0 +1,52 @@
+/// The made-up data of scenes.md. The Rust side has the same generator, so both
+/// programs work on the same bytes.
+namespace bench
+
+pub struct Random { priv state: u64 }
+
+pub fn Random.new(seed: u64) -> Random { Random { state: seed } }
+
+/// SplitMix64.
+@overflow(wrap)
+pub fn Random.next(mut random: Random) -> u64 {
+    random.state += 0x9e3779b97f4a7c15
+    let z = random.state
+    z = (z ^ (z >> 30u32)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27u32)) * 0x94d049bb133111eb
+    z ^ (z >> 31u32)
+}
+
+/// From 0 to `n - 1`.
+pub fn Random.pick(mut random: Random, n: u64) -> u64 { random.next() % n }
+
+/// The number of a word. Small numbers are more common.
+pub fn Random.word(mut random: Random) -> u64 {
+    let most = random.pick(20_000) + 1
+    random.pick(most)
+}
+
+pub fn Random.words(mut random: Random, count: u64) -> str {
+    let text = ""
+    for i in 0..count {
+        if i > 0 { text.push(" ") }
+        text.push("w${random.word()}")
+    }
+    text
+}
+
+pub fn Random.bytes(mut random: Random, count: u64) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(count + 8)
+    while bytes.len() < count { bytes.push_u64_le(random.next()) }
+    let whole = bytes.into_vec()
+    whole.truncate(count)
+    whole
+}
+
+/// `user-` and six digits.
+pub fn key(number: u64) -> str {
+    let digits = "$number"
+    let text = "user-"
+    for _ in digits.len()..6 { text.push("0") }
+    text.push(digits)
+    text
+}

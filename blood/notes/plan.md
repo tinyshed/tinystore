@@ -48,12 +48,15 @@ PowerShell on their way to `sh`.
 - [x] `store`: the directory and its lock, the clock (2 tests)
 - [x] `tools/check.sh`: check, tests, lint and bandage; a lane a package (`tools/b`)
 - [x] 01:45: four agents started, briefs in `notes/briefs/`
-- [ ] the review of `sqlite` by Helium: `notes/reviews/sqlite-helium.md`; check
-      each finding with a test
-- [ ] the benchmark programs, Rust and Blood, over the same scenes
+- [x] Helium's review of `sqlite`: 18 findings, the real ones fixed with tests
+      (15 pass), the rest in `notes/gaps.md`. The Rust has none of them.
+- [x] the Rust side of the benchmarks: `bench/rust`, scenes in `bench/scenes.md`,
+      built by `bench/build-rust.sh`, every scene ran
+- [ ] the Blood side, `bench/*.blood`: kv done (`tools/b bench-kv`, `bench/quick-kv.sh`), the others as they get their API
 - [ ] as slices land: read the code, Helium on files, Neon once on a whole engine
 - [ ] files read both ways, Rust and Blood
 - [ ] 06:45: agents stop, the lead reads the code
+- [ ] last: rename `Connection.batch` to `exec`, since it runs one statement
 - [ ] benchmarks, the tables, the report to the owner
 
 ## The agents
@@ -86,13 +89,20 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
 - **A file is `linear`**: opened once, closed by a move, lent to tasks.
 - **Given SQL is out**: no engine ported here runs a program's statement, so
   the authorizer and the commit hook are gaps, not losses.
+- **SQLite takes our locks**, in `sqlite/shim.c`: with its own, 8 readers were
+  nine times slower than the Rust. With ours and a kept `rollback`, a point read
+  is level with it (a first look at 02:00, agents running beside).
+- **The scenes must be fair**: in the Rust, bytes are `kv::Bytes`; `Vec<u8>` is
+  JSON there and made it look eight times slower.
 - A C call holds its thread of the pool: a run with 64 callers sets
   `BLOOD_THREADS` to at least as many.
 
 ## The Rust, meanwhile
 
-- `main` has Rust 1.100.1 (`56a89047`) and `just t` (`3b8989dd`), pushed.
-  CI 51446830689: all green but `lock::a_command_runs_while_it_holds_the_key…`
-  on Windows, run again. The first hold lasts 4 s and each try beside it
-  starts a process: on a slow runner the tries may miss it. Not proven; if it
-  fails again, have the first hold last until the test has seen the refusal.
+- `main` has Rust 1.100.1 (`56a89047`) and `just t` (`3b8989dd`), pushed, CI
+  51446830689 green on every platform at the second try.
+- To do on `main` after the night: `crates/cli/tests/cli/lock.rs`, the test
+  `a_command_runs_while_it_holds_the_key…` failed once on a slow Windows runner.
+  The first hold lasts 4 s and each try beside it starts a process, so the tries
+  can miss it. Have the hold last until the test has seen the refusal.
+- What the port found for the Rust: `notes/rust.md`.

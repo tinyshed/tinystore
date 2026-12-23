@@ -1,0 +1,18 @@
+/// The rule for names of buckets, streams, indexes and so on. It is the same in
+/// every engine, so that a name fits in a file name and in any language.
+namespace base
+
+/// Fails with `Invalid` unless the name is 1 to 64 of `a-z 0-9 _ -` and starts
+/// with a letter or a digit.
+pub fn check_name(name: str) fails { Error } {
+    let bytes: [u8] = name
+    let fine = bytes.len() > 0 && bytes.len() <= 64 && is_letter_or_digit(bytes[0])
+    for byte in bytes {
+        if !is_letter_or_digit(byte) && byte != '_' && byte != '-' { fine = false }
+    }
+    if !fine { fail Error.new(.Invalid, "the name \"$name\": a name is [a-z0-9][a-z0-9_-]{0,63}") }
+}
+
+priv fn is_letter_or_digit(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')
+}
