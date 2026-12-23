@@ -58,18 +58,8 @@ priv fn apply_one<W, R>(
     mut c: Connection,
     write: W,
     apply: (mut Connection, W) -> Result<R, base.Error> from {},
-) -> Result<R, base.Error> needs { Lib } {
-    if (try c.savepoint()) is .Err(error) { return .Err(error.clone()) }
-    let done = apply(mut c, write)
-    if !c.in_transaction() { return done }
-    let ended = if done.is_ok() { try c.keep_savepoint() } else { try c.undo_savepoint() }
-    if ended is .Err(error) {
-        // Half of the write may still be there. Cancel everything rather than
-        // save it by accident.
-        c.roll_back()
-        return .Err(error.clone())
-    }
-    done
+) -> Result<R, base.Error> from {} needs { Lib } {
+    c.nested { mut inner => apply(mut inner, write) }
 }
 
 /// The last write took the whole transaction down. The ones before it did

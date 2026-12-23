@@ -6,6 +6,9 @@
 # builds don't wait for the slow Windows folder.
 #
 # Edit the files in the checkout, not the copy: the copy is replaced each time.
+#
+# The packages below yours come as they last passed `check.sh`, so a neighbour's
+# work in progress can't break you.
 set -e
 lane=$1
 shift
@@ -25,11 +28,16 @@ to=/work/lanes/$lane
 mkdir -p "$to"
 members=
 for package in $packages; do
-    [ -d "$from/$package" ] || continue
+    source=$from/$package
+    case $lane in
+        "$package" | all | bench-*) ;;
+        *) if [ -d "/work/passed/$package" ]; then source=/work/passed/$package; fi ;;
+    esac
+    [ -d "$source" ] || continue
     rm -rf "${to:?}/$package"
     mkdir "$to/$package"
     # sqlite3.c is nine megabytes and already built into the library
-    tar -C "$from/$package" --exclude=sqlite3.c -cf - . | tar -C "$to/$package" -xf -
+    tar -C "$source" --exclude=sqlite3.c -cf - . | tar -C "$to/$package" -xf -
     members="$members\"$package\", "
 done
 printf 'Workspace { members: [%s], toolchain: "0.0.21" }\n' "${members%, }" > "$to/workspace.blood"

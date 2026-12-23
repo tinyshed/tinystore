@@ -22,3 +22,36 @@ trap names the calling function, its first line and nothing else. Seen with
 The guide says it of `CStr` only.
 
 **Way round:** `mut raw: u64`, and wrap it once the call succeeded.
+
+## A view of a string inside a list
+
+Putting views of a list's strings into a `Vec<view str>` passes the checker and
+then fails while lowering, with "BIR ownership rule LenderKilled":
+
+    fn views(strings: Vec<str>) -> Vec<view str> {
+        let views: Vec<view str> = []
+        for i in 0..strings.len() {
+            let one: view str = strings[i]
+            views.push(one)
+        }
+        views
+    }
+
+`strings[i][..]`, a field `rows[i].text`, `for one in strings` and binding the
+payload of an `Option<str>` with `is .Some(one)` all fail the same way. The
+message points at the right line but does not say what to do.
+
+**Way round:** a function that returns the view: `fn lent(text: str) -> view str
+{ text }`, then `views.push(lent(strings[i]))`. For an `Option<str>` the function
+must take the whole option. `records/columns/lent.blood` has both.
+
+## A nested closure in a loop loses what the function around it uses later
+
+`for … { answers.push(if alone { … } else { c.nested { mut inner => apply(mut inner, writes[i]) } }) }`
+followed by a call of another closure parameter, `finish(mut c)?`, passes
+`check` and is then refused by every test: "UseUninit: reading from an
+uninitialized or already-moved slot" at `finish`.
+
+**Way round:** put the call with the closure in a function of its own.
+**Worth knowing:** a green `check` is not enough, the refusal comes from the
+step after it.

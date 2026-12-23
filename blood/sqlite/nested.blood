@@ -1,0 +1,40 @@
+/// Part of a transaction that can fail without taking the rest with it.
+namespace sqlite
+
+/// Runs `body` inside the open transaction. If it fails, only its own changes
+/// are undone and you can go on. Can be used inside itself.
+///
+/// Fails with `Invalid` if no transaction is open. SQLite can cancel one by
+/// itself on a disk error, and what ran after that would be saved right away,
+/// one statement at a time.
+pub fn Connection.nested<T>(
+    mut c: Connection,
+    body: (mut Connection) -> Result<T, base.Error> from {},
+) -> Result<T, base.Error> from {} needs { Lib } {
+    if !c.in_transaction() { return .Err(base.Error.new(.Invalid, "no transaction is open")) }
+    if (try c.savepoint()) is .Err(error) { return .Err(error.clone()) }
+    let done = body(mut c)
+    if !c.in_transaction() { return done }
+    let ended = if done.is_ok() { try c.keep_savepoint() } else { try c.undo_savepoint() }
+    if ended is .Err(error) {
+        // Some of the changes may still be there. Cancel everything rather than
+        // save them by accident.
+        c.roll_back()
+        return .Err(error.clone())
+    }
+    done
+}
+
+/// A savepoint lets us undo one write and keep the ones before it.
+fn Connection.savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("savepoint one")?.run("a savepoint")?
+}
+
+fn Connection.keep_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("release one")?.run("a savepoint kept")?
+}
+
+fn Connection.undo_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("rollback to one")?.run("a write undone")?
+    let _ = c.statement("release one")?.run("a write undone")?
+}

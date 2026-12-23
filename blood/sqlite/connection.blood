@@ -190,20 +190,6 @@ priv fn is_new(mut c: Connection) -> bool needs { Lib } fails { base.Error } {
 /// False if SQLite cancelled the transaction, or if undoing it failed.
 fn Connection.in_transaction(c: Connection) -> bool needs { Lib } { !c.broken && !c.is_idle() }
 
-/// A savepoint lets us undo one write and keep the ones before it.
-fn Connection.savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
-    let _ = c.statement("savepoint one")?.run("a savepoint")?
-}
-
-fn Connection.keep_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
-    let _ = c.statement("release one")?.run("a savepoint kept")?
-}
-
-fn Connection.undo_savepoint(mut c: Connection) needs { Lib } fails { base.Error } {
-    let _ = c.statement("rollback to one")?.run("a write undone")?
-    let _ = c.statement("release one")?.run("a write undone")?
-}
-
 /// Moves the whole WAL into the file. Returns false if a read was still in the
 /// way after `patience_ms`.
 fn Connection.restart_wal(mut c: Connection, patience_ms: i32) -> bool needs { Lib } fails { base.Error } {
