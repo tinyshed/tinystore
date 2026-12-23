@@ -45,14 +45,18 @@ SCENES = [
 ]
 
 
-def run_scene(program, folder, scene, callers):
+def run_scene(name, program, folder, scene, callers):
     env = dict(os.environ)
     # A Blood task in SQLite holds its thread, so there must be one a caller.
     if callers > 8 or scene == "kv-fill":
         env["BLOOD_THREADS"] = "64"
+    # `name@kept` keeps the memory glibc would give back after each call, which
+    # tells what the allocator does from what the language does.
+    if name.endswith("@kept"):
+        env.update(MALLOC_TRIM_THRESHOLD_="1000000000", MALLOC_TOP_PAD_="8000000", MALLOC_MMAP_THRESHOLD_="100000000")
     # The same scene, before anything was written.
-    name = "start" if scene == "start-empty" else scene
-    command = [program, name, folder] + ([str(callers)] if callers else [])
+    asked = "start" if scene == "start-empty" else scene
+    command = [program, asked, folder] + ([str(callers)] if callers else [])
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)
     if done.returncode != 0:
         return {"failed": done.stderr.strip()[-300:] or f"exit {done.returncode}"}
@@ -80,7 +84,7 @@ def main():
                     continue
                 first = turn % len(programs)
                 for name, path in programs[first:] + programs[:first]:
-                    line = run_scene(path, folders[name], scene, callers)
+                    line = run_scene(name, path, folders[name], scene, callers)
                     line.update(engine=engine, scene=scene, callers=callers, program=name, turn=turn)
                     out.write(json.dumps(line) + "\n")
                     out.flush()

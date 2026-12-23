@@ -60,3 +60,55 @@ negative time. That is under the limit, so the request passes. A debug build
 panics. The port stops the sums at the ends of an `i64`.
 **Known from reading the Rust. I did not run it.**
 To do: `saturating_add` and `saturating_sub` in `decide`.
+
+## search: a text with one accent is composed again as a whole
+
+`search/analyzer.rs`, `Folding::fold`. If the quick check finds one character that
+may change, the whole field goes through `text.nfkc()`. Russian texts with stress
+marks are such texts. Only the character and its neighbours can change, so the
+rest could skip it, as `normalize` in `blood/search/text/normalize.blood` does. The
+two gave the same words on 400,000 random texts.
+**The way is proven, the gain is not measured in either.**
+
+## search: a set looks at every word's text three times
+
+`search/document.rs`, `analyze`, sorts a document's words as strings in a
+`BTreeMap`, and `search/write.rs`, `join_keys`, then hashes each again to find it
+among the batch's. The port counts the words of the whole batch in one map: a word
+is hashed once and is a number from then on (`blood/search/batch.blood`).
+**Known from reading. Not measured in either.**
+
+## unicode-segmentation joins an emoji to a word
+
+Version 1.12, `word.rs`: after a letter and one of `. : '`, a joiner (U+200D) and an
+emoji are taken into the word, though there is no letter after the dot. The rules
+of UAX #29 break before the dot. For us it changes only where a word ends, never
+its text, so matches may mark a few characters too many.
+**Known from reading the crate. I did not run it.**
+
+## Every engine: glibc gives memory back after each call and asks for it again
+
+Found because `metrics-read` was twice as fast in Blood. One read takes some
+hundred kilobytes and frees them at its end. They lie at the end of the heap,
+and glibc returns what is over 128 KiB there to the system at once. So the next
+read asks for the memory again and pays a page fault for every 4 KiB.
+
+| 200 reads of a series, 6 hours each | median, µs | page faults |
+|-------------------------------------|------------|-------------|
+| Rust as it ships                    | 133 to 194 | 7369        |
+| Rust, the answer allocated once     | 116 to 197 |             |
+| Rust, glibc told never to trim      | 64 to 98   |             |
+| Blood, which has its own allocator  | 64 to 80   | 664         |
+
+Three runs each in the lab's container, Ryzen 7 7700, agents working beside, so
+the numbers are rough and the order of the rows is what counts. How:
+`MALLOC_TRIM_THRESHOLD_=1000000000 MALLOC_TOP_PAD_=8000000
+MALLOC_MMAP_THRESHOLD_=100000000` before the program.
+
+**Measured.** A program with an allocator of its own, mimalloc or jemalloc, does
+not have it, nor do Windows and macOS for all we know. Ours do: the command line
+and the SDKs on Linux.
+To do, a decision for the owner: an allocator in `crates/cli` and `crates/ffi`,
+or buffers kept between calls. Until then, `metrics/read.rs`'s `within` can find
+its window by search and allocate once, since the samples are in order there.
+That alone is some 10%.

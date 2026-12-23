@@ -55,3 +55,37 @@ above:
 - `a value of another type is corrupt rather than misread`: is part of `a take
   whose value no longer reads keeps it`.
 - `sets from many callers`: a timing.
+
+## search
+
+- **SRCH-06, SRCH-28**, rebuilds: a new field or filter for an index that has
+  documents is refused. An index the Rust is rebuilding is not opened.
+- **SRCH-07, 08, 17, 19, 20, 21**, tables' indexes. **SRCH-11, 13**, prefixes.
+  **SRCH-12**, layouts. **SRCH-14, 22**, matches and snippets. **SRCH-15**, words
+  and a vector in one search. **SRCH-16**, status. **SRCH-18**, totals.
+  **SRCH-23**, synonyms. **SRCH-24 to 27, 29**, many indexes. **SRCH-30, 31**,
+  aliases.
+- **SRCH-02** with `recall`: no clusters. An index of the Rust that has them,
+  or a table, layouts or synonyms, is refused with a sentence that says why.
+- **Lists of a release before 0.2** (`legacy.rs`) are not read. An index that
+  still has them would find less, and nothing says so.
+- **Aliases** in a file of the Rust: searches find them, but nothing can set one.
+- **Free pages** are not given back to the disk after a purge.
+- **Dropping an index**, and listing them.
+- **Memory** kept between searches is not counted against a limit of the store:
+  lengths up to 512 rows, 65,536 keys, one dictionary an index.
+- **Maintenance does not run by itself**: call `Search.maintain`.
+
+Tests of the Rust with no test of the same name here, besides those of the parts
+above:
+
+- `through a long mix the file stays near a fresh build`: not ported, and with no
+  pages given back it may not hold.
+- `a crash between steps of merging or purging`: here a store is closed in the
+  middle of a merge and opened again. No copy of the file is taken at each step.
+- `a list whose next block goes back before the window fails corrupt`.
+- `codes rule out most vectors`: how many vectors are read is not counted.
+- `text the quick check passes folds as it does composed again`, `random text folds
+  a grapheme at a time`, `a piece between spaces is cut as the rules cut the text
+  whole`: they compare two ways inside the Rust. Here the 300 texts of the Rust
+  take their place.
