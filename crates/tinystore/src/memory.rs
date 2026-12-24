@@ -58,6 +58,27 @@ struct Called {
     alarm: Option<timer::Set>,
 }
 
+/// The block `keep_freed_memory` frees: as much as a read copies of a file in
+/// one snapshot.
+const FREED_ONCE: usize = 4 << 20;
+
+/// Has glibc keep the memory one call frees for the next.
+///
+/// glibc gives the end of its heap back to the system once 128 KiB there are
+/// free. So every call that used a few hundred KiB paid the page faults of
+/// all of it again: a read of six hours of a series took 115 µs, and takes 55.
+///
+/// The first large block a program frees raises that bound to twice the
+/// block's size. Most programs free one by chance sooner or later; we do it
+/// on purpose. The block is never written, so it costs no memory, and a
+/// program that set glibc's bounds itself keeps its own.
+pub(crate) fn keep_freed_memory() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        ONCE.call_once(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(FREED_ONCE))));
+    }
+}
+
 impl Held {
     /// The bytes the waiters before `ticket` wait for; every waiter's for a
     /// reservation that does not wait.

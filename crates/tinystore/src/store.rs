@@ -313,6 +313,7 @@ impl Store {
         if options.max_series == 0 {
             return Err(Error::invalid(format!("store {}: a max_series of 0, which holds no series", dir.display())));
         }
+        crate::memory::keep_freed_memory();
         let beside = lock.is_none();
         #[cfg(feature = "metrics")]
         let self_metrics = options.self_metrics.filter(|_| !beside);
