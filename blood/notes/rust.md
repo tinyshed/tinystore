@@ -298,12 +298,12 @@ unmodified crate by one program, about a minute with its build:
 
     sh /src/blood/records/exchange/rust-findings/run.sh
 
-- **5, an event from before 1970. A bug, shown.** With `keep` of 100 years an append
+- **5, an event from before 1970. A bug, shown. Fixed on `kv-finds`.** With `keep` of 100 years an append
   one second before 1970 returns `Ok(1)`. After that every `list` of the stream is
   `corrupt: an event's time before 1970`, and `maintain` passes the row over and
   returns `Ok`. The stream stays unreadable until that row is dropped.
   `events.rs`, `check`: refuse a time below zero, as `TooOld`.
-- **6, a segment whose events were all deleted. A bug, shown.** 100 days past its
+- **6, a segment whose events were all deleted. A bug, shown. Fixed on `kv-finds`.** 100 days past its
   `keep` of one day the segment and its id are still there, `maintain` says it
   expired nothing, and appending the id again writes nothing. `COUNT_EXPIRED` in
   `maintain.rs` counts `count - erased`, and a stream with 0 is left out. Ask instead

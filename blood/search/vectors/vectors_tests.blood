@@ -184,7 +184,7 @@ test "a code that no longer reads is named" {
         defer f.close()
         let notes = notes(f, 3)?
         notes.set("a", "note", .Given([1.0, 2.0, 3.0]))?
-        f.search.file.transaction { mut c => try c.batch("update _tinystore_search_codes set code = x'0102'") }?
+        f.search.file.transaction { mut c => try c.exec("update _tinystore_search_codes set code = x'0102'") }?
         assert told(try notes.nearest([1.0, 0.0, 0.0])).contains("document 1: a code of 2 bytes, not 11: corrupt")
     }
 }

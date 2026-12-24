@@ -30,7 +30,7 @@ pub fn File.migrate<W: std.Portable + std.Storable, R: std.Portable + std.Storab
 }
 
 priv fn apply_steps(mut c: Connection, history: str, steps: [Migration]) needs { Lib } fails { base.Error } {
-    c.batch("create table if not exists _tinystore_migrations (
+    c.exec("create table if not exists _tinystore_migrations (
     history text not null,
     version integer not null,
     name text not null,

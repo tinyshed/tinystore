@@ -56,7 +56,7 @@ fn Fixture.number(f: Fixture, sql: str) -> i64 needs { sqlite.Lib } fails { base
 
 /// Runs SQL the engine never would, to break things.
 fn Fixture.run(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
-    f.records.file.transaction { mut c => try c.batch(sql) }?
+    f.records.file.transaction { mut c => try c.exec(sql) }?
 }
 
 /// An event at a time, with nothing else.

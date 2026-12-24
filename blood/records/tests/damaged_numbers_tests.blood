@@ -28,7 +28,7 @@ priv fn Fixture.failures_after(f: Fixture, damage: str) -> Vec<Option<base.Kind>
     let store = store.Store.open(image.path(), store.Options { durability: .Os })?
     defer store.close()
     let whole = Records.open(store)?
-    let done = try whole.file.transaction { mut c => try c.batch(damage) }
+    let done = try whole.file.transaction { mut c => try c.exec(damage) }
     whole.close()
     done?
     let damaged = Records.open(store)?

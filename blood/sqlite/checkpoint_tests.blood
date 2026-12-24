@@ -9,8 +9,8 @@ test "a long WAL is moved into the file even while we don't wait for reads" {
         defer writer.close()
         let checkpoints = Checkpoints.new()
         defer checkpoints.close()
-        writer.batch("create table t (v blob not null) strict")?
-        writer.batch("insert into t values (zeroblob(1000000))")?
+        writer.exec("create table t (v blob not null) strict")?
+        writer.exec("insert into t values (zeroblob(1000000))")?
         let before = std.sys.Fs.read(path)?.len()
         // As after a read that was in the way.
         checkpoints.not_before.store(NOW * 2, .Relaxed)

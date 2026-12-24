@@ -6,7 +6,7 @@ test "a value written is read back whole" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer c.close()
-        c.batch("create table t (id integer primary key, v any) strict")?
+        c.exec("create table t (id integer primary key, v any) strict")?
         let put = c.statement("insert into t (id, v) values (?1, ?2)")?
         put.int(1, 7)?
         put.blob(2, b"\x00\x01\xff")?
@@ -31,8 +31,8 @@ test "only a key already held is a conflict" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer c.close()
-        c.batch("create table t (id integer primary key, v integer not null check (v > 0)) strict")?
-        c.batch("insert into t values (1, 1)")?
+        c.exec("create table t (id integer primary key, v integer not null check (v > 0)) strict")?
+        c.exec("insert into t values (1, 1)")?
         assert refused(c, "insert into t values (1, 2)") == .Some(base.Kind.Conflict)
         assert refused(c, "insert into t values (2, 0)") == .Some(base.Kind.Invalid)
         assert refused(c, "insert into t values (2, null)") == .Some(base.Kind.Invalid)
@@ -46,7 +46,7 @@ test "a reader writes nothing" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let writer = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer writer.close()
-        writer.batch("create table t (id integer primary key) strict")?
+        writer.exec("create table t (id integer primary key) strict")?
         let reader = Connection.open(dir.join("a.db"), .Reader, Config {})?
         defer reader.close()
         assert refused(reader, "insert into t values (1)") == .Some(base.Kind.Invalid)
@@ -54,7 +54,7 @@ test "a reader writes nothing" {
 }
 
 priv fn refused(c: Connection, sql: str) -> Option<base.Kind> needs { Lib } {
-    try { c.batch(sql)?; .None } catch { base.Error { kind, .. } => .Some(kind) }
+    try { c.exec(sql)?; .None } catch { base.Error { kind, .. } => .Some(kind) }
 }
 
 test "a text of two statements is refused, not cut short" {
@@ -63,7 +63,7 @@ test "a text of two statements is refused, not cut short" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer c.close()
-        c.batch("create table t (v integer) strict;\n")?
+        c.exec("create table t (v integer) strict;\n")?
         assert refused(c, "insert into t values (1); insert into t values (2)") == .Some(base.Kind.Invalid)
         c.script("insert into t values (1); insert into t values (2)")?
         let count = c.statement("select count(*) from t")?

@@ -202,7 +202,7 @@ test "a call after sqlite ended the transaction is refused" {
         notes.set("a", 1)?
         let refused = Atomic.new(0u64)
         let _ = try f.kv.transaction({ mut tx => try {
-            tx.c.batch("rollback")?
+            tx.c.exec("rollback")?
             if (try notes.get_in(mut tx, "a")).is_err() { let _ = refused.fetch_add(1, .Relaxed) }
             if (try hits.get_in(mut tx, "a")).is_err() { let _ = refused.fetch_add(1, .Relaxed) }
             if (try notes.set_in(mut tx, "a", 2)).is_err() { let _ = refused.fetch_add(1, .Relaxed) }

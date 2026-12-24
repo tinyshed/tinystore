@@ -2,6 +2,7 @@
 /// programs work on the same bytes.
 namespace bench
 
+@derive(Copy)
 pub struct Random { priv state: u64 }
 
 pub fn Random.new(seed: u64) -> Random { Random { state: seed } }

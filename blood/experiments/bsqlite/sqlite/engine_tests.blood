@@ -40,7 +40,7 @@ test "a reader may open while others write" {
         for round in 0..20 {
             let file: File<i64, i64> = File.open(dir.join("a.db"), Config { durability: .Os })?
             defer file.close()
-            file.transaction { mut c => try c.batch("create table if not exists t (id integer primary key, v integer) strict") }?
+            file.transaction { mut c => try c.exec("create table if not exists t (id integer primary key, v integer) strict") }?
             std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { caller =>
                 let done = try write_or_read(file, caller < 4)
                 if done is .Err(error) { note(failed, "round $round caller $caller: $error") }

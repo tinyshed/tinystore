@@ -50,10 +50,10 @@ pub fn Connection.open(path: str, role: Role, config: Config) -> Connection need
     let connection = Connection { db: Engine.open(path, role)?, statements: Map.new(), wal: "$path-wal" }
     errdefer connection.close()
     if role == .Writer { configure_writer(mut connection, config)? }
-    connection.batch("pragma foreign_keys = on")?
-    connection.batch("pragma trusted_schema = off")?
+    connection.exec("pragma foreign_keys = on")?
+    connection.exec("pragma trusted_schema = off")?
     // A minus means KiB. Without it SQLite counts pages.
-    connection.batch("pragma cache_size = -${config.cache_kib}")?
+    connection.exec("pragma cache_size = -${config.cache_kib}")?
     connection
 }
 
@@ -74,7 +74,7 @@ pub fn Connection.statement(mut c: Connection, sql: str) -> Statement needs { Li
 
 /// Runs one statement once, such as a pragma or `create table`. For a text of
 /// several use `script`: this fails on it.
-pub fn Connection.batch(c: Connection, sql: str) needs { Lib } fails { base.Error } {
+pub fn Connection.exec(c: Connection, sql: str) needs { Lib } fails { base.Error } {
     Engine.run_once(c.db, sql)?
 }
 
@@ -101,7 +101,7 @@ fn Connection.is_idle(c: Connection) -> bool needs { Lib } {
 /// that did not empty the WAL we first let it grow some more.
 fn Connection.take_wal_frames(mut c: Connection) -> u32 needs { Lib } {
     let next = (Engine.file_bytes(c.wal) / c.frame_bytes / EVERY + 1) * EVERY
-    if next != c.checkpoint_at && (try c.batch("pragma wal_autocheckpoint = $next")).is_ok() { c.checkpoint_at = next }
+    if next != c.checkpoint_at && (try c.exec("pragma wal_autocheckpoint = $next")).is_ok() { c.checkpoint_at = next }
     0
 }
 
@@ -125,7 +125,7 @@ priv fn Connection.ask<T>(c: Connection, question: (bsqlite.Database) -> T from 
 
 /// The order matters: the page size does nothing once a table exists.
 priv fn configure_writer(mut c: Connection, config: Config) needs { Lib } fails { base.Error } {
-    c.batch("pragma page_size = ${config.page_size}")?
+    c.exec("pragma page_size = ${config.page_size}")?
     let page = c.statement("pragma page_size")?
     let _ = page.step("the page size")?
     c.frame_bytes = page.int_at(0).to_u64() + 24
@@ -135,7 +135,7 @@ priv fn configure_writer(mut c: Connection, config: Config) needs { Lib } fails 
     let wal = mode.text_at(0)?
     mode.reset()
     if wal != "wal" { fail base.Error.new(.Invalid, "the journal mode is $wal, not wal") }
-    c.batch(if config.durability == .Full { "pragma synchronous = full" } else { "pragma synchronous = normal" })?
+    c.exec(if config.durability == .Full { "pragma synchronous = full" } else { "pragma synchronous = normal" })?
 }
 
 /// Starts a transaction that will write. Waits for another program's lock now

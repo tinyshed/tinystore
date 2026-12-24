@@ -5,7 +5,7 @@ namespace search
 
 /// Runs some SQL on the file, behind the engine's back.
 priv fn damage(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
-    f.search.file.transaction { mut c => try c.batch(sql) }?
+    f.search.file.transaction { mut c => try c.exec(sql) }?
 }
 
 /// Twenty documents with the word "bread", in one segment, and one more in a

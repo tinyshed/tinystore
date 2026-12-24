@@ -23,7 +23,7 @@ priv fn put(file: File<Put, i64>, move put: Put) -> i64 needs { Lib } fails { ba
 priv fn open(dir: std.r#test.TempDir) -> File<Put, i64> needs { Lib } fails { base.Error, std.sys.IoError } {
     let file: File<Put, i64> = File.open(dir.join("a.db"), Config {})?
     errdefer file.close()
-    file.transaction { mut c => try c.batch("create table t (id integer primary key, v integer not null) strict") }?
+    file.transaction { mut c => try c.exec("create table t (id integer primary key, v integer not null) strict") }?
     file
 }
 

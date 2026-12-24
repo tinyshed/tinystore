@@ -24,7 +24,7 @@ priv fn write_until(path: str, durability: sqlite.Durability, callers: u64, seco
 {
     let file: sqlite.File<i64, i64> = sqlite.File.open(path.clone(), sqlite.Config { durability })?
     defer file.close()
-    file.transaction { mut c => try c.batch("create table if not exists t (id integer primary key, v integer unique, body blob) strict") }?
+    file.transaction { mut c => try c.exec("create table if not exists t (id integer primary key, v integer unique, body blob) strict") }?
     let first = file.read { mut c => try last_number(mut c) }? + 1
     let ends = std.perf.now_ns() + seconds * 1_000_000_000
     let all: Vec<i64> = [i.to_i64() for i in 0..callers]

@@ -132,7 +132,7 @@ fn Fixture.rows(f: Fixture, table: str) -> i64 needs { sqlite.Lib } fails { base
 
 /// Changes the file behind the engine's back.
 fn Fixture.tamper(f: Fixture, sql: str) needs { sqlite.Lib } fails { base.Error } {
-    f.stats.file.transaction { mut c => try c.batch(sql) }?
+    f.stats.file.transaction { mut c => try c.exec(sql) }?
 }
 
 fn message_of<T>(outcome: Result<T, base.Error>) -> str {

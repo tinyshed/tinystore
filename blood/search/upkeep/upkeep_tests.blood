@@ -184,7 +184,7 @@ test "maintenance leaves an index with lists of an old release alone" {
         let articles = f.articles("articles")?
         articles.set("a", article("bread"))?
         f.search.optimize()?
-        f.search.file.transaction { mut c => try c.batch("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
+        f.search.file.transaction { mut c => try c.exec("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
         assert articles.delete("a")?
         f.search.optimize()?
         // the old lists may still have the document, so it must stay known as gone

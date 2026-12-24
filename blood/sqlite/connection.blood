@@ -48,12 +48,12 @@ pub fn Connection.open(path: str, role: Role, config: Config) -> Connection need
     checked(db, Lib.busy_timeout(db, BUSY_MS), path)?
     match role {
         .Writer => configure_writer(mut connection, config)?
-        .Reader => connection.batch("pragma query_only = on")?
+        .Reader => connection.exec("pragma query_only = on")?
     }
-    connection.batch("pragma foreign_keys = on")?
-    connection.batch("pragma trusted_schema = off")?
+    connection.exec("pragma foreign_keys = on")?
+    connection.exec("pragma trusted_schema = off")?
     // A minus means KiB. Without it SQLite counts pages.
-    connection.batch("pragma cache_size = -${config.cache_kib}")?
+    connection.exec("pragma cache_size = -${config.cache_kib}")?
     connection
 }
 
@@ -76,7 +76,7 @@ pub fn Connection.statement(mut c: Connection, sql: str) -> Statement needs { Li
 
 /// Runs one statement once, such as a pragma or `create table`. For a text of
 /// several use `script`: this fails on it.
-pub fn Connection.batch(c: Connection, sql: str) needs { Lib } fails { base.Error } {
+pub fn Connection.exec(c: Connection, sql: str) needs { Lib } fails { base.Error } {
     let raw = compile(c.db, sql, 0)?
     defer finalize(raw)
     let statement = Statement { db: c.db, raw }
@@ -145,15 +145,15 @@ priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { base.E
 
 /// The order matters: page size and auto_vacuum do nothing once a table exists.
 priv fn configure_writer(mut c: Connection, config: Config) needs { Lib } fails { base.Error } {
-    c.batch("pragma page_size = ${config.page_size}")?
-    if config.incremental_vacuum && is_new(mut c)? { c.batch("pragma auto_vacuum = incremental")? }
+    c.exec("pragma page_size = ${config.page_size}")?
+    if config.incremental_vacuum && is_new(mut c)? { c.exec("pragma auto_vacuum = incremental")? }
     let mode = c.statement("pragma journal_mode = wal")?
     let _ = mode.step("the journal mode")?
     let wal = mode.text_at(0)?
     mode.reset()
     if wal != "wal" { fail base.Error.new(.Invalid, "the journal mode is $wal, not wal") }
-    c.batch(if config.durability == .Full { "pragma synchronous = full" } else { "pragma synchronous = normal" })?
-    if config.zero_freed { c.batch("pragma secure_delete = fast")? }
+    c.exec(if config.durability == .Full { "pragma synchronous = full" } else { "pragma synchronous = normal" })?
+    if config.zero_freed { c.exec("pragma secure_delete = fast")? }
     checked(c.db, Lib.watch_wal(c.db), "its WAL watched")?
 }
 

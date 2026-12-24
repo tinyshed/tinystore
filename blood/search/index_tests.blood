@@ -254,7 +254,7 @@ test "an index with lists of an old release is refused" {
         defer f.close()
         let articles = f.articles("articles")?
         articles.set("a", article("bread"))?
-        f.search.file.transaction { mut c => try c.batch("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
+        f.search.file.transaction { mut c => try c.exec("insert into _tinystore_search_head values (${articles.id}, 1, 1, 1, 1)") }?
         assert told(try f.articles("articles")).contains("lists of an old release")
     }
 }

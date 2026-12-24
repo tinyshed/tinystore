@@ -335,7 +335,7 @@ test "a take ends while others keep writing the key" {
 test "a file that lost its revision does not open" {
     provide { testing.Services } {
         let f = fixture()?
-        let broken = try f.kv.file.transaction { mut c => try c.batch("delete from _tinystore_kv_meta") }
+        let broken = try f.kv.file.transaction { mut c => try c.exec("delete from _tinystore_kv_meta") }
         let kind = testing.kind_of(try f.reopen_and_close())
         broken?
         assert kind == .Some(base.Kind.Corrupt)

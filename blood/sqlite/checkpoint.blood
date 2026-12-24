@@ -43,7 +43,7 @@ fn Checkpoints.keep_short(checkpoints: Checkpoints, mut writer: Connection, fram
     // A read was in the way last time. Move what we can without waiting for
     // it: on the side a checkpoint never catches up with writes that don't
     // pause.
-    writer.batch("pragma wal_checkpoint(passive)") ?? ()
+    writer.exec("pragma wal_checkpoint(passive)") ?? ()
 }
 
 /// Runs a checkpoint if one is due and nobody runs it yet. Call it without the
@@ -62,7 +62,7 @@ fn Checkpoints.close(move checkpoints: Checkpoints) needs { Lib } {
 
 priv fn checkpoint(mut own: Vec<Connection>, path: str, config: Config) needs { Lib } fails { base.Error } {
     if own.is_empty() { own.push(Connection.open(path, .Reader, config)?) }
-    own[0].batch("pragma wal_checkpoint(passive)")?
+    own[0].exec("pragma wal_checkpoint(passive)")?
 }
 
 /// Moves everything, so that the next write starts the WAL from the beginning.

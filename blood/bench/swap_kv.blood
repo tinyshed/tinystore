@@ -141,7 +141,7 @@ priv fn dump_branch<V: kv.Value>(branch: kv.Bucket<V>, name: str, owner: str, sh
     }
 }
 
-priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => {} } }
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 priv fn bytes_shown(bytes: Vec<u8>) -> str {
     let sum: u64 = 0

@@ -63,11 +63,9 @@ PowerShell on their way to `sh`.
       (`notes/reviews/*-neon.md`)
 - [x] kv and search: reviews worked in
 - [x] metrics: review worked in, 159 tests
-- [ ] records (since 03:03): its agent works the review in,
-      then commit
+- [x] records: review worked in, 185 tests
 - [x] no C at all, on `bsqlite` (03:20): works, two to seven times slower, `experiments/bsqlite/README.md`.
-- [ ] 06:45: agents stop, the lead reads the code
-- [ ] last: rename `Connection.batch` to `exec`, since it runs one statement
+- [x] `Connection.exec`, once `batch`; every package and the boundaries checked together at 03:35, 603 tests
 - [ ] benchmarks, the tables, the report to the owner
 
 ## The agents
@@ -124,12 +122,13 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
   `a_command_runs_while_it_holds_the_key…` failed once on a slow Windows runner.
   The first hold lasts 4 s and each try beside it starts a process, so the tries
   can miss it. Have the hold last until the test has seen the refusal.
-- Branch `kv-finds`, a worktree at `.scratch/kv-finds`, upstream `main`, four commits,
+- Branch `kv-finds`, a worktree at `.scratch/kv-finds`, upstream `main`, six commits,
   not pushed: ask the owner, who should see the two bugs first.
   - `fix(search)`: a purge damaged large indexes, in releases since 0.5.1. Reproduced
     on a release build, 230,000 documents. Neon found it in the port.
   - `fix(records)`: `top`, `count` by name and aggregates counted events twice while
     segments merged. Found by the records agent, 9795 for 9600 in the test.
+  - `fix(records)` twice more: an event from before 1970, a segment a delete emptied.
   - `perf(metrics)` and `fix(kv)`: small.
   - `just quick` passed (2459 tests); after it only two `cfg_attr` lines changed, and the
     lints of `records`, `metrics` and the workspace pass.

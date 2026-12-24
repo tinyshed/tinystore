@@ -24,7 +24,7 @@ test "a nested part that fails undoes only itself" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer c.close()
-        c.batch("create table t (v integer not null) strict")?
+        c.exec("create table t (v integer not null) strict")?
         c.begin()?
         add(mut c, 1)?
         let failed = c.nested<()>({ mut inner => try add_then_fail(mut inner, 10) })
@@ -48,7 +48,7 @@ test "a nested part needs an open transaction" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let c = Connection.open(dir.join("a.db"), .Writer, Config {})?
         defer c.close()
-        c.batch("create table t (v integer not null) strict")?
+        c.exec("create table t (v integer not null) strict")?
         let refused = c.nested<()>({ mut inner => try add(mut inner, 1) })
         assert refused is .Err(error) && error.kind == .Invalid
         assert sum(mut c)? == 0

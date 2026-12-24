@@ -45,5 +45,5 @@ printf 'Workspace { members: [%s], toolchain: "0.0.21" }\n' "${members%, }" > "$
 cp "$from/bandage.toml" "$to/"
 if [ "$lane" = all ]; then cat "$from/bandage-engines.toml" >> "$to/bandage.toml"; fi
 cd "$to"
-if [ "$1" = bandage ]; then exec /work/bandage "$lane"; fi
+if [ "$1" = bandage ]; then exec /work/bandage $([ "$lane" = all ] && echo . || echo "$lane"); fi
 exec blood "$@"
