@@ -181,6 +181,11 @@ sessions, repair, delete. And besides:
 - **Durability** is the store's, `Full` by default. The Rust's records use `Os`
   unless told otherwise. Set it before you compare the speed of an append.
 - **Cancelling a read.**
+- **A number in the tables that can't be**, such as a head row that counts -1 events:
+  everything that reads the row fails as `Corrupt`, `maintain` too, once it has done the
+  other streams. That stream is not packed until somebody repairs the row.
+- **REC-05**: a page that is full may be followed by an empty one, as in the Rust. See
+  finding 7 in `rust.md`.
 - **A level out of range** in a damaged block is cut to 32 bits, not refused. In a
   head row it is refused.
 

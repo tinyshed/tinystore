@@ -35,10 +35,7 @@ priv fn reads_whole(shared: Shared, body: [u8]) -> bool {
     let expander = new_expander()
     let read = try {
         let block = open_block(shared, 1, body)?
-        let _ = block.holes()?
-        let _ = block.level_names()?
-        let _ = block.messages(mut expander)?
-        let keys: Vec<str> = ["ms", "n", "route", "tenant"]
+        let keys: Vec<str> = ["ms", "n", "route", "tenant", "name", "level", "message"]
         for key in keys { let _ = block.values_of(key, mut expander)? }
         let _ = block.events(mut expander)?
     }
@@ -114,4 +111,33 @@ test "a head row with any byte changed or cut gives its events or fails corrupt"
         if (try read_head(other, mut zstd)).is_ok() { read += 1 }
     }
     assert read > 0 && read < DAMAGED_ROWS / 2
+}
+
+/// Only the Rust or a damaged file could have it: a shape says that its fields
+/// are one JSON object, and gives them columns too.
+test "a shape with whole fields and columns is refused" {
+    let zstd = compress.Zstd.new()
+    let shape = Shape { presence: WHOLE_FIELDS, keys: ["a"], columns: [0] }
+    let shared = Shared { names: ["log"], contexts: [], shapes: [shape], columns: 1 }
+    let expander = new_expander()
+    assert testing.kind_of(try read_shared(shared.to_row(mut zstd), mut expander)) == .Some(base.Kind.Corrupt)
+}
+
+test "a damaged segment row whose shapes have no columns any more is refused or read" {
+    // more shapes than get columns, so the last ones keep their fields whole
+    let events: Vec<Event> = []
+    for n in 0i64..70 { events.push(spelled_event("log", 1000 + n, "{\"key$n\":$n}")?) }
+    let (shared, block) = block_of(events, places(events), [])
+    let zstd = compress.Zstd.new()
+    let row = shared.to_row(mut zstd)
+    let expander = new_expander()
+    let reader = compress.Reader.of(row[1..row.len() - 4])
+    let plain = read_blob(mut reader, mut expander)
+    let dice = Dice { state: 8 }
+    for _ in 0..DAMAGED_ROWS / 3 {
+        let made: Vec<u8> = [row[0]]
+        put_blob(mut made, damaged(plain, mut dice), mut zstd)
+        if (try read_shared(sealed(move made), mut expander)) is .Ok(other) { let _ = reads_whole(other, block.body) }
+        let _ = reads_whole(shared, damaged_row(block.body, mut dice))
+    }
 }

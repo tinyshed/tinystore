@@ -161,3 +161,10 @@ test "what quotes and digits add counts against the room of a block" {
     assert (try read_back(column, [AT], .None, 39)).is_ok()
     assert (try read_back(column, [AT], .None, 38)).is_err()
 }
+
+test "hex whose bytes look like line breaks comes back" {
+    let values: Vec<str> = ["0a0b0c0d", "11223344", "0a0a0a0a", "0d0a0d0a"]
+    assert kind_written(values)? == HEX
+    let quoted: Vec<str> = ["\"$value\"" for value in values]
+    assert kind_written(quoted)? == QUOTED | HEX
+}

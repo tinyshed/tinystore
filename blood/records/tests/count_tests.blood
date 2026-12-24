@@ -131,7 +131,7 @@ priv fn counts_as_listed(stream: Stream, start: i64, blocks: i64) -> bool needs 
 /// How many rows a count of a query must look into.
 priv fn rows_read(records: Records, query: Query) -> u64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let .Some(asked) = records.ask(.None, query, store.now_nanos())? else { return 0 }
-    let split = records.file.read { mut c => try split_rows(mut c, asked, MOST_CUT_BYTES) }?
+    let split = records.file.read { mut c => try split_rows(mut c, asked, Broken { head_rows: [], segments: [] }, MOST_CUT_BYTES) }?
     if split is .Some(parts) { parts.1.len() } else { fail unexpected_answer() }
 }
 
@@ -172,11 +172,10 @@ test "a count over a row a read met damaged fails as the list does" {
         let f = fixture()?
         defer f.close()
         let api = f.stream("api")?
-        let start = packed_blocks(f, api, 3)?
+        let _ = packed_blocks(f, api, 3)?
         f.run("update blocks set body = zeroblob(length(body)) where id = 2")?
         assert testing.kind_of(try api.pages(Query {})) == .Some(base.Kind.Corrupt)
-        let cut = Query { from: .Some(start + 1500 * SECONDS) }
-        let refused = (try api.count(cut)).err() ?? unexpected_answer()
+        let refused = (try api.count(Query {})).err() ?? unexpected_answer()
         assert refused.kind == .Corrupt && "$refused".contains("segment 1 of api")
         assert testing.kind_of(try api.count(Query { conditions: [Condition.none_of("user", ["7"])] })) == .Some(base.Kind.Corrupt)
     }
@@ -226,7 +225,7 @@ test "a count reads the rows of a segment a delete left holes in" {
             contents.events.push(Event { at: start + n * SECONDS, name: "line" })
             contents.arrivals.push(n)
         }
-        let whole = SmallSegment { id: 1, first_at: start, last_at: start + 2047 * SECONDS, held: 2048, weight: 0 }
+        let whole = SmallSegment { id: 1, first_at: start, last_at: start + 2047 * SECONDS, held: 2048 }
         let _ = f.records.write(.Merge(Merge.of(1, [whole], make_segment(contents, mut zstd))), 0)?
         f.run("update segments set erased = 683")?
         assert api.count(Query {})? == 1365 && rows_read(f.records, Query {})? == f.rows("blocks")?.to_u64()
@@ -254,5 +253,30 @@ test "top counts a string once however it is escaped" {
         assert f.rows("blocks")? == 1 && f.rows("heads")? == 1
         assert spelled_top(api.top("place", Query {})?) == ["\"café\" 4"]
         assert spelled_top(api.top("name", Query {})?) == [r#""say \"é\"\n" 4"#]
+    }
+}
+
+test "a count over a head row a read met damaged fails as the list does" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "a" }])?
+        let _ = api.append([NewEvent { name: "b" }])?
+        f.run("update heads set body = zeroblob(length(body)) where id = 2")?
+        assert testing.kind_of(try api.page(Query {})) == .Some(base.Kind.Corrupt)
+        assert testing.kind_of(try api.count(Query {})) == .Some(base.Kind.Corrupt)
+    }
+}
+
+test "a count over a segment whose own row a read met damaged fails as the list does" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = packed_blocks(f, api, 1)?
+        f.run("update segments set body = zeroblob(length(body))")?
+        assert testing.kind_of(try api.page(Query {})) == .Some(base.Kind.Corrupt)
+        assert testing.kind_of(try api.count(Query {})) == .Some(base.Kind.Corrupt)
     }
 }

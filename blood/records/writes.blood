@@ -18,8 +18,8 @@ enum Answer {
     Done
     /// The id of the stream that was added.
     Stream { id: i64 }
-    /// How many events were written.
-    Written { events: u64 }
+    /// How many events were written, and the newest one that came on time.
+    Written { events: u64, newest: Option<NewestWritten> }
     /// Whether nothing waits any more where the events came from.
     Emptied { emptied: bool }
 }
@@ -34,7 +34,7 @@ priv fn apply(mut c: sqlite.Connection, write: Write) -> Answer needs { sqlite.L
     match write {
         .AddStream { name, keep } => .Stream(insert_stream(mut c, name, keep)?)
         .SetKeep { stream, keep } => { set_keep(mut c, stream, keep)?; .Done }
-        .Append(append) => .Written(apply_append(mut c, append)?)
+        .Append(append) => apply_append(mut c, append)?
         .Publish(publish) => .Emptied(apply_publish(mut c, publish)?)
         .Merge(merge) => { apply_merge(mut c, merge)?; .Done }
         .Expire(expire) => { apply_expire(mut c, expire)?; .Done }

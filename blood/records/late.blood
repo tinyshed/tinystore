@@ -1,0 +1,88 @@
+/// Which events come late: more than ten seconds behind the newest one that
+/// waits on time in their stream. They are packed on their own, so that one
+/// late event doesn't stretch a segment over hours.
+namespace records
+
+/// How far behind the newest one an event may be and still be on time.
+priv const LATENESS: i64 = 10_000_000_000
+
+/// What we know of the events of one stream that wait on time.
+///
+/// Appends and packs report here after their commit, so in any order. Head rows
+/// get growing ids, and by them we tell what a pack took and what came after.
+@derive(Copy)
+priv struct OnTime {
+    /// The time of the newest one. Nothing if none waits.
+    newest: Option<i64> = .None
+    /// The last head row that somebody reported, and the last one packed when
+    /// nothing was left behind it.
+    last_row: i64 = 0
+    packed_to: i64 = 0
+}
+
+/// Keeps `OnTime` for every stream, by its id.
+linear struct LateWatch { priv streams: Mutex<Map<i64, OnTime>> }
+
+/// The newest event that an append wrote on time, and its head row.
+@derive(Copy)
+struct NewestWritten { at: i64, row: i64 }
+
+fn LateWatch.new(waiting: Map<i64, NewestWritten>) -> LateWatch {
+    let streams: Map<i64, OnTime> = []
+    waiting.for_each { stream, newest => streams.insert(stream, OnTime { newest: .Some(newest.at), last_row: newest.row }) }
+    LateWatch { streams: Mutex.new(streams) }
+}
+
+fn LateWatch.close(move watch: LateWatch) {
+    let LateWatch { streams } = move watch
+    let _ = Mutex.into_inner(move streams)
+}
+
+fn LateWatch.newest(watch: LateWatch, stream: i64) -> Option<i64> {
+    watch.streams.with { mut streams => (streams.get_cloned(stream) ?? OnTime {}).newest }
+}
+
+/// Call it after an append is saved.
+fn LateWatch.appended(watch: LateWatch, stream: i64, written: NewestWritten) {
+    watch.streams.with { mut streams =>
+        let known = streams.get_cloned(stream) ?? OnTime {}
+        // packed already, before we got here
+        if written.row > known.packed_to {
+            known.newest = .Some(std.num.max(known.newest ?? written.at, written.at))
+            known.last_row = std.num.max(known.last_row, written.row)
+            streams.insert(stream, known)
+        }
+    }
+}
+
+/// Call it after a pack left nothing waiting on time. `row` is the last one it
+/// took. The next event is late compared to nobody.
+fn LateWatch.emptied(watch: LateWatch, stream: i64, row: i64) {
+    watch.streams.with { mut streams =>
+        let known = streams.get_cloned(stream) ?? OnTime {}
+        known.packed_to = std.num.max(known.packed_to, row)
+        // or an append came in between, and what it wrote still waits
+        if known.last_row <= row { known.newest = .None }
+        streams.insert(stream, known)
+    }
+}
+
+/// Splits off the late ones. Each is compared with those before it too.
+///
+/// We compare with our clock if that is earlier: a producer whose clock runs
+/// ahead must not make everybody else late.
+fn split_late(move events: Vec<Event>, newest_waiting: Option<i64>, now: i64) -> (Vec<Event>, Vec<Event>) {
+    let newest = newest_waiting
+    let on_time: Vec<Event> = []
+    let late: Vec<Event> = []
+    for event in move events {
+        let before = newest ?? event.at
+        if event.at < std.num.min(before, now).saturating_sub(LATENESS) {
+            late.push(move event)
+            continue
+        }
+        newest = .Some(std.num.max(before, event.at))
+        on_time.push(move event)
+    }
+    (on_time, late)
+}

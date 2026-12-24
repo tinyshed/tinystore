@@ -1,0 +1,25 @@
+namespace records
+
+priv fn watch() -> LateWatch { LateWatch.new([]) }
+
+test "an append that is saved while a pack ends keeps its event as the newest" {
+    let watch = watch()
+    defer watch.close()
+    watch.appended(1, NewestWritten { at: 100, row: 1 })
+    // a pack took row 1. Before it says so, an append writes row 2
+    watch.appended(1, NewestWritten { at: 200, row: 2 })
+    watch.emptied(1, 1)
+    assert watch.newest(1) == .Some(200)
+    watch.emptied(1, 2)
+    assert watch.newest(1).is_none()
+}
+
+test "an append that says so after its row was packed changes nothing" {
+    let watch = watch()
+    defer watch.close()
+    watch.emptied(1, 5)
+    watch.appended(1, NewestWritten { at: 100, row: 5 })
+    assert watch.newest(1).is_none()
+    watch.appended(1, NewestWritten { at: 50, row: 6 })
+    assert watch.newest(1) == .Some(50) && watch.newest(2).is_none()
+}

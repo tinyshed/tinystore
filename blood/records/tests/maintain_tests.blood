@@ -100,7 +100,7 @@ test "a reader finds each event once while heads pack and segments merge" {
 }
 
 /// Copies the files as they are now, as a crash would leave them.
-priv fn Fixture.crash_image(f: Fixture) -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+fn Fixture.crash_image(f: Fixture) -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let image = std.r#test.TempDir.with_prefix("crash")?
     errdefer std.r#test.TempDir.close_quiet(move image)
     let files: Vec<str> = ["records.db", "records.db-wal"]
@@ -129,5 +129,83 @@ test "an abrupt exit loses no appended event before or after a pack" {
         assert f.records.maintain()?.segments == 1
         let _ = audit.append([NewEvent { name: "c" }])?
         assert names_after_crash(f.crash_image()?)? == ["a", "b", "c"]
+    }
+}
+
+// contract: REC-11
+test "a segment whose events were all deleted leaves with its ids" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream_keeping("api", A_DAY)?
+        let _ = api.append([with_id("push", DELIVERY)])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        f.delete_all_events()?
+        assert api.append([with_id("push", DELIVERY)])? == 0
+        pass(2 * A_DAY)
+        assert f.records.maintain()? == Maintenance {}
+        assert f.rows("segments")? == 0 && f.rows("event_ids")? == 0
+        assert api.append([with_id("push", DELIVERY)])? == 1
+    }
+}
+
+test "what expired is noted for thirty days, also in a store where nothing expires any more" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream_keeping("api", A_DAY)?.append([NewEvent { name: "a" }])?
+        pass(2 * A_DAY)
+        assert f.records.maintain()?.expired == 1 && f.rows("expired")? == 1
+        pass(31 * A_DAY)
+        let _ = f.records.maintain()?
+        assert f.rows("expired")? == 0
+    }
+}
+
+test "small segments that a crash left unmerged merge in the next pass" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for round in 0..3 { let _ = f.segment_of(round, 4)? }
+        // packed, and then the program ended before it merged
+        let _ = f.stream("api")?.append([NewEvent { name: "3-$n" } for n in 0..4])?
+        pass(AN_HOUR)
+        assert f.records.pack(store.now_nanos())?.segments == 1
+        assert f.records.maintain()? == Maintenance { merged: 3 }
+        assert f.records.maintain()? == Maintenance {}
+    }
+}
+
+test "a stream that can't be packed stops no other, and the pass says so" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let names: Vec<str> = ["api", "web"]
+        for round in 0..4 {
+            for name in names { let _ = f.stream(name)?.append([NewEvent { name: "$round" }])? }
+            pass(AN_HOUR)
+            if round < 3 { let _ = f.records.maintain()? }
+        }
+        f.run("update heads set count = -1 where stream = 1")?
+        assert testing.kind_of(try f.records.maintain()) == .Some(base.Kind.Corrupt)
+        assert f.rows("heads where stream = 1")? == 1 && f.rows("heads where stream = 2")? == 0
+        assert f.rows("segments where stream = 2 and holder is null")? == 1
+    }
+}
+
+test "a pass that can't tell what is too old packs all the same, and says so" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let _ = f.stream_keeping("api", A_DAY)?.append([NewEvent { name: "old" }])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        f.run("update segments set erased = count + 1")?
+        pass(2 * A_DAY)
+        let _ = f.stream("web")?.append([NewEvent { name: "new" }])?
+        pass(AN_HOUR)
+        assert testing.kind_of(try f.records.maintain()) == .Some(base.Kind.Corrupt)
+        assert f.rows("heads")? == 0
     }
 }

@@ -14,18 +14,27 @@ pub struct Maintenance {
 }
 
 /// Removes old events, packs what waited long enough, and merges small
-/// segments. Call it about once a minute. Two calls at once take turns.
+/// segments. Call it about once a minute. Two calls at once take turns. If one
+/// stream fails the others are done all the same, and then you get its error.
 pub fn Records.maintain(records: Records) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     records.maintaining.with { mut _ => run_pass(records)? }
 }
 
 priv fn run_pass(records: Records) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let now = store.now_nanos()
-    let expired = records.expire(now)?
+    let failed: Option<base.Error> = .None
+    let expired = records.expire(now) catch {
+        error => {
+            failed = .Some(error)
+            0
+        }
+    }
     let packed = records.pack(now)?
-    let merged: u64 = 0
-    for stream in packed.streams.items_view() { merged += records.merge_stream(stream)? }
+    let merged = records.merge_all()?
     // a store that went quiet should not hold their tables
     records.zstds.clear()
-    Maintenance { expired, packed: packed.events, segments: packed.segments, merged }
+    if failed is .Some(error) { fail error.clone() }
+    if packed.failed is .Some(error) { fail error.clone() }
+    if merged.failed is .Some(error) { fail error.clone() }
+    Maintenance { expired, packed: packed.events, segments: packed.segments, merged: merged.segments }
 }

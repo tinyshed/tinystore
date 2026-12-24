@@ -107,7 +107,8 @@ priv fn direct(values: [i64]) -> Piece {
     best
 }
 
-priv fn steps_of(values: [i64]) -> Vec<i64> {
+/// The difference from each value to the next.
+fn steps_of(values: [i64]) -> Vec<i64> {
     let steps = Vec.with_capacity<i64>(values.len())
     for i in 1..values.len() { steps.push(values[i].wrapping_sub(values[i - 1])) }
     steps
@@ -349,7 +350,7 @@ priv fn read_reduced(mut reader: compress.Reader, count: u64) -> Vec<i64> {
         let left = reader.left()
         let bits = compress.BitReader.of(reader.counted(left))
         quotients = [compress.read_rice(mut bits, parameter) for _ in 0..count]
-        if bits.is_short() { reader.stop("an integer column's rice code ends inside a value") }
+        if !bits.is_finished() { reader.stop("an integer column's rice code of another length") }
     } else {
         reader.stop("an integer column's packer")
     }

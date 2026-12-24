@@ -28,3 +28,7 @@ fn unquoted(json: view str) -> Option<view str> {
     if len < 2 || json.byte(0) != '"' || json.byte(len - 1) != '"' { return .None }
     .Some(json[1..len - 1])
 }
+
+/// A text as a JSON string. The Rust writes the same bytes, and some of them go
+/// into the file.
+fn json_string(text: str) -> str { std.json.encode<str>(text) }

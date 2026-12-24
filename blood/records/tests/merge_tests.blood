@@ -1,7 +1,7 @@
 namespace records
 
 fn small(id: i64, first_at: i64, last_at: i64, held: u64) -> SmallSegment {
-    SmallSegment { id, first_at, last_at, held, weight: 100 }
+    SmallSegment { id, first_at, last_at, held }
 }
 
 priv fn ids_to_merge(segments: Vec<SmallSegment>) -> Vec<i64> { [segment.id for segment in segments_to_merge(segments)] }
@@ -42,7 +42,7 @@ priv fn read_segments(mut c: sqlite.Connection) -> Vec<[i64; 5]> needs { sqlite.
 }
 
 /// Appends events named `round-n` and packs them an hour later as one segment.
-priv fn Fixture.segment_of(f: Fixture, round: u64, events: u64) -> Maintenance needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+fn Fixture.segment_of(f: Fixture, round: u64, events: u64) -> Maintenance needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
     let _ = f.stream("api")?.append([NewEvent { name: "$round-$n" } for n in 0..events])?
     pass(AN_HOUR)
     f.records.maintain()?
@@ -296,5 +296,32 @@ test "a merge keeps the holes of its members, and expiry counts only the events"
         pass(A_DAY)
         assert f.records.maintain()?.expired == 15
         assert f.number("select sum(events) from expired")? == 15
+    }
+}
+
+/// As a delete of the Rust leaves the segments when nothing is left in them.
+fn Fixture.delete_all_events(f: Fixture) needs { sqlite.Lib } fails { base.Error } {
+    f.run("delete from blocks")?
+    f.run("delete from segment_keys")?
+    f.run("update segments set erased = count")?
+}
+
+// contract: REC-21
+test "segments whose events were all deleted merge into one of holes" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for round in 0..3 { let _ = f.segment_of(round, 4)? }
+        f.delete_all_events()?
+        assert f.segment_of(3, 4)?.merged == 3
+        let .Some(merged) = f.records.read_members([small(1, 0, 0, 16)])? else { fail unexpected_answer() }
+        assert merged.holes.len() == 12 && merged.events.len() == 4
+        // and now those four too, with others that hold nothing
+        f.delete_all_events()?
+        let empty = f.records.read_members([small(1, 0, 0, 16)])?
+        let .Some(contents) = empty else { fail unexpected_answer() }
+        let zstd = compress.Zstd.new()
+        assert make_segment(contents, mut zstd).blocks.is_empty()
+        assert f.stream("api")?.names(Query {})?.is_empty()
     }
 }

@@ -1,7 +1,7 @@
 # records
 
-All seven slices of the brief are done. `check.sh records` is green: 159 tests.
-About 5200 lines of engine and 3400 of tests.
+All seven slices of the brief are done, and the review is worked in.
+`check.sh records` is green: 185 tests.
 
 ## Works
 
@@ -43,7 +43,7 @@ The Rust has 276 in `records/`. 132 run here under the same name.
 |       98 | in files that are only about what is left out                               |
 |       46 | one by one or by their part in `gaps.md`, some here under another name      |
 
-27 more are new here. Three of them say the most:
+53 more are new here. Three of them say the most:
 
 - `random reads find what a plain list of all events holds`: 200 random appends and
   1000 random reads, whatever was packed and merged in between. Once with 700 appends
@@ -82,3 +82,46 @@ needed a new test, which they have. One changes nothing.
 
 What is in `gaps.md`. The next pieces would be `largest` and aggregates, on top of
 `scan` in `reads/count.blood`.
+
+## After the review
+
+`notes/reviews/records-neon.md`, by its numbers. "Failed first" means that a test
+failed before the fix.
+
+1. **Fixed.** `read_shared` refuses a shape that has whole fields and columns. Failed
+   first. Damaged rows of a segment with whole fields are tried too now.
+2. **Fixed.** A segment of only holes has no blocks. Failed first.
+3. **Fixed**, with `rem_floor`. Failed first.
+4. **Fixed.** A read remembers a damaged row, and a count of a range that has one goes
+   window by window, which fails as a page does. The test asks what the Rust's asks.
+   Failed first, for a block, a head row and a segment's own row.
+5. **Fixed.** A time before 1970 is `TooOld`. Failed first.
+6. **Fixed.** A pass asks whether a row is too old, not how many events it has. Old
+   notes leave too. Both failed first.
+7. **Not a bug.** A full page may have a `next` that leads to an empty one. To know
+   better it would read on for one more match, maybe to the end of the range.
+8. **Fixed.** Failed first.
+9. **Fixed in one place.** `tables/numbers.blood` reads every count, weight and size
+   and refuses what can't be. The test tries ten damages, and before the fix the
+   first one ended the program. It also found that a walk over rows that failed at its first row left its
+   statements open, so that the next read failed too. Fixed.
+10. **Fixed.** `maintain` merges every stream with four small segments, not only those
+    it packed. A stream that fails stops no other, and its error comes at the end. All
+    failed first.
+11. **Fixed.** `late.blood` keeps the head row's id with the newest time, so it does not
+    matter who reports first. The id written twice failed first. The race has a test of
+    each order, which I could only write with the fix.
+12. **Fixed, all three.** Failed first.
+13. **Done, not measured.** No copy of an expanded text, no label for an event that is
+    fine, no lists for parts that no event has, one pass over the fields for all
+    columns, one copy less for texts in a row, no clone of a stream's name. `top` looks
+    for a message first and stops when every event has its value.
+14. **Fixed.** `rows/block_values.blood` has what `top` reads. Everything that reads a
+    block allows its bytes itself, so no caller can forget it. One function writes JSON
+    strings, `json_string`, with a test of the escapes. `steps_of` is no longer `priv`.
+
+Then I broke the new code by hand in twelve ways. Eight were noticed at once. One showed
+that a count did not fail over a damaged segment row, see 4, and three needed a test.
+
+`exchange/run.sh` after all of it: the same, three times. What of this is in the Rust
+too is in `rust.md`, and `exchange/rust-findings/run.sh` shows it.

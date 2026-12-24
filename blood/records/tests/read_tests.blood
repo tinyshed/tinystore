@@ -379,3 +379,16 @@ test "a read walks the time index from the end of its range it begins at" {
         for walk in walks { assert f.plan(walk.0)?.contains(walk.1) }
     }
 }
+
+test "a span below zero is refused, and nothing comes before the first time there is" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([NewEvent { name: "a" }])?
+        let below = std.time.Duration { ns: -1 }
+        assert testing.kind_of(try api.page(Query { since: .Some(below) })) == .Some(base.Kind.Invalid)
+        let .None = f.records.ask(.Some("api"), Query { to: .Some(std.i64.MIN) }, std.i64.MIN)? else { fail unexpected_answer() }
+        assert api.names(Query { to: .Some(std.i64.MIN) })?.is_empty()
+    }
+}

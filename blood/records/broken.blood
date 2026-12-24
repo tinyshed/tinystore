@@ -1,5 +1,6 @@
 /// Rows that no longer read. Packing and merging pass them over, or one of them
-/// would stop its stream for good. Kept in memory: the next start looks again.
+/// would stop its stream for good. A count doesn't trust what their tables say
+/// about them. Kept in memory: the next start looks again.
 namespace records
 
 struct Broken {
@@ -7,6 +8,7 @@ struct Broken {
     segments: Set<i64>
 }
 
+fn Records.broken_rows(records: Records) -> Broken { records.broken.with { mut broken => broken.clone() } }
 fn Records.broken_head_rows(records: Records) -> Set<i64> { records.broken.with { mut broken => broken.head_rows.clone() } }
 fn Records.broken_segments(records: Records) -> Set<i64> { records.broken.with { mut broken => broken.segments.clone() } }
 
@@ -16,4 +18,8 @@ fn Records.saw_broken_head_row(records: Records, row: i64) {
 
 fn Records.saw_broken_segment(records: Records, segment: i64) {
     records.broken.with { mut broken => { let _ = broken.segments.insert(segment) } }
+}
+
+fn Broken.has(broken: Broken, row: Picked) -> bool {
+    if row.is_block { broken.segments.contains(row.segment) } else { broken.head_rows.contains(row.id) }
 }

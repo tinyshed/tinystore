@@ -1,0 +1,98 @@
+/// Numbers in the tables that can't be, in a file whose pages are fine. They are
+/// refused, and never end the program.
+namespace records
+
+/// Two streams with three small segments and two head rows each. The next
+/// `maintain` packs and merges all of it.
+priv fn Fixture.fill(f: Fixture) needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
+    let names: Vec<str> = ["api", "web"]
+    for _ in 0..3 {
+        for name in names { let _ = f.stream(name)?.append([NewEvent { name: "$n" } for n in 0..5])? }
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+    }
+    for _ in 0..2 {
+        for name in names {
+            pass(SECONDS)
+            let _ = f.stream(name)?.append([NewEvent { name: "waits" }])?
+        }
+    }
+    pass(AN_HOUR)
+}
+
+/// Runs `damage` on a copy of the file and then everything that reads it.
+/// Returns the kind of error of each, if it failed.
+priv fn Fixture.failures_after(f: Fixture, damage: str) -> Vec<Option<base.Kind>> needs { std.sys.Fs, std.sys.Env, std.os.Libc, sqlite.Lib, std.sys.Clock } fails { base.Error, std.sys.IoError } {
+    let image = f.crash_image()?
+    defer std.r#test.TempDir.close_quiet(move image)
+    let store = store.Store.open(image.path(), store.Options { durability: .Os })?
+    defer store.close()
+    let whole = Records.open(store)?
+    let done = try whole.file.transaction { mut c => try c.batch(damage) }
+    whole.close()
+    done?
+    let damaged = Records.open(store)?
+    defer damaged.close()
+    let failures: Vec<Option<base.Kind>> = [testing.kind_of(try damaged.count(Query {})), testing.kind_of(try damaged.top("name", Query {}))]
+    let queries: Vec<Query> = [Query {}, Query { limit: .Some(3) }, Query { limit: .Some(3), newest: true }]
+    for query in queries {
+        let page = try damaged.page(query)
+        if page is .Ok(first) { page = try damaged.page(Query { after: first.next.clone(), ..query.clone() }) }
+        failures.push(testing.kind_of(page))
+    }
+    failures.push(testing.kind_of(try damaged.maintain()))
+    // and as if everything were too old
+    failures.push(testing.kind_of(try damaged.expire(std.i64.MAX)))
+    failures
+}
+
+test "a count, a weight or a size that can't be is corrupt wherever it is read" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.fill()?
+        assert !f.failures_after("select 1")?.contains(.Some(base.Kind.Corrupt))
+        let damages: Vec<str> = [
+            "update heads set count = -1"
+            // two of these still fit SQLite's own sum, which else fails by itself
+            "update heads set count = 4611686018427387903"
+            "update heads set size = -1"
+            "update heads set weight = 4611686018427387903"
+            "update heads set weight = -7"
+            "update blocks set count = -1"
+            "update blocks set count = 9223372036854775807"
+            "update blocks set size = -1"
+            "update segments set held = -1 where holder is null"
+            "update segments set erased = count + 1"
+        ]
+        for damage in damages {
+            let failures = f.failures_after(damage)?
+            let others = [if kind is .Some(other) { other.name() } else { "fine" } for kind in failures if kind != .Some(base.Kind.Corrupt)]
+            let fine = others.len() < failures.len() && others.all { other => other == "fine" }
+            assert if fine { "" } else { "$damage: ${std.text.join(others, ", ")}" } == ""
+        }
+    }
+}
+
+test "a time that can't be never ends the program" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.fill()?
+        let damages: Vec<str> = [
+            "update heads set first_at = 9223372036854775807, last_at = 9223372036854775807"
+            "update heads set first_at = -9223372036854775808"
+            "update blocks set last_at = 9223372036854775807"
+            "update blocks set first_at = -9223372036854775808, last_at = -9223372036854775808"
+            "update segments set first_at = 9223372036854775807"
+            "update heads set written_at = -9223372036854775808"
+            "update segments set weight = -9223372036854775807"
+            "update head_state set count = 9223372036854775807, weight = 9223372036854775807"
+            "update head_state set count = -5"
+            "update head_state set since = -9223372036854775808"
+            "update streams set keep = -9223372036854775808"
+            "update streams set keep = 9223372036854775807"
+        ]
+        for damage in damages { assert f.failures_after(damage)?.len() == 7 }
+    }
+}

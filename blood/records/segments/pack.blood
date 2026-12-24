@@ -20,34 +20,38 @@ struct Publish {
     head: Head
     /// The ids of the rows, and what their events weigh.
     rows: Vec<i64>
-    weight: i64
+    weight: u64
     made: MadeSegment
 }
 
 struct Packed {
     segments: u64
     events: u64
-    /// The streams that got a new segment.
-    streams: Set<i64>
+    /// The first error, if a head could not be packed. The others were.
+    failed: Option<base.Error>
 }
 
 /// Packs every head that is ready, one segment after another.
 fn Records.pack(records: Records, now: i64) -> Packed needs { sqlite.Lib } fails { base.Error } {
-    let packed = Packed { segments: 0, events: 0, streams: [] }
-    // heads with nothing left that reads
+    let packed = Packed { segments: 0, events: 0, failed: .None }
+    // heads with nothing left that reads, or that failed
     let stuck: Set<Head> = []
     for _ in 0..MOST_ROUNDS {
         let ready = [head for head in records.ready_heads(now)? if !stuck.contains(head)]
         if ready.is_empty() { break }
         for head in ready {
-            let events = records.pack_head(head)?
+            let events = records.pack_head(head) catch {
+                error => {
+                    if packed.failed.is_none() { packed.failed = .Some(error) }
+                    0
+                }
+            }
             if events == 0 {
                 let _ = stuck.insert(head)
                 continue
             }
             packed.segments += 1
             packed.events += events
-            let _ = packed.streams.insert(head.stream)
         }
     }
     packed
@@ -74,7 +78,7 @@ priv fn Records.pack_head(records: Records, head: Head) -> u64 needs { sqlite.Li
     let zstd = records.zstds.take()
     let arrived: Vec<Arrived> = []
     let packed: Vec<i64> = []
-    let weight: i64 = 0
+    let weight: u64 = 0
     for row in rows {
         match try read_head(row.body, mut zstd) {
             .Ok(events) => {
@@ -92,8 +96,9 @@ priv fn Records.pack_head(records: Records, head: Head) -> u64 needs { sqlite.Li
     let made = make_segment(contents, mut zstd)
     records.zstds.give_back(move zstd)
     let events = made.events
+    let last_row = packed[packed.len() - 1]
     let .Emptied(emptied) = records.write(.Publish(Publish { head, rows: packed, weight, made }), 0)? else { fail unexpected_answer() }
-    if emptied && !head.late { records.forget_newest(head.stream) }
+    if emptied && !head.late { records.late.emptied(head.stream, last_row) }
     events
 }
 
@@ -119,5 +124,5 @@ fn apply_publish(mut c: sqlite.Connection, publish: Publish) -> bool needs { sql
     for row in publish.rows {
         if !delete_head_row(mut c, row)? { fail base.Error.new(.Internal, "head row $row left while it was packed") }
     }
-    take_from_head_state(mut c, publish.head, publish.made.events.to_i64(), publish.weight)?
+    take_from_head_state(mut c, publish.head, publish.made.events, publish.weight)?
 }

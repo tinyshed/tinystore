@@ -37,3 +37,10 @@ test "an integer is exact only when it spells itself" {
     let others: Vec<str> = ["", "-", "01", "-0", "1.0", "1e3", "+1", "9223372036854775808", "-9223372036854775809", "99999999999999999999", "null", " 1"]
     for text in others { assert exact_integer(text) == .None }
 }
+
+test "keys and texts are escaped as the Rust escapes them" {
+    let text = "a\"\\/\u{8}\u{c}\n\r\t\u{1}\u{1f}\u{7f} é\u{2028}"
+    let escaped = "\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f} é\u{2028}\""
+    assert json_string(text) == escaped
+    assert Fields.of([Field { key: text, json: "1" }]).to_json() == "{$escaped:1}"
+}

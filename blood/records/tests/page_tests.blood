@@ -125,12 +125,12 @@ test "a merge between two windows of a read changes nothing the read finds" {
         let expander = Expander.take(f.records.zstds)
         let first = f.records.next_window(asked, asked.range, 1, mut expander)?
         assert first.rows.len() == 1
-        let _ = first.events_of(asked, first.rows[0], mut expander)?
+        let _ = f.records.events_of(first, asked, first.rows[0], mut expander)?
         // segment 1 has all four events now
         assert f.records.maintain()?.merged == 3
         let second = f.records.next_window(asked, first.rest ?? asked.range, 10, mut expander)?
         assert second.rows.len() == 1
-        assert [found.event.name.clone() for found in second.events_of(asked, second.rows[0], mut expander)?] == ["1", "2", "3"]
+        assert [found.event.name.clone() for found in f.records.events_of(second, asked, second.rows[0], mut expander)?] == ["1", "2", "3"]
         expander.give_back(f.records.zstds)
     }
 }

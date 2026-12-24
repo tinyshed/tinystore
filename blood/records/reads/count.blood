@@ -88,9 +88,9 @@ priv fn scan(records: Records, asked: Asked, key: Option<str>, each: (str, u64) 
         let window = records.next_window(asked, range, COUNT_WINDOW, mut expander)?
         for one in window.rows {
             if one.row.is_block && asked.filter.text.is_none() {
-                scan_block(window, asked, one, mut expander, key, each) catch { error => fail asked.in_row(one.row, error) }
+                scan_block(window, asked, one, mut expander, key, each) catch { error => fail records.failed_at(asked, one.row, error) }
             } else {
-                scan_events(window, asked, one, mut expander, key, each)?
+                scan_events(records, window, asked, one, mut expander, key, each)?
             }
         }
         left = window.rest
@@ -100,8 +100,8 @@ priv fn scan(records: Records, asked: Asked, key: Option<str>, each: (str, u64) 
 
 /// Builds the events of a row: a head row has no columns, and a text can be
 /// anywhere in an event.
-priv fn scan_events(window: Window, asked: Asked, one: WindowRow, mut expander: Expander, key: Option<str>, each: (str, u64) -> () from {}) fails { base.Error } {
-    let arrived = window.events_of(asked, one, mut expander)?
+priv fn scan_events(records: Records, window: Window, asked: Asked, one: WindowRow, mut expander: Expander, key: Option<str>, each: (str, u64) -> () from {}) fails { base.Error } {
+    let arrived = records.events_of(window, asked, one, mut expander)?
     let .Some(asked_key) = key else {
         each("", arrived.len())
         return
@@ -112,7 +112,6 @@ priv fn scan_events(window: Window, asked: Asked, one: WindowRow, mut expander: 
 /// Reads only the columns that the query and the key name.
 priv fn scan_block(window: Window, asked: Asked, one: WindowRow, mut expander: Expander, key: Option<str>, each: (str, u64) -> () from {}) fails { base.Error } {
     let block = window.open(one)?
-    expander.left = MOST_BLOCK_BYTES
     block.narrow(asked.range_of(one.row, window.done), asked.filter, mut expander)?
     let wanted = block.wanted.count { is_wanted => is_wanted }
     if wanted == 0 { return }
@@ -124,25 +123,11 @@ priv fn scan_block(window: Window, asked: Asked, one: WindowRow, mut expander: E
         each(stream_value(asked, one.row), wanted)
         return
     }
-    for value in block_values(block, asked_key, mut expander)? { if value is .Some(json) { each(json, 1) } }
-}
-
-/// The value of every wanted event, as `value_of` would return it.
-priv fn block_values(block: Block, key: str, mut expander: Expander) -> Vec<Option<str>> fails { base.Error } {
-    if key == "name" {
-        let names = block.names()?
-        return [.Some(json_string(block.shared.names[names[i]])) for i in 0..names.len() if block.wanted[i]]
-    }
-    if key == "level" { return block.level_names()? }
-    let values = block.values_of(key, mut expander)?
-    if key != "message" { return values }
-    let messages = block.messages(mut expander)?
-    for i in 0..values.len() { if messages[i] is .Some(message) { values[i] = .Some(json_string(message)) } }
-    values
+    for value in block.values_of(asked_key, mut expander)? { if value is .Some(json) { each(json, 1) } }
 }
 
 /// An event's value of `key` as JSON: its own part if the key names one, a
-/// field, or a value of its context.
+/// field, or a value of its context. `Block.values_of` does the same for blocks.
 priv fn value_of(asked: Asked, row: Picked, event: Event, key: str) -> Option<str> {
     if key == "stream" { return .Some(stream_value(asked, row)) }
     if key == "name" { return .Some(json_string(event.name)) }
@@ -157,21 +142,20 @@ priv fn stream_value(asked: Asked, row: Picked) -> str {
     if asked.streams.get_view(row.stream) is .Some(known) { json_string(known.name) } else { "null" }
 }
 
-priv fn json_string(text: str) -> str { std.json.encode<str>(text) }
-
 /// Counts the events of a range. A row knows how many events it has, so we read
 /// only those that the range cuts in two, and of those only the times.
 ///
-/// A block with holes counts them too, so we read its times as well. Those can
-/// be all blocks there are. Returns nothing if the rows to read have more than
-/// `most_bytes`: then count window by window.
+/// A block with holes counts them too, so we read its times as well, and those can
+/// be all blocks there are. Returns nothing if there is more than `most_bytes` to
+/// read, or if a row is known to be damaged: then count window by window.
 priv fn count_range(records: Records, asked: Asked, most_bytes: u64) -> Option<u64> needs { sqlite.Lib } fails { base.Error } {
-    let .Some((whole, cut)) = records.file.read { mut c => try split_rows(mut c, asked, most_bytes) }? else { return .None }
+    let broken = records.broken_rows()
+    let .Some((whole, cut)) = records.file.read { mut c => try split_rows(mut c, asked, broken, most_bytes) }? else { return .None }
     let events = whole
     let zstd = records.zstds.take()
     for one in cut {
         let range = asked.range_of(one.row, asked.range)
-        let times = times_of(one, mut zstd) catch { error => fail asked.in_row(one.row, error) }
+        let times = times_of(one, mut zstd) catch { error => fail records.failed_at(asked, one.row, error) }
         for at in times { if range.has(at) { events += 1 } }
     }
     records.zstds.give_back(move zstd)
@@ -180,7 +164,7 @@ priv fn count_range(records: Records, asked: Asked, most_bytes: u64) -> Option<u
 
 /// How many events the rows have that lie in the range as a whole, and the
 /// rows we must look into.
-priv fn split_rows(mut c: sqlite.Connection, asked: Asked, most_bytes: u64) -> Option<(u64, Vec<WindowRow>)> needs { sqlite.Lib } fails { base.Error } {
+priv fn split_rows(mut c: sqlite.Connection, asked: Asked, broken: Broken, most_bytes: u64) -> Option<(u64, Vec<WindowRow>)> needs { sqlite.Lib } fails { base.Error } {
     let whole: u64 = 0
     let to_read: Vec<Picked> = []
     let bytes: u64 = 0
@@ -191,6 +175,8 @@ priv fn split_rows(mut c: sqlite.Connection, asked: Asked, most_bytes: u64) -> O
         let range = asked.range_of(row, asked.range)
         // its stream keeps none of it
         if row.last_at < range.first { continue }
+        // look into every row as a page does, and fail as it does
+        if broken.has(row) { return .None }
         let inside = range.has(row.first_at) && range.has(row.last_at)
         if inside && !(row.is_block && has_holes(mut c, mut holes, row.segment)?) {
             whole += row.events

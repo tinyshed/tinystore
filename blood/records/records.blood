@@ -13,9 +13,7 @@ namespace records
 pub linear struct Records {
     priv file: sqlite.File<Write, Answer>
     priv streams: Mutex<Map<str, StreamRow>>
-    /// The newest event waiting on time in each stream. Tells which events
-    /// come late.
-    priv newest: Mutex<Map<i64, i64>>
+    priv late: LateWatch
     priv zstds: compress.ZstdPool
     priv broken: Mutex<Broken>
     /// Held by a pass of `maintain`, so that two never pack the same rows.
@@ -32,11 +30,11 @@ pub fn Records.open(store: store.Store) -> Records needs { sqlite.Lib } fails { 
     errdefer file.close()
     file.migrate("records", migrations())?
     let streams = file.read { mut c => try select_streams(mut c) }?
-    let newest = file.read { mut c => try select_newest_waiting(mut c) }?
+    let waiting = file.read { mut c => try select_newest_waiting(mut c) }?
     Records {
         file
         streams: Mutex.new(by_name(move streams))
-        newest: Mutex.new(newest)
+        late: LateWatch.new(waiting)
         zstds: compress.ZstdPool.new()
         broken: Mutex.new(Broken { head_rows: [], segments: [] })
         maintaining: Mutex.new(false)
@@ -44,27 +42,11 @@ pub fn Records.open(store: store.Store) -> Records needs { sqlite.Lib } fails { 
 }
 
 pub fn Records.close(move records: Records) needs { sqlite.Lib } {
-    let Records { file, streams, newest, zstds, broken, maintaining } = move records
+    let Records { file, streams, late, zstds, broken, maintaining } = move records
     let _ = Mutex.into_inner(move streams)
-    let _ = Mutex.into_inner(move newest)
     let _ = Mutex.into_inner(move broken)
     let _ = Mutex.into_inner(move maintaining)
+    late.close()
     zstds.close()
     file.close()
-}
-
-fn Records.newest_of(records: Records, stream: i64) -> Option<i64> {
-    records.newest.with { mut newest => newest.get_cloned(stream) }
-}
-
-/// Remembers the newest event of an append. Nothing to do if all were late.
-fn Records.saw_event_at(records: Records, stream: i64, newest_on_time: Option<i64>) {
-    let .Some(at) = newest_on_time else { return }
-    records.newest.with { mut newest => newest.insert(stream, std.num.max(newest.get_cloned(stream) ?? at, at)) }
-}
-
-/// Call it when nothing waits any more: the next event is late compared to
-/// nobody.
-fn Records.forget_newest(records: Records, stream: i64) {
-    records.newest.with { mut newest => { let _ = newest.remove(stream) } }
 }

@@ -15,6 +15,9 @@ namespace records
 
 /// How many segments make one.
 priv const FAN_IN: u64 = 4
+/// Four of these fit one segment.
+priv const MOST_SMALL_EVENTS: u64 = 4096
+priv const MOST_SMALL_WEIGHT: u64 = 1_048_576
 
 /// Everything a commit needs to replace the members by one segment.
 struct Merge {
@@ -37,9 +40,31 @@ struct Member {
     start: i64
 }
 
+/// What merging every stream did.
+struct Merged {
+    /// How many segments went into others.
+    segments: u64
+    /// The first error, if a stream could not be merged. The others were.
+    failed: Option<base.Error>
+}
+
+/// Merges the small segments of all streams, also those that an earlier pass
+/// packed and did not get to merge.
+fn Records.merge_all(records: Records) -> Merged needs { sqlite.Lib } fails { base.Error } {
+    let streams = records.file.read { mut c => try select_streams_to_merge(mut c, MOST_SMALL_EVENTS.to_i64(), FAN_IN.to_i64()) }?
+    let merged = Merged { segments: 0, failed: .None }
+    for stream in streams {
+        match try records.merge_stream(stream) {
+            .Ok(segments) => merged.segments += segments
+            .Err(error) => { if merged.failed.is_none() { merged.failed = .Some(error.clone()) } }
+        }
+    }
+    merged
+}
+
 /// Merges until no four small segments of a size are left. Returns how many
 /// segments went into others.
-fn Records.merge_stream(records: Records, stream: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
+priv fn Records.merge_stream(records: Records, stream: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
     let merged: u64 = 0
     while true {
         let small = records.small_segments(stream)?
@@ -54,9 +79,7 @@ fn Records.merge_stream(records: Records, stream: i64) -> u64 needs { sqlite.Lib
 }
 
 priv fn Records.small_segments(records: Records, stream: i64) -> Vec<SmallSegment> needs { sqlite.Lib } fails { base.Error } {
-    let most_held = (SEGMENT_EVENTS / FAN_IN).to_i64()
-    let most_weight = (SEGMENT_WEIGHT / FAN_IN).to_i64()
-    let small = records.file.read { mut c => try select_small_segments(mut c, stream, most_held, most_weight) }?
+    let small = records.file.read { mut c => try select_small_segments(mut c, stream, MOST_SMALL_EVENTS.to_i64(), MOST_SMALL_WEIGHT.to_i64()) }?
     let broken = records.broken_segments()
     [segment for segment in small if !broken.contains(segment.id)]
 }
@@ -116,11 +139,10 @@ priv fn add_segment(mut contents: Contents, bodies: SegmentBodies, held: u64, mu
     let shared = read_shared(bodies.shared, mut expander)?
     let begin = contents.places()
     for body in bodies.blocks {
-        expander.left = MOST_BLOCK_BYTES
         let block = open_block(shared, body.id, body.body)?
         let place = contents.places()
         contents.add(block.events(mut expander)?)
-        for hole in block.holes()? { contents.holes.push(place + hole) }
+        for hole in block.holes { contents.holes.push(place + hole) }
     }
     if bodies.blocks.is_empty() {
         // everything in it was deleted

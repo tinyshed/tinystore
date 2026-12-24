@@ -72,11 +72,10 @@ struct SmallSegment {
     last_at: i64
     /// Its events and holes, with those of its places.
     held: u64
-    weight: i64
 }
 
 fn select_small_segments(mut c: sqlite.Connection, stream: i64, most_held: i64, most_weight: i64) -> Vec<SmallSegment> needs { sqlite.Lib } fails { base.Error } {
-    let select = query_with(mut c, "select id, first_at, last_at, held, weight from segments
+    let select = query_with(mut c, "select id, first_at, last_at, held from segments
         where stream = ?1 and holder is null and held < ?2 and weight < ?3 order by id", [stream, most_held, most_weight])?
     defer select.reset()
     let small: Vec<SmallSegment> = []
@@ -85,11 +84,20 @@ fn select_small_segments(mut c: sqlite.Connection, stream: i64, most_held: i64, 
             id: select.int_at(0)
             first_at: select.int_at(1)
             last_at: select.int_at(2)
-            held: select.int_at(3).to_u64()
-            weight: select.int_at(4)
+            held: count_at(select, 3, "a segment's count")?
         })
     }
     small
+}
+
+/// The streams that have at least `enough` small segments.
+fn select_streams_to_merge(mut c: sqlite.Connection, most_held: i64, enough: i64) -> Vec<i64> needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select stream from segments where holder is null and held < ?1
+        group by stream having count(*) >= ?2", [most_held, enough])?
+    defer select.reset()
+    let streams: Vec<i64> = []
+    while select.step("the streams to merge")? { streams.push(select.int_at(0)) }
+    streams
 }
 
 /// The rows of a segment, not read yet.

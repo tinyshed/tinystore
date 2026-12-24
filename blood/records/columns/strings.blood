@@ -64,6 +64,17 @@ fn put_strings(mut out: Vec<u8>, values: Vec<view str>, spelling: Spelling, mut 
 }
 
 priv fn put_in_a_row(mut out: Vec<u8>, values: Vec<view str>, spelling: Spelling, mut zstd: compress.Zstd) {
+    let lines: Vec<u8> = []
+    for value in values {
+        push_stored(mut lines, value, spelling)
+        lines.push('\n')
+    }
+    if lines.count({ byte => byte == '\n' }) == values.len() {
+        out.push(LINES)
+        put_blob(mut out, lines, mut zstd)
+        return
+    }
+    // a value has a line break of its own
     let bytes: Vec<u8> = []
     let lengths: Vec<i64> = []
     for value in values {
@@ -71,21 +82,9 @@ priv fn put_in_a_row(mut out: Vec<u8>, values: Vec<view str>, spelling: Spelling
         push_stored(mut bytes, value, spelling)
         lengths.push((bytes.len() - before).to_i64())
     }
-    if bytes.view_of().find_byte(0, bytes.len(), '\n') < bytes.len() {
-        out.push(LENGTHS)
-        put_ints(mut out, lengths)
-        put_blob(mut out, bytes, mut zstd)
-        return
-    }
-    let lines = Vec.with_capacity_u8(bytes.len() + values.len())
-    let from: u64 = 0
-    for length in lengths {
-        lines.push_bytes(bytes.view_of()[from..from + length.to_u64()])
-        lines.push('\n')
-        from += length.to_u64()
-    }
-    out.push(LINES)
-    put_blob(mut out, lines, mut zstd)
+    out.push(LENGTHS)
+    put_ints(mut out, lengths)
+    put_blob(mut out, bytes, mut zstd)
 }
 
 priv fn push_stored(mut out: Vec<u8>, value: str, spelling: Spelling) {

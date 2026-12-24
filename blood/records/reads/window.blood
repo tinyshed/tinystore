@@ -42,7 +42,12 @@ fn Records.next_window(records: Records, asked: Asked, left: Range, events: u64,
     let shared: Map<i64, Shared> = []
     for segment in fetched.shared.keys() {
         let .Some(body) = fetched.shared.get_view(segment) else { continue }
-        let own = read_shared(body.view_of(), mut expander) catch { error => fail error.within("segment $segment") }
+        let own = read_shared(body.view_of(), mut expander) catch {
+            error => {
+                if error.kind == .Corrupt { records.saw_broken_segment(segment) }
+                fail error.within("segment $segment")
+            }
+        }
         shared.insert(segment, move own)
     }
     let Fetched { rows, edge, .. } = move fetched
@@ -142,11 +147,11 @@ fn Asked.range_of(asked: Asked, row: Picked, done: Range) -> Range {
 }
 
 /// The events of a row that a read looks for.
-fn Window.events_of(window: Window, asked: Asked, one: WindowRow, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
+fn Records.events_of(records: Records, window: Window, asked: Asked, one: WindowRow, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
     if !one.row.is_block {
-        return waiting_events(window, asked, one, mut expander.zstd) catch { error => fail asked.in_row(one.row, error) }
+        return waiting_events(window, asked, one, mut expander.zstd) catch { error => fail records.failed_at(asked, one.row, error) }
     }
-    let arrived = packed_events(window, asked, one, mut expander) catch { error => fail asked.in_row(one.row, error) }
+    let arrived = packed_events(window, asked, one, mut expander) catch { error => fail records.failed_at(asked, one.row, error) }
     let .Some(text) = asked.filter.text else { return arrived }
     arrived.retain { found => says(found.event, text) }
     arrived
@@ -161,7 +166,6 @@ priv fn waiting_events(window: Window, asked: Asked, one: WindowRow, mut zstd: c
 
 priv fn packed_events(window: Window, asked: Asked, one: WindowRow, mut expander: Expander) -> Vec<Arrived> fails { base.Error } {
     let block = window.open(one)?
-    expander.left = MOST_BLOCK_BYTES
     block.narrow(asked.range_of(one.row, window.done), asked.filter, mut expander)?
     block.events(mut expander)?
 }
@@ -172,8 +176,10 @@ fn Window.open(window: Window, one: WindowRow) -> Block fails { base.Error } {
     open_block(shared, one.row.id, one.body)?
 }
 
-/// Says in which row of the file an error is.
-fn Asked.in_row(asked: Asked, row: Picked, move error: base.Error) -> base.Error {
+/// Says in which row of the file an error is, and remembers the row if it is
+/// damaged.
+fn Records.failed_at(records: Records, asked: Asked, row: Picked, move error: base.Error) -> base.Error {
+    if error.kind == .Corrupt { if row.is_block { records.saw_broken_segment(row.segment) } else { records.saw_broken_head_row(row.id) } }
     let stream = if asked.streams.get_view(row.stream) is .Some(known) { known.name.clone() } else { "" }
     if row.is_block { error.within("block ${row.id} in segment ${row.segment} of $stream") } else { error.within("head row ${row.id} of $stream") }
 }

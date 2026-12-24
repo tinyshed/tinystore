@@ -176,6 +176,7 @@ fn read_shared(body: [u8], mut expander: Expander) -> Shared fails { base.Error 
         let presence = reader.byte()
         if presence > 0x7f || (version == SHARED_VERSION_WITHOUT_IDS && presence & HAS_ID != 0) { reader.stop("a shape's presence") }
         let keys = [reader.text(MOST_EVENT) for _ in 0..reader.count(MOST_KEYS)]
+        if presence & WHOLE_FIELDS != 0 && !keys.is_empty() { reader.stop("a shape with columns for fields it keeps whole") }
         shapes.push(new_shape(mut columns, presence, move keys))
     }
     if columns.len() > MOST_COLUMNS { reader.stop("more columns than a segment has") }

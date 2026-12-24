@@ -142,12 +142,12 @@ test "a block keeps its holes where its events were, and counts them among its s
     let holes: Vec<u64> = [0, 3, 4, events.len() + 2]
     let (shared, row) = block_of(events, places(events), holes)
     assert row.count == events.len() + 4
-    assert open_block(shared, 1, row.body)?.holes()? == holes
+    assert open_block(shared, 1, row.body)?.holes == holes
     assert events_in(shared, row.body)? == events
     let wrong: Vec<Vec<u64>> = [[0, events.len() + 2], [3, 1]]
     for broken in wrong {
         let (shared, row) = block_of(events, places(events), broken)
-        assert (try open_block(shared, 1, row.body)?.holes()).is_err()
+        assert (try open_block(shared, 1, row.body)).is_err()
     }
 }
 
@@ -243,4 +243,53 @@ test "the values of a key are the ones a read shows" {
             assert (values[i].clone() ?? "") == shown
         }
     }
+}
+
+/// The same block with another column.
+priv fn with_column(body: [u8], column: u64, bytes: Vec<u8>) -> Vec<u8> fails { base.Error } {
+    let columns = read_block_row(body)?
+    let kept = [if at == column { bytes.clone() } else { columns.column(at).to_vec() } for at in 0..columns.parts.len()]
+    write_block_row(BLOCK_VERSION, columns.count, kept)
+}
+
+test "whole fields that are no JSON object are corrupt" {
+    let events = [spelled_event("log", 1000 + n, "{\"key$n\":$n}")? for n in 0i64..70]
+    let (shared, row) = block_of(events, places(events), [])
+    // the last six have no columns
+    let texts: Vec<str> = ["[1]", "not json", "{}", "{}", "{}", "{}"]
+    let zstd = compress.Zstd.new()
+    let whole: Vec<u8> = []
+    put_strings(mut whole, lent_all(texts), .Text, mut zstd)
+    assert testing.kind_of(try events_in(shared, with_column(row.body, WHOLE, whole)?)) == .Some(base.Kind.Corrupt)
+}
+
+test "a block whose holes make no sense is refused as soon as it is opened" {
+    let events = mixed_events()?
+    let (shared, row) = block_of(events, places(events), [1])
+    let holes: Vec<Vec<u8>> = [[1], [0], [2, 0, 0, 1, 0, 0]]
+    for broken in holes { assert testing.kind_of(try open_block(shared, 1, with_column(row.body, HOLES, broken)?)) == .Some(base.Kind.Corrupt) }
+}
+
+/// The values of a key that all events have, as a block gives them.
+priv fn values_in_block(events: Vec<Event>, key: str) -> Vec<str> fails { base.Error } {
+    let (shared, row) = block_of(events, places(events), [])
+    let expander = new_expander()
+    [value.clone() ?? "" for value in open_block(shared, 1, row.body)?.values_of(key, mut expander)?]
+}
+
+test "a key written once in one event and twice in another has its last value in both" {
+    assert values_in_block([spelled_event("a", 1, r#"{"n":1}"#)?, spelled_event("a", 2, r#"{"n":2,"n":3}"#)?], "n")? == ["1", "3"]
+}
+
+test "an event's own message comes before a field of that name, in columns or whole" {
+    let events: Vec<Event> = []
+    let expected: Vec<str> = []
+    // the last six keep their fields whole
+    for n in 0i64..70 {
+        let event = spelled_event("log", 1000 + n, "{\"key$n\":1,\"message\":\"field\"}")?
+        if n % 2 == 0 { event.message = .Some("own") }
+        events.push(move event)
+        expected.push(if n % 2 == 0 { "\"own\"" } else { "\"field\"" })
+    }
+    assert values_in_block(events, "message")? == expected
 }

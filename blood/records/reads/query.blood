@@ -97,8 +97,11 @@ priv fn range_of(query: Query, now: i64) -> Range fails { base.Error } {
         if query.from.is_some() || query.to.is_some() {
             fail base.Error.new(.Invalid, "a range is since, or from and to, not both")
         }
+        if span.ns < 0 { fail base.Error.new(.Invalid, "since a time below zero") }
         return Range { first: now.saturating_sub(span.ns), last: std.i64.MAX }
     }
+    // there is nothing before the first time of all
+    if query.to == .Some(std.i64.MIN) { return Range { first: 0, last: -1 } }
     let last = if query.to is .Some(to) { to.saturating_sub(1) } else { std.i64.MAX }
     Range { first: query.from ?? std.i64.MIN, last }
 }

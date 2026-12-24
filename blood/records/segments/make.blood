@@ -59,6 +59,8 @@ fn make_segment(contents: Contents, mut zstd: compress.Zstd) -> MadeSegment {
         keys: keys_of(events)
         blocks: []
     }
+    // only holes: no block could keep them, but the segment's row says how many
+    if events.len() == 0 { return made }
     let ends = cut_into_rows(events)
     let holes = holes_of_blocks(ends, contents.holes)
     let from: u64 = 0

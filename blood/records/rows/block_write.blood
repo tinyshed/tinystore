@@ -31,9 +31,9 @@ fn block_row(shared: Shared, part: BlockPart, mut zstd: compress.Zstd) -> Row {
     put_strings(mut columns[WHOLE], lent_all(whole_fields(shared, part)), .Text, mut zstd)
     put_strings(mut columns[IDS], ids_of(part.events), .Text, mut zstd)
     put_holes(mut columns[HOLES], part.holes)
-    for key in 0..shared.columns {
+    for cells in cells_of_columns(shared, part) {
         let column: Vec<u8> = []
-        put_values_of_key(mut column, shared, part, key, mut zstd)
+        put_cells(mut column, part, cells, mut zstd)
         columns.push(move column)
     }
     let row = Row.describing(part.events)
@@ -87,16 +87,26 @@ priv fn whole_fields(shared: Shared, part: BlockPart) -> Vec<str> {
     [part.events[i].fields.to_json() for i in 0..part.events.len() if shared.shapes[part.shapes[i].to_u64()].has(WHOLE_FIELDS)]
 }
 
-/// Collects the values of one key's column from all events that have it.
-priv fn put_values_of_key(mut out: Vec<u8>, shared: Shared, part: BlockPart, column: u64, mut zstd: compress.Zstd) {
-    // where each shape has this column among its fields, if at all
-    let place_in = [(try shape.columns.index_of(column)).ok() for shape in shared.shapes]
-    let values: Vec<view str> = []
-    let times: Vec<i64> = []
-    for i in 0..part.events.len() {
-        let .Some(field) = place_in[part.shapes[i].to_u64()] else { continue }
-        values.push(lent(part.events[i].fields.view_of()[field].json))
-        times.push(part.events[i].at)
+/// Where a value is: in which event of the part, and which of its fields.
+@derive(Copy)
+priv struct Cell { event: u64, field: u64 }
+
+/// The cells of every column, found in one pass over the events.
+priv fn cells_of_columns(shared: Shared, part: BlockPart) -> Vec<Vec<Cell>> {
+    let columns: Vec<Vec<Cell>> = [[] for _ in 0..shared.columns]
+    for event in 0..part.events.len() {
+        let own = shared.shapes[part.shapes[event].to_u64()].columns.view_of()
+        for field in 0..own.len() { columns[own[field]].push(Cell { event, field }) }
+    }
+    columns
+}
+
+priv fn put_cells(mut out: Vec<u8>, part: BlockPart, cells: [Cell], mut zstd: compress.Zstd) {
+    let values = Vec.with_capacity<view str>(cells.len())
+    let times = Vec.with_capacity<i64>(cells.len())
+    for cell in cells {
+        values.push(lent(part.events[cell.event].fields.view_of()[cell.field].json))
+        times.push(part.events[cell.event].at)
     }
     put_values(mut out, values, times, mut zstd)
 }

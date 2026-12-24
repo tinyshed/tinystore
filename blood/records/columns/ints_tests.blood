@@ -148,3 +148,18 @@ priv fn is_refused(column: [u8], count: u64) -> bool {
     let _ = read_ints(mut reader, count)
     (try reader.finish()).is_err()
 }
+
+test "a rice code with something behind its last value is refused" {
+    // two zeros take two bits
+    let codes: Vec<Vec<u8>> = [[0], [0, 0], [4]]
+    let fine: Vec<bool> = []
+    for code in codes {
+        let column: Vec<u8> = [VALUES, 0, 1, RICE, 0, code.len().to_u8()]
+        column.push_bytes(code)
+        let reader = compress.Reader.of(column)
+        let values = read_ints(mut reader, 2)
+        assert values == [0, 0]
+        fine.push((try reader.finish()).is_ok())
+    }
+    assert fine == [true, false, false]
+}

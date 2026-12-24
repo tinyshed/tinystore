@@ -32,10 +32,8 @@ fn checked_events(move events: Vec<NewEvent>, accepted: AcceptedTimes, now: i64)
     let place: i64 = 0
     let weight: u64 = 0
     for event in move events {
-        let place_and_name = "event $place ${std.text.fmt_quoted(event.name)}"
-        let event = checked_event(move event, now.saturating_add(place * 100), accepted) catch {
-            error => fail error.within(place_and_name)
-        }
+        let event = kept(move event, now.saturating_add(place * 100))
+        check_event(event, accepted) catch { error => fail error.within("event $place ${std.text.fmt_quoted(event.name)}") }
         place += 1
         if event.id is .Some(id) { if !ids.insert(id.clone()) { continue } }
         weight += event.weight()
@@ -47,7 +45,13 @@ fn checked_events(move events: Vec<NewEvent>, accepted: AcceptedTimes, now: i64)
     checked
 }
 
-priv fn checked_event(move event: NewEvent, now: i64, accepted: AcceptedTimes) -> Event fails { base.Error } {
+/// An event as we keep it. Without a time of its own it gets `now`.
+priv fn kept(move event: NewEvent, now: i64) -> Event {
+    let NewEvent { name, at, id, level, message, fields, context, trace, span } = move event
+    Event { at: at ?? now, name, id, level, message, fields, context, trace, span }
+}
+
+priv fn check_event(event: Event, accepted: AcceptedTimes) fails { base.Error } {
     if event.name.is_empty() { fail base.Error.new(.Invalid, "an event needs a name") }
     if event.id is .Some(id) {
         if id.is_empty() || id.len() > MOST_ID {
@@ -56,15 +60,12 @@ priv fn checked_event(move event: NewEvent, now: i64, accepted: AcceptedTimes) -
     }
     check_keys("fields", event.fields)?
     check_keys("context", event.context)?
-    let at = event.at ?? now
-    let NewEvent { name, id, level, message, fields, context, trace, span, .. } = move event
-    let checked = Event { at, name, id, level, message, fields, context, trace, span }
-    if checked.weight() > MOST_EVENT {
-        fail base.Error.new(.Limit, "${checked.weight()} bytes, but an event has at most $MOST_EVENT")
+    if event.weight() > MOST_EVENT {
+        fail base.Error.new(.Limit, "${event.weight()} bytes, but an event has at most $MOST_EVENT")
     }
-    if at < accepted.oldest { fail base.Error.new(.TooOld, "older than its stream keeps") }
-    if at > accepted.newest { fail base.Error.new(.TooNew, "more than 10 minutes ahead of the store's clock") }
-    checked
+    if event.at < 0 { fail base.Error.new(.TooOld, "from before 1970, which no row can hold") }
+    if event.at < accepted.oldest { fail base.Error.new(.TooOld, "older than its stream keeps") }
+    if event.at > accepted.newest { fail base.Error.new(.TooNew, "more than 10 minutes ahead of the store's clock") }
 }
 
 priv fn check_keys(what: str, fields: Fields) fails { base.Error } {

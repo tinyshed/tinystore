@@ -56,7 +56,7 @@ pub fn Fields.to_json(fields: Fields) -> str {
     let out = "{"
     for i in 0..fields.all.len() {
         if i > 0 { out.push(",") }
-        std.text.push_quoted(mut out, fields.all[i].key)
+        out.push(json_string(fields.all[i].key))
         out.push(":")
         out.push(fields.all[i].json)
     }

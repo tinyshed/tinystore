@@ -13,26 +13,27 @@ struct Expire {
 @derive(Copy)
 struct PastKeep { stream: i64, cutoff: i64 }
 
-/// Returns how many events it removed. Writes nothing if there are none.
+/// What a pass finds to remove.
+priv struct FoundOld { streams: Vec<PastKeep>, events: u64, old_notes: bool }
+
+/// Returns how many events it removed. Writes nothing if there is nothing old.
 fn Records.expire(records: Records, now: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
     let cutoffs: Vec<PastKeep> = []
     records.keeps().for_each { stream, keep => cutoffs.push(PastKeep { stream, cutoff: now.saturating_sub(keep) }) }
-    let (streams, events) = records.file.read { mut c => try find_expired(mut c, cutoffs) }?
-    if streams.is_empty() { return 0 }
-    let _ = records.write(.Expire(Expire { streams, now }), 0)?
-    events
+    let old = records.file.read { mut c => try find_old(mut c, cutoffs, now) }?
+    if old.streams.is_empty() && !old.old_notes { return 0 }
+    let _ = records.write(.Expire(Expire { streams: old.streams, now }), 0)?
+    old.events
 }
 
-priv fn find_expired(mut c: sqlite.Connection, cutoffs: Vec<PastKeep>) -> (Vec<PastKeep>, u64) needs { sqlite.Lib } fails { base.Error } {
-    let streams: Vec<PastKeep> = []
-    let total: u64 = 0
+priv fn find_old(mut c: sqlite.Connection, cutoffs: Vec<PastKeep>, now: i64) -> FoundOld needs { sqlite.Lib } fails { base.Error } {
+    let old = FoundOld { streams: [], events: 0, old_notes: has_old_notes(mut c, now.saturating_sub(NOTES_KEPT))? }
     for past in cutoffs {
-        let events = count_expired(mut c, past.stream, past.cutoff)?
-        if events == 0 { continue }
-        streams.push(past)
-        total += events.to_u64()
+        if !has_expired(mut c, past.stream, past.cutoff)? { continue }
+        old.streams.push(past)
+        old.events += count_expired(mut c, past.stream, past.cutoff)?
     }
-    (streams, total)
+    old
 }
 
 /// Runs inside the commit.
@@ -40,7 +41,7 @@ fn apply_expire(mut c: sqlite.Connection, expire: Expire) needs { sqlite.Lib } f
     for past in expire.streams {
         note_expired_segments(mut c, past.stream, past.cutoff, expire.now)?
         let gone = select_gone_from_heads(mut c, past.stream, past.cutoff)?
-        let waiting: i64 = 0
+        let waiting: u64 = 0
         for head in gone { waiting += head.events }
         if waiting > 0 { note_expired_head_rows(mut c, past.stream, waiting, expire.now)? }
         delete_expired(mut c, past.stream, past.cutoff)?

@@ -203,7 +203,7 @@ fn push_stamp(mut out: str, layout: [u8], at: i64, behind: i64) -> bool {
         let part = layout[place]
         if part == FRACTION {
             place += 1
-            push_digits(mut out, time - seconds * unit, digits.to_u64())
+            push_digits(mut out, time.rem_floor(unit), digits.to_u64())
         } else {
             push_part(mut out, part, spelled)
         }

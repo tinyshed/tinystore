@@ -8,17 +8,26 @@ namespace records
 
 /// What the events of one head that are gone counted and weighed.
 @derive(Copy)
-struct GoneFromHead { late: bool, events: i64, weight: i64 }
+struct GoneFromHead { late: bool, events: u64, weight: u64 }
+
+/// Whether a row of a stream is too old. It may hold no event any more, if all
+/// were deleted.
+fn has_expired(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select 1 from heads where stream = ?1 and last_at < ?2
+        union all select 1 from segments where stream = ?1 and holder is null and last_at < ?2 limit 1", [stream, cutoff])?
+    defer select.reset()
+    select.step("whether a stream has something too old")?
+}
 
 /// How many events of a stream are too old, waiting and packed.
-fn count_expired(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+fn count_expired(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
     let select = query_with(mut c, "select
     (select coalesce(sum(count), 0) from heads where stream = ?1 and last_at < ?2) +
     (select coalesce(sum(count - erased), 0) from segments where stream = ?1 and (holder is null and last_at < ?2
         or holder in (select id from segments where stream = ?1 and holder is null and last_at < ?2)))", [stream, cutoff])?
     defer select.reset()
     let _ = select.step("what a stream no longer keeps")?
-    select.int_at(0)
+    total_at(select, 0, "the count of old events")?
 }
 
 fn select_gone_from_heads(mut c: sqlite.Connection, stream: i64, cutoff: i64) -> Vec<GoneFromHead> needs { sqlite.Lib } fails { base.Error } {
@@ -26,7 +35,7 @@ fn select_gone_from_heads(mut c: sqlite.Connection, stream: i64, cutoff: i64) ->
     defer select.reset()
     let gone: Vec<GoneFromHead> = []
     while select.step("the head rows a stream no longer keeps")? {
-        gone.push(GoneFromHead { late: select.int_at(0) != 0, events: select.int_at(1), weight: select.int_at(2) })
+        gone.push(GoneFromHead { late: select.int_at(0) != 0, events: total_at(select, 1, "what a head counts")?, weight: total_at(select, 2, "what a head weighs")? })
     }
     gone
 }
@@ -41,12 +50,18 @@ fn note_expired_segments(mut c: sqlite.Connection, stream: i64, cutoff: i64, now
 
 /// Head rows that were never packed have no segment to be noted under. We give
 /// them the next id, which then no segment will have.
-fn note_expired_head_rows(mut c: sqlite.Connection, stream: i64, events: i64, now: i64) needs { sqlite.Lib } fails { base.Error } {
+fn note_expired_head_rows(mut c: sqlite.Connection, stream: i64, events: u64, now: i64) needs { sqlite.Lib } fails { base.Error } {
     let what = "expired head rows noted"
-    let _ = run_with(mut c, "insert into segments (stream, count, start, held, weight, body) values (?1, ?2, 0, ?2, 0, x'')", what, [stream, events])?
+    let _ = run_with(mut c, "insert into segments (stream, count, start, held, weight, body) values (?1, ?2, 0, ?2, 0, x'')", what, [stream, events.to_i64()])?
     let id = c.last_rowid()
     let _ = run_with(mut c, "delete from segments where id = ?1", what, [id])?
-    let _ = run_with(mut c, "insert into expired (segment, events, at) values (?1, ?2, ?3)", what, [id, events, now])?
+    let _ = run_with(mut c, "insert into expired (segment, events, at) values (?1, ?2, ?3)", what, [id, events.to_i64(), now])?
+}
+
+fn has_old_notes(mut c: sqlite.Connection, before: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = query_with(mut c, "select 1 from expired where at < ?1 limit 1", [before])?
+    defer select.reset()
+    select.step("whether a note is old")?
 }
 
 fn forget_old_notes(mut c: sqlite.Connection, before: i64) needs { sqlite.Lib } fails { base.Error } {

@@ -290,3 +290,54 @@ both at hand.
 Neon's other point about the Rust, that a race suspends a healthy series, is not a
 bug there: an ingest that packs writes groups of more blocks than the raced one, and
 those are never merged. A test of it passed on the unchanged code.
+
+## records: what the review of the port found in the Rust too
+
+From `reviews/records-neon.md`, by its numbers. The first five are shown on the
+unmodified crate by one program, about a minute with its build:
+
+    sh /src/blood/records/exchange/rust-findings/run.sh
+
+- **5, an event from before 1970. A bug, shown.** With `keep` of 100 years an append
+  one second before 1970 returns `Ok(1)`. After that every `list` of the stream is
+  `corrupt: an event's time before 1970`, and `maintain` passes the row over and
+  returns `Ok`. The stream stays unreadable until that row is dropped.
+  `events.rs`, `check`: refuse a time below zero, as `TooOld`.
+- **6, a segment whose events were all deleted. A bug, shown.** 100 days past its
+  `keep` of one day the segment and its id are still there, `maintain` says it
+  expired nothing, and appending the id again writes nothing. `COUNT_EXPIRED` in
+  `maintain.rs` counts `count - erased`, and a stream with 0 is left out. Ask instead
+  whether any row is past `keep`. Old notes in `expired` stay for the same reason, in
+  a store where nothing expires any more.
+- **7, a full last page with a `next`. Shown, and not a bug, I think.** Four events
+  match, the limit is 4, a fifth event matches nothing: the page has a `next`, and the
+  one after it is empty and has none. REC-05 allows it, the empty page is the last. To
+  know better, a page would have to read on until one more event matches. For the 50
+  newest events of one user that can be the whole range. The guide could say that the
+  last page may be empty.
+- **10, small segments left after a crash. A bug, shown, but it only costs speed.**
+  Four small segments as a crash between packing and merging leaves them: three passes
+  later they are still four. They merge only after the stream packs again.
+  `expire_pack_and_merge` in `maintain.rs` merges `packing.streams`. The port asks the
+  index `segments_by_size` for all streams with four small ones.
+- **11, an append while a pack ends. A bug, shown, rare.** `pack_one` removes the
+  stream from `waiting` after its commit. An append of the same moment has put its
+  time there already, and that is lost. The next event, a minute late, then waits with
+  those on time and stretches their segment. 26 times in 60 rounds of 200 streams,
+  against 3797 where it went right. The answers stay right, only segments get longer.
+  The port keeps the id of the head row with the time: a pack forgets only what is not
+  newer than the last row it took. See `late.blood`.
+
+From reading only:
+
+- **1, a damaged shape** with whole fields and keys too: `Schema::parse` in
+  `segment.rs` takes it, and values may go to the wrong events. Refuse it there. Needs
+  a checksum that fits, so a bug of a writer rather than a bad disk.
+- **3, a damaged stamp**: `spell` in `stamp.rs` computes `seconds * pow10(digits)`,
+  which can overflow near the first and last times. A release build goes on with
+  another fraction, a debug build panics. `wall.rem_euclid(pow10(digits))` can't.
+- **12, a rice code with bytes behind its last value** is taken by `ints.rs`, which
+  asks `short()` and not whether the code is at its end.
+- **A count after a read met a damaged segment row**, not in the review: `list` fails,
+  while `count` reads only times and answers. REC-06 wants both to fail. In `rows.rs`,
+  `times_in` never looks at the segment's own row.

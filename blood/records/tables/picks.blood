@@ -56,6 +56,11 @@ priv const BLOCKS_NEWEST: str = "select id, stream, first_at, last_at, count, si
 fn RowWalk.start(mut c: sqlite.Connection, asked: RowsAsked) -> RowWalk needs { sqlite.Lib } fails { base.Error } {
     let heads = c.statement(if asked.newest { HEADS_NEWEST } else { HEADS_OLDEST })?
     let blocks = c.statement(if asked.newest { BLOCKS_NEWEST } else { BLOCKS_OLDEST })?
+    // nobody can call `end` if we fail here
+    errdefer {
+        heads.reset()
+        blocks.reset()
+    }
     bind_asked(heads, asked)?
     bind_asked(blocks, asked)?
     let walk = RowWalk { heads, blocks, head: .None, block: .None, newest: asked.newest }
@@ -99,8 +104,8 @@ priv fn step_to_row(select: sqlite.Statement, is_block: bool) -> Option<Picked> 
         stream: select.int_at(1)
         first_at: select.int_at(2)
         last_at: select.int_at(3)
-        events: select.int_at(4).to_u64()
-        bytes: select.int_at(5).to_u64()
+        events: count_at(select, 4, "a row's count")?
+        bytes: count_at(select, 5, "a row's size")?
         segment: select.int_at(6)
     })
 }

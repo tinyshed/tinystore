@@ -43,8 +43,9 @@ pub fn Records.stream(records: Records, name: str, options: StreamOptions) -> St
 }
 
 fn Stream.keep(stream: Stream) -> i64 {
-    let row = stream.records.streams.with { mut streams => streams.get_cloned(stream.name) }
-    if row is .Some(row) { row.keep_nanos() } else { USUAL_KEEP_MILLIS * 1_000_000 }
+    stream.records.streams.with { mut streams =>
+        if streams.get_view(stream.name) is .Some(row) { row.keep_nanos() } else { USUAL_KEEP_MILLIS * 1_000_000 }
+    }
 }
 
 /// How long every stream keeps its events, by its id, in nanoseconds.

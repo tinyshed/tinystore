@@ -270,9 +270,9 @@ test "a head packed empty forgets the newest event it held" {
     }
 }
 
-priv const DELIVERY: str = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+const DELIVERY: str = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 
-priv fn with_id(name: str, id: str) -> NewEvent { NewEvent { name: name.clone(), id: .Some(id.clone()) } }
+fn with_id(name: str, id: str) -> NewEvent { NewEvent { name: name.clone(), id: .Some(id.clone()) } }
 
 /// What each append wrote, and before the last one how many events were packed.
 priv fn push_and_pack(records: Records) -> Vec<u64> needs { sqlite.Lib, std.sys.Clock, std.sys.Clock.TestControl } fails { base.Error } {
@@ -478,4 +478,30 @@ priv fn pack_in_part(f: Fixture, newest: i64, behind: i64) -> Vec<i64> needs { s
     let _ = f.records.maintain()?
     let _ = api.append([event_at("behind", behind)])?
     f.heads()?
+}
+
+test "an event from before 1970 is too old however long its stream keeps" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let ages = f.stream_keeping("ages", 100 * 365 * A_DAY)?
+        assert testing.kind_of(try ages.append([event_at("early", -1)])) == .Some(base.Kind.TooOld)
+        let _ = ages.append([event_at("first", 0)])?
+        assert ages.names(Query {})? == ["first"]
+    }
+}
+
+test "an event that is written as nothing makes no later one late" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = api.append([with_id("push", DELIVERY)])?
+        pass(AN_HOUR)
+        let _ = f.records.maintain()?
+        // nothing waits, and this adds nothing
+        assert api.append([with_id("push", DELIVERY)])? == 0
+        let _ = api.append([event_at("before", store.now_nanos() - 30 * SECONDS)])?
+        assert f.heads()? == [1]
+    }
 }

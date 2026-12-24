@@ -75,7 +75,7 @@ priv fn read_window(records: Records, asked: Asked, left: Range, events: u64, mu
     let window = records.next_window(asked, left, events, mut expander)?
     let own: Vec<Found> = []
     for one in window.rows {
-        let arrived = window.events_of(asked, one, mut expander)?
+        let arrived = records.events_of(window, asked, one, mut expander)?
         let stream = if asked.streams.get_view(one.row.stream) is .Some(known) { known.name.clone() } else { "" }
         for each in move arrived {
             let Arrived { arrival, event } = move each

@@ -14,7 +14,7 @@ struct Expander {
     left: u64
 }
 
-/// Set how much it may expand before each row.
+/// It allows nothing yet: whoever expands a row says first how much that may be.
 fn Expander.take(pool: compress.ZstdPool) -> Expander { Expander { zstd: pool.take(), left: 0 } }
 
 fn Expander.give_back(move expander: Expander, pool: compress.ZstdPool) { pool.give_back(expander.zstd) }
@@ -42,10 +42,9 @@ fn read_blob(mut reader: compress.Reader, mut expander: Expander) -> Vec<u8> {
     expander.left -= length
     if kind == STORED { return reader.take(length).to_vec() }
     let left = reader.left()
-    let expanded = try expander.zstd.expand(reader.counted(left), length)
-    if expanded is .Ok(plain) { if plain.len() == length { return plain.clone() } }
-    reader.stop("a blob's frame")
-    []
+    let plain = (try expander.zstd.expand(reader.counted(left), length)).ok() ?? []
+    if plain.len() != length { reader.stop("a blob's frame") }
+    plain
 }
 
 /// Takes `bytes` from what may still be expanded. Call it before building text

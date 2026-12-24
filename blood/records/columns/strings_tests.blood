@@ -77,3 +77,22 @@ test "a column whose bytes changed is said and never more" {
         }
     }
 }
+
+test "a compressed text of another length than its row says is refused" {
+    let zstd = compress.Zstd.new()
+    let text = std.text.repeat("ab", 500)
+    let frame = zstd.squeeze(text)
+    let lengths: Vec<u64> = [1000, 1001, 2000]
+    let fine: Vec<bool> = []
+    for length in lengths {
+        let blob: Vec<u8> = [SQUEEZED]
+        compress.put_count(mut blob, length)
+        compress.put_count(mut blob, frame.len())
+        blob.push_bytes(frame)
+        let reader = compress.Reader.of(blob)
+        let expander = room(4000)
+        let _ = read_blob(mut reader, mut expander)
+        fine.push((try reader.finish()).is_ok())
+    }
+    assert fine == [true, false, false]
+}

@@ -1,0 +1,29 @@
+/// Reading numbers that must be in some range to make sense.
+///
+/// A damaged file can have any number anywhere. If we refuse it here, all other
+/// code may count on it: adding up a whole table can't overflow.
+///
+/// Times are not checked: any of them is some time, and we never add to one
+/// without care.
+namespace records
+
+/// More than any row counts, weighs or has in bytes.
+priv const MOST_IN_A_ROW: i64 = 2_147_483_647
+/// The same for a sum over many rows.
+priv const MOST_IN_ALL: i64 = 9_007_199_254_740_992
+
+/// How many events one row has, or how much they weigh, or how long it is.
+fn count_at(row: sqlite.Statement, at: i32, what: str) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    number_up_to(row, at, MOST_IN_A_ROW, what)?
+}
+
+/// A sum of such numbers.
+fn total_at(row: sqlite.Statement, at: i32, what: str) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    number_up_to(row, at, MOST_IN_ALL, what)?
+}
+
+priv fn number_up_to(row: sqlite.Statement, at: i32, most: i64, what: str) -> u64 needs { sqlite.Lib } fails { base.Error } {
+    let number = row.int_at(at)
+    if number < 0 || number > most { fail corrupt("$what is $number") }
+    number.to_u64()
+}

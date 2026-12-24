@@ -2,10 +2,6 @@
 /// rows in one commit.
 namespace records
 
-/// How far behind the newest event of its stream one may come and still be on
-/// time.
-priv const LATENESS: i64 = 10_000_000_000
-
 /// An append on its way to the file. The rows are ready, compressed before the
 /// writer is taken. The events come along for the rare case that some are
 /// already in the stream: then the others are compressed again.
@@ -29,43 +25,14 @@ priv fn append(records: Records, stream: i64, keep: i64, move events: Vec<NewEve
     let now = store.now_nanos()
     let checked = checked_events(move events, AcceptedTimes.of(keep, now), now)?
     if checked.is_empty() { return 0 }
-    let (on_time, late) = split_late(move checked, records.newest_of(stream), now)
-    let newest = newest_of(on_time)
+    let (on_time, late) = split_late(move checked, records.late.newest(stream), now)
     let zstd = records.zstds.take()
     let append = Append.of(stream, now, move on_time, move late, mut zstd)
     records.zstds.give_back(move zstd)
     let bytes = append.bytes()
-    let .Written(written) = records.write(.Append(append), bytes)? else { return 0 }
-    records.saw_event_at(stream, newest)
+    let .Written { events: written, newest } = records.write(.Append(append), bytes)? else { fail unexpected_answer() }
+    if newest is .Some(seen) { records.late.appended(stream, seen) }
     written
-}
-
-/// Splits off the events that come more than ten seconds behind the newest one
-/// before them. They are packed on their own, so that one late event doesn't
-/// stretch a segment over hours.
-///
-/// We compare with our clock if that is earlier: a producer whose clock runs
-/// ahead must not make everybody else late.
-fn split_late(move events: Vec<Event>, newest_waiting: Option<i64>, now: i64) -> (Vec<Event>, Vec<Event>) {
-    let newest = newest_waiting
-    let on_time: Vec<Event> = []
-    let late: Vec<Event> = []
-    for event in move events {
-        let before = newest ?? event.at
-        if event.at < std.num.min(before, now).saturating_sub(LATENESS) {
-            late.push(move event)
-            continue
-        }
-        newest = .Some(std.num.max(before, event.at))
-        on_time.push(move event)
-    }
-    (on_time, late)
-}
-
-priv fn newest_of(events: Vec<Event>) -> Option<i64> {
-    let newest: Option<i64> = .None
-    for event in events { newest = .Some(std.num.max(newest ?? event.at, event.at)) }
-    newest
 }
 
 fn Append.of(stream: i64, now: i64, move on_time: Vec<Event>, move late: Vec<Event>, mut zstd: compress.Zstd) -> Append {
@@ -91,7 +58,7 @@ priv fn Append.bytes(append: Append) -> u64 {
 
 /// Runs inside the commit. Ids are looked up here, where no other append can
 /// get in between.
-fn apply_append(mut c: sqlite.Connection, append: Append) -> u64 needs { sqlite.Lib } fails { base.Error } {
+fn apply_append(mut c: sqlite.Connection, append: Append) -> Answer needs { sqlite.Lib } fails { base.Error } {
     let known: Set<str> = []
     find_known_ids(mut c, append.stream, append.on_time, mut known)?
     find_known_ids(mut c, append.stream, append.late, mut known)?
@@ -102,15 +69,19 @@ fn apply_append(mut c: sqlite.Connection, append: Append) -> u64 needs { sqlite.
     insert_append(mut c, Append.of(append.stream, append.now, move on_time, move late, mut zstd))?
 }
 
-priv fn insert_append(mut c: sqlite.Connection, append: Append) -> u64 needs { sqlite.Lib } fails { base.Error } {
+priv fn insert_append(mut c: sqlite.Connection, append: Append) -> Answer needs { sqlite.Lib } fails { base.Error } {
     insert_ids(mut c, append.stream, append.on_time)?
     insert_ids(mut c, append.stream, append.late)?
+    let newest: Option<NewestWritten> = .None
     for waiting in append.rows {
         let head = Head { stream: append.stream, late: waiting.late }
-        insert_head_row(mut c, head, waiting.row, append.now)?
+        let row = insert_head_row(mut c, head, waiting.row, append.now)?
         add_to_head_state(mut c, head, waiting.row, append.now)?
+        if waiting.late { continue }
+        let before = if newest is .Some(seen) { seen.at } else { waiting.row.last_at }
+        newest = .Some(NewestWritten { at: std.num.max(before, waiting.row.last_at), row })
     }
-    append.on_time.len() + append.late.len()
+    .Written { events: append.on_time.len() + append.late.len(), newest }
 }
 
 priv fn find_known_ids(mut c: sqlite.Connection, stream: i64, events: Vec<Event>, mut known: Set<str>) needs { sqlite.Lib } fails { base.Error } {

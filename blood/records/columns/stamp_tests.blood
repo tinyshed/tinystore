@@ -128,3 +128,17 @@ test "stamps read with other times or from changed bytes are other text or refus
     }
     assert (try read_stamps_back(column, times, 100)).is_err()
 }
+
+test "a distance that leads to no year is refused at any end of the numbers" {
+    let behind: Vec<i64> = [std.i64.MAX, std.i64.MAX - 1, std.i64.MIN, std.i64.MIN + 1, std.i64.MAX - 854_775_807]
+    for digits in 0u8..10 {
+        let layout: Vec<u8> = if digits == 0 { [YEAR] } else { [YEAR, '.', FRACTION, digits] }
+        for distance in behind {
+            let out = ""
+            // most of them are a time long before the year 0
+            if push_stamp(mut out, layout, 0, distance) { assert out.len() == layout_width(layout) }
+        }
+    }
+    let out = ""
+    assert push_stamp(mut out, [YEAR, '.', FRACTION, 9], 0, std.i64.MAX) && out == "1677.145224193"
+}
