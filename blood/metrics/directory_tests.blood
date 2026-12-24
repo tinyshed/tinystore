@@ -109,3 +109,11 @@ test "a payload two blocks name is refused" {
         .Err(error) => assert "$error".contains("a payload two blocks name")
     }
 }
+
+test "a counters block remembers its least and greatest as the rust does" {
+    let summary = Summary.of([10.0, 30.0, 5.0], .Counter)
+    assert summary.min == 5.0 && summary.max == 30.0
+    // Without exact sums it has its first value there.
+    let broken = Summary.of([10.0, 30.0, std.f64.NAN], .Counter)
+    assert broken.min == 10.0 && broken.max == 10.0
+}

@@ -17,7 +17,7 @@ fn main() {
     };
     let words: usize = std::env::args().nth(1).map_or(40, |words| words.parse().unwrap());
     for run in 0..4 {
-        let dir = format!("/tmp/moving-{run}");
+        let dir = format!("/tmp/double-count-{run}");
         let _ = std::fs::remove_dir_all(&dir);
         let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
         let options = Options { clock: Some(clock.clone()), background: false, ..Options::default() };

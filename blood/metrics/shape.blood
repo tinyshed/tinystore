@@ -53,7 +53,7 @@ struct Shape {
 /// Where the bucket with this time begins. Buckets are counted from 1970, so
 /// an hour starts at a whole hour, wherever the range starts.
 fn Shape.bucket_of(shape: Shape, at: i64, range_from: i64) -> i64 {
-    if shape.every is .Some(every) { at.div_floor(every) * every } else { range_from }
+    if shape.every is .Some(every) { at.div_floor(every).saturating_mul(every) } else { range_from }
 }
 
 fn Shape.bucket_end(shape: Shape, bucket: i64, range_to: i64) -> i64 {

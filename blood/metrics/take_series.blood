@@ -61,7 +61,8 @@ priv fn take_blocks(mut c: sqlite.Connection, mut copying: Copying, series: i64,
         }
     }
     if groups.len() < GROUPS_AT_ONCE { return .None }
-    .Some(groups[groups.len() - 1].row.end + 1)
+    let next = groups[groups.len() - 1].row.end.saturating_add(1)
+    if next < taken.to { .Some(next) } else { .None }
 }
 
 /// Reads a group with a clock we may have already.

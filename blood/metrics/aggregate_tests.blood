@@ -597,15 +597,51 @@ test "a series of more groups than one read of the file takes" {
     provide { testing.Services } {
         let f = fixture()?
         defer f.close()
-        let calls: i64 = 7
-        for call in 0..calls {
-            let end = START - (calls - 1 - call) * 100_000 * SECOND
-            f.stats.ingest([gauge_until(end, "cpu", 100_000, SECOND) { i => (i % 2).to_f64() }])?
-        }
+        // One sample an hour for almost seven years: 24 in a block.
+        let hourly = gauge_until(START, "cpu", 60_000, HOUR) { i => (i % 2).to_f64() }
+        f.stats.ingest([hourly.keep_for(std.time.millis(3000 * DAY))])?
         f.stats.maintain()?
-        assert f.rows("groups")? > GROUPS_AT_ONCE.to_i64()
-        let count = f.buckets(Query.of("cpu"), Aggregation.of(.Sum))?[0]
-        assert count.samples == 700_000 && count.value == .Some(350_000.0)
-        assert f.samples("cpu")?.len() == 700_000
+        let sum = f.buckets(Query.of("cpu"), Aggregation.of(.Sum))?[0]
+        assert sum.samples == 60_000 && sum.value == .Some(30_000.0)
+        assert f.samples("cpu")?.len() == 60_000
+        // A range that ends inside the last group of the first read.
+        let end = f.number("select end_ts from groups order by start_ts limit 1 offset ${GROUPS_AT_ONCE - 1}")?
+        let cut = Query.of("cpu").to(end - 10 * HOUR)
+        let read = f.stats.read(cut)?.series[0].samples
+        assert read[read.len() - 1].at == end - 11 * HOUR
+        assert f.buckets(cut, Aggregation.of(.Count))?[0].samples == read.len()
+    }
+}
+
+test "series are kept apart where one portion ends and the next begins" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let many: Vec<Series> = []
+        // More than one portion takes, all with the same times.
+        for i in 0..2500u64 {
+            many.push(Series.counter("hits").label("host", "$i").sample(START - MINUTE, 5.0).sample(START, 7.0))
+        }
+        f.stats.ingest(many)?
+        let whole = f.buckets(Query.of("hits"), Aggregation.of(.Increase))?[0]
+        assert whole.value == .Some(5000.0) && whole.samples == 5000 && whole.resets == 0
+        assert f.values(Query.of("hits"), Aggregation.of(.Last))? == [17_500.0]
+        assert f.stats.damaged()?.is_empty()
+    }
+}
+
+test "a range as wide as time itself is answered" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let ages = Series.counter("hits").keep_for(std.time.millis(LONGEST_KEEP))
+        f.stats.ingest([ages.sample(START - MINUTE, 3.0).sample(START, 5.0)])?
+        let all = Query.of("hits").from(-5_000_000_000_000_000_000).to(5_000_000_000_000_000_000)
+        assert f.values(all, Aggregation.of(.Increase))? == [2.0]
+        // From before 1970 to the end: longer than an i64 counts.
+        f.stats.ingest([Series.counter("old").sample(-1000, 3.0).sample(-200, 5.0).keep_for(std.time.millis(LONGEST_KEEP))])?
+        let old = Query.of("old").from(-500).to(std.i64.MAX)
+        assert f.values(old, Aggregation.of(.Increase))? == [2.0]
+        assert f.values(all, every(.Count, std.i64.MAX / 1_000_000))? == [2.0]
     }
 }

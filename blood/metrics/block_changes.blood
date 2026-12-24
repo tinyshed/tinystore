@@ -60,6 +60,7 @@ fn unpack_changes(first: f64, packed: [u8], count: u64) -> Vec<f64> fails { base
     let reader = compress.Reader.of(packed)
     let kind = reader.byte()
     if kind > AMOUNTS_RAW { fail corrupt("the kind of a block's changes") }
+    if reader.left() == 0 { fail corrupt("a block's changes without a change") }
     let units = if kind == AMOUNTS_RAW { 0 } else { small_units(first, kind) ?? fail corrupt("a block's first value as its changes") }
     let values = Vec.with_capacity<f64>(count)
     let value = first

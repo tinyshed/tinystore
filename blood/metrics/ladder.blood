@@ -27,7 +27,7 @@ fn unit_of(extent: Extent) -> i64 {
     best
 }
 
-fn unit_start(at: i64, unit: i64) -> i64 { at.div_floor(unit) * unit }
+fn unit_start(at: i64, unit: i64) -> i64 { at.div_floor(unit).saturating_mul(unit) }
 
 fn unit_end(at: i64, unit: i64) -> i64 { unit_start(at, unit).saturating_add(unit) }
 

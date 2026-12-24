@@ -110,6 +110,13 @@ fn series_row(mut c: sqlite.Connection, series: i64) -> SeriesRow needs { sqlite
     SeriesRow { name: select.int_at(0), label_ids: select.bytes_at(1) }
 }
 
+fn is_registered(mut c: sqlite.Connection, series: i64) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select 1 from series where id = ?1")?
+    defer select.reset()
+    select.int(1, series)?
+    select.step("look for a series")?
+}
+
 fn delete_series(mut c: sqlite.Connection, series: i64) needs { sqlite.Lib } fails { base.Error } {
     let delete = c.statement("delete from series where id = ?1")?
     delete.int(1, series)?

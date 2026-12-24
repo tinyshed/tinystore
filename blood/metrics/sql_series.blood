@@ -92,8 +92,14 @@ fn samples_waiting(mut c: sqlite.Connection, series: i64, from: i64, to: i64, no
     select.int(2, from)?
     select.int(3, to)?
     select.int(4, now)?
-    if !select.step("read a series' head")? { return .None }
-    .Some(WaitingSamples { is_trimmed: select.int_at(0) != 0, extent: extent_at(select, 1), head: select.bytes_at(4) })
+    if !select.step("read a series' head")? {
+        if is_registered(mut c, series)? { fail corrupt("a series without its state") }
+        return .None
+    }
+    let waiting = WaitingSamples { is_trimmed: select.int_at(0) != 0, extent: extent_at(select, 1), head: select.bytes_at(4) }
+    let is_needed = waiting.extent.count > 0 && waiting.extent.end >= from && waiting.extent.start < to
+    if is_needed && waiting.head.is_empty() { fail corrupt("a series whose head is missing") }
+    .Some(waiting)
 }
 
 /// Takes the head out of the state and splits it into its chunks.

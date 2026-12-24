@@ -24,17 +24,20 @@ pub linear struct Metrics {
     priv zstds: compress.ZstdPool
     priv keeps: Keeps
     priv max_series: i64
+    /// Held by the one `maintain` that runs.
+    priv maintaining: Mutex<bool>
 }
 
 pub fn Metrics.open(store: store.Store, options: Options) -> Metrics needs { sqlite.Lib } fails { base.Error } {
     let file: sqlite.File<Write, Answer> = store.open_file("metrics.db", sqlite.Config { incremental_vacuum: true })?
     errdefer file.close()
     file.migrate("metrics", migrations())?
-    Metrics { file, zstds: compress.ZstdPool.new(), keeps: Keeps.new(), max_series: options.max_series }
+    Metrics { file, zstds: compress.ZstdPool.new(), keeps: Keeps.new(), max_series: options.max_series, maintaining: Mutex.new(false) }
 }
 
 pub fn Metrics.close(move metrics: Metrics) needs { sqlite.Lib } {
-    let Metrics { file, zstds, keeps, .. } = move metrics
+    let Metrics { file, zstds, keeps, maintaining, .. } = move metrics
+    let _ = Mutex.into_inner(move maintaining)
     keeps.close()
     zstds.close()
     file.close()

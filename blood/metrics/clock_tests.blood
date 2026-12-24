@@ -70,4 +70,7 @@ test "steps that do not lead to the end are refused" {
     let last = std.i64.MAX - 5
     assert is_corrupt(try BlockTimes { start: last, end: last, count: 2, steps: [PLAIN, 1, 10] }.list())
     assert is_corrupt(try BlockTimes { start: 0, end: 10, count: 3, steps: [PLAIN, 0, 5, 5] }.list())
+    // One time has no steps, and no step is counted in units of nothing.
+    assert is_corrupt(try BlockTimes { start: 5, end: 5, count: 1, steps: [PLAIN, 1] }.list())
+    assert is_corrupt(try BlockTimes { start: 0, end: 0, count: 1, steps: [PLAIN, 0] }.list())
 }

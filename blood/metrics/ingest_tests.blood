@@ -286,3 +286,25 @@ test "writers of one series from many threads lose nothing" {
         assert f.samples("cpu")?.len() == 400
     }
 }
+
+// contract: MET-12
+test "an ingest that fails takes no keep from one that worked beside it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let week = std.time.millis(7 * DAY)
+        for round in 0..200u64 {
+            let cpu = Series.gauge("cpu$round").keep_for(week)
+            let failed = Atomic.new(0u64)
+            let callers: Vec<u64> = [0, 1]
+            std.tasks.par_for(callers) { caller =>
+                // The first one is always too old, which only the writer sees.
+                let at = if caller == 0 { START - 8 * DAY } else { START }
+                if (try f.stats.ingest([cpu.clone().sample(at, 1.0)])).is_err() { let _ = failed.fetch_add(1, .Relaxed) }
+            }
+            assert failed.load(.Relaxed) == 1
+            let hour = Series.gauge("cpu$round").keep_for(std.time.millis(HOUR)).sample(START, 2.0)
+            assert testing.kind_of(try f.stats.ingest([hour])) == .Some(base.Kind.Invalid)
+        }
+    }
+}

@@ -13,6 +13,9 @@ namespace metrics
 fn publish_series(mut c: sqlite.Connection, mut zstd: compress.Zstd, packed: PackedSeries, now: i64) -> u64 needs { sqlite.Lib } fails { base.Error } {
     let from = packed.from
     let .Some(state) = state_of_series(mut c, from.series)? else { fail conflict("a series gone since it was read") }
+    // An ingest that fills the head packs too, and may have been faster. Our
+    // group would then overlap its groups.
+    if state.sealed_before is .Some(sealed) && from.samples.times[0] < sealed { fail conflict("samples packed by somebody else") }
     let expired: u64 = 0
     if from.too_old > 0 {
         if state.version != from.version { fail conflict("a series written to since it was read") }

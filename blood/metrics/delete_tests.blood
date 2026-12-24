@@ -178,3 +178,36 @@ test "a series whose head no longer reads is suspended and the others expire" {
         assert f.number("select count(*) from heads where series_id != 1")? == 0
     }
 }
+
+test "maintain ends when a series with more to pack turns out to be damaged" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let day = START - 3 * DAY
+        f.stats.ingest([gauge_until(day, "cpu", 481, 15 * SECOND) { i => noisy(i) }])?
+        f.stats.maintain()?
+        f.flip("groups", "directory", f.number("select min(id) from groups")?)?
+        // 40 blocks, more than one group holds.
+        f.stats.ingest([gauge_until(day + 41 * HOUR, "cpu", 9600, 15 * SECOND) { i => noisy(i) }])?
+        assert f.stats.maintain()?.suspended == 1
+        assert f.stats.damaged()?.len() == 1
+    }
+}
+
+test "a head or a state that is missing is damage and not an empty answer" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for name in ["read", "latest", "sum"] { f.stats.ingest([gauge_until(START, name, 481, 15 * SECOND) { i => noisy(i) }])? }
+        f.stats.maintain()?
+        f.tamper("delete from heads")?
+        assert is_corrupt(try f.read("read"))
+        assert is_corrupt(try f.stats.latest(Query.of("latest")))
+        assert is_corrupt(try f.stats.aggregate(Query.of("sum"), Aggregation.of(.Sum)))
+        assert f.stats.damaged()?.len() == 3
+        // The head is not in this range, so nobody misses it.
+        assert f.stats.read(Query.of("read").to(START - HOUR))?.series.len() == 1
+        f.tamper("delete from series_state where series_id = 1")?
+        assert is_corrupt(try f.stats.read(Query.of("read").to(START - HOUR)))
+    }
+}

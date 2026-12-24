@@ -109,16 +109,21 @@ priv fn Aggregation.check(how: Aggregation, asked: Asked) fails { base.Error } {
     }
     match how.grouping {
         .OneForEachName => ()
-        .By(labels) | .Without(labels) => for label in labels {
-            if label.is_empty() || label.len() > MOST_LABEL_NAME || is_own_label(label) {
-                fail base.Error.new(.Invalid, "group by label \"$label\": a name of 1 to $MOST_LABEL_NAME bytes that does not begin with __")
-            }
-        }
+        .By(labels) | .Without(labels) => check_grouping(labels)?
     }
     if !how.fills { return }
     if asked.from == std.i64.MIN { fail base.Error.new(.Invalid, "`fill` starts where the range does: use `since` or `from`") }
     if how.every is .Some(every) && distance(asked.from, asked.to) / every.to_u64() > MOST_FILLED {
         fail base.Error.new(.Limit, "`fill` of more than $MOST_FILLED buckets: a longer `every`, or a shorter range")
+    }
+}
+
+priv fn check_grouping(labels: Vec<str>) fails { base.Error } {
+    if labels.len() > MOST_LABELS { fail base.Error.new(.Invalid, "a grouping of more than $MOST_LABELS labels") }
+    for label in labels {
+        if label.is_empty() || label.len() > MOST_LABEL_NAME || is_own_label(label) {
+            fail base.Error.new(.Invalid, "group by label \"$label\": a name of 1 to $MOST_LABEL_NAME bytes that does not begin with __")
+        }
     }
 }
 
@@ -165,9 +170,9 @@ fn Aggregation.key_of(how: Aggregation, series: Found) -> GroupKey {
 priv fn Metrics.count_group(metrics: Metrics, series: [Found], asked: Asked, shape: Shape) -> Vec<Bucket> needs { sqlite.Lib } fails { base.Error } {
     let groups: Map<i64, GroupBucket> = Map.new()
     let place = Place.start()
+    let current: u64 = 0
     let count = SeriesCount.of(series[0], asked, shape)
     while place.index < series.len() {
-        let current = place.index
         let portion = metrics.take_portion(series, asked, .Buckets(shape), PORTION, mut place)?
         for taken in portion {
             if taken.index != current {

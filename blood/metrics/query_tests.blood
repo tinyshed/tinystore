@@ -56,6 +56,18 @@ test "a condition that finds nothing or cannot be taken is refused" {
         assert is_invalid(f, Query.of("cpu").since(std.time.seconds(3600)).from(START))
         assert is_invalid(f, Query.of("cpu").from(START).to(START - SECOND))
         assert is_invalid(f, Query.of("cpu").limit(0))
+        assert is_invalid(f, Query.of(""))
+        let long = std.text.join(["x" for _ in 0..MOST_LABEL_VALUE + 1], "")
+        assert is_invalid(f, Query.of(long))
+        assert is_invalid(f, Query.of("cpu").filter("host", .OneOf(["a", long.clone()])))
+        assert is_invalid(f, Query.of("cpu").filter("host", .NoneOf([long])))
+        let labels: Vec<str> = ["l$i" for i in 0..MOST_LABELS + 1]
+        let grouped = try f.stats.aggregate(Query.of("cpu"), Aggregation.of(.Count).by(labels))
+        assert testing.kind_of(grouped) == .Some(base.Kind.Invalid)
+        // The error tells an empty query from one that only leaves out.
+        let nothing = message_of(try f.stats.read(Query.any_name()))
+        let only_without = message_of(try f.stats.read(Query.any_name().filter("env", .NoneOf(["dev"]))))
+        assert nothing.contains("neither") && only_without.contains("every series")
         assert is_invalid(f, Query.of("cpu").limit(10).after("not a page"))
     }
 }

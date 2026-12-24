@@ -161,7 +161,7 @@ priv fn SeriesCount.new_bucket(count: SeriesCount, at: i64) -> OpenBucket {
     if count.carried is .Some(before) {
         open.before = .Some(before.value)
         // The step is longer than a bucket if it began before the last one.
-        let last = if shape.every.is_some() { shape.bucket_of(at.saturating_sub(1), 0) } else { at.saturating_sub(end - start) }
+        let last = if shape.every.is_some() { shape.bucket_of(at.saturating_sub(1), 0) } else { at.saturating_sub(end.saturating_sub(start)) }
         open.has_gap = before.at < last
     } else if count.is_trimmed || count.lost_the_start {
         open.is_partial = true

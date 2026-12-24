@@ -62,7 +62,7 @@ PowerShell on their way to `sh`.
 - [x] all four engines written and committed by 02:58, then Neon's reviews of each
       (`notes/reviews/*-neon.md`)
 - [x] kv and search: reviews worked in
-- [ ] metrics (since 03:05) and records (since 03:20): their agents work the reviews in,
+- [ ] metrics (since 02:55) and records (since 03:03): their agents work the reviews in,
       then commit
 - [ ] no C at all, on `bsqlite`: an agent since 02:45, `notes/briefs/bsqlite.md`. The
       owner asked for it at 02:25. Through C it runs already: `bench/on-bsqlite.sh`

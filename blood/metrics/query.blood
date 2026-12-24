@@ -73,13 +73,19 @@ fn Query.check(query: Query, now: i64) -> Asked fails { base.Error } {
     let to = query.to ?? std.num.max(now.saturating_add(1), from)
     if to < from { fail base.Error.new(.Invalid, "a query whose range ends before it starts") }
     let conditions: Vec<(str, Condition)> = []
-    if query.name is .Some(name) { conditions.push((NAME.clone(), Condition.OneOf([name.clone()]))) }
+    if query.name is .Some(name) {
+        if name.is_empty() || name.len() > MOST_LABEL_VALUE {
+            fail base.Error.new(.Invalid, "a query's name: 1 to $MOST_LABEL_VALUE bytes")
+        }
+        conditions.push((NAME.clone(), Condition.OneOf([name.clone()])))
+    }
     for condition in query.conditions {
         check_condition(condition.0, condition.1)?
         conditions.push(condition.clone())
     }
-    if !conditions.any({ condition => !(condition.1 is .NoneOf(_)) }) {
-        fail base.Error.new(.Invalid, "a query needs a name, or a filter that says which series to take: leaving some out is not enough")
+    if conditions.is_empty() { fail base.Error.new(.Invalid, "a query needs a name or a filter: this one has neither") }
+    if conditions.all({ condition => condition.1 is .NoneOf(_) }) {
+        fail base.Error.new(.Invalid, "a query needs a name, or a filter that says which series to take: `NoneOf` alone would read every series")
     }
     if conditions.len() > MOST_LABELS { fail base.Error.new(.Invalid, "a query of more than $MOST_LABELS conditions") }
     Asked { conditions, from, to, now }
@@ -96,6 +102,9 @@ priv fn check_condition(label: str, condition: Condition) fails { base.Error } {
         .OneOf(values) | .NoneOf(values) => {
             if values.is_empty() || values.len() > MOST_VALUES {
                 fail base.Error.new(.Invalid, "label \"$label\": a condition lists 1 to $MOST_VALUES values")
+            }
+            if values.any({ value => value.len() > MOST_LABEL_VALUE }) {
+                fail base.Error.new(.Invalid, "label \"$label\": a value of $MOST_LABEL_VALUE bytes at most")
             }
         }
         .Prefix(text) => {

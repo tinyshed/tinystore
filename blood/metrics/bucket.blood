@@ -59,11 +59,7 @@ fn OpenBucket.add(mut open: OpenBucket, values: [f64], op: Op) {
             for i in 1..values.len() { if values[i] < values[i - 1] { open.resets += 1 } }
         }
         .Min | .Max => {
-            let (least, greatest) = (first, first)
-            for value in values {
-                least = least.minimum(value)
-                greatest = greatest.maximum(value)
-            }
+            let (least, greatest) = least_and_greatest(values)
             open.widen(least, greatest)
         }
         _ => ()

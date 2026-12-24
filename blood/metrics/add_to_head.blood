@@ -2,15 +2,56 @@
 /// head on the way, so that a year of history can be sent in one go.
 namespace metrics
 
-/// Whether all samples fit into the head. Samples it already has take no room.
-fn fits(mut zstd: compress.Zstd, state: SeriesState, samples: Samples) -> bool fails { base.Error } {
-    if state.extent.count + samples.len() <= MOST_IN_HEAD { return true }
+/// Adds the samples from place `first` on. Returns whether the series now has
+/// enough samples for a block.
+///
+/// If they don't all fit, it fills the head, packs its whole units, fills it
+/// again, and so on:
+///
+///     head  [......]  + [aaaa|bbbb|cc]
+///     head  [..aaaa]  pack before b   [a]   + [bbbb]   pack before c   [b] + [cc]
+///
+/// It only packs what lies before the next sample, so that one can still come
+/// in.
+fn add_samples(
+    mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, samples: Samples, first: u64, keep: i64, now: i64,
+) -> bool needs { sqlite.Lib } fails { base.Error } {
+    let from = first
+    let series = state.id
+    let is_ready = state.is_ready
+    let next = Option<SeriesState>.Some(move state)
+    while from < samples.len() {
+        let .Some(current) = std.mem.take(mut next) else { fail corrupt("a series without its state") }
+        let waiting = current.extent.count
+        let to = end_of_what_fits(mut zstd, current, samples, from)?
+        if to > from { is_ready = add_to_head(mut c, mut zstd, move current, samples.part(from, to), keep)? }
+        if to == samples.len() { break }
+        let has_packed = pack_now(mut c, mut zstd, series, PackLimits { now, before: samples.times[to] })?
+        if !has_packed && to == from { fail does_not_fit(waiting + samples.len() - from) }
+        from = to
+        next = state_of_series(mut c, series)?
+    }
+    is_ready
+}
+
+/// How far into `samples` the room in the head reaches. A sample at a time the
+/// head already has takes no room.
+priv fn end_of_what_fits(mut zstd: compress.Zstd, state: SeriesState, samples: Samples, from: u64) -> u64 fails { base.Error } {
+    let room = MOST_IN_HEAD.saturating_sub(state.extent.count)
+    if samples.len() - from <= room { return samples.len() }
     let copy = state.clone()
-    merge(copy.waiting_samples(mut zstd)?, samples).len() <= MOST_IN_HEAD
+    let there = copy.waiting_samples(mut zstd)?.times
+    for i in from..samples.len() {
+        let place = count_before(there, samples.times[i])
+        if place < there.len() && there[place] == samples.times[i] { continue }
+        if room == 0 { return i }
+        room -= 1
+    }
+    samples.len()
 }
 
 /// Returns whether the series now has enough samples for a block.
-fn add_to_head(
+priv fn add_to_head(
     mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, samples: Samples, keep: i64,
 ) -> bool needs { sqlite.Lib } fails { base.Error } {
     let first = samples.times[0]
@@ -32,35 +73,6 @@ fn add_to_head(
 
 /// The first moment at which a sample is older than its name keeps.
 fn expires(at: i64, keep: i64) -> i64 { at.saturating_add(keep).saturating_add(1) }
-
-/// Fills the head, packs its whole units, fills it again, and so on:
-///
-///     head  [......]  + [aaaa|bbbb|cc]
-///     head  [..aaaa]  pack before b   [a]   + [bbbb]   pack before c   [b] + [cc]
-///
-/// It only packs what lies before the next sample, so that one can still come
-/// in.
-fn add_in_pieces(
-    mut c: sqlite.Connection, mut zstd: compress.Zstd, move state: SeriesState, samples: Samples, keep: i64, now: i64,
-) -> bool needs { sqlite.Lib } fails { base.Error } {
-    let is_ready = state.is_ready
-    let series = state.id
-    let count = state.extent.count
-    let from: u64 = 0
-    let next = Option<SeriesState>.Some(move state)
-    while from < samples.len() {
-        let .Some(current) = std.mem.take(mut next) else { fail corrupt("a series without its state") }
-        let to = std.num.min(samples.len(), from + MOST_IN_HEAD.saturating_sub(count))
-        if to > from { is_ready = add_to_head(mut c, mut zstd, move current, samples.part(from, to), keep)? }
-        if to == samples.len() { break }
-        let has_packed = pack_now(mut c, mut zstd, series, PackLimits { now, before: samples.times[to] })?
-        if !has_packed && to == from { fail does_not_fit(count + samples.len() - from) }
-        from = to
-        next = state_of_series(mut c, series)?
-        count = if next is .Some(now_there) { now_there.extent.count } else { 0 }
-    }
-    is_ready
-}
 
 priv fn does_not_fit(count: u64) -> base.Error {
     let what = "$count samples not packed yet, a series holds $MOST_IN_HEAD: no block of them ends before the next sample"

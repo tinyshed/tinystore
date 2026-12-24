@@ -71,9 +71,7 @@ priv fn store_batch(mut c: sqlite.Connection, mut work: Work, batch: Batch) -> b
     work.names[batch.name].newest = std.num.max(work.names[batch.name].newest, last)
     let repeated = count_repeated(mut c, mut work.zstd, state, batch.samples)?
     if repeated == batch.samples.len() { return false }
-    let samples = batch.samples.part(repeated, batch.samples.len())
-    if fits(mut work.zstd, state, samples)? { return add_to_head(mut c, mut work.zstd, move state, samples, keep)? }
-    add_in_pieces(mut c, mut work.zstd, move state, samples, keep, work.now)?
+    add_samples(mut c, mut work.zstd, move state, batch.samples, repeated, keep, work.now)?
 }
 
 /// The times are in order, so the first and the last one tell.

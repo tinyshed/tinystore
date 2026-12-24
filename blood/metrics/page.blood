@@ -21,8 +21,14 @@ fn Query.check_page(query: Query, now: i64) -> (Asked, PageStart) fails { base.E
     let .Some(after) = query.after else { return (asked, PageStart { series: std.i64.MIN, at: std.i64.MIN }) }
     if query.limit.is_none() { fail base.Error.new(.Invalid, "`after` goes on from a page, so it needs a `limit`") }
     let parts = after.split(":")
-    let numbers: Vec<i64> = [std.num.parse_i64(parts[i]) ?? 0 for i in 1..parts.len()]
-    if numbers.len() != 5 { fail base.Error.new(.Invalid, "after \"$after\": not the `next` of a page") }
+    let numbers: Vec<i64> = []
+    for i in 1..parts.len() {
+        let parsed: Option<i64> = try std.num.parse_i64(parts[i])
+        if parsed is .Some(number) { numbers.push(number) }
+    }
+    if parts.len() != 6 || numbers.len() != 5 || numbers[1] < numbers[0] {
+        fail base.Error.new(.Invalid, "after \"$after\": not the `next` of a page")
+    }
     if parts[0] != query.fingerprint() { fail base.Error.new(.Invalid, "after \"$after\": the `next` of another query") }
     (Asked { from: numbers[0], to: numbers[1], now: numbers[2], ..asked }, PageStart { series: numbers[3], at: numbers[4] })
 }

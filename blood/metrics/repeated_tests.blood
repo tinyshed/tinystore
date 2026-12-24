@@ -108,3 +108,16 @@ test "a counter sent again across a reset keeps its increase" {
         assert f.values(range, Aggregation.of(.Increase))? == [30.0]
     }
 }
+
+// contract: MET-16, MET-36
+test "a batch that starts with all a full head holds goes on past it" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let first = START - 20_000 * SECOND
+        let whole = with_run(Series.gauge("cpu"), first, SECOND, growing(20_000, 0.0, 1.0))
+        f.stats.ingest([with_run(Series.gauge("cpu"), first, SECOND, growing(MOST_IN_HEAD, 0.0, 1.0))])?
+        f.stats.ingest([whole.clone()])?
+        assert have_same_samples(f.samples("cpu")?, whole.samples)
+    }
+}

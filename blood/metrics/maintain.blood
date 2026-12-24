@@ -34,9 +34,13 @@ priv const SERIES_AT_ONCE: u64 = 64
 priv const SERIES_IN_A_COMMIT: u64 = 8
 
 /// Removes samples that are too old and packs those that are ready. Call it
-/// about once a minute. It returns when nothing is left to do.
+/// about once a minute. It returns when nothing is left to do. Two calls at
+/// once take turns, or both would pack the same samples.
 pub fn Metrics.maintain(metrics: Metrics) -> Maintenance needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    let now = store.now_millis()
+    metrics.maintaining.with { mut _ => metrics.run_pass(store.now_millis())? }
+}
+
+priv fn Metrics.run_pass(metrics: Metrics, now: i64) -> Maintenance needs { sqlite.Lib } fails { base.Error } {
     let total = metrics.expire_all_due(now) catch { error => fail error.within("metrics") }
     total.add(metrics.pack_all_ready(now) catch { error => fail error.within("metrics") })
     metrics.zstds.clear()
@@ -102,6 +106,8 @@ priv fn Metrics.pack_or_suspend(metrics: Metrics, series: i64, now: i64, mut tot
 /// Reads the series in one short read, and makes the blocks after it.
 fn Metrics.pack_series(metrics: Metrics, series: i64, now: i64) -> Option<PackedSeries> needs { sqlite.Lib } fails { base.Error } {
     let .Some(state) = metrics.file.read { mut c => try state_of_series(mut c, series) }? else { return .None }
+    // Found damaged a moment ago, maybe while we published its first group.
+    if state.failure.is_some() { return .None }
     let version = state.version
     let zstd = metrics.zstds.take()
     defer metrics.zstds.give_back(move zstd)

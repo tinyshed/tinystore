@@ -31,7 +31,9 @@ pub fn Kind.counts(kind: Kind) -> bool { kind != .Gauge }
 /// errors, so sums are only ever answered from `sums`.
 struct Summary {
     last: f64
-    /// Only for gauges, as is `max`. A counter has its first value here.
+    /// A counter with a value that is not exact has its first one here and in
+    /// `max`. Nobody asks for the least of a counter, but the bytes should be
+    /// the Rust's.
     min: f64
     max: f64
     rounded_sum: f64
@@ -54,6 +56,7 @@ fn Summary.of(values: [f64], kind: Kind) -> Summary {
     let summary = summary_in_floats(values, kind)
     let finite = values.all({ value => value.is_finite() && !(kind.counts() && value < 0.0) })
     summary.is_valid = finite && summary.rounded_sum.is_finite() && summary.rounded_increase.is_finite()
+    if finite || !kind.counts() { (summary.min, summary.max) = least_and_greatest(values) }
     if finite {
         let exact = exact_sums(values, kind)
         exact.sum.put(mut summary.sums)
@@ -71,8 +74,6 @@ priv fn summary_in_floats(values: [f64], kind: Kind) -> Summary {
     let before = first
     for value in values {
         if !kind.counts() {
-            summary.min = summary.min.minimum(value)
-            summary.max = summary.max.maximum(value)
             summary.rounded_sum += value
         } else if value < before {
             summary.resets += 1

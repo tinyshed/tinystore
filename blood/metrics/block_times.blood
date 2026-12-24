@@ -40,6 +40,7 @@ fn BlockTimes.list(block: BlockTimes) -> Vec<i64> fails { base.Error } {
         if last != block.end { fail corrupt("a block of one time with two") }
         return times
     }
+    if block.count == 1 { fail corrupt("steps for a block of one time") }
     let at = block.start
     times.push(at)
     for step in unpack_steps(block.steps, block.count - 1)? {
@@ -143,6 +144,7 @@ priv fn unpack_steps(bytes: [u8], count: u64) -> Vec<u64> fails { base.Error } {
     let reader = compress.Reader.of(bytes)
     let way = reader.byte()
     let unit = reader.uvarint()
+    if unit == 0 { fail corrupt("steps counted in units of nothing") }
     let steps = match way {
         PLAIN => [reader.uvarint() for _ in 0..count]
         REPEATS => read_repeats(mut reader, count)?

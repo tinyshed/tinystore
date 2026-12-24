@@ -113,3 +113,8 @@ test "residuals that do not read whole are refused" {
     assert is_corrupt(try unpack_residuals(mut zstd, [PACKED, 65], 1)) // too wide
     assert is_corrupt(try unpack_residuals(mut zstd, [9], 1))
 }
+
+test "changes without a change are refused" {
+    assert is_corrupt(try unpack_changes(7.0, [0], 5))
+    assert is_corrupt(try unpack_changes(7.0, [AMOUNTS_RAW], 5))
+}

@@ -104,3 +104,22 @@ test "a page goes on past the series one portion takes" {
         assert f.pages(query, 100_000)?.len() == 1
     }
 }
+
+// contract: MET-17
+test "a next that somebody changed is refused" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 10, SECOND) { i => i.to_f64() }])?
+        let pages = Query.of("cpu").limit(3)
+        let next = f.stats.read(pages)?.next ?? ""
+        let parts = next.split(":")
+        for i in 1..parts.len() {
+            let changed_parts: Vec<str> = [if k == i { "x${parts[k]}" } else { parts[k].clone() } for k in 0..parts.len()]
+            let outcome = try f.stats.read(pages.clone().after(std.text.join(changed_parts, ":")))
+            assert testing.kind_of(outcome) == .Some(base.Kind.Invalid)
+        }
+        let backwards = "${parts[0]}:10:5:${parts[3]}:${parts[4]}:${parts[5]}"
+        assert testing.kind_of(try f.stats.read(pages.after(backwards))) == .Some(base.Kind.Invalid)
+    }
+}

@@ -252,3 +252,41 @@ test "a write past what packing read leaves its publication standing" {
         assert values.len() == 482 && values[479] == 479.0 && values[480] == 9.0 && values[481] == 10.0
     }
 }
+
+test "a publication that a full head overtook is dropped, and the series stays healthy" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let first = START - 40_000 * SECOND
+        let cpu = Series.gauge("cpu")
+        f.stats.ingest([with_run(cpu.clone(), first, SECOND, growing(1000, 0.0, 1.0))])?
+        let .Some(packed) = f.stats.pack_series(1, START)? else { assert false; return }
+        // An older sample comes in, with so many new ones that the head is
+        // packed on the way.
+        let more = with_run(cpu.sample(first - 10 * SECOND, 1.0), first + 1000 * SECOND, SECOND, growing(17_000, 0.0, 1.0))
+        f.stats.ingest([more])?
+        let done = f.stats.write(.Publish { packed: [packed], now: START }, 0)?.maintenance()?
+        assert done == Maintenance { conflicts: 1 }
+        assert f.stats.damaged()?.is_empty() && f.samples("cpu")?.len() == 18_001
+    }
+}
+
+test "many threads may call maintain at once and take turns" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        f.stats.ingest([gauge_until(START, "cpu", 16_000, 15 * SECOND) { i => (i % 9).to_f64() }])?
+        let packed = Atomic.new(0u64)
+        let conflicts = Atomic.new(0u64)
+        let callers: Vec<u64> = [0, 1, 2, 3]
+        std.tasks.par_for(callers) { _ =>
+            if (try f.stats.maintain()) is .Ok(done) {
+                let _ = packed.fetch_add(done.packed, .Relaxed)
+                let _ = conflicts.fetch_add(done.conflicts, .Relaxed)
+            }
+        }
+        assert conflicts.load(.Relaxed) == 0
+        assert packed.load(.Relaxed).to_i64() == 16_000 - f.number("select head_count from series_state")?
+        assert f.samples("cpu")?.len() == 16_000 && f.stats.damaged()?.is_empty()
+    }
+}

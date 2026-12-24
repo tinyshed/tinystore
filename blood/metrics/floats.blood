@@ -23,6 +23,16 @@ fn as_units(value: f64, factor: f64) -> Option<i64> {
 @inline
 fn is_small(units: i64) -> bool { units.unsigned_abs() < 1u64 << 60 }
 
+/// Minus zero is less than zero here. With a NaN among them both are NaN.
+fn least_and_greatest(values: [f64]) -> (f64, f64) {
+    let (least, greatest) = (values[0], values[0])
+    for value in values {
+        least = least.minimum(value)
+        greatest = greatest.maximum(value)
+    }
+    (least, greatest)
+}
+
 /// Marks a float written as its eight bytes.
 priv const WHOLE: u64 = 2
 

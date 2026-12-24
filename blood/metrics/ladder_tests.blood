@@ -31,3 +31,10 @@ test "a unit is counted from 1970 in utc on either side of it" {
     assert unit_start(-1, hour) == -hour
     assert unit_end(std.i64.MAX - 5, DAY) == std.i64.MAX
 }
+
+test "the first and the last moment there is have a unit too" {
+    assert unit_start(std.i64.MIN, 1000) == std.i64.MIN && unit_end(std.i64.MIN, 1000) > std.i64.MIN
+    assert unit_end(std.i64.MAX, 1000) == std.i64.MAX
+    let shape = Shape { op: .Sum, every: .Some(7000), skips_nan: false }
+    assert shape.bucket_of(std.i64.MIN, 0) == std.i64.MIN
+}

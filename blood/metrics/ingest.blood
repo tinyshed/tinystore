@@ -44,14 +44,20 @@ struct Batch {
 pub fn Metrics.ingest(metrics: Metrics, series: [Series]) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let (names, batches) = gather(series)?
     if batches.is_empty() { return }
-    let claimed = metrics.keeps.claim(names)?
+    if metrics.keeps.knows(names)? { return metrics.save(move names, move batches)? }
+    // Another call may say a keep of these names right now. One after the
+    // other, and look again.
+    metrics.keeps.settling.with { mut _ =>
+        let _ = metrics.keeps.knows(names)?
+        metrics.save(names.clone(), move batches)?
+        metrics.keeps.remember(names)
+    }
+}
+
+priv fn Metrics.save(metrics: Metrics, move names: Vec<WantedName>, move batches: Vec<Batch>) needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
     let bytes = size_of_batches(batches)
-    try {
-        let _ = metrics.write(.Ingest(Ingest { names, batches, now: store.now_millis(), max_series: metrics.max_series }), bytes)?
-    } catch { error => {
-        metrics.keeps.give_up(claimed)
-        fail error.within("metrics")
-    } }
+    let ingest = Ingest { names, batches, now: store.now_millis(), max_series: metrics.max_series }
+    let _ = metrics.write(.Ingest(move ingest), bytes) catch { error => fail error.within("metrics") }
 }
 
 priv fn size_of_batches(batches: [Batch]) -> u64 {

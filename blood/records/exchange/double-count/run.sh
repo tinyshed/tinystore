@@ -4,7 +4,7 @@
 #
 #   sh /src/blood/records/exchange/double-count/run.sh
 set -e
-work=/work/lanes/records-moving
+work=/work/lanes/records-double-count
 mkdir -p "$work/src"
 cp /src/blood/records/exchange/double-count/Cargo.toml "$work/"
 cp /src/blood/records/exchange/double-count/src/main.rs "$work/src/"
@@ -16,4 +16,4 @@ echo "== 4 MiB and more to read: several snapshots"
 "$work/target/release/double-count" 40
 echo "== under 4 MiB: one snapshot"
 "$work/target/release/double-count" 4
-rm -rf /tmp/moving-[0-3]
+rm -rf /tmp/double-count-[0-3]
