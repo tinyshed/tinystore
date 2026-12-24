@@ -65,11 +65,12 @@ version and when it expires. Two keys of a bucket of targets, one set with a
   is never `under('a/b')`, and no key can climb into another branch.
 - `clear()` removes a branch and every branch under it, at once for every
   reader. On the bucket itself, it empties the bucket.
-- `list()` reads one page, at most 1,000 keys, in the byte order of the keys
-  (`"10"` before `"9"`). Pass the page's `next` as `after` for the page after
-  it. A full page has a `next` even when no key follows, and the page after
-  it is then empty; a page with no `next` is the last. `all()` walks every
-  page, holding nothing between pages.
+- `list()` reads one page, at most 1,000 keys and 4 MiB of values, in the byte
+  order of the keys (`"10"` before `"9"`). Pass the page's `next` as `after`
+  for the page after it. Read on until a page has no `next`: a page of large
+  values ends before it has as many keys as you asked for, and a full page has
+  a `next` even when no key follows, so the last page may be empty. `all()`
+  walks every page, holding nothing between pages.
 - On the bucket itself, without `under`, `list()` and `all()` read the keys
   of its root: a bucket of targets or settings is listed the same way.
 - Every call works on a branch: `get`, `set`, `take`, `create`, `expire`,

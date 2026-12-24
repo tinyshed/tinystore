@@ -41,7 +41,7 @@ of repeating them.
 |------------------------------------|---------------------------------------------|
 | a key, with its owners             | 1 KiB                                       |
 | a value                            | 1 MiB                                       |
-| a page of `list`                   | 1,000 keys                                  |
+| a page of `list`                   | 1,000 keys, and 4 MiB of values             |
 | a quota                            | one to eight windows                        |
 | rate limits and counters in memory | 100,000 keys per name, written every second |
 | an idle key's renewal              | once a thirtieth of its span has passed     |

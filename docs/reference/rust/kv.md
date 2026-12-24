@@ -245,7 +245,8 @@ pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>>
 
 One page of this branch's own keys, after `after` when it continues
 another; `limit` keys at most, one at least, and never more than
-`PAGE_KEYS`.
+`PAGE_KEYS`. A page ends early, with a `next`, before the value that
+would take it past 4 MiB of values.
 
 ### Bucket.all
 

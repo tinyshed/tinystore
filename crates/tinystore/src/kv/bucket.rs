@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 
-use super::cells::{self, Cell, MAX_VALUE};
+use super::cells::{self, Cell, CellPage, MAX_VALUE};
 use super::encrypted::Encrypted;
 #[cfg(feature = "replication")]
 use super::encrypted::SealAt;
@@ -407,10 +407,10 @@ impl<V: Value> Bucket<V> {
 
     /// One page of this branch's own keys, after `after` when it continues
     /// another; `limit` keys at most, one at least, and never more than
-    /// [`PAGE_KEYS`].
+    /// [`PAGE_KEYS`]. A page ends early, with a `next`, before the value that
+    /// would take it past 4 MiB of values.
     pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
-        let limit = limit.clamp(1, PAGE_KEYS);
-        self.page_of(self.core.page(limit, after)?, limit)
+        self.page_of(self.core.page(limit, after)?)
     }
 
     /// Every key of this branch, a page at a time. No snapshot is held between
@@ -439,16 +439,15 @@ impl<V: Value> Bucket<V> {
         })
     }
 
-    /// Entries of the rows a page read, refused when one is not this branch's.
-    pub(crate) fn page_of(&self, rows: Vec<(Vec<u8>, Cell)>, limit: usize) -> Result<Page<V>> {
+    /// Entries of the cells a page read, refused when one is not this branch's.
+    pub(crate) fn page_of(&self, page: CellPage) -> Result<Page<V>> {
         let branch = self.scope.branch()?;
-        let full = rows.len() == limit;
-        let mut entries = Vec::with_capacity(rows.len());
-        for (path, cell) in rows {
+        let mut entries = Vec::with_capacity(page.cells.len());
+        for (path, cell) in page.cells {
             let key = branch.key_of(&path)?;
             entries.push(self.entry_of(&key, cell)?);
         }
-        let next = if full { entries.last().map(|entry| entry.key.clone()) } else { None };
+        let next = if page.more { entries.last().map(|entry| entry.key.clone()) } else { None };
         Ok(Page { entries, next })
     }
 }
@@ -554,9 +553,9 @@ impl Core {
         self.scope.submit_made(key, 0, self.take_work(key, options, decode), done);
     }
 
-    /// The rows of one page of this branch's own keys, `limit` at most.
-    pub(crate) fn page(&self, limit: usize, after: Option<&str>) -> Result<Vec<(Vec<u8>, Cell)>> {
-        let read = |connection: &Connection| self.page_rows(connection, limit, after);
+    /// The cells of one page of this branch's own keys, `limit` at most.
+    pub(crate) fn page(&self, limit: usize, after: Option<&str>) -> Result<CellPage> {
+        let read = |connection: &Connection| self.page_on(connection, limit, after);
         self.scope.kv.file().read(read).map_err(|error| error.within(self.scope.shown_branch()))
     }
 
@@ -870,34 +869,24 @@ impl Core {
         Ok(Some(cell))
     }
 
-    /// One page of this branch's own rows, each with its key, read in one
-    /// snapshot; the wire's pages, whose values stay rows.
+    /// Cells of this branch by path, each with its key instead; the wire's
+    /// pages, whose values stay as the file keeps them.
     #[cfg(feature = "wire")]
-    pub(crate) fn list_rows(&self, limit: usize, after: Option<&str>) -> Result<Vec<(String, Cell)>> {
-        self.keyed(self.page(limit.clamp(1, PAGE_KEYS), after)?)
-    }
-
-    /// Rows of this branch by path, each with its key instead.
-    #[cfg(feature = "wire")]
-    pub(crate) fn keyed(&self, rows: Vec<(Vec<u8>, Cell)>) -> Result<Vec<(String, Cell)>> {
+    pub(crate) fn keyed(&self, cells: Vec<(Vec<u8>, Cell)>) -> Result<Vec<(String, Cell)>> {
         let branch = self.scope.branch()?;
-        rows.into_iter().map(|(path, cell)| Ok((branch.key_of(&path)?, cell))).collect()
+        cells.into_iter().map(|(path, cell)| Ok((branch.key_of(&path)?, cell))).collect()
     }
 
-    /// A page of this branch's own rows on `connection`, by path.
-    pub(crate) fn page_rows(
-        &self,
-        connection: &Connection,
-        limit: usize,
-        after: Option<&str>,
-    ) -> Result<Vec<(Vec<u8>, Cell)>> {
+    /// A page of this branch's own cells on `connection`, by path.
+    pub(crate) fn page_on(&self, connection: &Connection, limit: usize, after: Option<&str>) -> Result<CellPage> {
         let (from, past) = self.scope.branch()?.own_keys_after(after);
-        let rows = cells::page(connection, self.scope.id, (&from, &past), self.scope.now(), limit)?;
+        let limit = limit.clamp(1, PAGE_KEYS);
+        let CellPage { cells, more } = cells::page(connection, self.scope.id, (&from, &past), self.scope.now(), limit)?;
         let read = |(path, cell): (Vec<u8>, Cell)| {
             let cell = opened(self.encrypted.as_ref(), &path, cell)?;
             Ok((path, cell))
         };
-        rows.into_iter().map(read).collect()
+        Ok(CellPage { cells: cells.into_iter().map(read).collect::<Result<_>>()?, more })
     }
 
     /// The row as the file keeps it: sealed when the bucket is encrypted.

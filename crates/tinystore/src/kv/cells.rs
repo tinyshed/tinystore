@@ -322,23 +322,40 @@ pub(crate) fn add(
         .map_err(|error| sql_error("an add", error))
 }
 
-/// A page of a branch's own live cells, by path.
+/// The value bytes a page holds at most, its first value whatever its size:
+/// by its keys alone a page of a mebibyte a value would hold a gibibyte.
+const PAGE_BYTES: usize = 4 << 20;
+
+/// Cells of a branch by path, and whether more may follow them.
+pub(crate) struct CellPage {
+    pub(crate) cells: Vec<(Vec<u8>, Cell)>,
+    pub(crate) more: bool,
+}
+
+/// A page of a branch's own live cells, by path: `limit` at most, ended
+/// before the value that would pass `PAGE_BYTES`.
 pub(crate) fn page(
     connection: &Connection,
     bucket: i64,
     range: (&[u8], &[u8]),
     now: i64,
     limit: usize,
-) -> Result<Vec<(Vec<u8>, Cell)>> {
+) -> Result<CellPage> {
     let (after, past) = range;
-    let read = || -> rusqlite::Result<Vec<(Vec<u8>, Cell)>> {
+    let read = || -> rusqlite::Result<CellPage> {
         let mut select = connection.prepare_cached(SELECT_PAGE)?;
-        let rows = select.query_map(params![bucket, after, past, now, limit as i64], |row| {
-            let cell =
-                Cell { version: row.get(1)?, expires: row.get(2)?, raw: raw_of(row.get_ref(3)?, row.get_ref(4)?)? };
-            Ok((row.get(0)?, cell))
-        })?;
-        rows.collect()
+        let mut rows = select.query(params![bucket, after, past, now, limit as i64])?;
+        let (mut cells, mut bytes) = (Vec::new(), 0);
+        while let Some(row) = rows.next()? {
+            let raw = raw_of(row.get_ref(3)?, row.get_ref(4)?)?;
+            bytes += raw.len();
+            if bytes > PAGE_BYTES && !cells.is_empty() {
+                return Ok(CellPage { cells, more: true });
+            }
+            cells.push((row.get(0)?, Cell { version: row.get(1)?, expires: row.get(2)?, raw }));
+        }
+        let more = cells.len() == limit;
+        Ok(CellPage { cells, more })
     };
     read().map_err(|error| sql_error("a page", error))
 }

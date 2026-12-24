@@ -69,12 +69,14 @@ pub(crate) use engine::{Kv, next_version};
 #[cfg(feature = "async")]
 pub(crate) use once::made;
 // The tries of an update, which the async API awaits.
-#[cfg(feature = "async")]
-pub(crate) use bucket::{Core, Proposed, UPDATE_ATTEMPTS, kept};
+#[cfg(any(feature = "wire", feature = "async"))]
+pub(crate) use bucket::Core;
 #[cfg(feature = "async")]
 pub(crate) use bucket::{Decode, Decoded, decoded, typed};
+#[cfg(feature = "async")]
+pub(crate) use bucket::{Proposed, UPDATE_ATTEMPTS, kept};
 #[cfg(any(feature = "wire", feature = "async"))]
-pub(crate) use cells::Cell;
+pub(crate) use cells::{Cell, CellPage};
 // A row's value, which the wire's calls and the async API's take and give.
 #[cfg(any(feature = "wire", feature = "async"))]
 pub(crate) use value::Raw;

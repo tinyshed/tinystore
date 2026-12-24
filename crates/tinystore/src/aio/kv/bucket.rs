@@ -10,8 +10,8 @@ use crate::aio::oneshot::Answer;
 use crate::aio::{Store, run};
 use crate::cancel::{self, Captured};
 use crate::kv::{
-    Cell, Core, Decode, Decoded, Entry, Key, PAGE_KEYS, Page, Proposed, Put, Raw, Stamp, TxBucket, UPDATE_ATTEMPTS,
-    Value, Version, WriteOptions, decoded, kept, typed,
+    Cell, CellPage, Core, Decode, Decoded, Entry, Key, PAGE_KEYS, Page, Proposed, Put, Raw, Stamp, TxBucket,
+    UPDATE_ATTEMPTS, Value, Version, WriteOptions, decoded, kept, typed,
 };
 use crate::pool::Pool;
 use crate::transaction::sealed::Sealed;
@@ -160,9 +160,9 @@ impl<V: Value> Bucket<V> {
     /// One page of this branch's own keys, after `after` when it continues
     /// another, as [`crate::kv::Bucket::list`] reads it.
     pub fn list(&self, limit: usize, after: Option<&str>) -> impl Future<Output = Result<Page<V>>> + Send + 'static {
-        let (bucket, limit) = (self.bucket.clone(), limit.clamp(1, PAGE_KEYS));
-        let rows = page(&self.bucket, &self.pool, limit, after.map(str::to_owned));
-        async move { bucket.page_of(rows.await?, limit) }
+        let bucket = self.bucket.clone();
+        let cells = page(&self.bucket, &self.pool, limit, after.map(str::to_owned));
+        async move { bucket.page_of(cells.await?) }
     }
 
     /// How many keys `all` would walk now, as [`crate::kv::Bucket::count`]
@@ -392,13 +392,13 @@ fn has(bucket: &Core, pool: &Arc<Pool>, key: String) -> impl Future<Output = Res
     run::point(pool, what, move || bucket.has(&key))
 }
 
-/// The rows of one page of a branch's own keys.
+/// The cells of one page of a branch's own keys.
 fn page(
     bucket: &Core,
     pool: &Arc<Pool>,
     limit: usize,
     after: Option<String>,
-) -> impl Future<Output = Result<Vec<(Vec<u8>, Cell)>>> + Send + 'static + use<> {
+) -> impl Future<Output = Result<CellPage>> + Send + 'static + use<> {
     let bucket = bucket.clone();
     let what = named(bucket.scope.shown_branch(), "a page");
     run::read(pool, what, move || bucket.page(limit, after.as_deref()))

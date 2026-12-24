@@ -620,6 +620,27 @@ fn a_branch_reads_in_pages_in_the_order_of_its_keys() {
     assert_eq!(all, (0..2500).collect::<Vec<_>>(), "a branch's own keys, not those of the branches under it");
 }
 
+// contract: KV-13
+#[test]
+fn a_page_ends_before_the_value_that_passes_its_bytes_and_the_next_begins_with_it() {
+    let f = fixture();
+    let files = f.store.bucket::<Bytes>("files").open().unwrap();
+    for n in 0..10_u8 {
+        files.set(n.to_string(), &Bytes(vec![n; 1_000_000])).unwrap();
+    }
+    // four of a million bytes fit into 4 MiB
+    let keys = |page: &Page<Bytes>| page.entries.iter().map(|entry| entry.key.clone()).collect::<String>();
+    let first = files.list(1000, None).unwrap();
+    assert_eq!((keys(&first).as_str(), first.next.as_deref()), ("0123", Some("3")));
+    let last = files.list(1000, Some("7")).unwrap();
+    assert_eq!((keys(&last).as_str(), last.next), ("89", None));
+    let inside = f.store.tx(|tx| tx.with(&files).list(1000, Some("3"))).unwrap();
+    assert_eq!((keys(&inside).as_str(), inside.next.as_deref()), ("4567", Some("7")));
+
+    let walked: Vec<u8> = files.all().map(|entry| entry.unwrap().value.0[0]).collect();
+    assert_eq!(walked, (0..10).collect::<Vec<_>>(), "all goes on past each page");
+}
+
 #[test]
 fn a_large_value_lives_in_a_row_of_its_own_until_it_is_replaced() {
     let f = fixture();

@@ -16,8 +16,8 @@ use crate::Transaction;
 use crate::clock::from_unix_millis;
 use crate::engine::Home;
 use crate::kv::{
-    Allowance, Batch, Bucket, BucketBuilder, Cell, Counters, Hand, Handed, Kept, Kind, MAX_KEY, Outcome, PAGE_KEYS,
-    Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Version, Waiter, WriteOptions, hand, once_rows,
+    Allowance, Batch, Bucket, BucketBuilder, Cell, CellPage, Core, Counters, Hand, Handed, Kept, Kind, MAX_KEY,
+    Outcome, Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Version, Waiter, WriteOptions, hand, once_rows,
 };
 #[cfg(feature = "sql")]
 use crate::kv::{call_on_branch, call_on_key, clear_work};
@@ -135,9 +135,9 @@ pub(crate) fn call_in(handles: &Handles, tx: &Transaction<'_>, called: u16, body
             let list = KvList::decode(body)?;
             let bucket = handles.bucket(list.handle, &list.under)?;
             let (limit, after) = (page_limit(&list), list.after.as_deref());
-            let read = |sql: &crate::sqlite::Tx<'_>, _: &_| bucket.page_rows(sql, limit.clamp(1, PAGE_KEYS), after);
-            let rows = call_on_branch(tx, &bucket.scope, read)?;
-            page(bucket.keyed(rows)?, &list, limit, max_body)
+            let read = |sql: &crate::sqlite::Tx<'_>, _: &_| bucket.page_on(sql, limit, after);
+            let cells = call_on_branch(tx, &bucket.scope, read)?;
+            page(&bucket, cells, &list, max_body)
         }
         method::KV_COUNT => Err(Failure::invalid("a count reads a snapshot at a time, never inside a transaction")),
         _ => key_call_in(handles, tx, called, &KvCall::decode(body)?),
@@ -443,22 +443,20 @@ fn forget(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Send + '
 /// body holds: a page cut by the body starts the next after its last key.
 fn list(handles: &Handles, list: KvList, max_body: usize) -> Answered {
     let bucket = handles.bucket(list.handle, &list.under)?;
-    let limit = page_limit(&list);
-    let rows = bucket.list_rows(limit, list.after.as_deref())?;
-    page(rows, &list, limit, max_body)
+    let cells = bucket.page(page_limit(&list), list.after.as_deref())?;
+    page(&bucket, cells, &list, max_body)
 }
 
 fn page_limit(list: &KvList) -> usize {
     list.limit.map_or(100, |limit| usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
-/// The page a list's rows make, as many as the agreed body holds.
-fn page(rows: Vec<(String, Cell)>, list: &KvList, limit: usize, max_body: usize) -> Answered {
-    let full = rows.len() == limit.clamp(1, PAGE_KEYS);
+/// The page a list's cells make, as many as the agreed body holds.
+fn page(bucket: &Core, CellPage { cells, more }: CellPage, list: &KvList, max_body: usize) -> Answered {
     let mut page = KvPage::default();
     // a page's own fields and the next key's room, kept apart from what entries may take
     let mut room = max_body.saturating_sub(64 + list.after.as_ref().map_or(0, String::len) + MAX_KEY);
-    for (key, cell) in rows {
+    for (key, cell) in bucket.keyed(cells)? {
         let entry = entry(Some(cell), Some(key));
         let bytes = entry.encode().len() + 1;
         if bytes > room {
@@ -473,7 +471,7 @@ fn page(rows: Vec<(String, Cell)>, list: &KvList, limit: usize, max_body: usize)
         room -= bytes;
         page.entries.push(entry);
     }
-    if full {
+    if more {
         page.next = page.entries.last().and_then(|entry| entry.key.clone());
     }
     Ok(page.encode())

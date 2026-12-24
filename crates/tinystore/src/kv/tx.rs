@@ -5,8 +5,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::bucket::{Bucket, Core, Entry, PAGE_KEYS, Page, clear_work};
-use super::cells::Cell;
+use super::bucket::{Bucket, Core, Entry, Page, clear_work};
+use super::cells::{Cell, CellPage};
 use super::counters::Counters;
 use super::engine::Revision;
 use super::key_call::KeyCall;
@@ -121,8 +121,7 @@ impl<'a, V: Value> TxBucket<'a, V> {
 
     /// One page of the branch's own keys, as `Bucket::list` reads it.
     pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
-        let limit = limit.clamp(1, PAGE_KEYS);
-        self.bucket.page_of(page_in(self.tx, self.bucket, limit, after)?, limit)
+        self.bucket.page_of(page_in(self.tx, self.bucket, limit, after)?)
     }
 }
 
@@ -131,9 +130,9 @@ fn cell_in(tx: &Transaction<'_>, bucket: &Core, key: &str) -> Result<Option<Cell
     call_on_key(tx, &bucket.scope, key, |sql, _| bucket.read_cell_in(sql, key))
 }
 
-/// The rows of one page of a branch as a transaction sees them.
-fn page_in(tx: &Transaction<'_>, bucket: &Core, limit: usize, after: Option<&str>) -> Result<Vec<(Vec<u8>, Cell)>> {
-    call_on_branch(tx, &bucket.scope, |sql, _| bucket.page_rows(sql, limit, after))
+/// The cells of one page of a branch as a transaction sees them.
+fn page_in(tx: &Transaction<'_>, bucket: &Core, limit: usize, after: Option<&str>) -> Result<CellPage> {
+    call_on_branch(tx, &bucket.scope, |sql, _| bucket.page_on(sql, limit, after))
 }
 
 fn clear_in(tx: &Transaction<'_>, bucket: &Core) -> Result<()> {
