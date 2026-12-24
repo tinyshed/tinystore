@@ -145,16 +145,19 @@ fn Head.with(head: Head, mut zstd: compress.Zstd, series: i64, more: Samples) ->
     let kept = head.full_chunks_before(more.times[0])
     let open = Samples.new()
     for chunk in head.chunks[kept..] { head.unpack_chunk(mut zstd, chunk, mut open)? }
-    let merged = merge(open, more)
-    if merged.times == open.times && have_same_bits(merged.values, open.values) { return .None }
-    let count = merged.len()
+    if comes_after(more, open) { open.append(more, 0, more.len()) } else {
+        let merged = merge(open, more)
+        if are_same(merged, open) { return .None }
+        open = move merged
+    }
+    let count = open.len()
     for chunk in head.chunks[..kept] { count += chunk.run.count }
     if count > MOST_IN_HEAD {
         fail base.Error.new(.Limit, "$count samples not packed yet, a series holds $MOST_IN_HEAD: packing has not caught up")
     }
-    let start = if kept > 0 { head.chunks[0].run.start } else { merged.times[0] }
-    let bytes = head.write(mut zstd, series, kept, count, merged)?
-    .Some(PackedHead { bytes, extent: Extent { count, start, end: merged.times[merged.len() - 1] } })
+    let start = if kept > 0 { head.chunks[0].run.start } else { open.times[0] }
+    let bytes = head.write(mut zstd, series, kept, count, open)?
+    .Some(PackedHead { bytes, extent: Extent { count, start, end: open.times[open.len() - 1] } })
 }
 
 /// How many chunks from the front a write from `at` on leaves alone. The last
@@ -203,6 +206,9 @@ priv fn put_chunk(mut out: Vec<u8>, mut zstd: compress.Zstd, times: [i64], value
     compress.put_count(mut out, body.len())
     out.push_bytes(body)
 }
+
+/// Usually all new samples are later, and there is nothing to compare.
+priv fn comes_after(new: Samples, old: Samples) -> bool { old.len() == 0 || new.times[0] > old.times[old.len() - 1] }
 
 /// Both in order of time. At a time that is in both, `new` wins.
 fn merge(old: Samples, new: Samples) -> Samples {

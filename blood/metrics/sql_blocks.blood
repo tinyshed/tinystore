@@ -124,7 +124,7 @@ priv fn find_clock(mut c: sqlite.Connection, digest: [u8], clock: [u8]) -> Optio
     defer select.reset()
     select.blob(1, digest)?
     if !select.step("find a shared clock")? { return .None }
-    if select.bytes_at(1) != clock.to_vec() { fail corrupt("two clocks of one digest") }
+    if select.bytes_at(1).view_of() != clock { fail corrupt("two clocks of one digest") }
     .Some(select.int_at(0))
 }
 
@@ -161,6 +161,16 @@ fn delete_payload(mut c: sqlite.Connection, id: i64) needs { sqlite.Lib } fails 
     let delete = c.statement("delete from payloads where id = ?1")?
     delete.int(1, id)?
     if delete.run("remove a block's values")? != 1 { fail corrupt("a block's payload is missing") }
+}
+
+/// Those that are missing are left out.
+fn read_payloads(mut c: sqlite.Connection, ids: Vec<i64>) -> Map<i64, Vec<u8>> needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select id, body from payloads where id in (select value from json_each(?1))")?
+    defer select.reset()
+    select.text(1, std.json.encode(ids))?
+    let bodies: Map<i64, Vec<u8>> = Map.new()
+    while select.step("read the values of blocks")? { bodies.insert(select.int_at(0), select.bytes_at(1)) }
+    bodies
 }
 
 fn read_payload(mut c: sqlite.Connection, id: i64) -> Vec<u8> needs { sqlite.Lib } fails { base.Error } {

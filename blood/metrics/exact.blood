@@ -56,7 +56,7 @@ fn Exact.add_all(mut sum: Exact, values: [f64]) -> bool {
 priv fn add_integers(values: [f64]) -> Option<i64> {
     let total: i64 = 0
     for value in values {
-        // 2^43 * 320 is far below 2^63.
+        // Even a full head stays far below 2^63: 2^43 * 16,384 is 2^57.
         if !(value.abs() < 8_796_093_022_208.0) { return .None }
         let whole = value.to_i64()
         if whole.to_f64() != value { return .None }

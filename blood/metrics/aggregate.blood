@@ -7,52 +7,6 @@
 ///     }
 namespace metrics
 
-pub struct Aggregation {
-    priv op: Op
-    priv every: Option<i64> = .None
-    priv grouping: Grouping = .OneForEachName
-    priv skips_nan: bool = false
-    priv fills: bool = false
-}
-
-/// Which series are added up.
-priv enum Grouping {
-    OneForEachName
-    /// Those that have the same values of these labels.
-    By { labels: Vec<str> }
-    /// Those that have the same values of all other labels.
-    Without { labels: Vec<str> }
-}
-
-/// Without anything else, all series of a name and the whole range give one
-/// number.
-pub fn Aggregation.of(op: Op) -> Aggregation { Aggregation { op } }
-
-/// One bucket for each span. They are counted from 1970 in UTC, so hours begin
-/// at whole hours. The range may cut the first and the last one.
-pub fn Aggregation.every(move how: Aggregation, span: std.time.Duration) -> Aggregation {
-    // A part of a millisecond makes it 0, which `check` refuses.
-    Aggregation { every: .Some(if span.ns % 1_000_000 == 0 { span.ns / 1_000_000 } else { 0 }), ..how }
-}
-
-/// One group for each combination of these labels.
-pub fn Aggregation.by(move how: Aggregation, labels: [str]) -> Aggregation {
-    Aggregation { grouping: .By([label.clone() for label in labels]), ..how }
-}
-
-/// One group for each combination of all other labels. `[]` keeps every series
-/// apart.
-pub fn Aggregation.without(move how: Aggregation, labels: [str]) -> Aggregation {
-    Aggregation { grouping: .Without([label.clone() for label in labels]), ..how }
-}
-
-/// Leaves NaN samples out instead of failing. `Bucket.skipped` counts them.
-pub fn Aggregation.skip_nan(move how: Aggregation) -> Aggregation { Aggregation { skips_nan: true, ..how } }
-
-/// Also returns the buckets without samples, with no value. For a chart that
-/// shows every hour of the day.
-pub fn Aggregation.fill(move how: Aggregation) -> Aggregation { Aggregation { fills: true, ..how } }
-
 /// The buckets of one group, in order.
 pub struct Aggregate {
     pub name: str
@@ -68,150 +22,85 @@ pub struct Aggregate {
 /// Fails with `Invalid` if the series don't have such an op, a sum of counters
 /// for example, or if a sample is a NaN or an infinity.
 pub fn Metrics.aggregate(metrics: Metrics, query: Query, how: Aggregation) -> Vec<Aggregate> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
-    metrics.count_groups(query, how, store.now_millis()) catch { error => fail error.within("metrics") }
+    metrics.answer_groups(query, how, store.now_millis()) catch { error => fail error.within("metrics") }
 }
 
-/// A series and the group it belongs to.
-@derive(Eq, Ord)
-struct GroupKey {
-    name: str
-    labels: Vec<Label>
-}
-
-priv fn Metrics.count_groups(metrics: Metrics, query: Query, how: Aggregation, now: i64) -> Vec<Aggregate> needs { sqlite.Lib } fails { base.Error } {
+priv fn Metrics.answer_groups(metrics: Metrics, query: Query, how: Aggregation, now: i64) -> Vec<Aggregate> needs { sqlite.Lib } fails { base.Error } {
     if query.limit.is_some() || query.after.is_some() { fail base.Error.new(.Invalid, "an aggregate has no pages") }
     let asked = query.check(now)?
     how.check(asked)?
-    let shape = Shape { op: how.op, every: how.every, skips_nan: how.skips_nan }
     let found = metrics.file.read { mut c => try find_series(mut c, asked) }?
     let (keys, series) = in_order_of_groups(move found, how)?
-    let answer: Vec<Aggregate> = []
-    let from: u64 = 0
-    while from < series.len() {
-        let to = from + 1
-        while to < series.len() && keys[to] == keys[from] { to += 1 }
-        let buckets = metrics.count_group(series.view_of()[from..to], asked, shape)?
-        if !buckets.is_empty() {
-            if how.fills { buckets = with_empty_buckets(buckets, series.view_of()[from..to], asked, shape) }
-            answer.push(Aggregate { name: keys[from].name.clone(), labels: keys[from].labels.clone(), buckets })
-        }
-        from = to
-    }
-    answer
+    if series.is_empty() { return [] }
+    let shape = Shape { op: how.op, every: how.every, skips_nan: how.skips_nan }
+    metrics.add_up(keys, series, asked, shape, how.fills)?
 }
 
-/// The most buckets of a group that we fill with nothing.
-priv const MOST_FILLED: u64 = 1_000_000
-
-priv fn Aggregation.check(how: Aggregation, asked: Asked) fails { base.Error } {
-    if how.every is .Some(every) && every <= 0 {
-        fail base.Error.new(.Invalid, "every: a span of whole milliseconds, one at least")
-    }
-    match how.grouping {
-        .OneForEachName => ()
-        .By(labels) | .Without(labels) => check_grouping(labels)?
-    }
-    if !how.fills { return }
-    if asked.from == std.i64.MIN { fail base.Error.new(.Invalid, "`fill` starts where the range does: use `since` or `from`") }
-    if how.every is .Some(every) && distance(asked.from, asked.to) / every.to_u64() > MOST_FILLED {
-        fail base.Error.new(.Limit, "`fill` of more than $MOST_FILLED buckets: a longer `every`, or a shorter range")
-    }
-}
-
-priv fn check_grouping(labels: Vec<str>) fails { base.Error } {
-    if labels.len() > MOST_LABELS { fail base.Error.new(.Invalid, "a grouping of more than $MOST_LABELS labels") }
-    for label in labels {
-        if label.is_empty() || label.len() > MOST_LABEL_NAME || is_own_label(label) {
-            fail base.Error.new(.Invalid, "group by label \"$label\": a name of 1 to $MOST_LABEL_NAME bytes that does not begin with __")
-        }
-    }
-}
-
-/// Series of the same group next to each other. The second list has the series
-/// of the keys in the first.
-priv fn in_order_of_groups(move found: Vec<Found>, how: Aggregation) -> (Vec<GroupKey>, Vec<Found>) fails { base.Error } {
-    let pairs: Vec<(GroupKey, Found)> = []
-    for series in move found {
-        if !how.op.fits(series.kind) {
-            let what = "${series.labels}: ${how.op.name()} of a ${series.kind.name()}: a gauge has count, sum, avg, min, max, delta, first and last, a counter count, increase, rate, first and last"
-            fail base.Error.new(.Invalid, what)
-        }
-        pairs.push((how.key_of(series), move series))
-    }
-    pairs.sort_by { a, b => a.0.cmp(b.0) }
-    let keys: Vec<GroupKey> = []
-    let series: Vec<Found> = []
-    for pair in move pairs {
-        let (key, one) = move pair
-        keys.push(move key)
-        series.push(move one)
-    }
-    (keys, series)
-}
-
-/// The series that instruments count into once they have too many labels. It is
-/// always a group of its own.
-priv const OVERFLOW: str = "__overflow"
-
-fn Aggregation.key_of(how: Aggregation, series: Found) -> GroupKey {
-    let labels: Vec<Label> = []
-    for label in series.labels.without_name() {
-        let is_kept = match how.grouping {
-            .OneForEachName => false
-            .By(names) => names.contains(label.name)
-            .Without(names) => !names.contains(label.name)
-        }
-        if is_kept || label.name == OVERFLOW { labels.push(label.clone()) }
-    }
-    GroupKey { name: series.labels.name(), labels }
-}
-
-/// Counts every series by itself and adds the buckets up.
-priv fn Metrics.count_group(metrics: Metrics, series: [Found], asked: Asked, shape: Shape) -> Vec<Bucket> needs { sqlite.Lib } fails { base.Error } {
-    let groups: Map<i64, GroupBucket> = Map.new()
-    let place = Place.start()
+/// Goes through all series once, group after group. A series may come in
+/// several pieces, so it is only done when the next one begins.
+priv fn Metrics.add_up(
+    metrics: Metrics, keys: [GroupKey], series: [Found], asked: Asked, shape: Shape, fills: bool,
+) -> Vec<Aggregate> needs { sqlite.Lib } fails { base.Error } {
+    let zstd = metrics.zstds.take()
+    defer metrics.zstds.give_back(move zstd)
+    let sums = GroupSums { shape, fills, buckets: Map.new(), answer: [] }
     let current: u64 = 0
-    let count = SeriesCount.of(series[0], asked, shape)
+    let sorter = BucketSorter.of(series[0], asked, shape)
+    let place = Place.start()
     while place.index < series.len() {
-        let portion = metrics.take_portion(series, asked, .Buckets(shape), PORTION, mut place)?
-        for taken in portion {
+        for taken in metrics.take_portion(series, asked, .Buckets(shape), PORTION, mut place)? {
             if taken.index != current {
-                join_buckets(mut groups, std.mem.replace(mut count, SeriesCount.of(series[taken.index], asked, shape)).finish(), shape.op)
+                sums.join(std.mem.replace(mut sorter, BucketSorter.of(series[taken.index], asked, shape)).finish())
+                if keys[taken.index] != keys[current] { sums.close(keys[current], series[current], asked) }
                 current = taken.index
             }
-            metrics.count_taken(mut count, taken) catch { error => fail metrics.name_damage(series[taken.index], asked.now, error.clone()) }
+            sorter.add(mut zstd, taken) catch { error => fail metrics.name_damage(series[current], asked.now, error.clone()) }
         }
     }
-    join_buckets(mut groups, count.finish(), shape.op)
-    let starts = groups.keys()
+    sums.join(sorter.finish())
+    sums.close(keys[current], series[current], asked)
+    std.mem.take(mut sums.answer)
+}
+
+/// The buckets of the group we are at, and the answer so far.
+priv struct GroupSums {
+    shape: Shape
+    fills: bool
+    /// By their start.
+    buckets: Map<i64, GroupBucket>
+    answer: Vec<Aggregate>
+}
+
+/// Adds the buckets of one series.
+priv fn GroupSums.join(mut sums: GroupSums, buckets: Vec<OpenBucket>) {
+    let op = sums.shape.op
+    for bucket in buckets {
+        let place = sums.buckets.ensure(bucket.at, GroupBucket.like(bucket))
+        sums.buckets.with_value_mut(place) { mut group => group.join(bucket, op) }
+    }
+}
+
+/// Answers the group and gets ready for the next one. `last` is any of its
+/// series: they have one name, so they keep their samples equally long.
+priv fn GroupSums.close(mut sums: GroupSums, key: GroupKey, last: Found, asked: Asked) {
+    let starts = sums.buckets.keys()
     starts.sort()
     let buckets: Vec<Bucket> = []
     for at in starts {
-        if groups.get_view(at) is .Some(group) { if group.answer(at, shape.op) is .Some(bucket) { buckets.push(bucket) } }
+        let .Some(group) = sums.buckets.get_view(at) else { continue }
+        if group.answer(at, sums.shape.op) is .Some(bucket) { buckets.push(bucket) }
     }
-    buckets
-}
-
-priv fn Metrics.count_taken(metrics: Metrics, mut count: SeriesCount, taken: Taken) fails { base.Error } {
-    let zstd = metrics.zstds.take()
-    defer metrics.zstds.give_back(move zstd)
-    count.add(mut zstd, taken)?
-}
-
-priv fn join_buckets(mut groups: Map<i64, GroupBucket>, buckets: [OpenBucket], op: Op) {
-    for bucket in buckets {
-        let place = groups.ensure(bucket.at, GroupBucket.like(bucket))
-        groups.with_value_mut(place) { mut group => group.join(bucket, op) }
-    }
+    sums.buckets.clear()
+    if buckets.is_empty() { return }
+    if sums.fills { buckets = with_empty_buckets(buckets, cutoff_of(last, asked.now), asked, sums.shape) }
+    sums.answer.push(Aggregate { name: key.name.clone(), labels: key.labels.clone(), buckets })
 }
 
 /// Adds the buckets that are missing, from the start of the range or from the
-/// oldest time that one of the series keeps.
-priv fn with_empty_buckets(buckets: [Bucket], series: [Found], asked: Asked, shape: Shape) -> Vec<Bucket> {
+/// oldest time the name keeps.
+priv fn with_empty_buckets(buckets: [Bucket], cutoff: i64, asked: Asked, shape: Shape) -> Vec<Bucket> {
     let every = shape.every ?? 0
     if every == 0 { return buckets.to_vec() }
-    let cutoff = std.i64.MAX
-    for one in series { cutoff = std.num.min(cutoff, cutoff_of(one, asked.now)) }
     let from = std.num.max(asked.from, cutoff)
     let filled: Vec<Bucket> = []
     let next: u64 = 0

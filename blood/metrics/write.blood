@@ -50,23 +50,12 @@ fn apply(mut c: sqlite.Connection, zstds: compress.ZstdPool, write: Write) -> An
     }
 }
 
-/// Runs `body` so that its failure undoes only what it did itself.
-priv fn alone<T>(
-    mut c: sqlite.Connection, body: (mut sqlite.Connection) -> Result<T, base.Error> from {},
-) -> Result<T, base.Error> needs { sqlite.Lib } fails { base.Error } {
-    let _ = c.statement("savepoint one_series")?.run("a savepoint")?
-    let done = body(mut c)
-    if done.is_err() { let _ = c.statement("rollback to one_series")?.run("a series undone")? }
-    let _ = c.statement("release one_series")?.run("a savepoint")?
-    done
-}
-
 /// One series that can't be published does not stop the others.
 priv fn publish_all(mut c: sqlite.Connection, zstds: compress.ZstdPool, packed: [PackedSeries], now: i64) -> Maintenance needs { sqlite.Lib } fails { base.Error } {
     let zstd = zstds.take()
     let total = Maintenance {}
     for one in packed {
-        let outcome = alone(mut c) { mut c => try publish_series(mut c, mut zstd, one, now) }?
+        let outcome = c.nested { mut c => try publish_series(mut c, mut zstd, one, now) }
         match outcome {
             .Ok(expired) => {
                 total.packed += one.from.samples.len()
@@ -89,7 +78,7 @@ priv fn expire_all(mut c: sqlite.Connection, zstds: compress.ZstdPool, series: [
     let zstd = zstds.take()
     let total = Maintenance {}
     for one in series {
-        let outcome = alone(mut c) { mut c => try expire_series(mut c, mut zstd, one, now) }?
+        let outcome = c.nested { mut c => try expire_series(mut c, mut zstd, one, now) }
         match outcome {
             .Ok(done) => {
                 total.expired += done.samples

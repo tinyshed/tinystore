@@ -101,5 +101,6 @@ priv fn take_some(mut c: sqlite.Connection, mut copying: Copying, series: [Found
     while copying.place.index < series.len() && copying.left > 0 && portion.len() < MOST_SERIES {
         portion.push(take_series(mut c, mut copying, series[copying.place.index], asked, want)?)
     }
+    fetch_bodies(mut c, mut portion)?
     portion
 }

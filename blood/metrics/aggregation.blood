@@ -1,0 +1,121 @@
+/// What to compute, and for which groups of series.
+namespace metrics
+
+pub struct Aggregation {
+    priv op: Op
+    priv every: Option<i64> = .None
+    priv grouping: Grouping = .OneForEachName
+    priv skips_nan: bool = false
+    priv fills: bool = false
+}
+
+/// Which series are added up.
+priv enum Grouping {
+    OneForEachName
+    /// Those that have the same values of these labels.
+    By { labels: Vec<str> }
+    /// Those that have the same values of all other labels.
+    Without { labels: Vec<str> }
+}
+
+/// Without anything else, all series of a name and the whole range give one
+/// number.
+pub fn Aggregation.of(op: Op) -> Aggregation { Aggregation { op } }
+
+/// One bucket for each span. They are counted from 1970 in UTC, so hours begin
+/// at whole hours. The range may cut the first and the last one.
+pub fn Aggregation.every(move how: Aggregation, span: std.time.Duration) -> Aggregation {
+    // A part of a millisecond makes it 0, which `check` refuses.
+    Aggregation { every: .Some(if span.ns % 1_000_000 == 0 { span.ns / 1_000_000 } else { 0 }), ..how }
+}
+
+/// One group for each combination of these labels.
+pub fn Aggregation.by(move how: Aggregation, labels: [str]) -> Aggregation {
+    Aggregation { grouping: .By([label.clone() for label in labels]), ..how }
+}
+
+/// One group for each combination of all other labels. `[]` keeps every series
+/// apart.
+pub fn Aggregation.without(move how: Aggregation, labels: [str]) -> Aggregation {
+    Aggregation { grouping: .Without([label.clone() for label in labels]), ..how }
+}
+
+/// Leaves NaN samples out instead of failing. `Bucket.skipped` counts them.
+pub fn Aggregation.skip_nan(move how: Aggregation) -> Aggregation { Aggregation { skips_nan: true, ..how } }
+
+/// Also returns the buckets without samples, with no value. For a chart that
+/// shows every hour of the day.
+pub fn Aggregation.fill(move how: Aggregation) -> Aggregation { Aggregation { fills: true, ..how } }
+
+/// The most buckets of a group that we fill with nothing.
+priv const MOST_FILLED: u64 = 1_000_000
+
+fn Aggregation.check(how: Aggregation, asked: Asked) fails { base.Error } {
+    if how.every is .Some(every) && every <= 0 {
+        fail base.Error.new(.Invalid, "every: a span of whole milliseconds, one at least")
+    }
+    match how.grouping {
+        .OneForEachName => ()
+        .By(labels) | .Without(labels) => check_grouping(labels)?
+    }
+    if !how.fills { return }
+    if asked.from == std.i64.MIN { fail base.Error.new(.Invalid, "`fill` starts where the range does: use `since` or `from`") }
+    if how.every is .Some(every) && distance(asked.from, asked.to) / every.to_u64() > MOST_FILLED {
+        fail base.Error.new(.Limit, "`fill` of more than $MOST_FILLED buckets: a longer `every`, or a shorter range")
+    }
+}
+
+priv fn check_grouping(labels: Vec<str>) fails { base.Error } {
+    if labels.len() > MOST_LABELS { fail base.Error.new(.Invalid, "a grouping of more than $MOST_LABELS labels") }
+    for label in labels {
+        if label.is_empty() || label.len() > MOST_LABEL_NAME || is_own_label(label) {
+            fail base.Error.new(.Invalid, "group by label \"$label\": a name of 1 to $MOST_LABEL_NAME bytes that does not begin with __")
+        }
+    }
+}
+
+/// A series and the group it belongs to.
+@derive(Eq, Ord)
+struct GroupKey {
+    name: str
+    labels: Vec<Label>
+}
+
+/// Series of the same group next to each other. The second list has the series
+/// of the keys in the first.
+priv fn in_order_of_groups(move found: Vec<Found>, how: Aggregation) -> (Vec<GroupKey>, Vec<Found>) fails { base.Error } {
+    let pairs: Vec<(GroupKey, Found)> = []
+    for series in move found {
+        if !how.op.fits(series.kind) {
+            let what = "${series.labels}: ${how.op.name()} of a ${series.kind.name()}: a gauge has count, sum, avg, min, max, delta, first and last, a counter count, increase, rate, first and last"
+            fail base.Error.new(.Invalid, what)
+        }
+        pairs.push((how.key_of(series), move series))
+    }
+    pairs.sort_by { a, b => a.0.cmp(b.0) }
+    let keys: Vec<GroupKey> = []
+    let series: Vec<Found> = []
+    for pair in move pairs {
+        let (key, one) = move pair
+        keys.push(move key)
+        series.push(move one)
+    }
+    (keys, series)
+}
+
+/// The series that instruments count into once they have too many labels. It is
+/// always a group of its own.
+priv const OVERFLOW: str = "__overflow"
+
+fn Aggregation.key_of(how: Aggregation, series: Found) -> GroupKey {
+    let labels: Vec<Label> = []
+    for label in series.labels.without_name() {
+        let is_kept = match how.grouping {
+            .OneForEachName => false
+            .By(names) => names.contains(label.name)
+            .Without(names) => !names.contains(label.name)
+        }
+        if is_kept || label.name == OVERFLOW { labels.push(label.clone()) }
+    }
+    GroupKey { name: series.labels.name(), labels }
+}

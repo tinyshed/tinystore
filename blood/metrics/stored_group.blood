@@ -9,12 +9,12 @@ fn read_group(mut c: sqlite.Connection, mut zstd: compress.Zstd, row: GroupRow) 
 fn fetch_body(mut c: sqlite.Connection, mut block: Block) needs { sqlite.Lib } fails { base.Error } {
     if !block.is_outside() || !block.body.is_empty() { return }
     block.body = read_payload(mut c, block.payload)?
-    if block.body.len() != block.body_length { fail corrupt("a block's payload has another length") }
 }
 
 /// Appends the samples of a block whose body is there.
 fn unpack_block(mut zstd: compress.Zstd, block: Block, mut out: Samples) fails { base.Error } {
     try {
+        if block.body.len() != block.body_length { fail corrupt("its payload is missing or has another length") }
         let times = block.times.list()?
         let values = unpack_block_values(mut zstd, block.times, block.first, block.body)?
         out.times.append_move(move times)

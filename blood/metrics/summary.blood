@@ -56,7 +56,11 @@ fn Summary.of(values: [f64], kind: Kind) -> Summary {
     let summary = summary_in_floats(values, kind)
     let finite = values.all({ value => value.is_finite() && !(kind.counts() && value < 0.0) })
     summary.is_valid = finite && summary.rounded_sum.is_finite() && summary.rounded_increase.is_finite()
-    if finite || !kind.counts() { (summary.min, summary.max) = least_and_greatest(values) }
+    if finite || !kind.counts() {
+        let (least, greatest) = least_and_greatest(values)
+        summary.min = least
+        summary.max = greatest
+    }
     if finite {
         let exact = exact_sums(values, kind)
         exact.sum.put(mut summary.sums)

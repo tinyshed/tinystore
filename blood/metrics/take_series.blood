@@ -54,7 +54,6 @@ priv fn take_blocks(mut c: sqlite.Connection, mut copying: Copying, series: i64,
             if block.times.start >= taken.to || block.times.end < taken.from { continue }
             if copying.left == 0 { return .Some(std.num.max(block.times.start, taken.from)) }
             let by_summary = want.takes_summary(block, taken.from, taken.to)
-            if !by_summary { fetch_body(mut c, mut block)? }
             // A summary costs about as much as eight samples.
             copying.left = copying.left.saturating_sub(if by_summary { 8 } else { block.times.count })
             taken.blocks.push(TakenBlock { block: move block, by_summary })
@@ -63,6 +62,22 @@ priv fn take_blocks(mut c: sqlite.Connection, mut copying: Copying, series: i64,
     if groups.len() < GROUPS_AT_ONCE { return .None }
     let next = groups[groups.len() - 1].row.end.saturating_add(1)
     if next < taken.to { .Some(next) } else { .None }
+}
+
+/// Fetches the values of all blocks we took, with one statement. Whoever
+/// unpacks a block notices if its values are missing.
+fn fetch_bodies(mut c: sqlite.Connection, mut portion: Vec<Taken>) needs { sqlite.Lib } fails { base.Error } {
+    let ids: Vec<i64> = []
+    for taken in portion {
+        for part in taken.blocks { if !part.by_summary && part.block.is_outside() { ids.push(part.block.payload) } }
+    }
+    if ids.is_empty() { return }
+    let bodies = read_payloads(mut c, ids)?
+    for taken in mut portion {
+        for part in mut taken.blocks {
+            if bodies.remove(part.block.payload) is .Some(body) { part.block.body = body }
+        }
+    }
 }
 
 /// Reads a group with a clock we may have already.

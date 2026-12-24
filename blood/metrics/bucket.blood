@@ -64,7 +64,7 @@ fn OpenBucket.add(mut open: OpenBucket, values: [f64], op: Op) {
         }
         _ => ()
     }
-    open.count(first, values[values.len() - 1], values.len())
+    open.extend(first, values[values.len() - 1], values.len())
 }
 
 /// Adds a whole block by its summary.
@@ -83,7 +83,7 @@ fn OpenBucket.add_block(mut open: OpenBucket, block: Block, op: Op) fails { base
         .Min | .Max => open.widen(summary.min, summary.max)
         _ => ()
     }
-    open.count(block.first, summary.last, block.times.count)
+    open.extend(block.first, summary.last, block.times.count)
 }
 
 /// The step from the sample before. If the counter fell, it started again, and
@@ -100,7 +100,7 @@ priv fn OpenBucket.widen(mut open: OpenBucket, least: f64, greatest: f64) {
     open.greatest = if open.samples == 0 { greatest } else { open.greatest.maximum(greatest) }
 }
 
-priv fn OpenBucket.count(mut open: OpenBucket, first: f64, last: f64, samples: u64) {
+priv fn OpenBucket.extend(mut open: OpenBucket, first: f64, last: f64, samples: u64) {
     if open.samples == 0 { open.first = first }
     open.last = last
     open.samples += samples

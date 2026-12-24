@@ -15,8 +15,9 @@ priv struct Work {
     /// By name and label id, the same for the series of one name.
     name_uses: Map<(i64, i64), i64>
     new_series: i64
-    /// How many more series fit.
-    room: i64
+    max_series: i64
+    /// How many more series fit. Only known once there is a new one.
+    room: Option<i64> = .None
 }
 
 @derive(Copy)
@@ -33,14 +34,14 @@ fn store_batches(mut c: sqlite.Connection, zstds: compress.ZstdPool, ingest: Ing
     for wanted in ingest.names { names.push(settle_name(mut c, wanted)?) }
     let work = Work {
         zstd: zstds.take(), now: ingest.now, names, labels: Map.new(), label_uses: Map.new(), name_uses: Map.new()
-        new_series: 0, room: ingest.max_series - count_of_series(mut c)?
+        new_series: 0, max_series: ingest.max_series
     }
     let is_ready = false
     for batch in ingest.batches {
         let one_is_ready = store_batch(mut c, mut work, batch) catch { error => fail error.within("${batch.labels}") }
         is_ready = is_ready || one_is_ready
     }
-    write_counts(mut c, work, ingest.batches)?
+    write_counts(mut c, work)?
     zstds.give_back(move work.zstd)
     is_ready
 }
@@ -93,7 +94,9 @@ priv fn wrong_kind(asked: Kind, kept: Kind) -> base.Error {
 
 /// Writes down a series nobody has seen before, with its labels.
 priv fn register(mut c: sqlite.Connection, mut work: Work, batch: Batch) -> SeriesState needs { sqlite.Lib } fails { base.Error } {
-    if work.new_series >= work.room {
+    let room = work.room ?? work.max_series - count_of_series(mut c)?
+    work.room = .Some(room)
+    if work.new_series >= room {
         fail base.Error.new(.Limit, "no room for another series: the store holds as many as max_series allows")
     }
     let name = work.names[batch.name].id
@@ -132,7 +135,7 @@ priv fn Work.count_labels(mut work: Work, name: i64, labels: [Label], ids: [i64]
 }
 
 /// Writes the counters of all series at once.
-priv fn write_counts(mut c: sqlite.Connection, work: Work, batches: [Batch]) needs { sqlite.Lib } fails { base.Error } {
+priv fn write_counts(mut c: sqlite.Connection, work: Work) needs { sqlite.Lib } fails { base.Error } {
     for name in work.names { if name.newest > std.i64.MIN { set_newest(mut c, name.id, name.newest)? } }
     if work.new_series == 0 { return }
     add_to_count_of_series(mut c, work.new_series)?

@@ -31,10 +31,11 @@ def main(first, second):
             framed = sum(has_frame(x) or has_frame(y) for x, y in unlike)
             print(f"   {len(unlike)} rows are unlike, {framed} of them with a zstd frame in one or both")
             print(f"   {size(ours)} and {size(theirs)} bytes in all")
-            for x, y in unlike[:1]:
+            without = [(x, y) for x, y in unlike if not has_frame(x) and not has_frame(y)]
+            for x, y in unlike[:1] + without[:2]:
                 for column, p, q in zip(columns, x, y):
                     if p != q:
-                        show = lambda v: f"{len(v)} bytes {v[:24].hex()}" if isinstance(v, bytes) else v
+                        show = lambda v: f"{len(v)} bytes {v[:80].hex()}" if isinstance(v, bytes) else v
                         print(f"   {column}: {show(p)} | {show(q)}")
     return differ
 

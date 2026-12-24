@@ -211,3 +211,20 @@ test "a head or a state that is missing is damage and not an empty answer" {
         assert is_corrupt(try f.stats.read(Query.of("read").to(START - HOUR)))
     }
 }
+
+test "of many series read at once, the one whose values are missing is suspended" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        for name in ["b", "a", "c"] {
+            f.stats.ingest([gauge_until(START, "cpu", 481, 15 * SECOND) { i => noisy(i) }.label("host", name)])?
+        }
+        f.stats.maintain()?
+        // `groups` reads those of the first series.
+        for group in f.groups()? { for block in group.blocks { if block.is_outside() { f.tamper("delete from payloads where id = ${block.payload}")? } } }
+        assert is_corrupt(try f.stats.aggregate(Query.of("cpu"), every(.Sum, MINUTE).by(["host"])))
+        assert is_corrupt(try f.read("cpu"))
+        let found = f.stats.damaged()?
+        assert found.len() == 1 && found[0].labels == host("b")
+    }
+}

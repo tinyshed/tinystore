@@ -23,13 +23,17 @@ priv fn Metrics.read_page(metrics: Metrics, query: Query, now: i64) -> SeriesPag
     let series = metrics.file.read { mut c => try find_series(mut c, asked) }?
     let answer = Answered { series: [], room: query.limit ?? std.u64.MAX, open: .None }
     let place = place_of(series, start)
+    let zstd = metrics.zstds.take()
+    defer metrics.zstds.give_back(move zstd)
+    let samples = Samples.new()
     while place.index < series.len() && answer.room > 0 {
         let portion = metrics.take_portion(series, asked, .Samples, std.num.min(answer.room, PORTION), mut place)?
         for taken in portion {
-            let samples = metrics.unpack_taken(taken) catch {
+            samples.clear()
+            let (from, to) = taken.unpack(mut zstd, mut samples) catch {
                 error => fail metrics.name_damage(series[taken.index], now, error.clone())
             }
-            let cut_at = answer.add(series[taken.index], samples)
+            let cut_at = answer.add(series[taken.index], samples, from, to)
             if cut_at is .Some(at) {
                 place = Place { index: taken.index, at }
                 break
@@ -58,18 +62,14 @@ priv fn after_piece(taken: Taken, to: i64) -> Place {
     if taken.to < to { Place { index: taken.index, at: taken.to } } else { Place { index: taken.index + 1, at: std.i64.MIN } }
 }
 
-/// The samples in the piece's range, in order.
-fn Metrics.unpack_taken(metrics: Metrics, taken: Taken) -> Samples fails { base.Error } {
-    let zstd = metrics.zstds.take()
-    defer metrics.zstds.give_back(move zstd)
-    let all = Samples.new()
-    for part in taken.blocks { unpack_block(mut zstd, part.block, mut all)? }
-    if taken.head is .Some(head) { head.unpack(mut zstd, taken.head_from, taken.to, mut all)? }
-    if !goes_up(all.times) { fail corrupt("samples out of the order of their times") }
-    let from = count_before(all.times, taken.from)
-    let to = count_before(all.times, taken.to)
-    if from == 0 && to == all.len() { return all }
-    all.part(from, std.num.max(from, to))
+/// Appends all samples of the piece, and returns which of them are in its
+/// range: from the first place up to the second.
+priv fn Taken.unpack(taken: Taken, mut zstd: compress.Zstd, mut out: Samples) -> (u64, u64) fails { base.Error } {
+    for part in taken.blocks { unpack_block(mut zstd, part.block, mut out)? }
+    if taken.head is .Some(head) { head.unpack(mut zstd, taken.head_from, taken.to, mut out)? }
+    if !goes_up(out.times) { fail corrupt("samples out of the order of their times") }
+    let from = count_before(out.times, taken.from)
+    (from, std.num.max(from, count_before(out.times, taken.to)))
 }
 
 /// The answer as it grows.
@@ -81,10 +81,11 @@ priv struct Answered {
     open: Option<i64>
 }
 
-/// Returns the time of the first sample that no longer fits, if there is one.
-priv fn Answered.add(mut answer: Answered, found: Found, samples: Samples) -> Option<i64> {
-    if samples.len() == 0 { return .None }
-    let count = std.num.min(samples.len(), answer.room)
+/// Adds the samples between two places. Returns the time of the first one that
+/// no longer fits, if there is one.
+priv fn Answered.add(mut answer: Answered, found: Found, samples: Samples, from: u64, to: u64) -> Option<i64> {
+    if from == to { return .None }
+    let count = std.num.min(to - from, answer.room)
     if answer.open != Option<i64>.Some(found.id) {
         answer.open = .Some(found.id)
         answer.series.push(Series {
@@ -93,7 +94,7 @@ priv fn Answered.add(mut answer: Answered, found: Found, samples: Samples) -> Op
     }
     let last = answer.series.len() - 1
     answer.series[last].samples.reserve(count)
-    for i in 0..count { answer.series[last].samples.push(samples.get(i)) }
+    for i in from..from + count { answer.series[last].samples.push(samples.get(i)) }
     answer.room -= count
-    if count < samples.len() { .Some(samples.times[count]) } else { .None }
+    if from + count < to { .Some(samples.times[from + count]) } else { .None }
 }
