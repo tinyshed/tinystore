@@ -17,7 +17,9 @@
 //! the events a page still wants need at the rate the ranges taken back
 //! held them: a page's worth of events comes back with little more beside
 //! it. What waits to be taken back holds none of the store's memory, as a
-//! page handed back holds none. The threads are the call's own and end
+//! page handed back holds none. A call that is over in a few windows starts
+//! no thread, since each costs about what a window does: only once it has
+//! read alone for `ALONE_FOR`. The threads are the call's own and end
 //! with it, and read under its cancellation tokens: a cancel stops their
 //! reads as it stops the call's own, rather than after every range handed
 //! out was read.
@@ -25,6 +27,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::Scope;
+use std::time::{Duration, Instant};
 
 use super::engine::{Records, Stream};
 use super::read::{Asked, Found, Query, Window, written};
@@ -37,6 +40,44 @@ const AHEAD: usize = 2;
 /// The ranges one read of the index cuts, for each handed out at once.
 const CUT: usize = 2;
 
+/// How long a call reads one window after another before it starts threads. A
+/// page of a hundred events among five thousand reads seven windows in 0.8 ms,
+/// and the ten threads it started before made it 1.1 ms; a search of millions
+/// of events does not notice a millisecond.
+#[cfg(not(test))]
+const ALONE_FOR: Duration = Duration::from_millis(1);
+/// None in tests, so that their small stores are read ahead too.
+#[cfg(test)]
+const ALONE_FOR: Duration = Duration::ZERO;
+
+/// How a call reads on from one window to the next.
+#[derive(Debug)]
+pub(super) struct Pace {
+    /// The ranges the next read hands out at once; one is read alone.
+    pub(super) wide: usize,
+    /// How long the call has read alone, and until when it goes on doing so.
+    alone: Duration,
+    alone_for: Duration,
+}
+
+impl Pace {
+    pub(super) fn new() -> Pace {
+        Pace { wide: 1, alone: Duration::ZERO, alone_for: ALONE_FOR }
+    }
+
+    /// A read that hands out `wide` ranges from its first on.
+    #[cfg(test)]
+    pub(super) fn starting(wide: usize) -> Pace {
+        Pace { wide, ..Pace::new() }
+    }
+
+    /// Counts a window read alone, after which `wide` ranges would do.
+    fn read_alone(&mut self, took: Duration, wide: usize) {
+        self.alone += took;
+        self.wide = if self.alone < self.alone_for { 1 } else { wide };
+    }
+}
+
 /// The ranges a thread read ahead under a token of its call, which a test
 /// looks at: whether a thread reads under them shows only in a cancel that
 /// lands while it reads.
@@ -45,8 +86,8 @@ static RANGES_UNDER_TOKENS: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 impl Records {
     /// The windows that follow one another from where a read stands, as one
-    /// page of `wanted` events or about, and how many ranges the next read of
-    /// a page's worth begins with at once.
+    /// page of `wanted` events or about; `pace` then says how many ranges the
+    /// next read of a page's worth begins with at once.
     ///
     /// With `wide` 1 it reads one window alone. Otherwise it hands out `wide`
     /// ranges, then after each range taken back as many as the events still
@@ -57,16 +98,17 @@ impl Records {
         &self,
         stream: Option<&Stream>,
         query: &Query,
-        wide: usize,
+        pace: &mut Pace,
         wanted: usize,
-    ) -> Result<(Window, usize)> {
+    ) -> Result<Window> {
         let (limit, most) = (query.page_events(), AHEAD * self.threads());
-        if wide <= 1 {
+        if pace.wide <= 1 {
+            let began = Instant::now();
             let window = self.window(stream, query)?;
-            let wide = ranges_for(limit, window.found.len(), 1, most);
-            return Ok((window, wide));
+            pace.read_alone(began.elapsed(), ranges_for(limit, window.found.len(), 1, most));
+            return Ok(window);
         }
-        let Some(asked) = self.asked(stream, query)? else { return Ok((Window::EMPTY, 1)) };
+        let Some(asked) = self.asked(stream, query)? else { return Ok(Window::EMPTY) };
         let (handed, mut cut, tokens) = (Handed::default(), Cut::new(&asked), cancel::captured());
         let events = std::thread::scope(|scope| {
             let _closed = handed.closing();
@@ -75,7 +117,7 @@ impl Records {
             loop {
                 let wanted = wanted.saturating_sub(events.len());
                 let wide =
-                    if cut.back == 0 { wide.min(most) } else { ranges_for(wanted, events.len(), cut.back, most) };
+                    if cut.back == 0 { pace.wide.min(most) } else { ranges_for(wanted, events.len(), cut.back, most) };
                 while wanted > 0
                     && cut.out < wide
                     && let Some(range) = cut.hand(self, wide)?
@@ -98,8 +140,8 @@ impl Records {
             }
         })?;
         let next = cut.after().map(|start| written(asked.from(start)));
-        let wide = ranges_for(limit, events.len(), cut.back, most);
-        Ok((Window { found: events, next }, wide))
+        pace.wide = ranges_for(limit, events.len(), cut.back, most);
+        Ok(Window { found: events, next })
     }
 
     /// Reads the ranges handed out, one after another, until none is left.

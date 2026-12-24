@@ -28,6 +28,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use super::ahead::Pace;
 use super::block::{self, Asks, Wanted};
 use super::bloom::may_hold;
 use super::condition::{Condition, Matching};
@@ -530,15 +531,14 @@ impl List {
     /// Every event of the answer, a page at a time; a statement in its
     /// `where` is read once, as the first page is.
     pub fn all(self) -> All {
-        All { list: self, page: Vec::new().into_iter(), more: true, wide: 1, started: false }
+        All { list: self, page: Vec::new().into_iter(), more: true, pace: Pace::new(), started: false }
     }
 
-    /// The pages from where the read stands as `all` reads them, `wide`
-    /// ranges at once to begin with.
+    /// The pages from where the read stands as `all` reads them, at `pace`.
     #[cfg(test)]
-    pub(super) fn read_ahead(&self, wide: usize) -> Result<(Page, usize)> {
-        let read = self.records.read_ahead(self.stream.as_ref(), &self.query, wide, self.query.page_events());
-        read.map(|(window, wide)| (window.into_page(), wide))
+    pub(super) fn read_ahead(&self, pace: &mut Pace) -> Result<Page> {
+        let read = self.records.read_ahead(self.stream.as_ref(), &self.query, pace, self.query.page_events());
+        read.map(Window::into_page)
     }
 }
 
@@ -549,8 +549,8 @@ pub struct All {
     list: List,
     page: std::vec::IntoIter<Event>,
     more: bool,
-    /// The pages the next read begins with at once.
-    wide: usize,
+    /// How many windows the next read begins with at once.
+    pace: Pace,
     /// Whether the statements of its `where` were read.
     started: bool,
 }
@@ -598,10 +598,9 @@ impl Iterator for All {
                 return Some(Err(self.list.within(error)));
             }
             let (list, wanted) = (&self.list, self.list.query.page_events());
-            match list.records.read_ahead(list.stream.as_ref(), &list.query, self.wide, wanted) {
-                Ok((window, wide)) => {
+            match list.records.read_ahead(list.stream.as_ref(), &list.query, &mut self.pace, wanted) {
+                Ok(window) => {
                     let page = window.into_page();
-                    self.wide = wide;
                     self.more = page.next.is_some();
                     self.list.query.after = page.next;
                     self.page = page.events.into_iter();
@@ -803,8 +802,8 @@ const FIELD_BLOOM: &str = "select bloom from block_filters where block = ?1 and 
 
 impl Records {
     /// One page: work out the range → read windows on from where the read
-    /// stands, several at once while they hold few, until they hold the
-    /// page's events or the range ends → cut the page.
+    /// stands, several at once while they hold few and take long, until they
+    /// hold the page's events or the range ends → cut the page.
     ///
     /// The range is written into the read once, so that every window reads
     /// within the one `since` gave as the page began. A window that fails
@@ -812,17 +811,17 @@ impl Records {
     /// another would end, and the next page fails there.
     pub(super) fn page(&self, stream: Option<&Stream>, query: &Query) -> Result<Page> {
         let Some(asked) = self.asked(stream, query)? else { return Ok(Page { events: Vec::new(), next: None }) };
-        let (mut events, mut wide) = (Vec::new(), 1);
+        let (mut events, mut pace) = (Vec::new(), Pace::new());
         let mut from = query.over(written((asked.first, asked.last)));
         loop {
-            let (window, widened) = match self.read_ahead(stream, &from, wide, asked.limit - events.len()) {
+            let window = match self.read_ahead(stream, &from, &mut pace, asked.limit - events.len()) {
                 Ok(read) => read,
                 Err(error) if events.is_empty() => return Err(error),
                 Err(_) => return Ok(Window { found: events, next: from.after }.into_page()),
             };
             events.extend(window.found);
             match window.next {
-                Some(next) if events.len() < asked.limit => (from, wide) = (from.over(next), widened),
+                Some(next) if events.len() < asked.limit => from = from.over(next),
                 next => return cut(events, &asked, next).map(Window::into_page),
             }
         }

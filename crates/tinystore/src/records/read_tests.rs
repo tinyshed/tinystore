@@ -119,7 +119,7 @@ fn read_every_way(fixture: &Fixture, expected: &[String], when: &str) {
     let walked: Vec<Event> = all.list().limit(100).all().map(Result::unwrap).collect();
     assert_eq!(shown(&walked), expected, "all, {when}");
     for wide in 2..=4 {
-        let (page, _) = all.list().limit(100).read_ahead(wide).unwrap();
+        let page = all.list().limit(100).read_ahead(&mut Pace::starting(wide)).unwrap();
         assert_eq!(shown(&page.events), expected, "{wide} read ahead, {when}");
     }
     for stream in ["api", "web"] {

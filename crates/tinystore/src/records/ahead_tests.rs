@@ -3,6 +3,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::engine::execute;
 use super::super::fixture::{SECOND, fixture};
+use super::Pace;
 use crate::records::{Event, Events, List, NewEvent, maintain};
 use crate::{Options, Store, TestClock};
 
@@ -46,7 +47,7 @@ fn ranges_read_at_once_find_each_event_once_in_order_as_pages_read_one_after_ano
             let expected = one_after_another(&list, usize::MAX);
             assert_eq!(expected.len(), if search.is_some() { 46 } else { 4400 });
             for wide in 2..=5 {
-                let (page, _) = list.read_ahead(wide).unwrap();
+                let page = list.read_ahead(&mut Pace::starting(wide)).unwrap();
                 let rest =
                     page.next.map_or_else(Vec::new, |next| one_after_another(&list.clone().after(&next), usize::MAX));
                 assert_eq!(
@@ -188,15 +189,35 @@ fn the_threads_that_read_ahead_read_under_the_cancellation_tokens_of_their_call(
     let list = api.list().limit(1);
     let before = super::RANGES_UNDER_TOKENS.load(Ordering::Relaxed);
     let token = crate::CancellationToken::new();
-    let (page, _) = token.run(|| list.read_ahead(4)).unwrap();
+    let page = token.run(|| list.read_ahead(&mut Pace::starting(4))).unwrap();
     assert!((1..=4).contains(&page.events.len()), "the ranges handed out are taken back: {page:?}");
     // without the tokens, a cancel would stop them only once every range handed out was read
     assert!(super::RANGES_UNDER_TOKENS.load(Ordering::Relaxed) > before, "a thread read a range outside the tokens");
 
     let cancelled = crate::CancellationToken::new();
     cancelled.cancel();
-    let refused = cancelled.run(|| list.read_ahead(4)).unwrap_err();
+    let refused = cancelled.run(|| list.read_ahead(&mut Pace::starting(4))).unwrap_err();
     assert_eq!(refused.kind(), crate::ErrorKind::Cancelled);
+}
+
+#[test]
+fn a_read_goes_ahead_on_threads_only_once_it_has_read_alone_a_while() {
+    let fixture = fixture();
+    let api = fixture.events("api");
+    // a head row each, so that a page of one event reads each in a window
+    for n in 0..12 {
+        api.append_all([NewEvent::new("log").message("hay").at(fixture.now() - SECOND * (12 - n))]).unwrap();
+    }
+    let rare = api.list().limit(1).search("needle");
+    // the wide a window that found nothing leaves, once the read stayed alone long enough
+    let after_a_window = |alone_for: Duration| {
+        let mut pace = Pace { alone_for, ..Pace::new() };
+        let page = rare.read_ahead(&mut pace).unwrap();
+        assert!(page.events.is_empty() && page.next.is_some());
+        pace.wide
+    };
+    assert_eq!(after_a_window(Duration::from_secs(3600)), 1, "a short read starts no thread");
+    assert!(after_a_window(Duration::ZERO) > 1, "a long one that finds nothing does");
 }
 
 /// The kinds of HDFS's lines, each after how many in a hundred lines are of
