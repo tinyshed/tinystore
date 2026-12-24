@@ -41,13 +41,16 @@ struct Line<W, R> {
 /// moment, and a leader that starts without them leaves them to the commit
 /// after. So 64 callers would split into two groups of 32 for good, and every
 /// wait for the disk would save half of what it could.
+///
+/// Only the one who leads reads and writes these.
 struct Rush {
     priv expected: Atomic<u64>
     /// By `std.perf.now_ns`.
     priv until: Atomic<u64>
 }
 
-/// Waiting this part of a commit's time costs little and can double the next.
+/// Waiting a quarter of the last commit's time costs little and can double the
+/// next. Never more than two milliseconds.
 priv const WAIT_SHARE: u64 = 4
 priv const MOST_WAIT_NS: u64 = 2_000_000
 

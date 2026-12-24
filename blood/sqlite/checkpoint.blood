@@ -29,7 +29,10 @@ fn Checkpoints.new() -> Checkpoints {
 
 /// Call it after a commit, while the writer is still yours.
 fn Checkpoints.after_commit(checkpoints: Checkpoints, mut writer: Connection) needs { Lib } {
-    checkpoints.keep_short(mut writer, writer.take_wal_frames())
+    let frames = writer.take_wal_frames()
+    // Nothing was committed, so we learned nothing about the WAL.
+    if frames == 0 { return }
+    checkpoints.keep_short(mut writer, frames)
 }
 
 fn Checkpoints.keep_short(checkpoints: Checkpoints, mut writer: Connection, frames: u32) needs { Lib } {
@@ -70,6 +73,6 @@ priv fn checkpoint(mut own: Vec<Connection>, path: str, config: Config) needs { 
 /// WAL has grown a lot more, or every commit would wait.
 priv fn Checkpoints.empty_wal(checkpoints: Checkpoints, mut writer: Connection, frames: u32) needs { Lib } {
     let emptied = writer.restart_wal(PATIENCE_MS) ?? false
-    let more = std.num.max(frames - NOW, SOON)
-    checkpoints.not_before.store(if emptied { 0 } else { frames + more }, .Relaxed)
+    let twice_as_far = std.u32.saturating_add(frames, std.num.max(frames - NOW, SOON))
+    checkpoints.not_before.store(if emptied { 0 } else { twice_as_far }, .Relaxed)
 }

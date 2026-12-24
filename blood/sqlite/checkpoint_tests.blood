@@ -16,6 +16,10 @@ test "a long WAL is moved into the file even while we don't wait for reads" {
         checkpoints.not_before.store(NOW * 2, .Relaxed)
         checkpoints.keep_short(mut writer, NOW)
         assert before < 1_000_000 && std.sys.Fs.read(path)?.len() > 1_000_000
+        // A transaction that writes nothing says nothing about the WAL.
+        let _ = writer.take_wal_frames()
+        checkpoints.after_commit(mut writer)
+        assert checkpoints.not_before.load(.Relaxed) == NOW * 2
         // Once the WAL is short again, the next long one is emptied at once.
         checkpoints.keep_short(mut writer, 10)
         assert checkpoints.not_before.load(.Relaxed) == 0
