@@ -1,0 +1,182 @@
+/// One open connection to a database file, with its compiled queries.
+///
+/// One thread at a time: `File` hands connections out so.
+namespace sqlite
+
+@derive(Copy, Eq)
+pub enum Role { Writer, Reader }
+
+/// What a finished commit survives.
+@derive(Copy, Eq)
+pub enum Durability {
+    /// A power loss. Every commit waits for the disk.
+    Full
+    /// A crash of the program, but a power loss may take the last commits.
+    Os
+}
+
+@derive(Copy)
+pub struct Config {
+    pub durability: Durability = .Full
+    /// Only matters when the file is created.
+    pub page_size: u32 = 4096
+    pub cache_kib: u32 = 1024
+    /// Does nothing here: a file on bsqlite never shrinks.
+    pub incremental_vacuum: bool = false
+    /// Does nothing here: bsqlite leaves deleted rows in the file until
+    /// something else takes their place.
+    pub zero_freed: bool = false
+    pub readers: u64 = 16
+}
+
+pub linear struct Connection {
+    priv db: Db
+    /// Compiled queries, by their SQL.
+    priv statements: Map<str, Statement>
+    /// A rollback failed, so a half-done transaction is stuck here. Close the
+    /// connection: that undoes it.
+    priv broken: bool = false
+    /// Where to look how long the WAL is, and a page of this file with the 24
+    /// bytes that the WAL puts before each.
+    priv wal: str
+    priv frame_bytes: u64 = 4120
+    /// The length at which bsqlite now checkpoints.
+    priv checkpoint_at: u64 = 1000
+}
+
+/// Opens the file and applies all settings. They are gone when a connection
+/// closes, so we set them on every open.
+pub fn Connection.open(path: str, role: Role, config: Config) -> Connection needs { Lib } fails { base.Error } {
+    let connection = Connection { db: Engine.open(path, role)?, statements: Map.new(), wal: "$path-wal" }
+    errdefer connection.close()
+    if role == .Writer { configure_writer(mut connection, config)? }
+    connection.batch("pragma foreign_keys = on")?
+    connection.batch("pragma trusted_schema = off")?
+    // A minus means KiB. Without it SQLite counts pages.
+    connection.batch("pragma cache_size = -${config.cache_kib}")?
+    connection
+}
+
+pub fn Connection.close(move connection: Connection) needs { Lib } {
+    let Connection { db, .. } = move connection
+    Engine.close(db)
+}
+
+/// Compiles a query, or returns the one compiled before. Use it for anything
+/// that runs more than once. Finish with one use of it before the next: there
+/// is one query per text, and starting over loses the rows still unread.
+pub fn Connection.statement(mut c: Connection, sql: str) -> Statement needs { Lib } fails { base.Error } {
+    if c.statements.get_view(sql) is .Some(kept) { return kept.to_owned() }
+    let statement = Engine.compile(c.db, sql)?
+    c.statements.insert(sql.clone(), statement)
+    statement
+}
+
+/// Runs one statement once, such as a pragma or `create table`. For a text of
+/// several use `script`: this fails on it.
+pub fn Connection.batch(c: Connection, sql: str) needs { Lib } fails { base.Error } {
+    Engine.run_once(c.db, sql)?
+}
+
+/// Runs a text of several statements, such as a migration.
+pub fn Connection.script(c: Connection, sql: str) needs { Lib } fails { base.Error } {
+    Engine.script(c.db, sql)?
+}
+
+pub fn Connection.last_rowid(c: Connection) -> i64 needs { Lib } {
+    c.ask({ db => db.last_insert_rowid() }) ?? 0
+}
+
+/// True when no transaction is open. Check it after a failure: a disk error can
+/// cancel the whole transaction by itself.
+fn Connection.is_idle(c: Connection) -> bool needs { Lib } {
+    c.ask({ db => !db.is_in_transaction() }) ?? true
+}
+
+/// Always 0, so our own checkpoints never run: only bsqlite's empty the WAL
+/// file. It runs them inside a commit, once the WAL is `checkpoint_at` long.
+///
+/// A read that stays open can be in the way. Then bsqlite tries again inside
+/// every commit, for nothing, and writes get ten times slower. So after a try
+/// that did not empty the WAL we first let it grow some more.
+fn Connection.take_wal_frames(mut c: Connection) -> u32 needs { Lib } {
+    let next = (Engine.file_bytes(c.wal) / c.frame_bytes / EVERY + 1) * EVERY
+    if next != c.checkpoint_at && (try c.batch("pragma wal_autocheckpoint = $next")).is_ok() { c.checkpoint_at = next }
+    0
+}
+
+/// How many pages the WAL grows by before the next checkpoint.
+priv const EVERY: u64 = 1000
+
+/// Can this connection be used again?
+fn Connection.is_clean(c: Connection) -> bool needs { Lib } { !c.is_broken() && c.is_idle() }
+
+/// After some disk errors bsqlite refuses everything until the file is opened
+/// again.
+priv fn Connection.is_broken(c: Connection) -> bool {
+    c.broken || (c.ask({ db => db.is_poisoned() }) ?? true)
+}
+
+priv fn Connection.ask<T>(c: Connection, question: (bsqlite.Database) -> T from {}) -> T fails { base.Error } {
+    let taken = c.db.take()?
+    defer taken.give_back()
+    question(taken.list[0].db)
+}
+
+/// The order matters: the page size does nothing once a table exists.
+priv fn configure_writer(mut c: Connection, config: Config) needs { Lib } fails { base.Error } {
+    c.batch("pragma page_size = ${config.page_size}")?
+    let page = c.statement("pragma page_size")?
+    let _ = page.step("the page size")?
+    c.frame_bytes = page.int_at(0).to_u64() + 24
+    page.reset()
+    let mode = c.statement("pragma journal_mode = wal")?
+    let _ = mode.step("the journal mode")?
+    let wal = mode.text_at(0)?
+    mode.reset()
+    if wal != "wal" { fail base.Error.new(.Invalid, "the journal mode is $wal, not wal") }
+    c.batch(if config.durability == .Full { "pragma synchronous = full" } else { "pragma synchronous = normal" })?
+}
+
+/// Starts a transaction that will write. Waits for another program's lock now
+/// rather than failing halfway through.
+fn Connection.begin(mut c: Connection) needs { Lib } fails { base.Error } {
+    let _ = c.statement("begin immediate")?.run("a transaction")?
+}
+
+/// If this fails, nobody can tell whether the data is on the disk, so the error
+/// is always `OutcomeUnknown`.
+fn Connection.commit(mut c: Connection) needs { Lib } fails { base.Error } {
+    if c.is_broken() { fail base.Error.new(.OutcomeUnknown, "a commit after a failed rollback") }
+    let _ = c.statement("commit")?.run("commit") catch {
+        error => fail base.Error.new(.OutcomeUnknown, "a commit").because(error.cause)
+    }
+}
+
+/// Does nothing if SQLite already cancelled the transaction.
+fn Connection.roll_back(mut c: Connection) needs { Lib } {
+    if c.is_idle() { return }
+    // Every read ends here, so the statement is kept.
+    let undone = try { c.statement("rollback")?.run("a rollback")? }
+    if undone.is_err() && !c.is_idle() { c.broken = true }
+}
+
+/// False if SQLite cancelled the transaction, or if undoing it failed.
+pub fn Connection.in_transaction(c: Connection) -> bool needs { Lib } { !c.is_broken() && !c.is_idle() }
+
+/// Moves the whole WAL into the file. Returns false if a read was still in the
+/// way after `patience_ms`.
+fn Connection.restart_wal(mut c: Connection, patience_ms: i32) -> bool needs { Lib } fails { base.Error } {
+    c.wait_for_locks(patience_ms.to_i64())?
+    defer c.wait_for_locks(BUSY_MS) ?? ()
+    let restart = c.statement("pragma wal_checkpoint(restart)")?
+    defer restart.reset()
+    // The first column says whether something was in the way.
+    restart.step("a checkpoint")? && restart.int_at(0) == 0
+}
+
+priv fn Connection.wait_for_locks(c: Connection, millis: i64) fails { base.Error } {
+    let taken = c.db.take()?
+    defer taken.give_back()
+    taken.list[0].db.set_busy_timeout(std.time.millis(millis))
+}

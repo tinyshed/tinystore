@@ -1,0 +1,35 @@
+/// The few calls that reach bsqlite and through it the disk. Only this package
+/// makes them: use `Connection` and `Statement` instead.
+namespace sqlite
+
+/// What code that uses a file needs, and what a program provides for it.
+pub bundle Lib = { OnFiles }
+
+pub shareable service Engine {
+    fn open(path: str, role: Role) -> Db fails { base.Error }
+    fn close(db: Db)
+    /// Compiles a query that stays until the database closes.
+    fn compile(db: Db, sql: str) -> Statement fails { base.Error }
+    fn step(statement: Statement, what: str) -> bool fails { base.Error }
+    /// Steps to the end, resets, and returns how many rows changed.
+    fn run(statement: Statement, what: str) -> u64 fails { base.Error }
+    fn reset(statement: Statement)
+    /// Compiles one statement, runs it and throws it away.
+    fn run_once(db: Db, sql: str) fails { base.Error }
+    fn script(db: Db, sql: str) fails { base.Error }
+    /// 0 if there is no such file.
+    fn file_bytes(path: str) -> u64
+}
+
+/// bsqlite is plain Blood, so the file system is all it asks for.
+pub layer OnFiles: Engine needs { std.sys.Fs } {
+    fn open(path: str, role: Role) -> Db fails { base.Error } { open_file(path, role)? }
+    fn close(db: Db) { close_open(db) }
+    fn compile(db: Db, sql: str) -> Statement fails { base.Error } { compile_kept(db, sql)? }
+    fn step(statement: Statement, what: str) -> bool fails { base.Error } { step_taken(statement, what)? }
+    fn run(statement: Statement, what: str) -> u64 fails { base.Error } { run_taken(statement, what)? }
+    fn reset(statement: Statement) { reset_taken(statement) }
+    fn run_once(db: Db, sql: str) fails { base.Error } { run_and_end(db, sql)? }
+    fn script(db: Db, sql: str) fails { base.Error } { run_script(db, sql)? }
+    fn file_bytes(path: str) -> u64 { size_of(path) }
+}

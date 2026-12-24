@@ -1,0 +1,190 @@
+/// The open databases, each behind a number.
+///
+/// bsqlite wants the database beside the query at every step, and our
+/// `Statement` is a small value that knows only which one it is. So a database
+/// lives here together with its queries, and `Db` is its number.
+///
+/// Two threads never have the same one at once: whoever comes second is told
+/// that it is busy.
+namespace sqlite
+
+@derive(Copy)
+pub struct Db { priv raw: u64 }
+
+linear struct Open {
+    db: bsqlite.Database
+    /// A `Statement` is a place in this list.
+    statements: Vec<bsqlite.Statement>
+}
+
+/// One database, taken out for one call. Give it back with `give_back`.
+linear struct Taken {
+    priv lease: std.hot.BoxLease<Vec<Open>>
+    /// Always one. A list, because moving the database itself in and out would
+    /// copy all of it.
+    list: Vec<Open>
+}
+
+priv const KEY: std.hot.BoxKey<Vec<Open>> = std.hot.box_key<Vec<Open>>()
+
+fn Db.take(db: Db) -> Taken fails { base.Error } {
+    match move std.hot.try_box_lease(db.raw, KEY) {
+        .Claimed(both) => {
+            let (lease, list) = move both
+            Taken { lease, list }
+        }
+        .Busy => fail base.Error.new(.Unavailable, "a connection used by two threads at once")
+        .Invalid => fail base.Error.new(.Closed, "a connection")
+    }
+}
+
+fn Taken.give_back(move taken: Taken) {
+    let Taken { lease, list } = move taken
+    std.hot.box_restore(move lease, move list)
+}
+
+/// How long to wait for another program's lock on the file.
+const BUSY_MS: i64 = 5000
+
+fn open_file(path: str, role: Role) -> Db needs { std.sys.Fs } fails { base.Error } {
+    let db = open_patiently(path, role)?
+    db.set_busy_timeout(std.time.millis(BUSY_MS))
+    let list: Vec<Open> = Vec.new_linear()
+    list.push_linear(Open { db, statements: Vec.new_linear() })
+    match move std.hot.try_box_new_shared_with_key(move list, KEY) {
+        .Ok(raw) => Db { raw }
+        .Err(back) => {
+            Vec.drain_with(move back) { move open => open.close() }
+            fail base.Error.new(.Limit, "too many open databases")
+        }
+    }
+}
+
+/// Opening looks into the file, and when it meets a commit there it fails at
+/// once: the timeout for locks can be set only on an open database. So we try
+/// again ourselves for as long.
+priv fn open_patiently(path: str, role: Role) -> bsqlite.Database needs { std.sys.Fs } fails { base.Error } {
+    let until = std.perf.now_ns() + BUSY_MS.to_u64() * 1_000_000
+    loop {
+        match move (try open_once(path, role)) {
+            .Ok(db) => return db
+            .Err(error) => if error != .Busy || std.perf.now_ns() >= until { fail failure_to_open(error, path) }
+        }
+        pause()
+        continue
+    }
+}
+
+/// "Trusted" skips a check of every page in the file, which takes longer the
+/// bigger it is. SQLite does not check on opening either.
+priv fn open_once(path: str, role: Role) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    match role {
+        .Writer => bsqlite.Database.open_writer_trusted(path, "")?
+        .Reader => bsqlite.Database.open(path)?
+    }
+}
+
+/// Sleeps a millisecond by asking for a permit that nobody gives. The usual sleep
+/// belongs to the clock, which stands still in tests.
+priv fn pause() {
+    let _ = std.sync.Semaphore.new(0).acquire_timeout(1, std.time.millis(1))
+}
+
+fn close_open(db: Db) needs { std.sys.Fs } {
+    let taken = db.take() catch { base.Error { .. } => return }
+    let Taken { lease, list } = move taken
+    std.hot.box_retire(move lease)
+    Vec.drain_with(move list) { move open => open.close() }
+}
+
+/// Closes the queries first, then the file.
+priv fn Open.close(move open: Open) needs { std.sys.Fs } {
+    let Open { db, statements } = move open
+    for statement in move statements { end(move statement, mut db) }
+    bsqlite.Database.close(move db)
+}
+
+fn compile_kept(db: Db, sql: str) -> Statement needs { std.sys.Fs } fails { base.Error } {
+    let taken = db.take()?
+    defer taken.give_back()
+    let compiled = compile(mut taken.list[0].db, sql)?
+    let at = taken.list[0].statements.len_linear()
+    taken.list[0].statements.push_linear(move compiled)
+    Statement { db, at }
+}
+
+fn step_taken(s: Statement, what: str) -> bool needs { std.sys.Fs } fails { base.Error } {
+    let taken = s.db.take()?
+    defer taken.give_back()
+    taken.list[0].step(s.at, what)?
+}
+
+fn run_taken(s: Statement, what: str) -> u64 needs { std.sys.Fs } fails { base.Error } {
+    let taken = s.db.take()?
+    defer taken.give_back()
+    defer taken.list[0].reset(s.at)
+    while taken.list[0].step(s.at, what)? {}
+    taken.list[0].db.changes().to_u64()
+}
+
+fn reset_taken(s: Statement) needs { std.sys.Fs } {
+    let taken = s.db.take() catch { base.Error { .. } => return }
+    defer taken.give_back()
+    taken.list[0].reset(s.at)
+}
+
+fn run_and_end(db: Db, sql: str) needs { std.sys.Fs } fails { base.Error } {
+    let taken = db.take()?
+    defer taken.give_back()
+    run_and_end_on(mut taken.list[0].db, sql)?
+}
+
+fn run_script(db: Db, sql: str) needs { std.sys.Fs } fails { base.Error } {
+    let taken = db.take()?
+    defer taken.give_back()
+    if (try taken.list[0].db.exec(sql)) is .Err(error) { fail failure(taken.list[0].db, error, "a script") }
+}
+
+priv fn Open.step(mut open: Open, at: u64, what: str) -> bool needs { std.sys.Fs } fails { base.Error } {
+    match try open.statements[at].step(mut open.db) {
+        .Ok(result) => result == .Row
+        .Err(error) => fail failure(open.db, error, what)
+    }
+}
+
+/// Resetting a query that failed says its error once more. We heard it already.
+priv fn Open.reset(mut open: Open, at: u64) needs { std.sys.Fs } {
+    open.statements[at].reset(mut open.db) ?? ()
+}
+
+priv fn compile(mut db: bsqlite.Database, sql: str) -> bsqlite.Statement needs { std.sys.Fs } fails { base.Error } {
+    match move (try db.prepare(sql)) {
+        .Ok(statement) => statement
+        .Err(error) => fail failure(db, error, sql)
+    }
+}
+
+priv fn run_and_end_on(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { base.Error } {
+    let statement = compile(mut db, sql)?
+    defer end(move statement, mut db)
+    while true {
+        match try statement.step(mut db) {
+            .Ok(.Row) => ()
+            .Ok(.Done) => return
+            .Err(error) => fail failure(db, error, sql)
+        }
+    }
+}
+
+/// Closes a query. One that stopped halfway through a write is undone.
+priv fn end(move statement: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    match move bsqlite.Statement.cancel(move statement, mut db) {
+        .Closed | .Failed(_) => ()
+        // Can't happen: each is kept beside the database that made it.
+        .WrongOwner(other) => bsqlite.internal.release_statement(move other)
+    }
+}
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) { .Ok(found) => found.len, .Err(_) => 0 }
+}

@@ -1,0 +1,49 @@
+--- a/metrics/sql_blocks.blood
++++ b/metrics/sql_blocks.blood
+@@ -61,10 +61,10 @@
+ fn insert_group(mut c: sqlite.Connection, row: GroupRow, is_full: bool) needs { sqlite.Lib } fails { base.Error } {
+     let insert = c.statement(if is_full {
+         "insert into groups (id, series_id, start_ts, end_ts, clock, directory)
+-    values ((select max(coalesce(max(id), 0), 0) + 1 from groups), ?1, ?2, ?3, ?4, ?5)"
++    select max(coalesce(max(id), 0), 0) + 1, ?1, ?2, ?3, ?4, ?5 from groups"
+     } else {
+         "insert into groups (id, series_id, start_ts, end_ts, clock, directory)
+-    values ((select min(coalesce(min(id), 0), 0) - 1 from groups), ?1, ?2, ?3, ?4, ?5)"
++    select min(coalesce(min(id), 0), 0) - 1, ?1, ?2, ?3, ?4, ?5 from groups"
+     })?
+     insert.int(1, row.series)?
+     insert.int(2, row.start)?
+@@ -108,10 +108,10 @@
+     // Placed as in `insert_group`.
+     let insert = c.statement(if is_full {
+         "insert into clocks (id, digest, refs, body)
+-    values ((select max(coalesce(max(id), 0), 0) + 1 from clocks), ?1, 1, ?2)"
++    select max(coalesce(max(id), 0), 0) + 1, ?1, 1, ?2 from clocks"
+     } else {
+         "insert into clocks (id, digest, refs, body)
+-    values ((select min(coalesce(min(id), 0), 0) - 1 from clocks), ?1, 1, ?2)"
++    select min(coalesce(min(id), 0), 0) - 1, ?1, 1, ?2 from clocks"
+     })?
+     insert.blob(1, digest)?
+     insert.blob(2, clock)?
+@@ -165,7 +165,8 @@
+ 
+ /// Those that are missing are left out.
+ fn read_payloads(mut c: sqlite.Connection, ids: Vec<i64>) -> Map<i64, Vec<u8>> needs { sqlite.Lib } fails { base.Error } {
+-    let select = c.statement("select id, body from payloads where id in (select value from json_each(?1))")?
++    // bsqlite: with `id in (select …)` it walks the whole table.
++    let select = c.statement("select p.id, p.body from json_each(?1) j join payloads p on p.id = j.value")?
+     defer select.reset()
+     select.text(1, std.json.encode(ids))?
+     let bodies: Map<i64, Vec<u8>> = Map.new()
+--- a/metrics/sql_match.blood
++++ b/metrics/sql_match.blood
+@@ -192,7 +192,7 @@
+ priv fn labels_by_id(mut c: sqlite.Connection, rows: [MatchedRow]) -> Map<i64, Label> needs { sqlite.Lib } fails { base.Error } {
+     let ids: Set<i64> = Set.new()
+     for row in rows { for id in row.label_ids { let _ = ids.insert(id) } }
+-    let select = c.statement("select id, name, value from label_values where id in (select value from json_each(?1))")?
++    let select = c.statement("select l.id, l.name, l.value from json_each(?1) j join label_values l on l.id = j.value")?
+     defer select.reset()
+     select.text(1, std.json.encode(ids.items_view().to_vec()))?
+     let labels: Map<i64, Label> = Map.new()

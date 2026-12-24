@@ -1,0 +1,29 @@
+/// Turns bsqlite's errors into our `base.Error`.
+namespace sqlite
+
+/// `what` says what we were doing. Call it right after the failure: which
+/// constraint broke is remembered only until the next call.
+fn failure(db: bsqlite.Database, error: bsqlite.Error, what: str) -> base.Error {
+    base.Error.new(kind_of(error, db.last_constraint_kind()), what.clone()).because(bsqlite.error_text(error))
+}
+
+/// A failure to open, when there is no database to ask yet.
+fn failure_to_open(error: bsqlite.Error, path: str) -> base.Error {
+    base.Error.new(kind_of(error, .None), path.clone()).because(bsqlite.error_text(error))
+}
+
+/// A duplicate key is a `Conflict`, since the caller may want to retry. Any
+/// other broken constraint is a mistake in the data, so `Invalid`.
+priv fn kind_of(error: bsqlite.Error, constraint: Option<bsqlite.ConstraintKind>) -> base.Kind {
+    match error {
+        .Constraint => if constraint is .Some(.PrimaryKey | .Unique | .RowId) { .Conflict } else { .Invalid }
+        .Busy => .Unavailable
+        // `Transaction` is what a write on a reader gets, `Usage` a text of
+        // several statements.
+        .Transaction | .Usage => .Invalid
+        .Corrupt | .Truncated | .InvalidHeader => .Corrupt
+        .Full | .ResourceLimit => .Limit
+        .Io | .BrokenPipe => .Io
+        .Sql { .. } | .Unsupported | .NotFound | .Ambiguous | .IntegerOverflow | .Mismatch => .Internal
+    }
+}

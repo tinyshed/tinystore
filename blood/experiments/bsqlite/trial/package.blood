@@ -1,0 +1,7 @@
+/// Writes numbers until somebody kills it. See crash.py.
+Package {
+    name: "trial"
+    entry: "trial.main"
+    deps: [Dep { name: "base" }, Dep { name: "sqlite", allow_ffi: true }]
+    ffi: Ffi {}
+}

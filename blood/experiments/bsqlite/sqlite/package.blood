@@ -1,0 +1,6 @@
+/// Everything that touches SQLite, here on bsqlite: SQLite written in Blood.
+/// No C library is built or linked.
+Package {
+    name: "sqlite"
+    deps: [Dep { name: "base" }, Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }]
+}

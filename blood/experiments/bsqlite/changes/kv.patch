@@ -1,0 +1,147 @@
+--- a/kv/cells.blood
++++ b/kv/cells.blood
+@@ -7,13 +7,34 @@
+ /// holds many keys, and listing keys does not read every big value.
+ priv const BIG: u64 = 512
+ 
+-/// True for a cell that a big clear hid but maintenance has not deleted yet.
+-/// The marks sit in _tinystore_kv_branches. After the prefix comes 01 or 02,
+-/// otherwise the path belongs to a branch whose name only starts the same.
+-priv const HIDDEN: str = "exists (select 1 from _tinystore_kv_branches as m
+-    where m.bucket = c.bucket and m.cleared >= c.version
++/// A big clear only leaves a mark in _tinystore_kv_branches, and maintenance
++/// deletes the cells under it later. This is the version of the last clear over
++/// a path: a cell that is not newer is hidden. Without a clear it is -1.
++///
++/// bsqlite: a query of its own, because there an upsert may have no subquery,
++/// and a select that has one is compiled again on every run.
++priv fn last_clear(mut c: sqlite.Connection, target: Target) -> i64 needs { sqlite.Lib } fails { base.Error } {
++    let select = c.statement("select prefix, cleared from _tinystore_kv_branches where bucket = ?1")?
++    defer select.reset()
++    select.int(1, target.bucket)?
++    let last: i64 = -1
++    while select.step("the last clear")? {
++        if is_under(target.path, select.bytes_at(0)) { last = std.num.max(last, select.int_at(1)) }
++    }
++    last
++}
++
++/// After the prefix comes 01 or 02, otherwise the path belongs to a branch
++/// whose name only starts the same.
++priv fn is_under(path: [u8], prefix: [u8]) -> bool {
++    let len = prefix.len()
++    path.len() > len && path[..len] == prefix && (path[len] == 1 || path[len] == 2)
++}
++
++/// The same for a range of keys: `m` is a clear that hides `c`, or null.
++priv const JOIN_HIDING: str = "left join _tinystore_kv_branches as m on m.bucket = c.bucket and m.cleared >= c.version
+     and substr(c.path, 1, length(m.prefix)) = m.prefix
+-    and substr(c.path, length(m.prefix) + 1, 1) in (x'01', x'02'))"
++    and substr(c.path, length(m.prefix) + 1, 1) in (x'01', x'02')"
+ 
+ /// What a read finds under a key.
+ struct Cell {
+@@ -37,30 +58,30 @@
+ 
+ priv const SELECT_LIVE: str = "select c.version, c.expires, c.value, b.value from _tinystore_kv_cells as c
+     left join _tinystore_kv_spilled as b on b.id = c.spill
+-    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
++    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3)"
+ 
+ fn live_cell(mut c: sqlite.Connection, target: Target) -> Option<Cell> needs { sqlite.Lib } fails { base.Error } {
+     let select = c.statement(SELECT_LIVE)?
+     defer select.reset()
+     bind_target(select, target)?
+     select.int(3, target.now)?
+-    if !select.step("a read")? { return .None }
++    if !select.step("a read")? || select.int_at(0) <= last_clear(mut c, target)? { return .None }
+     .Some(Cell { version: select.int_at(0), expires: select.int_or_null_at(1), row: row_at(select, 2) })
+ }
+ 
+-priv const SELECT_HAS: str = "select 1 from _tinystore_kv_cells as c
+-    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3) and not $HIDDEN"
++priv const SELECT_HAS: str = "select c.version from _tinystore_kv_cells as c
++    where c.bucket = ?1 and c.path = ?2 and (c.expires is null or c.expires > ?3)"
+ 
+ fn has_cell(mut c: sqlite.Connection, target: Target) -> bool needs { sqlite.Lib } fails { base.Error } {
+     let select = c.statement(SELECT_HAS)?
+     defer select.reset()
+     bind_target(select, target)?
+     select.int(3, target.now)?
+-    select.step("a read")?
++    select.step("a read")? && select.int_at(0) > last_clear(mut c, target)?
+ }
+ 
+ priv const SELECT_CURRENT: str = "select c.version, c.expires, c.spill,
+-    (c.expires is null or c.expires > ?3) and not $HIDDEN
++    (c.expires is null or c.expires > ?3)
+     from _tinystore_kv_cells as c where c.bucket = ?1 and c.path = ?2"
+ 
+ fn current_cell(mut c: sqlite.Connection, target: Target) -> Option<Current> needs { sqlite.Lib } fails { base.Error } {
+@@ -73,7 +94,7 @@
+         version: select.int_at(0)
+         expires: select.int_or_null_at(1)
+         big: select.int_or_null_at(2)
+-        live: select.int_at(3) != 0
++        live: select.int_at(3) != 0 && select.int_at(0) > last_clear(mut c, target)?
+     })
+ }
+ 
+@@ -99,16 +120,18 @@
+         version = excluded.version, value = excluded.value,
+         expires = case
+             when c.expires is excluded.expires then c.expires
+-            when c.expires <= ?6 or $HIDDEN then excluded.expires
++            when c.expires <= ?6 or c.version <= ?7 then excluded.expires
+             else c.expires end
+     where c.spill is null"
+ 
+ /// Like `replace_cell`, but a key that is there keeps its expiry, and only a
+ /// new one takes `expires`.
+ fn replace_value(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, row: Row) -> bool needs { sqlite.Lib } fails { base.Error } {
++    let cleared = last_clear(mut c, target)?
+     let insert = c.statement(REPLACE_VALUE)?
+     bind_cell(insert, target, version, expires, row)?
+     insert.int(6, target.now)?
++    insert.int(7, cleared)?
+     insert.run("a write")? > 0
+ }
+ 
+@@ -154,14 +177,16 @@
+     returning value"
+ 
+ /// True for the cell of a key that expired or was cleared.
+-priv const GONE: str = "(c.expires <= ?6 or $HIDDEN)"
++priv const GONE: str = "(c.expires <= ?6 or c.version <= ?7)"
+ 
+ /// Adds to a counter and returns the new number, or nothing if it is too big.
+ fn add_to_cell(mut c: sqlite.Connection, target: Target, version: i64, expires: Option<i64>, n: i64) -> Option<i64> needs { sqlite.Lib } fails { base.Error } {
++    let cleared = last_clear(mut c, target)?
+     let insert = c.statement(ADD)?
+     defer insert.reset()
+     bind_cell(insert, target, version, expires, .Int(n))?
+     insert.int(6, target.now)?
++    insert.int(7, cleared)?
+     if insert.step("an add")? { .Some(insert.int_at(0)) } else { .None }
+ }
+ 
+@@ -180,7 +205,8 @@
+ 
+ priv const SELECT_PAGE: str = "select c.path, c.version, c.expires, c.value, b.value from _tinystore_kv_cells as c
+     left join _tinystore_kv_spilled as b on b.id = c.spill
+-    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and not $HIDDEN
++    $JOIN_HIDING
++    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and m.bucket is null
+     order by c.path limit cast(?5 as integer)"
+ 
+ struct WantedPage {
+@@ -220,7 +246,8 @@
+ }
+ 
+ priv const COUNT_LIVE: str = "select count(*), max(path) from (select c.path as path from _tinystore_kv_cells as c
+-    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and not $HIDDEN
++    $JOIN_HIDING
++    where c.bucket = ?1 and c.path > ?2 and c.path < ?3 and (c.expires is null or c.expires > ?4) and m.bucket is null
+     order by c.path limit cast(?5 as integer))"
+ 
+ /// How many live cells a range has, counting no more than `most`, and the path

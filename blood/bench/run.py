@@ -51,9 +51,6 @@ def run_scene(name, program, folder, scene, callers):
     # A Blood task in SQLite holds its thread, so there must be one a caller.
     if callers > 8 or scene == "kv-fill":
         env["BLOOD_THREADS"] = "64"
-    # The port on the SQLite written in Blood, see on-bsqlite.sh.
-    if name.startswith("bsqlite"):
-        env["LD_LIBRARY_PATH"] = "/work/bsqlite/lib"
     # `name@kept` keeps the memory glibc would give back after each call, which
     # tells what the allocator does from what the language does.
     if name.endswith("@kept"):

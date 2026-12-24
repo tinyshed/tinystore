@@ -1,0 +1,23 @@
+namespace sqlite
+
+test "a long WAL is moved into the file even while we don't wait for reads" {
+    provide { std.sys.Host, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("a.db")?
+        let writer = Connection.open(path, .Writer, Config {})?
+        defer writer.close()
+        let checkpoints = Checkpoints.new()
+        defer checkpoints.close()
+        writer.batch("create table t (v blob not null) strict")?
+        writer.batch("insert into t values (zeroblob(1000000))")?
+        let before = std.sys.Fs.read(path)?.len()
+        // As after a read that was in the way.
+        checkpoints.not_before.store(NOW * 2, .Relaxed)
+        checkpoints.keep_short(mut writer, NOW)
+        assert before < 1_000_000 && std.sys.Fs.read(path)?.len() > 1_000_000
+        // Once the WAL is short again, the next long one is emptied at once.
+        checkpoints.keep_short(mut writer, 10)
+        assert checkpoints.not_before.load(.Relaxed) == 0
+    }
+}

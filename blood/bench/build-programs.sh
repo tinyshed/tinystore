@@ -6,7 +6,7 @@
 #                 processor's instructions and checked arithmetic
 #   blood         the port, SQLite 3.55.0
 #   blood-3532    the port on the Rust's SQLite: what is left is the language
-#   bsqlite       the port on the SQLite written in Blood, where it works
+#   bsqlite       the port on the SQLite written in Blood, no C: experiments/bsqlite
 set -e
 out=/work/programs
 mkdir -p $out
@@ -25,5 +25,5 @@ rm /work/on-3532/sqlite/vendor/libtssqlite.a
 sh /src/blood/tools/vendor.sh crate /work/on-3532/sqlite/vendor
 (cd /work/on-3532 && blood build bench.main --release -o $out/blood-3532 && strip $out/blood-3532)
 
-sh on-bsqlite.sh build $out/bsqlite && strip $out/bsqlite || echo "bsqlite: not built"
+sh ../experiments/bsqlite/run.sh build $out/bsqlite && strip $out/bsqlite
 ls -la $out

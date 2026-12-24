@@ -1,0 +1,52 @@
+/// What is particular to bsqlite. The other tests are the port's own.
+namespace sqlite
+
+priv fn write_one(file: File<i64, i64>, value: i64) needs { Lib } fails { base.Error } {
+    let _ = file.write(value, 8, { mut c, one => try insert_one(mut c, one) }, { _ => .Ok(()) })?
+}
+
+priv fn insert_one(mut c: Connection, value: i64) -> i64 needs { Lib } fails { base.Error } {
+    let insert = c.statement("insert into t (v) values (?1)")?
+    insert.int(1, value)?
+    let _ = insert.run("an insert")?
+    c.last_rowid()
+}
+
+priv fn total(mut c: Connection) -> i64 needs { Lib } fails { base.Error } {
+    let select = c.statement("select count(*) from t")?
+    defer select.reset()
+    let _ = select.step("a count")?
+    select.int_at(0)
+}
+
+priv fn write_or_read(file: File<i64, i64>, writes: bool) needs { Lib } fails { base.Error } {
+    if !writes {
+        let _ = file.read { mut c => try total(mut c) }?
+        return
+    }
+    for _ in 0..20 { write_one(file, 1)? }
+}
+
+priv fn note(failed: Mutex<Vec<str>>, move text: str) { failed.with { mut all => all.push(text.clone()) } }
+
+/// A reader looks at the file when it opens, so it can meet a commit there. A
+/// file opened anew each round has no idle readers: every read opens one.
+test "a reader may open while others write" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Lib } {
+        let dir = std.r#test.TempDir.with_prefix("engine")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let failed: Mutex<Vec<str>> = Mutex.new([])
+        errdefer { let _ = Mutex.into_inner(move failed) }
+        for round in 0..20 {
+            let file: File<i64, i64> = File.open(dir.join("a.db"), Config { durability: .Os })?
+            defer file.close()
+            file.transaction { mut c => try c.batch("create table if not exists t (id integer primary key, v integer) strict") }?
+            std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { caller =>
+                let done = try write_or_read(file, caller < 4)
+                if done is .Err(error) { note(failed, "round $round caller $caller: $error") }
+            }
+        }
+        let all = Mutex.into_inner(move failed)
+        assert std.text.join(all, "\n") == ""
+    }
+}

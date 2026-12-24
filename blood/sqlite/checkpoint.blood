@@ -29,12 +29,21 @@ fn Checkpoints.new() -> Checkpoints {
 
 /// Call it after a commit, while the writer is still yours.
 fn Checkpoints.after_commit(checkpoints: Checkpoints, mut writer: Connection) needs { Lib } {
-    let frames = writer.take_wal_frames()
-    if frames >= NOW && frames >= checkpoints.not_before.load(.Relaxed) {
-        checkpoints.empty_wal(mut writer, frames)
-    } else if frames >= SOON {
-        checkpoints.due.store(true, .Release)
+    checkpoints.keep_short(mut writer, writer.take_wal_frames())
+}
+
+fn Checkpoints.keep_short(checkpoints: Checkpoints, mut writer: Connection, frames: u32) needs { Lib } {
+    if frames < NOW {
+        // The WAL started over, so no read is in the way any more.
+        checkpoints.not_before.store(0, .Relaxed)
+        if frames >= SOON { checkpoints.due.store(true, .Release) }
+        return
     }
+    if frames >= checkpoints.not_before.load(.Relaxed) { return checkpoints.empty_wal(mut writer, frames) }
+    // A read was in the way last time. Move what we can without waiting for
+    // it: on the side a checkpoint never catches up with writes that don't
+    // pause.
+    writer.batch("pragma wal_checkpoint(passive)") ?? ()
 }
 
 /// Runs a checkpoint if one is due and nobody runs it yet. Call it without the

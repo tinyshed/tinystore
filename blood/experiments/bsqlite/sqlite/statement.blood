@@ -1,0 +1,119 @@
+/// Running a query: bind the values, step through the rows, read the columns.
+/// As in SQLite, parameters count from 1 and columns from 0.
+namespace sqlite
+
+/// Get one from `Connection.statement`. The connection owns it and closes it.
+@derive(Copy)
+pub struct Statement {
+    db: Db
+    /// Its place among the connection's queries.
+    at: u64
+}
+
+pub fn Statement.int(s: Statement, at: i32, value: i64) needs { Lib } fails { base.Error } {
+    s.bind(at, .Int(value), "an integer bound")?
+}
+
+pub fn Statement.double(s: Statement, at: i32, value: f64) needs { Lib } fails { base.Error } {
+    s.bind(at, .Real(value), "a number bound")?
+}
+
+pub fn Statement.blob(s: Statement, at: i32, bytes: [u8]) needs { Lib } fails { base.Error } {
+    s.bind(at, .Blob(bytes.to_vec()), "bytes bound")?
+}
+
+pub fn Statement.text(s: Statement, at: i32, text: str) needs { Lib } fails { base.Error } {
+    s.bind(at, bsqlite.OwnedVal.text(text), "text bound")?
+}
+
+pub fn Statement.null(s: Statement, at: i32) needs { Lib } fails { base.Error } {
+    s.bind(at, .Null, "null bound")?
+}
+
+pub fn Statement.int_or_null(s: Statement, at: i32, value: Option<i64>) needs { Lib } fails { base.Error } {
+    match value {
+        .Some(given) => s.int(at, given)?
+        .None => s.null(at)?
+    }
+}
+
+/// Goes to the next row. Returns false when there are no more.
+pub fn Statement.step(s: Statement, what: str) -> bool needs { Lib } fails { base.Error } {
+    Engine.step(s, what)?
+}
+
+/// Runs an insert, update or delete. Returns how many rows it changed.
+pub fn Statement.run(s: Statement, what: str) -> u64 needs { Lib } fails { base.Error } {
+    Engine.run(s, what)?
+}
+
+/// Call this when you are done with the rows, best with `defer`. A query left
+/// open keeps the WAL from shrinking and can't be run again.
+pub fn Statement.reset(s: Statement) needs { Lib } {
+    Engine.reset(s)
+}
+
+pub fn Statement.is_null(s: Statement, at: i32) -> bool needs { Lib } { s.column(at) { value => value.is_null() } }
+pub fn Statement.is_int(s: Statement, at: i32) -> bool needs { Lib } { s.column(at) { value => value is .Int(_) } }
+
+pub fn Statement.int_at(s: Statement, at: i32) -> i64 needs { Lib } {
+    s.column(at) { value =>
+        match value { .Int(number) => number, .Real(number) => number.to_i64(), _ => 0 }
+    }
+}
+
+pub fn Statement.double_at(s: Statement, at: i32) -> f64 needs { Lib } {
+    s.column(at) { value =>
+        match value { .Real(number) => number, .Int(number) => number.to_f64(), _ => 0.0 }
+    }
+}
+
+pub fn Statement.int_or_null_at(s: Statement, at: i32) -> Option<i64> needs { Lib } {
+    if s.is_null(at) { .None } else { .Some(s.int_at(at)) }
+}
+
+/// Returns a copy, because the row is gone on the next step.
+pub fn Statement.bytes_at(s: Statement, at: i32) -> Vec<u8> needs { Lib } {
+    let bytes: Vec<u8> = []
+    s.bytes_into(at, mut bytes)
+    bytes
+}
+
+/// The same into a buffer of yours, whose old content is lost. For many rows in
+/// a row this saves making a new one each time.
+pub fn Statement.bytes_into(s: Statement, at: i32, mut into: Vec<u8>) needs { Lib } {
+    into.clear()
+    s.column(at) { value =>
+        match value {
+            .Blob(bytes) | .Text(bytes) => into.push_bytes(bytes)
+            .Int(number) => into.push_bytes("$number")
+            _ => ()
+        }
+    }
+}
+
+pub fn Statement.text_at(s: Statement, at: i32) -> str needs { Lib } fails { base.Error } {
+    std.text.from_utf8(s.bytes_at(at)) catch {
+        std.Malformed { .. } => fail base.Error.new(.Corrupt, "a text column that is not UTF-8")
+    }
+}
+
+priv fn Statement.bind(s: Statement, at: i32, value: bsqlite.OwnedVal, what: str) needs { Lib } fails { base.Error } {
+    let taken = s.db.take()?
+    defer taken.give_back()
+    match try taken.list[0].statements[s.at].bind(at.to_u32(), value) {
+        .Ok(_) => ()
+        .Err(error) => fail failure(taken.list[0].db, error, what)
+    }
+}
+
+/// Shows `body` one column of the current row. Without a row it is null, as in
+/// SQLite.
+priv fn Statement.column<T>(s: Statement, at: i32, body: (bsqlite.OwnedVal) -> T from {}) -> T {
+    let taken = s.db.take() catch { base.Error { .. } => return body(.Null) }
+    defer taken.give_back()
+    match try taken.list[0].statements[s.at].column(at.to_u32()) {
+        .Ok(value) => body(value)
+        .Err(_) => body(.Null)
+    }
+}

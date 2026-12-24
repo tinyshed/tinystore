@@ -1,0 +1,60 @@
+/// `trial <file> <full|os> <callers> <seconds>`: writes numbers into the file
+/// and says each one on a line of its own once it is saved.
+namespace trial
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 4 {
+        std.sys.Stdio.eprintln("trial <file> <full|os> <callers> <seconds>")
+        return 2
+    }
+    let durability = if args[1] == "full" { sqlite.Durability.Full } else { sqlite.Durability.Os }
+    provide { sqlite.Lib, std.tasks.PoolTasks } {
+        try {
+            write_until(args[0], durability, number(args[2]), number(args[3]))?
+            0
+        } catch { error => { std.sys.Stdio.eprintln("trial: $error"); 1 } }
+    }
+}
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 1 }
+
+priv fn write_until(path: str, durability: sqlite.Durability, callers: u64, seconds: u64)
+    needs { sqlite.Lib, std.sys.Stdio, std.tasks.Tasks } fails { base.Error }
+{
+    let file: sqlite.File<i64, i64> = sqlite.File.open(path.clone(), sqlite.Config { durability })?
+    defer file.close()
+    file.transaction { mut c => try c.batch("create table if not exists t (id integer primary key, v integer unique, body blob) strict") }?
+    let first = file.read { mut c => try last_number(mut c) }? + 1
+    let ends = std.perf.now_ns() + seconds * 1_000_000_000
+    let all: Vec<i64> = [i.to_i64() for i in 0..callers]
+    std.tasks.par_for(all) { caller =>
+        let value = first + caller
+        while std.perf.now_ns() < ends {
+            save(file, value)
+            value += callers.to_i64()
+        }
+    }
+}
+
+/// A number is said only after the write returned: from then on it must stay.
+priv fn save(file: sqlite.File<i64, i64>, value: i64) needs { sqlite.Lib, std.sys.Stdio } {
+    match try file.write(value, 100, { mut c, one => try insert(mut c, one) }, { _ => .Ok(()) }) {
+        .Ok(_) => std.sys.Stdio.write_out("$value\n") ?? ()
+        .Err(error) => std.sys.Stdio.eprintln("not saved: $error")
+    }
+}
+
+priv fn insert(mut c: sqlite.Connection, value: i64) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let insert = c.statement("insert into t (v, body) values (?1, zeroblob(300))")?
+    insert.int(1, value)?
+    let _ = insert.run("an insert")?
+    value
+}
+
+priv fn last_number(mut c: sqlite.Connection) -> i64 needs { sqlite.Lib } fails { base.Error } {
+    let select = c.statement("select coalesce(max(v), 0) from t")?
+    defer select.reset()
+    let _ = select.step("the last number")?
+    select.int_at(0)
+}
