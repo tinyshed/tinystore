@@ -76,7 +76,7 @@ def main():
 
     with open(options.out, "w") as out:
         for turn in range(options.passes):
-            folders = {name: f"/work/measure/{name}" for name, _ in programs}
+            folders = {name: f"/work/measure/{options.only or 'all'}/{name}" for name, _ in programs}
             for folder in folders.values():
                 shutil.rmtree(folder, ignore_errors=True)
                 os.makedirs(folder)

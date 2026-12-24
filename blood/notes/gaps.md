@@ -184,6 +184,15 @@ sessions, repair, delete. And besides:
 - **A number in the tables that can't be**, such as a head row that counts -1 events:
   everything that reads the row fails as `Corrupt`, `maintain` too, once it has done the
   other streams. That stream is not packed until somebody repairs the row.
+- **One waiting row whose event count can't be right stops the packing of its stream**,
+  the good rows beside it too, and one such segment stops the merges. Skipping the row
+  as a broken one would be kinder.
+- **A segment that says more events were deleted than it had** is refused only if it
+  expires alone. Beside others its negative number goes into the sum.
+- **A late event can be taken for one on time, or the other way round**, if two appends
+  and a pack finish at the same moment and report in another order. No answer changes,
+  only how well the segments are sorted, and it is right again once the stream's waiting
+  events are packed.
 - **REC-05**: a page that is full may be followed by an empty one, as in the Rust. See
   finding 7 in `rust.md`.
 - **A level out of range** in a damaged block is cut to 32 bits, not refused. In a

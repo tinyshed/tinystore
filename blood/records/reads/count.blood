@@ -83,11 +83,14 @@ priv fn plainly_spelled(json: str) -> str {
 /// values, without one only how many there are.
 priv fn scan(records: Records, asked: Asked, key: Option<str>, each: (str, u64) -> () from {}) needs { sqlite.Lib } fails { base.Error } {
     let expander = Expander.take(records.zstds)
+    // Columns that we don't read could be the damaged ones, and then a page
+    // fails. So must we.
+    let broken = records.broken_rows()
     let left: Option<Range> = .Some(asked.range)
     while left is .Some(range) {
         let window = records.next_window(asked, range, COUNT_WINDOW, mut expander)?
         for one in window.rows {
-            if one.row.is_block && asked.filter.text.is_none() {
+            if one.row.is_block && asked.filter.text.is_none() && !broken.has(one.row) {
                 scan_block(window, asked, one, mut expander, key, each) catch { error => fail records.failed_at(asked, one.row, error) }
             } else {
                 scan_events(records, window, asked, one, mut expander, key, each)?

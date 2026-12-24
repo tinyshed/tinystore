@@ -181,13 +181,30 @@ test "a count over a row a read met damaged fails as the list does" {
     }
 }
 
-/// Writes all blocks again as a release before did.
-priv fn write_blocks_as(mut c: sqlite.Connection, version: u8) needs { sqlite.Lib } fails { base.Error } {
+/// Puts what `other` makes of every block's body in its place.
+priv fn rewrite_blocks(
+    mut c: sqlite.Connection,
+    other: ([u8]) -> Result<Vec<u8>, base.Error> from {},
+) needs { sqlite.Lib } fails { base.Error } {
     for block in select_segment(mut c, 1)?.blocks {
         let update = c.statement("update blocks set body = ?1 where id = ?2")?
-        update.blob(1, written_as(version, block.body)?)?
+        update.blob(1, other(block.body)?)?
         update.int(2, block.id)?
-        let _ = update.run("a block written as before")?
+        let _ = update.run("a block written again")?
+    }
+}
+
+test "a count over a block whose arrivals a read met damaged fails as the list does" {
+    provide { testing.Services } {
+        let f = fixture()?
+        defer f.close()
+        let api = f.stream("api")?
+        let _ = packed_blocks(f, api, 1)?
+        f.records.file.transaction { mut c => try rewrite_blocks(mut c, |body| try with_column(body, ARRIVALS, [255, 255, 255])) }?
+        // a count alone doesn't read the arrivals
+        assert api.count(Query {})? == 1024
+        assert testing.kind_of(try api.page(Query {})) == .Some(base.Kind.Corrupt)
+        assert testing.kind_of(try api.count(Query {})) == .Some(base.Kind.Corrupt)
     }
 }
 
@@ -201,7 +218,7 @@ test "a count from rows finds what a list finds in blocks of every version" {
         assert counts_as_listed(api, start, 2)?
         let versions: Vec<u8> = [4, 3]
         for version in versions {
-            f.records.file.transaction { mut c => try write_blocks_as(mut c, version) }?
+            f.records.file.transaction { mut c => try rewrite_blocks(mut c, |body| try written_as(version, body)) }?
             assert counts_as_listed(api, start, 2)?
         }
     }

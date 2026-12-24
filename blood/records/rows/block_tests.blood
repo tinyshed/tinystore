@@ -246,7 +246,7 @@ test "the values of a key are the ones a read shows" {
 }
 
 /// The same block with another column.
-priv fn with_column(body: [u8], column: u64, bytes: Vec<u8>) -> Vec<u8> fails { base.Error } {
+fn with_column(body: [u8], column: u64, bytes: Vec<u8>) -> Vec<u8> fails { base.Error } {
     let columns = read_block_row(body)?
     let kept = [if at == column { bytes.clone() } else { columns.column(at).to_vec() } for at in 0..columns.parts.len()]
     write_block_row(BLOCK_VERSION, columns.count, kept)
