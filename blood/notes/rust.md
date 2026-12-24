@@ -146,6 +146,9 @@ the numbers are rough and the order of the rows is what counts. How:
 `MALLOC_TRIM_THRESHOLD_=1000000000 MALLOC_TOP_PAD_=8000000
 MALLOC_MMAP_THRESHOLD_=100000000` before the program.
 
+**Fixed on `main`**, `0141d0f0`: the store frees one large block as it opens, which raises
+glibc's own bound. 127 to 58 µs, and no more memory at the peak.
+
 **Measured.** A program with an allocator of its own, mimalloc or jemalloc, does
 not have it, nor do Windows and macOS for all we know. Ours do: the command line
 and the SDKs on Linux.
@@ -181,8 +184,8 @@ median, three to five runs, Ryzen PC in Docker, 200,000 events:
 
 It isn't useless: with 28,000 unpacked events in the way the same page takes 8.6 ms
 with threads, 17 ms on one processor, and 15.7 ms in the port, which has none.
-So start them once a page has cost more than a few windows, or take them from the
-store's pool. What makes the other factor of two, 735 to 345, I did not look for.
+**Fixed on `main`**, `22f288d0`: a page starts them only once it has read alone for a
+millisecond. 1217 to 785 µs, and the heavy page as before. What makes the other factor of two, 735 to 345, I did not look for.
 
 ## metrics: an increase needs no sum of every step
 

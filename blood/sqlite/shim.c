@@ -1,5 +1,7 @@
 /* Small helpers for the parts of SQLite's C API that Blood can't call itself. */
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include "sqlite3.h"
@@ -69,6 +71,7 @@ int ts_prepare(sqlite3 *db, const char *sql, unsigned flags, sqlite3_stmt **stat
     return SQLITE_OK;
 }
 
+#ifndef _WIN32
 /* SQLite's locks, replaced.
  *
  * Every read takes its file's lock twice, for well under a microsecond. The
@@ -137,9 +140,13 @@ static void use_our_locks(void) {
     sqlite3_config(SQLITE_CONFIG_MUTEX, &ours);
 }
 
+#endif
+
 /* Opens a file, with our locks from the first one on: SQLite takes them only
- * before it starts. */
+ * before it starts. On Windows it keeps its own for now. */
 int ts_open(const char *path, sqlite3 **db, int flags) {
+#ifndef _WIN32
     pthread_once(&set_up, use_our_locks);
+#endif
     return sqlite3_open_v2(path, db, flags, NULL);
 }

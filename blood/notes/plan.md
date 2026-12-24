@@ -67,7 +67,9 @@ PowerShell on their way to `sh`.
 - [x] no C at all, on `bsqlite` (03:20): works, two to seven times slower, `experiments/bsqlite/README.md`.
 - [x] `Connection.exec`, once `batch`; every package and the boundaries checked together at 03:35, 603 tests
 - [x] benchmarks and the tables (06:45): `notes/results.md`
-- [ ] the owner decides what happens to `kv-finds` and `blood`; nothing is pushed
+- [x] `kv-finds` is in `main`, and two speedups the port led to: memory kept on glibc, no threads for a small page
+- [x] the port as a library, in Bun, on Linux and Windows: `experiments/library/README.md`
+- [ ] the owner decides what happens to `blood`; the branch is not pushed
 
 ## The agents
 

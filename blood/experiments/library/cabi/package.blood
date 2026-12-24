@@ -1,0 +1,11 @@
+/// The port's kv as a library for other languages: four C functions.
+Package {
+    name: "cabi"
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true }
+        Dep { name: "kv", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["ts_kv_*"] }
+}

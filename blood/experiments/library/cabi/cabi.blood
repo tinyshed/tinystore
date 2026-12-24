@@ -1,0 +1,127 @@
+/// A store and its kv behind a number that C can hold. Any thread may use it,
+/// several at once.
+///
+/// Every function returns 0 or more when it worked and a negative number when
+/// it did not. The caller keeps the memory of what it passes in.
+namespace cabi
+
+priv const FAILED: i64 = -1
+priv const NO_SUCH_HANDLE: i64 = -2
+priv const NOT_FOUND: i64 = -4
+
+linear struct Open {
+    store: store.Store
+    /// Each call takes a hold of its own, so that calls run at the same time.
+    kv: std.sync.Shared<kv.Kv>
+}
+
+@export("ts_kv_open")
+pub fn ts_kv_open(dir: [u8], mut handle: u64) -> i64 {
+    provide { sqlite.Lib, std.os.Libc, std.sys.SystemFs } {
+        match (try open(dir)) {
+            .Ok(opened) => match std.hot.try_box_new_shared(move opened) {
+                .Ok(raw) => { handle = raw; 0 }
+                .Err(refused) => { refused.close(); FAILED }
+            }
+            .Err(_) => FAILED
+        }
+    }
+}
+
+priv fn open(dir: [u8]) -> Open needs { sqlite.Lib, std.os.Libc, std.sys.Fs } fails { base.Error } {
+    let store = store.Store.open(std.text.from_utf8_lossy(dir), store.Options { durability: .Os })?
+    errdefer store.close()
+    let kv = kv.Kv.open(store)?
+    Open { store, kv: std.sync.Shared.new(move kv) }
+}
+
+priv fn Open.close(move open: Open) needs { sqlite.Lib, std.sys.Fs } {
+    let Open { store, kv } = move open
+    last_hold(move kv).close()
+    store.close()
+}
+
+/// Waits until the calls that still use it are done.
+priv fn last_hold(move kv: std.sync.Shared<kv.Kv>) -> kv.Kv {
+    while kv.strong_count() > 1 { let _ = std.u64.black_box(1) }
+    match std.sync.Shared.try_unwrap(move kv) {
+        .Ok(last) => last
+        .Err(shared) => last_hold(move shared)
+    }
+}
+
+@export("ts_kv_set")
+pub fn ts_kv_set(handle: u64, key: [u8], value: [u8]) -> i64 {
+    provide { sqlite.Lib, std.sys.SystemFs, std.sys.Clock.Live } {
+        with_open(handle, { kv => try set(kv, key, value) })
+    }
+}
+
+priv fn set(kv: kv.Kv, key: [u8], value: [u8]) -> i64 needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    kv.bucket<Vec<u8>>("library")?.set(std.text.from_utf8_lossy(key), value.to_vec())?
+    0
+}
+
+/// Copies the value into `into` if it fits. Returns how long the value is.
+@export("ts_kv_get")
+pub fn ts_kv_get(handle: u64, key: [u8], mut into: [u8]) -> i64 {
+    provide { sqlite.Lib, std.sys.SystemFs, std.sys.Clock.Live } {
+        let found: Option<Vec<u8>> = .None
+        let status = with_open(handle, { kv => try { found = get(kv, key)?; 0 } })
+        if status < 0 { return status }
+        let .Some(value) = found else { return NOT_FOUND }
+        if value.len() <= into.len() { for i in 0..value.len() { into[i] = value[i] } }
+        value.len().to_i64()
+    }
+}
+
+priv fn get(kv: kv.Kv, key: [u8]) -> Option<Vec<u8>> needs { sqlite.Lib, std.sys.Clock } fails { base.Error } {
+    kv.bucket<Vec<u8>>("library")?.get(std.text.from_utf8_lossy(key))?
+}
+
+/// The store closes when the last call that is still using it returns.
+@export("ts_kv_close")
+pub fn ts_kv_close(handle: u64) -> i64 {
+    provide { sqlite.Lib, std.sys.SystemFs } { close(handle) }
+}
+
+priv fn close(handle: u64) -> i64 needs { sqlite.Lib, std.sys.Fs } {
+    while true {
+        match std.hot.try_box_ticket<Open>(handle, std.hot.box_key<Open>()) {
+            .Claimed(ticket) => {
+                let (lease, opened) = std.hot.box_open<Open>(move ticket)
+                std.hot.box_retire<Open>(move lease)
+                opened.close()
+                return 0
+            }
+            .Busy => { let _ = std.u64.black_box(handle) }
+            .Invalid => return NO_SUCH_HANDLE
+        }
+    }
+    NO_SUCH_HANDLE
+}
+
+priv fn with_open(handle: u64, work: (kv.Kv) -> Result<i64, base.Error> from {}) -> i64 needs { sqlite.Lib } {
+    let .Some(kv) = share(handle) else { return NO_SUCH_HANDLE }
+    let done = kv.with({ kv => work(kv) })
+    // never the last one: the box holds one too, and closing waits for ours
+    std.sync.Shared.release_with(move kv) { move kv => kv.close() }
+    match done { .Ok(status) => status, .Err(_) => FAILED }
+}
+
+/// Another hold on the kv. The box is claimed only while we copy it.
+priv fn share(handle: u64) -> Option<std.sync.Shared<kv.Kv>> {
+    while true {
+        match std.hot.try_box_ticket<Open>(handle, std.hot.box_key<Open>()) {
+            .Claimed(ticket) => {
+                let (lease, opened) = std.hot.box_open<Open>(move ticket)
+                let copy: std.sync.Shared<kv.Kv> = opened.kv.share()
+                std.hot.box_restore<Open>(move lease, move opened)
+                return .Some(move copy)
+            }
+            .Busy => { let _ = std.u64.black_box(handle) }
+            .Invalid => return .None
+        }
+    }
+    .None
+}
