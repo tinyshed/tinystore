@@ -149,7 +149,7 @@ reads it. The lead runs the reviews: an agent only says its piece is ready.
 2. `delegate_task`, role `review`, provider `antigravity` in the owner's
    environment HOME (find both with `t3_environment_links` and
    `orchestrator_capabilities`; ids change). It runs on Windows, so give paths
-   as `D:\dev\projects\tinystore\.scratch\blood\…`.
+   as its path on the PC.
 3. The brief names the files, the Rust they come from, the contracts by id, and
    says: read only, change nothing, run nothing, start no agents of your own.
    It asks for bugs with the input that shows each, differences from the Rust's

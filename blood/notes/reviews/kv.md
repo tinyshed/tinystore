@@ -2,7 +2,7 @@
 
 You are a reviewer. **Read only: change no file but your answer, run nothing,
 start no agents, use no git.** The checkout is
-`D:\dev\projects\tinystore\.scratch\blood`.
+this repository on the branch `blood`.
 
 TinyStore is an embedded data store in Rust on SQLite. We are porting parts of
 it to a new language, Blood, as an experiment. This is a whole engine: small

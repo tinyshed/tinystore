@@ -18,19 +18,15 @@ as things move. The rules are the skill `blood-port`; this is where we stand.
   that repeats, to become a skill or shared code.
 - SQLite 3.55.0 for Blood; the Rust stays on its own.
 - Another model reviews: Helium small pieces, Neon a whole module once. How is
-  in the skill; the environment is HOME, `d262afa3-34e3-459d-8f11-d1ad5328ca70`.
+  in the skill.
 - Comments for people, in plain words: the skill's table shows how.
 - Nothing builds on the VM. For this night the PC may give 12 threads and
   several builds at once, and the owner accepted what it costs in limits.
-- The owner reads Russian, in plain words, and asks how it goes: answer with
-  `send_to_user` and go on working.
 
 ## Where things are
 
 | What                | Where                                                                      |
 |---------------------|----------------------------------------------------------------------------|
-| the branch `blood`  | a clone of its own: `D:\dev\projects\tinystore\.scratch\blood`, no push yet |
-| the same from the VM | `/d/dev/projects/tinystore/.scratch/blood`                                 |
 | the container       | `tinystore-blood-lab`, image `tinystore-blood` (Rust 1.100.1, Blood 0.0.21) |
 | run something       | `docker exec tinystore-blood-lab sh /src/blood/tools/check.sh sqlite`       |
 | Blood's own source  | `/work/ref-blood` in the container                                         |
@@ -69,27 +65,13 @@ PowerShell on their way to `sh`.
 - [x] benchmarks and the tables (06:45): `notes/results.md`
 - [x] `kv-finds` is in `main`, and two speedups the port led to: memory kept on glibc, no threads for a small page
 - [x] the port as a library, in Bun, on Linux and Windows: `experiments/library/README.md`
-- [ ] the owner decides what happens to `blood`; the branch is not pushed
+- [x] the branch is on GitHub; the Rust stays the one we ship
 
 ## The agents
 
-Started at 01:45 with `delegate_task`, Claude Opus 5.6, effort high. A task's
-end wakes the lead; do not poll. Message one with `t3_thread_send` to its
-thread. Thread ids are `thread:` + `delegated-task:command%3Amcp%3A4043ddd2-7bbe-4b4e-8ff0-bd63d440af24%3Adelegate-task%3A` + this:
-
-| Engine              | The id's end                           |
-|---------------------|----------------------------------------|
-| kv, finished 02:01  | `188fa14b-598a-486b-9e76-4b764f6124ff` |
-| metrics, `compress` | `6327044b-9bbe-4efc-be9e-e6d01afb8fa0` |
-| records             | `c658480d-8b25-4fb5-a7b3-28ae4d87c00a` |
-| search              | `1f61a02d-b69d-4370-8305-2e03889bdfe2` |
-
-The fifth, without C, has a thread of its own: `thread:` +
-`delegated-task:command%3Amcp%3A8c175fa5-e053-47d3-97f4-34019bf11f9c%3Adelegate-task%3A`
-+ `d1f681f4-6bbd-4e99-acab-5da509517d50`.
-
-Reviews go to HOME, provider `antigravity`, project tinystore there:
-`1a6d6164-7187-4a3f-8fd6-7827e896f7db`.
+Five, Claude Opus 5.6 at high effort, started at 01:45: kv, metrics with `compress`,
+records, search, and later one for the port without C. The reviews were by Neon, a whole
+engine each, and by Helium, small pieces.
 
 ## Decisions
 
@@ -125,8 +107,7 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
   `a_command_runs_while_it_holds_the_key…` failed once on a slow Windows runner.
   The first hold lasts 4 s and each try beside it starts a process, so the tries
   can miss it. Have the hold last until the test has seen the refusal.
-- Branch `kv-finds`, a worktree at `.scratch/kv-finds`, upstream `main`, six commits,
-  not pushed: ask the owner, who should see the two bugs first.
+- Six fixes, all in `main` since:
   - `fix(search)`: a purge damaged large indexes, in releases since 0.5.1. Reproduced
     on a release build, 230,000 documents. Neon found it in the port.
   - `fix(records)`: `top`, `count` by name and aggregates counted events twice while

@@ -5,7 +5,7 @@ runs the whole thing and reads your code. The owner cares most about **code a
 person can keep**: clear files, simple names, a flexible shape. Then
 correctness, then speed, then how much is done.
 
-The checkout is `/d/dev/projects/tinystore/.scratch/blood`. Your code goes in
+The checkout is this repository on the branch `blood`. Your code goes in
 `blood/<your engine>/` there and nowhere else, except where your own brief says
 so. The Rust is in `crates/tinystore/src/<engine>/`.
 
