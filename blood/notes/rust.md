@@ -276,3 +276,17 @@ I broke that edge in the port on purpose, by one nanosecond, and all ported test
 passed. `events at the time where a window ends are read once` in
 `records/tests/page_tests.blood` catches it. The Rust is right there, only the test is
 missing. I looked for one in `read_tests.rs` and `ahead_tests.rs`.
+
+## metrics: a bigger batch over a full head can be refused
+
+`metrics/ingest.rs`, `store_in_pieces`. When a head holds exactly its 16,384
+samples, unpacked, and a batch comes that begins with those same samples and goes
+on, there is no room, and nothing before the batch's first sample to pack. The call
+fails with `Limit`, though its new samples could be written.
+**Known from reading, from Neon's review. Rare**: the head must be full to the
+sample. To do: leave out of the batch what the head holds bit for bit, `fits` has
+both at hand.
+
+Neon's other point about the Rust, that a race suspends a healthy series, is not a
+bug there: an ingest that packs writes groups of more blocks than the raced one, and
+those are never merged. A test of it passed on the unchanged code.
