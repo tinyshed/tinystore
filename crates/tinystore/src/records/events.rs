@@ -793,6 +793,9 @@ pub(super) fn check(event: NewEvent, at: i64, (oldest, newest): (i64, i64)) -> R
         let refused = format!("{} bytes, past the {MAX_EVENT} an event weighs", event.weight());
         return Err(EVENT_BYTES.refuse(event.weight() as u64, refused));
     }
+    if at < 0 {
+        return Err(Error::new(ErrorKind::TooOld, "before 1970, where no row's time can lie"));
+    }
     if at < oldest {
         return Err(Error::new(ErrorKind::TooOld, "older than its stream keeps"));
     }

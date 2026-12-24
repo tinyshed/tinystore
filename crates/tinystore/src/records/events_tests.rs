@@ -84,6 +84,17 @@ fn an_events_time_is_from_as_long_ago_as_its_stream_keeps_to_ten_minutes_ahead()
     assert_eq!((older.kind(), newer.kind()), (ErrorKind::TooOld, ErrorKind::TooNew));
 }
 
+// contract: REC-09
+#[test]
+fn an_event_from_before_1970_is_refused_however_long_its_stream_keeps() {
+    let fixture = fixture();
+    let api = fixture.store.events("api").keep(DAY * 36_500).open().unwrap();
+    let before = api.event("before").at(SystemTime::UNIX_EPOCH - SECOND).append(&()).unwrap_err();
+    assert_eq!(before.kind(), ErrorKind::TooOld);
+    api.event("first").at(SystemTime::UNIX_EPOCH).append(&()).unwrap();
+    assert_eq!(names(&api.list().page().unwrap().events), ["first"]);
+}
+
 #[test]
 fn an_event_is_refused_without_a_name_past_its_keys_or_with_fields_that_are_no_object() {
     let fixture = fixture();
