@@ -34,11 +34,14 @@ pub fn maintain(store: &Store) -> Result<Maintenance> {
 
 /// What a stream keeps no longer: the events of its head rows and of its
 /// segments whose newest event is before `?2`, a segment's places with it,
-/// each one's slots less its holes.
+/// each one's slots less its holes; and whether any row is, since a segment
+/// whose every event a delete took out counts none and goes as the others.
 const COUNT_EXPIRED: &str = "select
     (select coalesce(sum(count), 0) from heads where stream = ?1 and last_at < ?2),
     (select coalesce(sum(count - erased), 0) from segments where stream = ?1 and (holder is null and last_at < ?2
-        or holder in (select id from segments where stream = ?1 and holder is null and last_at < ?2)))";
+        or holder in (select id from segments where stream = ?1 and holder is null and last_at < ?2))),
+    exists (select 1 from heads where stream = ?1 and last_at < ?2)
+        or exists (select 1 from segments where stream = ?1 and holder is null and last_at < ?2)";
 const EXPIRED_HEADS: &str =
     "select late, sum(count), sum(weight) from heads where stream = ?1 and last_at < ?2 group by late";
 const DROP_HEADS: &str = "delete from heads where stream = ?1 and last_at < ?2";
@@ -127,9 +130,10 @@ impl Records {
             let mut past = Vec::new();
             for stream in self.every_stream() {
                 let cutoff = now.saturating_sub(nanos(stream.keeps()));
-                let counted = count.query_row(params![stream.id, cutoff], |row| Ok((row.get(0)?, row.get(1)?)));
-                let (fresh, packed): (i64, i64) = counted.map_err(failed)?;
-                if fresh + packed > 0 {
+                let counted =
+                    count.query_row(params![stream.id, cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+                let (fresh, packed, any): (i64, i64, bool) = counted.map_err(failed)?;
+                if any {
                     past.push((stream.id, cutoff, (fresh + packed).unsigned_abs()));
                 }
             }

@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::super::block;
 use super::super::bloom::may_hold;
-use super::super::fixture::{Fixture, blocks, carried_by, fixture, released, write_as};
+use super::super::fixture::{DAY, Fixture, blocks, carried_by, fixture, released, write_as};
 use super::super::maintain::maintain;
 use crate::records::{AllEvents, Event, NewEvent, Not, SpanId, TraceId};
 use crate::{Error, ErrorKind};
@@ -176,6 +176,24 @@ fn two_users(fixture: &Fixture) {
     activity.append_all((20..25).flat_map(|n| [event(2, n), event(1, n)])).unwrap();
     fixture.pass(Duration::from_secs(1));
     activity.append_all([event(1, 25)]).unwrap();
+}
+
+// contract: REC-11
+#[test]
+fn a_segment_a_delete_emptied_goes_once_its_stream_keeps_it_no_longer_and_lets_its_ids_go() {
+    let fixture = fixture();
+    let api = fixture.store.events("api").keep(DAY).open().unwrap();
+    let event = |user: u64| NewEvent::new("request").fields(&json!({ "user": user })).id("once");
+    api.append_all([event(1)]).unwrap();
+    fixture.pass(HOUR * 2);
+    maintain(&fixture.store).unwrap();
+    assert_eq!(fixture.rows("segments"), 1, "packed");
+    assert_eq!(api.list().filter("user", &1).delete().unwrap(), 1);
+
+    fixture.pass(DAY * 2);
+    assert_eq!(maintain(&fixture.store).unwrap().expired, 0, "a delete took its event, not the stream's keep");
+    assert_eq!((fixture.rows("segments"), fixture.rows("event_ids")), (0, 0));
+    assert_eq!(api.append_all([event(2)]).unwrap(), 1, "the id names no event any more");
 }
 
 // contract: REC-20, REC-11
