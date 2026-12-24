@@ -45,9 +45,10 @@ thousand at most, and only then does the wire keep what fits the body. With
 values of a mebibyte that is up to a gibibyte in memory for one page. The Rust
 API's own `list` has no bound in bytes at all, though KV-13 says a page ends
 before the value that passes its bytes.
-**Known from reading the code. I did not run it.**
-To do: give `cells::page` a bound in bytes and stop stepping there, as
-`page_of_cells` in `blood/kv/cells.blood` does.
+**Fixed on `main`**: a page ends before the value that would take it past 4 MiB. `all()`
+had the same trouble, since it asks for a thousand keys at a time. A walk over 400
+values of a mebibyte held 408 MiB at its peak and now holds 12, and takes 90 ms instead
+of 250.
 
 ## kv: taking from an empty key could skip the writer
 
@@ -278,7 +279,9 @@ over series, not over rows that merge. I did not check them.
 mutex and compress while they hold it. Eight threads that append wait for each other
 before they even get to the writer, where they could share a commit. The port has a
 pool, `compress/pool.blood`.
-**Known from reading. Not measured.**
+**Measured, and not worth it.** With a pool, 8 threads appending 100 or 1000 events a
+call were 4 and 6% faster, medians of ten turns, and held a third more memory.
+Compressing is a small part of an append; the writer they share is not.
 
 ## records: small things in packing
 
