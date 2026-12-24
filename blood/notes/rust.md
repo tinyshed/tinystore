@@ -165,6 +165,25 @@ stream, appended one by one and not packed yet, made a page of 100 events take
 minute after a burst. Worth an index on `(stream, last_at)` only if somebody
 meets it.
 
+## records: a small page pays for reading ahead it doesn't need
+
+`records/ahead.rs`. After its first window a page hands ranges to new threads, about
+ten a page here (1,913 `clone` for 200 pages). When a window costs 100 µs, starting
+them costs more than they save. A page of 100 events among 5,000 packed ones,
+median, three to five runs, Ryzen PC in Docker, 200,000 events:
+
+| What reads                           | µs   |
+|--------------------------------------|------|
+| Rust as it is                        | 1110 |
+| one window after another, no threads | 900  |
+| the same, and glibc keeps the memory | 735  |
+| the port                             | 345  |
+
+It isn't useless: with 28,000 unpacked events in the way the same page takes 8.6 ms
+with threads, 17 ms on one processor, and 15.7 ms in the port, which has none.
+So start them once a page has cost more than a few windows, or take them from the
+store's pool. What makes the other factor of two, 735 to 345, I did not look for.
+
 ## metrics: an increase needs no sum of every step
 
 `metrics/bucket.rs`, `step`, and `metrics/summary.rs`, lines 80 to 90. For each

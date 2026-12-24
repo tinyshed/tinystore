@@ -35,6 +35,23 @@ UNPORTED = {
     "compress": [],
 }
 
+# Files that do the same on both sides, since they write and read the same
+# bytes. Only these compare the languages and not the amount of features.
+SAME = {
+    "compress": ("bits checksum frame mod varint", "bits frame package pool rice varint"),
+    "metrics": (
+        "codec residuals values binary directory clock summary head exact ladder",
+        "run run_times run_values xor floats deltas block_times block_values block_changes residuals clock directory "
+        "head summary exact exact_words ladder sample",
+    ),
+    "records": (
+        "block bloom ints stamp values segment head text",
+        "columns/blob columns/bloom columns/calendar columns/ints columns/lent columns/stamp columns/stamped "
+        "columns/strings columns/values rows/block_layout rows/block_narrow rows/block_read rows/block_values "
+        "rows/block_write rows/checksum rows/head rows/presence rows/row rows/shared",
+    ),
+}
+
 
 def files(root, ending):
     for folder, folders, names in os.walk(root):
@@ -50,6 +67,11 @@ def is_test(path):
 
 def count(path):
     """Lines of code, and lines of tests, which Rust also keeps inline."""
+    code, tests = code_and_tests(path)
+    return len(code), len(tests)
+
+
+def code_and_tests(path):
     text = open(path, encoding="utf-8").read()
     code, tests = text, ""
     if path.endswith(".rs"):
@@ -58,8 +80,34 @@ def count(path):
         code, tests = (text[: at.start()], text[at.start() :]) if at else (text, "")
     if is_test(path):
         code, tests = "", text
-    real = lambda part: sum(1 for line in part.splitlines() if line.strip() and not line.strip().startswith("//"))
-    return real(code), real(tests)
+    return real_lines(code), real_lines(tests)
+
+
+def real_lines(text):
+    lines = [line.strip() for line in text.splitlines()]
+    return [line for line in lines if line and not line.startswith("//")]
+
+
+def same_work():
+    """Lines and characters of the files in SAME."""
+    rows = [("formats", "rust lines", "blood lines", "rust characters", "blood characters")]
+    for part, (rust, blood) in SAME.items():
+        sizes = []
+        for root, names, ending in [(f"{RUST}/{part}", rust, ".rs"), (f"{BLOOD}/{part}", blood, ".blood")]:
+            lines = [line for name in names.split() for line in code_and_tests(f"{root}/{name}{ending}")[0]]
+            sizes.append((len(lines), sum(map(len, lines))))
+        (rust_lines, rust_chars), (blood_lines, blood_chars) = sizes
+        rows.append((part, rust_lines, blood_lines, rust_chars, blood_chars))
+    return rows
+
+
+def show(rows):
+    table = [tuple(str(cell) for cell in row) for row in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    for number, row in enumerate(table):
+        print("| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |")
+        if number == 0:
+            print("|" + "|".join("-" * (width + 2) for width in widths) + "|")
 
 
 def main():
@@ -80,12 +128,9 @@ def main():
         rows.append((part, ported[0], apart[0], blood[0], ported[1], apart[1], blood[1]))
     rows.append(("all", *[sum(row[i] for row in rows) for i in range(1, 7)]))
     head = ("part", "rust code", "of unported files", "blood code", "rust tests", "of unported files", "blood tests")
-    table = [head] + [tuple(str(cell) for cell in row) for row in rows]
-    widths = [max(len(row[i]) for row in table) for i in range(len(head))]
-    for number, row in enumerate(table):
-        print("| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |")
-        if number == 0:
-            print("|" + "|".join("-" * (width + 2) for width in widths) + "|")
+    show([head] + rows)
+    print()
+    show(same_work())
 
 
 main()

@@ -172,7 +172,8 @@ sessions, repair, delete. And besides:
   memory is short either.
 - **REC-26**: `top` counts `1.0` and `1.00` apart, and so objects with their keys in
   another order. The Rust reads the values first.
-- **Reading ahead** on several threads. A page is read by the caller alone.
+- **Reading ahead** on several threads. A page is read by the caller alone. That is
+  faster for a small page and half as fast for one with much to read: see `rust.md`.
 - **Free pages** are not given back to the disk after packing.
 - **Damaged rows** are passed over silently until the next start. No log, no list.
   A damaged head row also makes its stream pack at every `maintain`, not once an

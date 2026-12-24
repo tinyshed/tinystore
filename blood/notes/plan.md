@@ -63,10 +63,11 @@ PowerShell on their way to `sh`.
       (`notes/reviews/*-neon.md`)
 - [x] kv and search: reviews worked in
 - [x] metrics: review worked in, 159 tests
-- [x] records: review worked in, 185 tests
+- [x] records: review worked in, 186 tests, Helium's second look worked in
 - [x] no C at all, on `bsqlite` (03:20): works, two to seven times slower, `experiments/bsqlite/README.md`.
 - [x] `Connection.exec`, once `batch`; every package and the boundaries checked together at 03:35, 603 tests
-- [ ] benchmarks, the tables, the report to the owner
+- [x] benchmarks and the tables (06:45): `notes/results.md`
+- [ ] the owner decides what happens to `kv-finds` and `blood`; nothing is pushed
 
 ## The agents
 

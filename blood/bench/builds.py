@@ -29,8 +29,9 @@ JOBS = "12"
 RUST_EDIT = f"{RUST}/crates/tinystore/src/kv/bucket.rs"
 RUST_PLACE = "    pub(crate) fn raced(&self, key: &str) -> Error {\n"
 RUST_TESTS = f"{RUST}/crates/tinystore/src/kv/value_tests.rs"
-BLOOD_EDIT = f"{BLOOD}/kv/update.blood"
-BLOOD_PLACE = "    for _ in 0..MOST_TRIES {\n"
+# Every set goes through it, so the program and most of the tests need it again.
+BLOOD_EDIT = f"{BLOOD}/kv/put.blood"
+BLOOD_PLACE = "    let version = revision.next()\n"
 BLOOD_TESTS = f"{BLOOD}/kv/value_tests.blood"
 
 number = 1000
@@ -51,6 +52,8 @@ class Rust:
     name = "rust"
 
     def prepare(self):
+        # A target folder of its own, or "from nothing" finds another's work.
+        os.environ["CARGO_TARGET_DIR"] = f"{RUST}/target"
         shutil.rmtree(RUST, ignore_errors=True)
         os.makedirs(RUST)
         for part in ["Cargo.toml", "Cargo.lock", ".cargo", "crates", "testdata", "protocol", "blood/bench/rust"]:
@@ -106,12 +109,12 @@ class Blood:
     forget_own_code = forget_everything
 
     def edit(self):
-        line = f"        if key.len() == {fresh()}_000_000 {{ return .None }}\n"
+        line = f"    if target.path.len() == {fresh()}_000_000 {{ return false }}\n"
         write(BLOOD_EDIT, self.source.replace(BLOOD_PLACE, BLOOD_PLACE + line, 1))
 
     def add_test(self):
         n = fresh()
-        write(BLOOD_TESTS, self.tests + f'\ntest "added {n}" {{ assert {n} == {n} }}\n')
+        write(BLOOD_TESTS, self.tests + f'\ntest "added {n}" {{ assert {n}u64 == {n} }}\n')
 
     def commands(self):
         return {
