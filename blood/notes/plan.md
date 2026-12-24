@@ -59,10 +59,11 @@ PowerShell on their way to `sh`.
 - [x] files both ways: `bench/swap.sh kv`; `search/exchange/run.sh` and
       `metrics/exchange/run.sh` by their agents
 - [x] `testing`: the store every engine's tests open
-- [x] search and metrics: committed at 02:40, all slices done
-- [ ] Neon reads search and metrics (since 02:35), then the same agents fix, as for kv:
-      `t3_thread_send` with the list, tests first
-- [ ] records: still being written; then Neon with `notes/reviews/records.md`
+- [x] all four engines written and committed by 02:58, then Neon's reviews of each
+      (`notes/reviews/*-neon.md`)
+- [x] kv and search: reviews worked in
+- [ ] metrics (since 03:05) and records (since 03:20): their agents work the reviews in,
+      then commit
 - [ ] no C at all, on `bsqlite`: an agent since 02:45, `notes/briefs/bsqlite.md`. The
       owner asked for it at 02:25. Through C it runs already: `bench/on-bsqlite.sh`
 - [ ] 06:45: agents stop, the lead reads the code
@@ -123,7 +124,14 @@ Reviews go to HOME, provider `antigravity`, project tinystore there:
   `a_command_runs_while_it_holds_the_key…` failed once on a slow Windows runner.
   The first hold lasts 4 s and each try beside it starts a process, so the tries
   can miss it. Have the hold last until the test has seen the refusal.
-- Branch `kv-finds`, a worktree at `.scratch/kv-finds`: a rate limit's overflow on a
-  damaged time, and a metrics read that allocates once. `just t kv` and `just t
-  metrics` pass; `just quick` still to run. Not pushed: ask the owner.
+- Branch `kv-finds`, a worktree at `.scratch/kv-finds`, upstream `main`, four commits,
+  not pushed: ask the owner, who should see the two bugs first.
+  - `fix(search)`: a purge damaged large indexes, in releases since 0.5.1. Reproduced
+    on a release build, 230,000 documents. Neon found it in the port.
+  - `fix(records)`: `top`, `count` by name and aggregates counted events twice while
+    segments merged. Found by the records agent, 9795 for 9600 in the test.
+  - `perf(metrics)` and `fix(kv)`: small.
+  - `just quick` passed (2459 tests); after it only two `cfg_attr` lines changed, and the
+    lints of `records`, `metrics` and the workspace pass.
+  - Looked at and not a bug in the Rust: Neon's 2.2 of metrics.
 - What the port found for the Rust: `notes/rust.md`.

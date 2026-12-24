@@ -210,6 +210,10 @@ sums would have to live in it, as `registered` does.
 
 ## records: `top` and aggregates count events twice while segments merge
 
+**Fixed on the branch `kv-finds`**, with a test that gives 9795 for 9600 without the
+fix: a count that does not fit one snapshot is cut into windows of time, each read
+whole in its own snapshot. The stale segment rows below went with it.
+
 A bug, in the released code. `records/rows.rs`, `Rows`, walked by `walk/fold.rs`,
 `run`. **Known from running the unmodified crate.**
 
