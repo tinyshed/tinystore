@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::{Options, Store, TestClock};
+use crate::{Durability, Options, Store, TestClock};
 
 pub(crate) const SECOND: Duration = Duration::from_secs(1);
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
@@ -46,6 +46,11 @@ impl Fixture {
 }
 
 fn open(dir: &tempfile::TempDir, clock: &Arc<TestClock>) -> Store {
-    let options = Options { clock: Some(clock.clone()), background: false, ..Options::default() };
+    let options = Options {
+        clock: Some(clock.clone()),
+        background: false,
+        durability: Some(Durability::Os),
+        ..Options::default()
+    };
     Store::open(dir.path(), options).unwrap()
 }

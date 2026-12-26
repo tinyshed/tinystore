@@ -19,9 +19,10 @@ pub(crate) struct Fixture {
     pub(crate) dir: tempfile::TempDir,
 }
 
-/// A store without background work, on a clock the test moves.
+/// A store without background work, on a clock the test moves, whose commits
+/// don't wait for the disk.
 pub(crate) fn fixture() -> Fixture {
-    fixture_with(None)
+    fixture_with(Some(Durability::Os))
 }
 
 /// The same, its files committed as `durability` says.

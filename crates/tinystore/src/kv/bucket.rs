@@ -1248,7 +1248,11 @@ impl<V> fmt::Debug for All<V> {
 
 /// The values a reseal's commit seals again at most, and the bytes past which
 /// it takes no more, since each value may be a mebibyte.
+#[cfg(not(test))]
 const RESEAL_BATCH: (usize, usize) = (1000, 8 << 20);
+/// Fewer in tests, whose unoptimized cipher takes seconds for that many.
+#[cfg(test)]
+const RESEAL_BATCH: (usize, usize) = (1000, 1 << 20);
 
 /// One batch of a reseal: the live cells from `from` on, each an older key
 /// sealed opened and sealed with the sealing key, and how many it sealed with

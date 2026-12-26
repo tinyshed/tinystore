@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::engine::Kv;
-use crate::{Options, Store, TestClock};
+use crate::{Durability, Options, Store, TestClock};
 
 pub(crate) const SECOND: Duration = Duration::from_secs(1);
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
@@ -21,7 +21,9 @@ pub(crate) struct Fixture {
     pub(crate) dir: tempfile::TempDir,
 }
 
-/// A store without background work, on a clock the test moves.
+/// A store without background work, on a clock the test moves. Its commits
+/// don't wait for the disk, which took most of these tests' time: a test about
+/// that opens a store of its own.
 pub(crate) fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
@@ -30,7 +32,12 @@ pub(crate) fn fixture() -> Fixture {
 }
 
 fn open(dir: &tempfile::TempDir, clock: &Arc<TestClock>) -> Store {
-    let options = Options { clock: Some(clock.clone()), background: false, ..Options::default() };
+    let options = Options {
+        clock: Some(clock.clone()),
+        background: false,
+        durability: Some(Durability::Os),
+        ..Options::default()
+    };
     Store::open(dir.path(), options).unwrap()
 }
 
