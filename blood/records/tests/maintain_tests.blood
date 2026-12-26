@@ -104,7 +104,7 @@ fn Fixture.crash_image(f: Fixture) -> std.r#test.TempDir needs { std.sys.Fs, std
     let image = std.r#test.TempDir.with_prefix("crash")?
     errdefer std.r#test.TempDir.close_quiet(move image)
     let files: Vec<str> = ["records.db", "records.db-wal"]
-    for name in files { std.sys.Fs.write("${image.path()}/$name", std.sys.Fs.read("${f.home.dir.path()}/$name")?)? }
+    for name in files { std.sys.Fs.write("${image.path()}/$name", std.sys.Fs.read("${f.home.store.path()}/$name")?)? }
     image
 }
 

@@ -34,6 +34,12 @@ pub fn File.open<W: std.Portable + std.Storable, R: std.Portable + std.Storable>
     }
 }
 
+/// Whether both are the same open file: two stores never have one between them,
+/// since a store locks its folder.
+pub fn File.is_same<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(file: File<W, R>, other: File<W, R>) -> bool {
+    file.path == other.path
+}
+
 pub fn File.close<W: std.Portable + std.Storable, R: std.Portable + std.Storable>(move file: File<W, R>) needs { Lib } {
     let File { line, writer, readers, checkpoints, .. } = move file
     line.close()

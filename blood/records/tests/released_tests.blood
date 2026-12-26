@@ -26,7 +26,7 @@ priv fn with_file(name: str) -> Fixture needs { std.sys.Fs, std.sys.Env, std.sys
 }
 
 priv fn copy_file(store: store.Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write("${store.dir}/records.db", std.sys.Fs.read("records/testdata/$name")?)?
+    std.sys.Fs.write("${store.path()}/records.db", std.sys.Fs.read("records/testdata/$name")?)?
 }
 
 // contract: REC-04, NOT-12

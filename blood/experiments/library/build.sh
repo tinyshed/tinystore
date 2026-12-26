@@ -11,7 +11,7 @@ done
 # A linear type can't be shared between threads, and calls come from any thread.
 sed -i 's/^pub linear struct Kv /pub struct Kv /' $lane/kv/engine.blood
 cp -r $from/experiments/library/cabi $lane/
-printf 'Workspace { members: ["base", "sqlite", "store", "testing", "kv", "cabi"], toolchain: "0.0.21" }\n' > $lane/workspace.blood
+printf 'Workspace { members: ["base", "sqlite", "store", "testing", "kv", "cabi"], toolchain: "0.0.23" }\n' > $lane/workspace.blood
 cd $lane
 mkdir -p /work/library
 blood check cabi

@@ -37,6 +37,9 @@ pub fn Store.open(dir: str, options: Options) -> Store needs { std.sys.Fs, std.o
     Store { dir: dir.clone(), options, lock }
 }
 
+/// The folder the store is in.
+pub fn Store.path(store: Store) -> str { store.dir.clone() }
+
 /// Lets other programs in. Close the engines first.
 pub fn Store.close(move store: Store) needs { std.sys.Fs } {
     let Store { lock, .. } = move store

@@ -1,1 +1,1 @@
-Workspace { members: ["base", "sqlite", "store", "testing", "compress", "kv", "records", "metrics", "search", "bench"], toolchain: "0.0.21" }
+Workspace { members: ["base", "sqlite", "store", "testing", "compress", "kv", "records", "metrics", "search", "bench"], toolchain: "0.0.23" }

@@ -60,7 +60,6 @@ fn Tx.read<T>(mut tx: Tx, scope: Scope, look: (mut sqlite.Connection) -> Result<
 /// And refuses everything once SQLite ended the transaction, which it does by
 /// itself after some errors: a write would be saved right away, on its own.
 priv fn Tx.check(tx: Tx, kv: Kv) needs { sqlite.Lib } fails { base.Error } {
-    // Two open stores never have the same file, since a store locks its folder.
-    if tx.kv.file.path != kv.file.path { fail base.Error.new(.Invalid, "a call in a transaction of another store") }
+    if !tx.kv.file.is_same(kv.file) { fail base.Error.new(.Invalid, "a call in a transaction of another store") }
     if !tx.c.in_transaction() { fail base.Error.new(.Invalid, "the transaction has ended after an error") }
 }

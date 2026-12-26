@@ -41,7 +41,7 @@ for package in $packages; do
     tar -C "$source" --exclude=sqlite3.c -cf - . | tar -C "$to/$package" -xf -
     members="$members\"$package\", "
 done
-printf 'Workspace { members: [%s], toolchain: "0.0.21" }\n' "${members%, }" > "$to/workspace.blood"
+printf 'Workspace { members: [%s], toolchain: "0.0.23" }\n' "${members%, }" > "$to/workspace.blood"
 cp "$from/bandage.toml" "$to/"
 if [ "$lane" = all ]; then cat "$from/bandage-engines.toml" >> "$to/bandage.toml"; fi
 cd "$to"

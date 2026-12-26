@@ -85,3 +85,20 @@ or give the time as an argument.
 with "unsupported link: generic_in_concrete" for every function near it.
 **Way round:** none that keeps the shape. It cost us a faster way to wake the
 callers of a commit, see `gaps.md`.
+
+## 0.0.23, 25 December 2026
+
+The night was on 0.0.21. Two releases later:
+
+- **0.0.21 and 0.0.22 compiled some nested loops wrongly** (their #4872): an index that an
+  outer loop carries on into a bound that grew. I looked at every loop whose start
+  is another loop's index, seven of them, and none is like that.
+- **Private fields of another package can't be read any more.** 0.0.21 let us, in three
+  places. Now there are `File.is_same` and `Store.path`.
+- **Nothing else changed for us.** The 604 tests pass, lint is clean, the library works in Bun, the
+  file formats are the same, and the speed is too, within the noise of a short run.
+- **Alpine is still refused** as a shared library, on their main branch too.
+- **Still open there, and worth watching**: `?` on a `Result` inside `try … catch`, in a
+  function that itself returns a `Result`, skips the `catch` (#5452). We have no such place:
+  the three functions that come near have no `catch`.
+- `experiments/bsqlite` stays on 0.0.21, whose sources it is built from.
