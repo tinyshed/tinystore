@@ -102,3 +102,9 @@ The night was on 0.0.21. Two releases later:
   function that itself returns a `Result`, skips the `catch` (#5452). We have no such place:
   the three functions that come near have no `catch`.
 - `experiments/bsqlite` stays on 0.0.21, whose sources it is built from.
+
+## 0.0.24, 26 December 2026
+
+The port needed no change: the 604 tests pass, the library works in Bun on Linux, and the
+program is 1% smaller. Alpine is still refused, and #5452 and #5652, where a `?` goes past a
+`catch` without a word, are still open.
