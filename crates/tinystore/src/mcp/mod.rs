@@ -46,6 +46,7 @@ pub(crate) mod session;
 #[cfg(feature = "store")]
 mod store;
 pub(crate) mod tool;
+mod versions;
 
 #[doc(hidden)]
 pub mod given;

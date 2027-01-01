@@ -101,6 +101,29 @@ mod tests {
         assert_eq!(asked(dir.path(), missing)["result"]["isError"], true);
     }
 
+    // contract: MCP-11
+    #[test]
+    fn an_agent_of_2026_07_28_reads_a_value_with_no_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options { background: false, ..Options::default() }).unwrap();
+        store.bucket::<String>("flags").open().unwrap().set("beta", &"on".to_owned()).unwrap();
+        let modern = |method: &str, mut params: Value| {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            });
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+            asked(dir.path(), message)["result"].clone()
+        };
+        let found = modern("server/discover", json!({}));
+        assert_eq!(found["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "tinystore", "{found}");
+        let given = json!({ "name": "kv_get", "arguments": { "bucket": "flags", "key": "beta" } });
+        let got = modern("tools/call", given);
+        assert_eq!(got["resultType"], "complete", "{got}");
+        let value: Value = serde_json::from_str(got["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(value["value"], "on");
+    }
+
     #[test]
     fn a_bucket_and_a_queue_a_program_opened_from_its_database_are_read_with_that_database() {
         let dir = tempfile::tempdir().unwrap();

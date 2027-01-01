@@ -121,7 +121,7 @@ that they don't clash with yours:
 ## Slow calls and cancels
 
 Each call runs on a thread of its own, so a slow tool doesn't hold up the
-others. While one call runs, the server still answers `ping`, `tools/list` and
+others. While one call runs, the server still answers `tools/list`, `ping` and
 other calls (contract MCP-05). It writes each answer when its call finishes,
 and the host matches answers to calls by their ids. When stdin closes, `serve`
 waits for the calls that are still running and writes their answers.
@@ -208,13 +208,41 @@ mcp::server("dashbin", env!("CARGO_PKG_VERSION"))
   If you drop the future of `serve` while stdin is still open, its reading
   thread waits until the next line arrives or stdin closes.
 
+## Protocol versions
+
+The server speaks two generations of the protocol at once. You don't
+configure this, and your tools are the same in both:
+
+| Versions                                               | How a client opens                                                               |
+|--------------------------------------------------------|----------------------------------------------------------------------------------|
+| `2026-07-28`                                           | No handshake. Each request names its version and its client in its `_meta` field |
+| `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize`, which agrees on one version                                        |
+
+- The server reads the generation from each request alone. A client can ask
+  `server/discover` first and then use either generation, and every answer
+  has the form of its own request (contract MCP-11).
+- If a request names a version in `_meta` that the server doesn't speak, it
+  fails with the error `-32022`. The error lists the versions that the client
+  can use instead (contract MCP-12).
+- If `initialize` asks for a version that isn't in the table's second row, the
+  server answers `2025-11-25`. The client then decides whether it can go on
+  (contract MCP-13).
+- In `2026-07-28`, `tools/list` and `server/discover` tell the client how long
+  it may keep the answer. The server says `ttlMs: 0` and
+  `cacheScope: "private"`, so a client never keeps a list of tools from before
+  you changed `--write`.
+- The server takes one message per line. It refuses a JSON-RPC batch, which
+  only `2025-03-26` has.
+
 ## Limits and defaults
 
 | What                          | Value                                                          |
 |-------------------------------|----------------------------------------------------------------|
 | Transport                     | stdin and stdout, one JSON-RPC 2.0 message per line            |
-| Protocol version              | the client's, or `2025-06-18` when it names none               |
-| Methods                       | `initialize`, `ping`, `tools/list`, `tools/call`               |
+| Protocol versions             | `2026-07-28`, and `2024-11-05` to `2025-11-25`                 |
+| Methods in every version      | `tools/list`, `tools/call`                                     |
+| Methods in `2026-07-28` only  | `server/discover`                                              |
+| Methods in older versions     | `initialize`, `ping`                                           |
 | Calls that run at once        | no limit: a thread per blocking call, a future per awaited one |
 | A store tool's list           | 200 items at most, `logs` 50 by default                        |
 | `sql_query`'s rows            | 200 at most: a query that gives more is refused, not cut       |

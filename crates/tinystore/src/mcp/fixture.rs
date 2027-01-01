@@ -15,6 +15,17 @@ pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
+/// A request of `2026-07-28`, which names its version and its client in its
+/// `_meta`.
+pub(crate) fn modern(id: u64, method: &str, mut params: Value) -> Value {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "ExampleClient", "version": "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    request(id, method, params)
+}
+
 pub(crate) fn call(id: u64, name: &str, arguments: Value) -> Value {
     request(id, "tools/call", json!({ "name": name, "arguments": arguments }))
 }

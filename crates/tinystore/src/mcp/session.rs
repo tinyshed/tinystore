@@ -12,12 +12,10 @@ use serde_json::{Value, json};
 
 use super::given::meant;
 use super::tool::{Answer, Card, Mark};
+use super::versions::{self, Era, Refusal};
 use crate::cancel::Tokens;
 use crate::text::panic_message;
 use crate::{CancellationToken, Error, Result};
-
-/// The protocol's version this server speaks when a client names none.
-const PROTOCOL: &str = "2025-06-18";
 
 /// What a server says of itself, and its allow list as the program's
 /// `--write` gave it.
@@ -58,6 +56,8 @@ pub(crate) enum Asked {
 /// A call under way.
 pub(crate) struct Call {
     id: Value,
+    /// The era its request came in, which its answer keeps.
+    era: Era,
     /// Where the tool's card is among the session's, and so its handler
     /// among the server's.
     pub(crate) tool: usize,
@@ -80,25 +80,38 @@ impl Session {
         }
         let message: Value = match serde_json::from_str(line) {
             Ok(message) => message,
-            Err(error) => return Asked::Answer(Some(failure(Value::Null, -32700, &format!("not JSON: {error}")))),
+            Err(error) => return refused(&Value::Null, Refusal::unread(format!("not JSON: {error}"))),
         };
+        if !message.is_object() {
+            let why = "a line is one JSON-RPC message, an object; a batch is not taken";
+            return refused(&Value::Null, Refusal::request(why.to_owned()));
+        }
         let method = message.get("method").and_then(Value::as_str);
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = message.get("id").cloned() else {
+        let params = message.get("params").unwrap_or(&Value::Null);
+        let Some(id) = message.get("id") else {
+            // read alike in both eras: a notification's _meta need not name a version
             if method == Some("notifications/cancelled") {
-                self.cancel(&params);
+                self.cancel(params);
             }
             return Asked::Answer(None);
         };
-        let result = match method {
-            Some("initialize") => self.initialized(&params),
-            Some("ping") => json!({}),
-            Some("tools/list") => self.listed(),
-            Some("tools/call") => return self.call(id, &params),
-            Some(other) => return Asked::Answer(Some(failure(id, -32601, &format!("no method {other}")))),
-            None => return Asked::Answer(Some(failure(id, -32600, "a request names its method"))),
+        self.requested(id, method, params).unwrap_or_else(|refusal| refused(id, refusal))
+    }
+
+    /// What a request asks, answered by the rules of its own era.
+    fn requested(&self, id: &Value, method: Option<&str>, params: &Value) -> Result<Asked, Refusal> {
+        let method = method.ok_or_else(|| Refusal::request("a request names its method".to_owned()))?;
+        let era = Era::of(method, params)?;
+        let result = match (era, method) {
+            (_, "tools/call") => return self.call(id, era, params),
+            (Era::Legacy, "tools/list") => self.listed(),
+            (Era::Legacy, "initialize") => self.initialized(params),
+            (Era::Legacy, "ping") => json!({}),
+            (Era::Modern, "tools/list") => cacheable(self.listed()),
+            (Era::Modern, "server/discover") => cacheable(self.discovered()),
+            (_, other) => return Err(Refusal::method(other)),
         };
-        Asked::Answer(Some(answer(id, result)))
+        Ok(Asked::Answer(Some(self.answer(id, era, result))))
     }
 
     /// The answer to a call whose handler has returned, or panicked, which
@@ -113,7 +126,7 @@ impl Session {
         let answered = ran.unwrap_or_else(|panicked| {
             Err(format!("{} panicked: {}", self.cards[call.tool].name, panic_message(&*panicked)).into())
         });
-        Some(answer(call.id, called(answered)))
+        Some(self.answer(&call.id, call.era, called(answered)))
     }
 
     /// A call that leaves unanswered, its future dropped once it was
@@ -140,13 +153,37 @@ impl Session {
     }
 
     fn initialized(&self, params: &Value) -> Value {
-        let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL);
         json!({
-            "protocolVersion": version,
+            "protocolVersion": versions::agreed(params),
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": self.setup.name, "version": self.setup.version },
+            "serverInfo": self.named(),
             "instructions": self.instructions(),
         })
+    }
+
+    /// What `server/discover` answers. Its versions are those a request may
+    /// name in its `_meta`; the older ones are agreed in `initialize`.
+    fn discovered(&self) -> Value {
+        json!({
+            "supportedVersions": versions::MODERN,
+            "capabilities": { "tools": {} },
+            "instructions": self.instructions(),
+        })
+    }
+
+    /// The server's name and version, as both eras say who answers.
+    fn named(&self) -> Value {
+        json!({ "name": self.setup.name, "version": self.setup.version })
+    }
+
+    /// The answer to a request. A modern one's result says that it is whole,
+    /// and who gave it, since no handshake told its client.
+    fn answer(&self, id: &Value, era: Era, mut result: Value) -> Value {
+        if era == Era::Modern {
+            result["resultType"] = json!("complete");
+            result["_meta"] = json!({ "io.modelcontextprotocol/serverInfo": self.named() });
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "result": result })
     }
 
     /// The program's instructions, and which tools change anything: a model
@@ -174,36 +211,64 @@ impl Session {
     }
 
     /// A call to run, or why the tool is refused, answered at once as the
-    /// tool's own error.
-    fn call(&self, id: Value, params: &Value) -> Asked {
+    /// tool's own error. A modern call of no tool is the protocol's error, as
+    /// the specification has it; a legacy one stays the tool's, as released
+    /// servers answer it.
+    fn call(&self, id: &Value, era: Era, params: &Value) -> Result<Asked, Refusal> {
+        if era == Era::Modern {
+            check_call(params)?;
+        }
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         let refused = match self.cards.iter().position(|card| card.name == name) {
+            None if era == Era::Modern => return Err(Refusal::params(format!("Unknown tool: {name}"))),
             None => format!("no tool {name}"),
             Some(tool) if !self.offers(&self.cards[tool]) => {
                 let (does, program) = (self.cards[tool].mark.verb(), &self.setup.name);
                 format!("{name} {does}, and {program} mcp was not started with --write {name}")
             }
-            Some(tool) => return self.started(id, tool, params),
+            Some(tool) => return self.started(id, era, tool, params),
         };
-        Asked::Answer(Some(answer(id, called(Err(refused.into())))))
+        Ok(Asked::Answer(Some(self.answer(id, era, called(Err(refused.into()))))))
     }
 
     /// The call of `tool`, under way from now; refused while a call of the
     /// same id still is, since their answers could not be told apart.
-    fn started(&self, id: Value, tool: usize, params: &Value) -> Asked {
+    fn started(&self, id: &Value, era: Era, tool: usize, params: &Value) -> Result<Asked, Refusal> {
         // only the thread that reads the messages starts a call, so none takes the id between
         if self.running.holds(&id.to_string()) {
-            let still = format!("a call of id {id} is still running");
-            return Asked::Answer(Some(failure(id, -32600, &still)));
+            return Err(Refusal::request(format!("a call of id {id} is still running")));
         }
         let token = self.running.start(id.to_string());
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-        Asked::Call(Call { id, tool, arguments, token })
+        Ok(Asked::Call(Call { id: id.clone(), era, tool, arguments, token }))
     }
 }
 
-fn answer(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+fn refused(id: &Value, refusal: Refusal) -> Asked {
+    Asked::Answer(Some(refusal.answer(id)))
+}
+
+/// Refuses a modern call whose shape is not the specification's, before any
+/// tool is looked for.
+fn check_call(params: &Value) -> Result<(), Refusal> {
+    if !params.get("name").is_some_and(Value::is_string) {
+        return Err(Refusal::params("tools/call takes name, a string".to_owned()));
+    }
+    if params.get("arguments").is_some_and(|arguments| !arguments.is_object()) {
+        return Err(Refusal::params("tools/call takes arguments, an object".to_owned()));
+    }
+    Ok(())
+}
+
+/// A modern result a client may keep, with the hints the specification
+/// requires of it. It is stale at once, since the same command started again
+/// with another `--write` offers other tools, and a list kept past that
+/// would hide them; and it is one person's, since instructions may name a
+/// directory of theirs.
+fn cacheable(mut result: Value) -> Value {
+    result["ttlMs"] = json!(0);
+    result["cacheScope"] = json!("private");
+    result
 }
 
 /// A tool's answer as text, or what went wrong as the tool's own error.
@@ -212,10 +277,6 @@ fn called(answered: Answer) -> Value {
         Ok(answer) => json!({ "content": [{ "type": "text", "text": answer.to_string() }] }),
         Err(why) => json!({ "content": [{ "type": "text", "text": why.to_string() }], "isError": true }),
     }
-}
-
-fn failure(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
 /// Names as English joins them: `a`, `a and b`, `a, b and c`.

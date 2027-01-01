@@ -7,7 +7,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
 use super::*;
-use crate::mcp::fixture::{answering, call, cancelled, request};
+use crate::mcp::fixture::{answering, call, cancelled, modern, request};
 use crate::testing::PATIENCE;
 
 /// A server awaited on a task of the test's runtime: each message goes in
@@ -97,6 +97,38 @@ async fn an_awaited_server_answers_a_ping_while_a_slow_call_awaits_and_drops_a_c
     arrived(&mut drops).await; // the slow call's future was dropped
     server.send(&request(4, "ping", json!({})));
     assert_eq!(server.next().await["id"], 4);
+    assert_eq!(server.close().await, Vec::<Value>::new(), "the cancelled call got no answer");
+}
+
+// contract: MCP-08
+// contract: MCP-11
+#[tokio::test]
+async fn an_awaited_server_answers_both_eras_and_drops_a_cancelled_modern_calls_future() {
+    let ((started, mut starts), (dropped, mut drops)) = (unbounded_channel(), unbounded_channel());
+    let slow = Tool::reads("slow_read", "Awaits until it is cancelled.", object(), move |_, _| {
+        let (started, dropped) = (started.clone(), Dropped(dropped.clone()));
+        async move {
+            let _dropped = dropped;
+            started.send(()).ok();
+            std::future::pending().await
+        }
+    });
+    let listed = Tool::reads("dashboards_list", "The project's dashboards.", object(), |_, _| async { Ok(json!([])) });
+    let mut server = Awaited::start(server("dashbin", "1.4.0").tool(slow).tool(listed));
+    server.send(&modern(1, "tools/call", json!({ "name": "slow_read" })));
+    arrived(&mut starts).await;
+
+    server.send(&modern(2, "server/discover", json!({})));
+    assert_eq!(server.next().await["result"]["supportedVersions"], json!(["2026-07-28"]));
+    server.send(&modern(3, "tools/call", json!({ "name": "dashboards_list" })));
+    let called = server.next().await;
+    assert_eq!((&called["id"], &called["result"]["resultType"]), (&json!(3), &json!("complete")), "{called}");
+    server.send(&call(4, "dashboards_list", json!({})));
+    let called = server.next().await;
+    assert_eq!((&called["id"], called["result"].get("resultType")), (&json!(4), None), "{called}");
+
+    server.send(&cancelled(1));
+    arrived(&mut drops).await; // the slow call's future was dropped
     assert_eq!(server.close().await, Vec::<Value>::new(), "the cancelled call got no answer");
 }
 

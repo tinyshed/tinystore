@@ -1,8 +1,9 @@
 //! The server: JSON-RPC 2.0 a line on stdin, an answer a line on stdout,
 //! flushed at once, since an agent's host waits for each. It answers
-//! `initialize`, `ping`, `tools/list` and `tools/call`, and a notification
-//! with nothing. A tool that writes or removes is offered, and runs, only
-//! when the allow list names it.
+//! `tools/list` and `tools/call`, `initialize` and `ping` of the protocol's
+//! versions up to `2025-11-25`, and `server/discover` of `2026-07-28`, and a
+//! notification with nothing. A tool that writes or removes is offered, and
+//! runs, only when the allow list names it.
 //!
 //! What each message asks and what is answered is the session's. Here each
 //! call runs on a thread of its own, scoped to `serve`, so that a `ping` or

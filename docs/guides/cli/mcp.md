@@ -12,7 +12,10 @@ claude mcp add tinystore -- tinystore mcp ./data --write kv_set,jobs_add
 ```
 
 Any MCP client takes it the same way: the command is `tinystore`, its
-arguments `mcp` and the store's directory.
+arguments `mcp` and the store's directory. The server speaks version
+`2026-07-28` of the protocol and the older ones from `2024-11-05` on, so you
+don't choose one: [Protocol versions](mcp-server.md#protocol-versions) has the
+details.
 
 ## Tools
 
