@@ -55,6 +55,18 @@ fn a_given_statement_makes_no_temporary_object_on_the_connection_it_shares() {
 }
 
 #[test]
+fn a_given_statement_writes_no_table_an_index_keeps_for_itself() {
+    let (_dir, file) = open();
+    write_given(&file, "create virtual table words using fts5(body)").unwrap();
+    write_given(&file, "insert into words (body) values ('a lamp')").unwrap();
+    for text in ["update words_data set block = zeroblob(40)", "delete from words_idx", "drop table words_content"] {
+        let Err(refused) = write_given(&file, text) else { panic!("{text}: it ran") };
+        assert_eq!(refused.kind(), ErrorKind::Invalid, "{text}: {refused}");
+    }
+    assert_eq!(read_given(&file, "select count(*) from words where words match 'lamp'").unwrap(), 1);
+}
+
+#[test]
 fn a_given_statement_writes_no_page_of_its_file() {
     let (_dir, file) = open();
     write_given(&file, "insert into orders (total) values (70)").unwrap();

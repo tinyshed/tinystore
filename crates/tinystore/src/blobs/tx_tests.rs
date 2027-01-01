@@ -196,13 +196,8 @@ fn bytes_whose_commit_failed_with_its_outcome_unknown_stay_until_maintenance_fin
     let unknown = db.tx(|tx| -> Result<()> {
         let files = tx.with(&packages);
         files.put("stripe-1.0.0.js", bytes(PACKAGE))?;
-        // SQLite rolls the commit back and fails it, as it may one the disk
-        // failed; the hook takes the place of the writer's own for good
-        let refused = std::sync::atomic::AtomicBool::new(false);
-        files.tx.call(|raw| {
-            let refuse_once = move || !refused.swap(true, std::sync::atomic::Ordering::SeqCst);
-            raw.commit_hook(Some(refuse_once)).map_err(|error| crate::sqlite::sql_error("a commit hook", error))
-        })
+        crate::sqlite::refuse_the_next_commit();
+        Ok(())
     });
     assert_eq!(unknown.unwrap_err().kind(), ErrorKind::OutcomeUnknown);
     assert!(packages.get("stripe-1.0.0.js").unwrap().is_none(), "no row names them");

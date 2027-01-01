@@ -14,7 +14,7 @@
 use std::fmt;
 
 use rusqlite::ToSql;
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, ValueRef};
 use serde::Serialize;
 use serde::ser::{self, Impossible};
 
@@ -50,14 +50,15 @@ impl Value {
 }
 
 impl ToSql for Value {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed(match self {
+    fn to_sql(&self, to: Assign<'_>) -> rusqlite::Result<()> {
+        let bound = match self {
             Value::Null => ValueRef::Null,
             Value::Integer(n) => ValueRef::Integer(*n),
             Value::Real(x) => ValueRef::Real(*x),
             Value::Text(text) => ValueRef::Text(text.as_bytes()),
             Value::Blob(bytes) => ValueRef::Blob(bytes),
-        }))
+        };
+        bound.to_sql(to)
     }
 }
 

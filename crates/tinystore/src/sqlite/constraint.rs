@@ -25,7 +25,7 @@ fn broken(failure: &rusqlite::Error) -> Vec<(&'static str, String)> {
     let rusqlite::Error::SqliteFailure(code, message) = failure else {
         return Vec::new();
     };
-    let kind = match code.extended_code {
+    let kind = match code.extended_code.get() {
         ffi::SQLITE_CONSTRAINT_UNIQUE => "unique",
         ffi::SQLITE_CONSTRAINT_PRIMARYKEY | ffi::SQLITE_CONSTRAINT_ROWID => "primaryKey",
         ffi::SQLITE_CONSTRAINT_NOTNULL => "notNull",
@@ -70,7 +70,7 @@ mod tests {
     use super::*;
 
     fn failure(extended_code: i32, message: &str) -> rusqlite::Error {
-        let code = rusqlite::ffi::Error { code: rusqlite::ErrorCode::ConstraintViolation, extended_code };
+        let code = rusqlite::ffi::Error::new(extended_code);
         rusqlite::Error::SqliteFailure(code, Some(message.to_owned()))
     }
 

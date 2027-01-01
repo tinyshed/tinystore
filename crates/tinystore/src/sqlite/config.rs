@@ -31,6 +31,9 @@ pub(crate) struct Config {
     /// Prepared statements each connection keeps, the least recently used
     /// closed first.
     pub(crate) statements: usize,
+    /// Whether a long read looks, as it runs, for its call's cancel: always,
+    /// but in a test of what stops a read between two looks.
+    pub(crate) looks_for_cancels: bool,
     /// How long a statement waits for another process's lock.
     pub(crate) busy_timeout: Duration,
     pub(crate) group: GroupLimits,
@@ -86,6 +89,7 @@ impl Default for Config {
             reader_idle: Duration::from_secs(60),
             reader_patience: Duration::from_secs(10),
             statements: 32,
+            looks_for_cancels: true,
             busy_timeout: Duration::from_secs(5),
             group: GroupLimits::default(),
             keep_wal: false,

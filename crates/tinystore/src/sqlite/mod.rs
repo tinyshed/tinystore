@@ -37,6 +37,7 @@ mod drafts;
 mod file;
 mod given;
 mod group;
+mod inserted;
 mod memory;
 mod migrate;
 mod moment;
@@ -61,6 +62,8 @@ pub(crate) use config::Join;
 pub(crate) use config::{CatchUp, Config, GroupLimits};
 #[cfg(any(feature = "kv", all(feature = "blobs", feature = "client")))]
 pub(crate) use connection::read_file;
+#[cfg(test)]
+pub(crate) use connection::refuse_the_next_commit;
 pub(crate) use connection::{
     disk_full, execute_cached, given_sql_error, query_cached, quote_ident, read_copy, sql_error, unheard_warnings,
 };
@@ -70,6 +73,7 @@ pub(crate) use drafts::Drafts;
 pub(crate) use file::Switch;
 pub(crate) use file::{Begun, File, Mark, a_copy_takes_no_transaction, in_a_transaction, refuse_when_rolled_back};
 pub(crate) use given::given;
+pub(crate) use inserted::watching as watching_inserts;
 #[cfg(test)]
 pub(crate) use memory::used as memory_used;
 pub(crate) use migrate::Migration;

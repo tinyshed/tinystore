@@ -160,14 +160,14 @@ impl File {
             fs::create_dir_all(parent).map_err(|error| Error::io(path.display().to_string(), error))?;
         }
         let config = Arc::new(Config { keep_wal: config.keep_wal || observer.is_some(), ..config });
-        let writer = connection::open(&path, &config, Role::Writer)?;
+        let mut writer = connection::open(&path, &config, Role::Writer)?;
         let capture = observer
             .as_ref()
-            .map(|observer| Capture::open(&path, &writer, Arc::clone(observer), &config).map(Arc::new))
+            .map(|observer| Capture::open(&path, &mut writer, Arc::clone(observer), &config).map(Arc::new))
             .transpose()?;
         let checkpoints = Arc::new(match &capture {
             Some(_) => Checkpoints::none(&path, &config),
-            None => Checkpoints::of(&path, &config, &writer),
+            None => Checkpoints::of(&path, &config, &mut writer)?,
         });
         let writer = Arc::new(Mutex::new(writer));
         if let Some(observer) = &observer {
@@ -976,11 +976,11 @@ impl Switch {
         };
         let describe = self.path.display().to_string();
         let config = Config { keep_wal: true, ..(*self.config).clone() };
-        let writer = connection::open(&self.path, &config, Role::Writer)?;
+        let mut writer = connection::open(&self.path, &config, Role::Writer)?;
         writer
             .query_row(TRUNCATE, [], |_| Ok(()))
             .map_err(|error| sql_error(format!("{describe}: the copy's last checkpoint"), error))?;
-        let capture = Capture::open(&self.path, &writer, Arc::clone(&observer), &self.config)?;
+        let capture = Capture::open(&self.path, &mut writer, Arc::clone(&observer), &self.config)?;
         let mut writing = lock(&held);
         *writing = writer;
         observer.writer(Arc::downgrade(&held));

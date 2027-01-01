@@ -1,7 +1,7 @@
 //! The rows of kv.db: one statement a step, each a named constant, and no
 //! vocabulary above a row's bucket, path, version, expiry and value.
 
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::value::Raw;
@@ -234,7 +234,7 @@ pub(crate) fn put(
     let (value, spill) = match raw {
         Raw::Bytes(bytes) if bytes.len() > SPILL => {
             execute(connection, INSERT_SPILLED, params![bytes], "a write: its large value")?;
-            (ToSqlOutput::Borrowed(ValueRef::Null), Some(connection.last_insert_rowid()))
+            (ValueRef::Null, Some(connection.last_insert_rowid()))
         }
         raw => (in_the_cell(raw), None),
     };
@@ -266,12 +266,12 @@ pub(crate) fn set(
 }
 
 /// A value as its cell holds it, when it does not spill.
-fn in_the_cell(raw: &Raw) -> ToSqlOutput<'_> {
-    ToSqlOutput::Borrowed(match raw {
+fn in_the_cell(raw: &Raw) -> ValueRef<'_> {
+    match raw {
         Raw::Bytes(bytes) => ValueRef::Blob(bytes),
         Raw::Int(int) => ValueRef::Integer(*int),
         Raw::None => ValueRef::Null,
-    })
+    }
 }
 
 /// Deletes a cell and the row its value spilled to.

@@ -85,7 +85,7 @@ thread_local! {
 }
 
 /// Has `connection` refuse what a given statement may not do.
-pub(super) fn guard(connection: &Connection) -> rusqlite::Result<()> {
+pub(super) fn guard(connection: &mut Connection) -> rusqlite::Result<()> {
     connection.authorizer(Some(authorize))
 }
 

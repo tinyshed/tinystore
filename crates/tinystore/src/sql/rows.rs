@@ -184,9 +184,7 @@ pub(crate) fn step(
 /// other way to read it, so its panic is caught here.
 pub(super) fn named_columns(statement: &Statement<'_>) -> Result<(Vec<String>, Vec<Holds>)> {
     let named = catch_unwind(AssertUnwindSafe(|| {
-        let named = statement.columns();
-        let columns = named.iter().map(|column| column.name().to_owned()).collect();
-        (columns, named.iter().map(|column| Holds::declared(column.decl_type())).collect())
+        statement.columns().map(|column| (column.name().to_owned(), Holds::declared(column.decl_type()))).unzip()
     }));
     named.map_err(|_| Error::invalid(NOT_UTF8))
 }

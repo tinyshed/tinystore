@@ -6,8 +6,8 @@
 pub(crate) struct TextBytes<'a>(pub(crate) &'a [u8]);
 
 impl rusqlite::ToSql for TextBytes<'_> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(self.0)))
+    fn to_sql(&self, to: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        rusqlite::types::ValueRef::Text(self.0).to_sql(to)
     }
 }
 

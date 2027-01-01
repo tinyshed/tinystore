@@ -201,11 +201,11 @@ impl Capture {
     /// the observer's last position, before any write.
     pub(crate) fn open(
         path: &Path,
-        writer: &Connection,
+        writer: &mut Connection,
         observer: Arc<dyn Observe>,
         config: &Config,
     ) -> Result<Capture> {
-        writer.wal_hook(Some(remember_the_end));
+        hook_wal(writer).map_err(|error| sql_error(format!("{}: its WAL", path.display()), error))?;
         let state =
             State { file: None, at: Position::default(), checkpointed: 0, restart_expected: true, restart_from: 0 };
         let (wal, broken) = (wal_of(path), AtomicBool::new(false));
@@ -403,8 +403,8 @@ impl Capture {
 /// Hooks a writer no capture keeps, a copy's applier: each commit leaves
 /// where the WAL ends for [`take_wal_end`], and SQLite's own checkpoints stop,
 /// the writer's to run.
-pub(crate) fn hook_wal(writer: &Connection) {
-    writer.wal_hook(Some(remember_the_end));
+pub(crate) fn hook_wal(writer: &mut Connection) -> rusqlite::Result<()> {
+    writer.wal_hook(Some(remember_the_end))
 }
 
 /// Where the WAL ended after the commit this thread made last, once.
@@ -468,7 +468,7 @@ fn open_once<'a>(file: &'a mut Option<fs::File>, wal: &Path) -> Result<&'a mut f
 /// The writer's WAL hook: it runs inside each commit, on the committing
 /// thread, and only remembers where the WAL ends. Installing it is what
 /// turns SQLite's own checkpoints off.
-fn remember_the_end(_: &Wal, frames: c_int) -> rusqlite::Result<()> {
+fn remember_the_end(_: &mut Wal, frames: c_int) -> rusqlite::Result<()> {
     WAL_END.set(u32::try_from(frames).ok());
     Ok(())
 }

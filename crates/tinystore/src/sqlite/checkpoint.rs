@@ -91,9 +91,9 @@ pub(crate) struct Checkpoints {
 impl Checkpoints {
     /// The checkpoints of the file at `path`, whose `writer` keeps none of
     /// SQLite's own from here on.
-    pub(crate) fn of(path: &Path, config: &Arc<Config>, writer: &Connection) -> Checkpoints {
-        hook_wal(writer);
-        Checkpoints::new(path, config, true)
+    pub(crate) fn of(path: &Path, config: &Arc<Config>, writer: &mut Connection) -> crate::Result<Checkpoints> {
+        hook_wal(writer).map_err(|error| super::sql_error(path.display().to_string(), error))?;
+        Ok(Checkpoints::new(path, config, true))
     }
 
     /// Checkpoints that never run: a copy's, and those of a file whose

@@ -66,9 +66,8 @@ const SCHEMA_VERSION: &str = "select count(*) from sqlite_schema";
 /// on one rather than fail, so its panic is caught here.
 fn columns_of(prepared: &Statement<'_>) -> Result<Vec<Column>> {
     let columns = catch_unwind(AssertUnwindSafe(|| {
-        let named = prepared.columns();
-        named
-            .iter()
+        prepared
+            .columns()
             .map(|column| Column { name: column.name().to_owned(), declared: column.decl_type().map(str::to_owned) })
             .collect()
     }));

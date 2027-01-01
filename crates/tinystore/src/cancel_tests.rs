@@ -208,14 +208,13 @@ fn a_progress_handler_stops_only_the_thread_whose_call_was_cancelled() {
 #[test]
 fn a_cancel_interrupts_a_statement_between_the_progress_handlers_looks() {
     // contract: STORE-09
-    // The read takes its reader's progress handler away, as a statement that
-    // SQLite runs in one step never calls it: only the interrupt stops it.
-    let (_dir, file) = open(Config { readers: 1, ..Config::default() });
+    // The reader has no progress handler, as a statement that SQLite runs in
+    // one step never calls it: only the interrupt stops it.
+    let (_dir, file) = open(Config { readers: 1, looks_for_cancels: false, ..Config::default() });
     let token = CancellationToken::new();
     let (started, starting) = mpsc::channel();
     let answered = reading(&file, &token, move |file| {
         file.read(|connection| {
-            connection.progress_handler(0, None::<fn() -> bool>).map_err(|error| sql_error("no handler", error))?;
             started.send(()).unwrap();
             connection.query_row(SLOW, [], |row| row.get(0)).map_err(|error| sql_error("count", error))
         })
@@ -227,14 +226,8 @@ fn a_cancel_interrupts_a_statement_between_the_progress_handlers_looks() {
     assert_eq!(within(&answered, Duration::from_secs(5)).unwrap_err().kind(), ErrorKind::Cancelled);
 }
 
-/// What a reader's progress handler costs a long read, in turns: without the
-/// handler, with it and no token, under a token, under a token's timeout.
-///
-/// `cargo test --release -p tinystore --lib cancel::tests::what_the_progress_handler_costs -- --ignored --nocapture`
-#[test]
-#[ignore = "a timing, run by hand"]
-fn what_the_progress_handler_costs() {
-    let (_dir, file) = open(Config { readers: 1, ..Config::default() });
+/// Half a million rows for a scan.
+fn fill(file: &File) {
     file.transaction(|tx| {
         tx.execute_batch(
             "create table t (id integer primary key, v text not null);
@@ -245,6 +238,19 @@ fn what_the_progress_handler_costs() {
         .map_err(|error| sql_error("fill t", error))
     })
     .unwrap();
+}
+
+/// What a reader's progress handler costs a long read, in turns: without the
+/// handler, with it and no token, under a token, under a token's timeout.
+///
+/// `cargo test --release -p tinystore --lib cancel::tests::what_the_progress_handler_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn what_the_progress_handler_costs() {
+    let (_dir, file) = open(Config { readers: 1, ..Config::default() });
+    let (_other, unlooking) = open(Config { readers: 1, looks_for_cancels: false, ..Config::default() });
+    fill(&file);
+    fill(&unlooking);
     let reads = [
         (
             "a count to 2M",
@@ -253,26 +259,10 @@ fn what_the_progress_handler_costs() {
         ("a scan of 500k rows", "select sum(length(v)) from t where v like '%7%'"),
     ];
     for (named, sql) in reads {
-        let without = |file: &File| {
-            file.read(|connection| {
-                let handler = |on: bool| {
-                    let installed = if on {
-                        connection.progress_handler(super::STEPS, Some(super::stopped))
-                    } else {
-                        connection.progress_handler(0, None::<fn() -> bool>)
-                    };
-                    installed.map_err(|error| sql_error("handler", error))
-                };
-                handler(false)?;
-                let counted = connection.query_row(sql, [], |row| row.get::<_, i64>(0));
-                handler(true)?;
-                counted.map_err(|error| sql_error("count", error))
-            })
-        };
         let token = CancellationToken::new();
         let timeout = CancellationToken::timeout(Duration::from_secs(3600));
         let ways: [(&str, &dyn Fn() -> Result<i64>); 4] = [
-            ("no handler", &|| without(&file)),
+            ("no handler", &|| count(&unlooking, sql)),
             ("handler, no token", &|| count(&file, sql)),
             ("handler, a token", &|| token.run(|| count(&file, sql))),
             ("handler, a timeout", &|| timeout.run(|| count(&file, sql))),

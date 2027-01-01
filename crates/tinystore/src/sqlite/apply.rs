@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 
 use super::capture::{self, Position};
 use super::checkpoint::{HARD, restart, restart_again_at};
@@ -144,8 +145,8 @@ impl Applier {
     fn connection<'a>(&self, held: &'a mut Option<Connection>, page_size: u32) -> Result<&'a Connection> {
         if held.is_none() {
             let config = Config { page_size, durability: self.durability, keep_wal: true, ..Config::default() };
-            let connection = open(&self.path, &config)?;
-            capture::hook_wal(&connection);
+            let mut connection = open(&self.path, &config)?;
+            capture::hook_wal(&mut connection).map_err(|error| sql_error(self.path.display().to_string(), error))?;
             *held = Some(connection);
         }
         Ok(held.as_ref().expect("opened just above"))
@@ -184,6 +185,9 @@ fn open(path: &Path, config: &Config) -> Result<Connection> {
     }
     let connection = connection::open(path, config, Role::Writer)?;
     super::pages::refuse_without_dbpage(&connection, path)?;
+    connection
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+        .map_err(|error| sql_error(path.display().to_string(), error))?;
     Ok(connection)
 }
 

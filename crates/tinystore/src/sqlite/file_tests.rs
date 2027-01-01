@@ -785,8 +785,7 @@ fn what_a_write_asks_to_run_after_its_commit_runs_in_commit_order_and_never_afte
 
 /// Asks in `tx` to be told how its commit ended, whatever it was, and to run
 /// once it committed; where `refused`, SQLite rolls the commit back and fails
-/// it, as it may one the disk failed. The hook that refuses takes the place
-/// of the writer's own for good.
+/// it, as it may one the disk failed.
 #[cfg(all(feature = "blobs", feature = "sql"))]
 fn told_how_it_ended(tx: &Tx<'_>, told: &Arc<Mutex<Vec<String>>>, refused: bool) -> Result<()> {
     let (ended, committed) = (Arc::clone(told), Arc::clone(told));
@@ -795,9 +794,8 @@ fn told_how_it_ended(tx: &Tx<'_>, told: &Arc<Mutex<Vec<String>>>, refused: bool)
     if !refused {
         return Ok(());
     }
-    let once = std::sync::atomic::AtomicBool::new(false);
-    let refuse_once = move || !once.swap(true, std::sync::atomic::Ordering::SeqCst);
-    tx.commit_hook(Some(refuse_once)).map_err(|error| sql_error("a commit hook", error))
+    crate::sqlite::refuse_the_next_commit();
+    Ok(())
 }
 
 // contract: DUR-05

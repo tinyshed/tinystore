@@ -23,21 +23,21 @@ pub(crate) fn open(path: &Path, config: &Config, role: Role) -> Result<Connectio
     let what = || format!("{}: {} connection", path.display(), role.name());
     super::give_mutexes();
     warn_of_a_slow_build();
-    let connection = Connection::open_with_flags(path, flags(role)).map_err(|error| sql_error(what(), error))?;
+    let mut connection = Connection::open_with_flags(path, flags(role)).map_err(|error| sql_error(what(), error))?;
     connection.busy_timeout(config.busy_timeout).map_err(|error| sql_error(what(), error))?;
     connection.set_prepared_statement_cache_capacity(config.statements);
     match role {
         Role::Writer => {
-            let mode = configure_writer(&connection, config).map_err(|error| sql_error(what(), error))?;
+            let mode = configure_writer(&mut connection, config).map_err(|error| sql_error(what(), error))?;
             if !mode.eq_ignore_ascii_case("wal") {
                 return Err(Error::invalid(format!("{}: the journal mode is {mode}, not wal", what())));
             }
         }
-        Role::Reader => configure_reader(&connection, config).map_err(|error| sql_error(what(), error))?,
+        Role::Reader => configure_reader(&mut connection, config).map_err(|error| sql_error(what(), error))?,
     }
-    keep_to_its_file(&connection).map_err(|error| sql_error(what(), error))?;
+    keep_to_its_file(&mut connection).map_err(|error| sql_error(what(), error))?;
     if role == Role::Writer {
-        commit_only_through_commit(&connection).map_err(|error| sql_error(what(), error))?;
+        commit_only_through_commit(&mut connection).map_err(|error| sql_error(what(), error))?;
     }
     Ok(connection)
 }
@@ -56,7 +56,7 @@ pub(crate) fn open_joined(config: &Config) -> Result<Connection> {
     let mut names = Vec::new();
     super::give_mutexes();
     let mut open = || -> rusqlite::Result<Connection> {
-        let connection = Connection::open_with_flags(path, flags(Role::Reader))?;
+        let mut connection = Connection::open_with_flags(path, flags(Role::Reader))?;
         connection.busy_timeout(config.busy_timeout)?;
         connection.set_prepared_statement_cache_capacity(config.statements);
         for join in config.joins.iter().filter(|join| join.name != MAIN) {
@@ -66,8 +66,8 @@ pub(crate) fn open_joined(config: &Config) -> Result<Connection> {
             // each attached file has a cache of its own, which starts at SQLite's size
             connection.pragma_update(Some(join.name.as_str()), "cache_size", -i64::from(config.cache_kib))?;
         }
-        configure_reader(&connection, config)?;
-        keep_to_its_file(&connection)?;
+        configure_reader(&mut connection, config)?;
+        keep_to_its_file(&mut connection)?;
         Ok(connection)
     };
     let opened = open();
@@ -82,6 +82,16 @@ const MAIN: &str = "main";
 thread_local! {
     /// This thread runs the adapter's own commit, [`commit`].
     static COMMITTING: Cell<bool> = const { Cell::new(false) };
+    /// A test has the next commit of this thread rolled back.
+    #[cfg(test)]
+    static REFUSED_NEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Has SQLite roll back and fail the next commit this thread makes, as it may
+/// one the disk failed.
+#[cfg(test)]
+pub(crate) fn refuse_the_next_commit() {
+    REFUSED_NEXT.set(true);
 }
 
 /// Has `writer` refuse every commit but [`commit`]'s.
@@ -92,8 +102,14 @@ thread_local! {
 /// statement run after it would commit by itself, beside the writes that
 /// shared the transaction and were told it rolled back. With the hook such a
 /// statement fails instead, and writes nothing.
-fn commit_only_through_commit(writer: &Connection) -> rusqlite::Result<()> {
-    writer.commit_hook(Some(|| !COMMITTING.get()))
+fn commit_only_through_commit(writer: &mut Connection) -> rusqlite::Result<()> {
+    writer.commit_hook(Some(|| {
+        #[cfg(test)]
+        if REFUSED_NEXT.take() {
+            return true;
+        }
+        !COMMITTING.get()
+    }))
 }
 
 /// Commits the transaction open on `writer`.
@@ -108,7 +124,7 @@ pub(crate) fn commit(writer: &Connection) -> rusqlite::Result<()> {
 /// each other, and its settings: no statement attaches another, the store's
 /// own included, and a statement the store was
 /// given changes nothing the connection's next user would meet.
-fn keep_to_its_file(connection: &Connection) -> rusqlite::Result<()> {
+fn keep_to_its_file(connection: &mut Connection) -> rusqlite::Result<()> {
     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     given::guard(connection)
 }
@@ -169,7 +185,7 @@ const PAGES: &str = "pragma page_count";
 const INCREMENTAL_AT_FIRST_WRITE: &str = "pragma auto_vacuum = incremental";
 
 /// Sets the writer up and says the journal mode the file is in.
-fn configure_writer(connection: &Connection, config: &Config) -> rusqlite::Result<String> {
+fn configure_writer(connection: &mut Connection, config: &Config) -> rusqlite::Result<String> {
     // page_size and auto_vacuum take effect only before the first table, so
     // they come first.
     connection.pragma_update(None, "page_size", config.page_size)?;
@@ -195,14 +211,21 @@ fn configure_writer(connection: &Connection, config: &Config) -> rusqlite::Resul
         connection.pragma_update(None, "checkpoint_fullfsync", true)?;
     }
     configure_shared(connection, config)?;
+    // A table of fts5 is kept in tables of its own beside it, which a program
+    // may name: a row written there by hand breaks the index, and has run past
+    // SQLite's buffers. A copy's writer turns it off, to write whole pages.
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    super::inserted::hook(connection)?;
     Ok(mode)
 }
 
-fn configure_reader(connection: &Connection, config: &Config) -> rusqlite::Result<()> {
+fn configure_reader(connection: &mut Connection, config: &Config) -> rusqlite::Result<()> {
     connection.pragma_update(None, "query_only", true)?;
     // A statement stops once the call stepping it was cancelled or timed out:
     // the handler reads the tokens of the thread that steps it, its caller's.
-    connection.progress_handler(crate::cancel::STEPS, Some(crate::cancel::stopped))?;
+    if config.looks_for_cancels {
+        connection.progress_handler(crate::cancel::STEPS, Some(crate::cancel::stopped))?;
+    }
     configure_shared(connection, config)
 }
 
@@ -355,7 +378,7 @@ fn kind_of(failure: &rusqlite::ffi::Error, plain: ErrorKind) -> ErrorKind {
     use rusqlite::ffi;
     let held = [ffi::SQLITE_CONSTRAINT_UNIQUE, ffi::SQLITE_CONSTRAINT_PRIMARYKEY, ffi::SQLITE_CONSTRAINT_ROWID];
     match failure.code {
-        ErrorCode::ConstraintViolation if held.contains(&failure.extended_code) => ErrorKind::Conflict,
+        ErrorCode::ConstraintViolation if held.contains(&failure.extended_code.get()) => ErrorKind::Conflict,
         ErrorCode::ConstraintViolation => ErrorKind::Invalid,
         ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => ErrorKind::Unavailable,
         ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => ErrorKind::Corrupt,
