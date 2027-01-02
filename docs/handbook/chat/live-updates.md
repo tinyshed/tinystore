@@ -1,209 +1,274 @@
 # Live updates
 
 A user has the chat open on a laptop and a phone. When a reply arrives, both
-show it at once, without polling. And when a chat grows long, one worker at a
-time writes its summary, even if several processes try. This chapter uses two
-engines that keep nothing on the disk: Channels for messages to whoever
-listens now, and Locks for one holder of a key at a time.
+show it at once, without polling and without a message that somebody must
+remember to publish. And when a chat grows long, one worker at a time writes
+its summary, even if several processes try. This chapter uses a live query of
+the SQL engine for what the database holds, Channels for what it doesn't, and
+Locks for one holder of a key at a time.
 
-## Open a channel and a lock
+## Tell every open tab
+
+The reply worker from [Replies in the background](replies.md) saves the reply
+in `messages`, and it does nothing else. The endpoint behind each tab follows
+the chat's messages with a live query:
+
+```ts
+interface Shown {
+	id: number
+	role: string
+	text: string
+}
+
+const shown = (chatId: number) =>
+	db.live<Shown>`select id, role, text from messages where chat_id = ${chatId} order by id`
+
+async function stream(chatId: number, since: string | undefined, send: (data: unknown) => void) {
+	for await (const change of shown(chatId).changes({ key: 'id', since })) {
+		send(change) // { added, changed, gone, reset, tag }
+	}
+}
+```
+
+```python
+@dataclass
+class Shown:
+    id: int
+    role: str
+    text: str
+
+
+def shown(chat_id: int) -> tinystore.Live[Shown]:
+    return db.live(Shown, "select id, role, text from messages where chat_id = ? order by id", chat_id)
+
+
+async def stream(chat_id: int, since: str | None, send) -> None:
+    async for change in shown(chat_id).changes(key="id", since=since):
+        await send(change)  # added, changed, gone, reset, tag
+```
+
+```go
+type Shown struct {
+	ID   int64
+	Role string
+	Text string
+}
+
+func shown(chatID int64) *sqldb.LiveQuery[Shown] {
+	return sqldb.Live[Shown](db, "select id, role, text from messages where chat_id = ? order by id", chatID)
+}
+
+func stream(ctx context.Context, chatID int64, since string, send func(any)) error {
+	for change, err := range shown(chatID).Changes(ctx, sqldb.Key("id"), sqldb.Since(since)) {
+		if err != nil {
+			return err
+		}
+		send(change) // Added, Changed, Gone, Reset, Tag
+	}
+	return nil // the browser went away
+}
+```
+
+```rust
+#[derive(Serialize, Deserialize)]
+struct Shown {
+    id: i64,
+    role: String,
+    text: String,
+}
+
+fn shown(db: &Database, chat_id: i64) -> Live<Shown> {
+    db.live(sql!("select id, role, text from messages where chat_id = ? order by id", chat_id))
+}
+
+fn stream(db: &Database, chat_id: i64, since: &str, send: impl Fn(Change<Shown>)) -> tinystore::Result<()> {
+    for change in shown(db, chat_id).changes().key(["id"]).since(since).open()? {
+        send(change?); // added, changed, gone, reset, tag
+    }
+    Ok(())
+}
+```
+
+TinyStore knows which tables each commit wrote. When a commit writes
+`messages`, the query runs again, and each tab gets the rows that changed. A
+new message, an edited one and a deleted chat all arrive this way, whoever
+wrote them (contract SQL-32). A reply whose transaction rolled back is never
+shown.
+
+The browser listens through server-sent events and sends each change's `tag`
+as the event's id. After a lost connection the browser sends the last id back,
+and the endpoint passes it as `since`. If nothing changed in the meantime,
+nothing is sent. Otherwise the first change has `reset: true` and the whole
+chat (contract SQL-34).
+
+## A tab that falls behind
+
+A phone on a slow network cannot take changes as fast as a busy chat makes
+them. The chat does not wait for it:
+
+```scene
+code ts
+  for await (const change of shown(chatId).changes({ key: 'id', since })) {
+    await send(change)
+  }
+end
+actor worker "Reply worker" at 8,50  icon=cpu
+actor db     "chat.db"      at 45,50 icon=database
+actor laptop "Laptop tab"   at 88,22 icon=laptop
+actor phone  "Phone tab"    at 88,80 icon=smartphone
+link worker db
+link db laptop
+link db phone
+set phone "on a slow network"
+
+step "The worker saves a reply. Each tab's query runs again, and both tabs get the new row." line=1-2
+  send worker -> db "reply 41"
+  send db -> laptop "added: 41" color=ok
+  & send db -> phone "added: 41" color=ok
+
+step "More replies arrive while the phone still receives the last change. The worker never waits for it, and nothing is queued for it." line=2
+  send worker -> db "replies 42, 43, 44"
+  send db -> laptop "added: 42, 43, 44" color=ok
+  set phone "still receiving 41"
+
+step "The phone asks for the next change. It gets one, the difference between what it holds and the chat as it is now." line=1
+  send db -> phone "added: 42, 43, 44" color=ok
+  set phone "up to date"
+```
+
+The next change is computed only after the last one was taken. A slow tab gets
+fewer and larger changes, and it never misses a row. [A reader slower than the
+writers](../../guides/sql/live.md#a-reader-slower-than-the-writers) has the
+details.
+
+## The steps of a long reply
+
+A reply can take a minute to write, and the tabs want to show it as it grows.
+Saving the whole text again for every piece would be slow, and the live query
+would send the whole text again each time. Append each piece to a
+[log](../../guides/sql/logs.md) instead, under the reply's id:
+
+```ts
+const pieces = db.log<string>('reply-pieces', { keep: '1d' })
+
+await pieces.append(replyId, 'Your meeting ') // the worker, for each piece that the model sends
+
+for await (const piece of pieces.tail(replyId, { after: lastEventId })) {
+	if (!piece.reset) send(piece.seq, piece.value) // the endpoint, for each tab
+}
+```
+
+```python
+pieces = db.log("reply-pieces", str, keep="1d")
+
+await pieces.append(reply_id, "Your meeting ")  # the worker, for each piece that the model sends
+
+async for piece in pieces.tail(reply_id, after=last_event_id):
+    if isinstance(piece, tinystore.LogEntry):
+        await send(piece.seq, piece.value)  # the endpoint, for each tab
+```
+
+```go
+pieces := sqldb.OpenLog[string](db, "reply-pieces", sqldb.LogOptions{Keep: 24 * time.Hour})
+
+_, err := pieces.Append(ctx, replyID, "Your meeting ") // the worker, for each piece that the model sends
+
+for piece, err := range pieces.Tail(ctx, replyID, lastEventID) {
+	if err != nil {
+		return err
+	}
+	if piece.Reset == nil {
+		send(piece.Seq, piece.Value) // the endpoint, for each tab
+	}
+}
+```
+
+```rust
+let pieces = db.log::<String>("reply-pieces").keep(Duration::from_secs(86_400)).open()?;
+
+pieces.append(reply_id, &"Your meeting ".to_owned())?; // the worker, for each piece that the model sends
+
+for piece in pieces.tail(reply_id, last_event_id)? {
+    if let Tailed::Entry(piece) = piece? {
+        send(piece.seq, &piece.value); // the endpoint, for each tab
+    }
+}
+```
+
+The pieces are numbered 1, 2, 3 within the reply. A tab that reconnects sends
+the number of its last piece and gets the ones after it, so it never reads the
+pieces first and then misses one before it starts to listen. When the reply is
+complete, the worker saves it in `messages`, and the live query shows it.
+
+## What no table keeps
+
+"The assistant is typing" is worth something now and nothing in a minute, so
+it belongs in no table. A channel carries it to whoever listens at that
+moment:
 
 ```ts
 interface ChatEvent {
-	kind: 'message'
-	id: number
+	kind: 'typing'
 }
 
 const events = store.channel<ChatEvent>('chat-events')
-const summaries = store.lock('summaries', { ttl: '30s' })
+
+await events.under(chatId).publish({ kind: 'typing' }) // the worker, before it asks the model
+
+const sub = await events.under(chatId).subscribe(m => send(m.value)) // the endpoint, beside the live query
 ```
 
 ```python
 @dataclass
 class ChatEvent:
     kind: str
-    id: int
 
 
 events = store.channel("chat-events", ChatEvent)
-summaries = store.lock("summaries", ttl="30s")
+
+await events.under(chat_id).publish(ChatEvent(kind="typing"))  # the worker, before it asks the model
+
+sub = await events.under(chat_id).subscribe(lambda m: send(m.value))  # the endpoint, beside the live query
 ```
 
 ```go
 type ChatEvent struct {
 	Kind string `json:"kind"`
-	ID   int64  `json:"id"`
 }
 
 events, err := channels.OpenChannel[ChatEvent](store, "chat-events")
-summaries, err := locks.OpenLock(store, "summaries", locks.TTL(30*time.Second))
+
+err = events.Under(chatID).Publish(ctx, ChatEvent{Kind: "typing"}) // the worker, before it asks the model
+
+// the endpoint, beside the live query
+sub, err := events.Under(chatID).Subscribe(ctx, func(ctx context.Context, m channels.Message[ChatEvent]) error {
+	send(m.Value)
+	return nil
+})
 ```
 
 ```rust
 #[derive(Serialize, Deserialize, Clone)]
 struct ChatEvent {
     kind: String,
-    id: i64,
 }
 
 let events = store.channel::<ChatEvent>("chat-events").open()?;
-let summaries = store.lock("summaries").open()?;
+
+events.under(chat_id).publish(&ChatEvent { kind: "typing".into() })?; // the worker, before it asks the model
+
+let sub = events.under(chat_id).subscribe(move |m| send(m.value))?; // the endpoint, beside the live query
 ```
 
-A channel is a name that messages of one type are published on. Every
-process connected to the store shares it: four web processes and a worker
-all publish and listen in one place, because they all reach the same store.
-
-## Tell every open tab
-
-The reply worker from [Replies in the background](replies.md) saves the reply
-and publishes an event about it in the same transaction:
-
-```ts
-await db.tx(async tx => {
-	const reply = await tx.exec`insert into messages (chat_id, role, text, created_at, reply_to)
-		values (${chatId}, 'assistant', ${answer}, ${Date.now()}, ${messageId})`
-	await tx.with(events).under(chatId).publish({ kind: 'message', id: reply.lastInsertRowid })
-})
-```
-
-```python
-async def save(tx: tinystore.SqlTx) -> None:
-    reply = await tx.exec(
-        "insert into messages (chat_id, role, text, created_at, reply_to) values (?, 'assistant', ?, ?, ?)",
-        chat_id, answer, time.time_ns() // 1_000_000, message_id,
-    )
-    await tx.with_(events).under(chat_id).publish(ChatEvent(kind="message", id=reply.last_insert_rowid))
-
-
-await db.tx(save)
-```
-
-```go
-err = db.Tx(ctx, func(tx *sqldb.Tx) error {
-	reply, err := tx.Exec(ctx, `insert into messages (chat_id, role, text, created_at, reply_to) values (?, 'assistant', ?, ?, ?)`,
-		chatID, answer, time.Now().UnixMilli(), messageID)
-	if err != nil {
-		return err
-	}
-	return events.In(tx).Under(chatID).Publish(ctx, ChatEvent{Kind: "message", ID: reply.LastInsertRowid})
-})
-```
-
-```rust
-db.tx(|tx| -> tinystore::Result<()> {
-    let reply = tx.exec(sql!(
-        "insert into messages (chat_id, role, text, created_at, reply_to) values (?, 'assistant', ?, ?, ?)",
-        chat_id,
-        answer,
-        unix_millis(SystemTime::now()),
-        message_id
-    ))?;
-    tx.with(&events).under(chat_id).publish(&ChatEvent { kind: "message".into(), id: reply.last_insert_rowid })?;
-    Ok(())
-})?;
-```
-
-`under(chatId)` is a branch of the channel, as a bucket has branches: the
-messages of one chat. A message published inside a transaction waits for its
-commit, and a rollback drops it (contract CHAN-03). A tab never hears about a
-reply that was never saved, and never hears about it before it can read it.
-
-The browser listens through server-sent events. The endpoint subscribes to
-the chat's branch and forwards each event:
-
-```ts
-async function stream(chatId: number, send: (data: unknown) => void, closed: Promise<void>) {
-	const sub = await events.under(chatId).subscribe(m => send(m.value), {
-		onMissed: () => send({ kind: 'reload' }),
-	})
-	await closed // the browser went away
-	await sub.stop()
-}
-```
-
-```python
-async def stream(chat_id: int, send, closed: asyncio.Event) -> None:
-    sub = await events.under(chat_id).subscribe(
-        lambda m: send(m.value),
-        on_missed=lambda missed: send({"kind": "reload"}),
-    )
-    await closed.wait()  # the browser went away
-    await sub.stop()
-```
-
-```go
-func stream(ctx context.Context, chatID int64, send func(any)) error {
-	sub, err := events.Under(chatID).Subscribe(ctx, func(ctx context.Context, m channels.Message[ChatEvent]) error {
-		send(m.Value)
-		return nil
-	}, channels.OnMissed(func(channels.Missed) { send(map[string]string{"kind": "reload"}) }))
-	if err != nil {
-		return err
-	}
-	<-ctx.Done() // the browser went away
-	return sub.Stop(context.Background())
-}
-```
-
-```rust
-fn stream(chat_id: i64, send: impl Fn(TabEvent) + Send + Sync + Clone + 'static) -> tinystore::Result<Subscription> {
-    let on_missed = send.clone();
-    events
-        .under(chat_id)
-        .on_missed(move |_| on_missed(TabEvent::Reload))
-        .subscribe(move |m| send(TabEvent::Message(m.value)))
-}
-```
-
-`subscribe` returns once the store has the subscription. Every message
-published after that reaches it, in order (contract CHAN-01). The handler
-gets one message at a time, never two at once.
-
-## A tab that falls behind
-
-A phone on a slow network cannot take events as fast as a busy chat
-publishes them. The chat does not wait for it:
-
-```scene
-code ts
-  const sub = await events.under(chatId).subscribe(m => send(m.value), {
-    onMissed: () => send({ kind: 'reload' }),
-  })
-end
-actor worker "Reply worker" at 8,50  icon=cpu
-actor chan   "chat-events"  at 45,50 icon=radio
-actor laptop "Laptop tab"   at 88,22 icon=laptop
-actor phone  "Phone tab"    at 88,80 icon=smartphone
-link worker chan
-link chan laptop
-link chan phone
-set phone "on a slow network"
-
-step "The worker publishes replies. The channel keeps the newest messages of the chat's branch, and each tab reads at its own pace." line=1
-  send worker -> chan "reply 41"
-  send chan -> laptop "reply 41" color=ok
-  & send chan -> phone "reply 41" color=ok
-
-step "A burst arrives while the phone is stuck. The worker never waits for it: publish returns as soon as the store has the message." line=1
-  send worker -> chan "replies 42…1100"
-  send chan -> laptop "42…1100" color=ok
-  set phone "1,059 behind"
-
-step "The oldest messages leave the branch's log before the phone reads them. Its next call is onMissed, with exactly how many it lost." line=2
-  send chan -> phone "missed 35" color=bad
-
-step "The tab reloads the chat from the database, which has every message, and goes on listening." line=2
-  send phone -> chan "reload"
-  set phone "up to date"
-```
+A channel is a name that messages of one type are published on. Every process
+connected to the store shares it, so four web processes and a worker all
+publish and listen in one place. `under(chatId)` is a branch of the channel, as
+a bucket has branches: the messages of one chat.
 
 A publisher never waits for a subscriber, and a subscriber that falls behind
-is told exactly how many messages it missed before its next one (contract
-CHAN-02). A channel is not a durable log: the database is. So a missed event
-costs one reload, never a wrong screen. A connection to the store that drops
-ends in `onMissed` too, as [Missed
-messages](../../guides/channels/subscriptions.md#missed-messages) says.
+loses the oldest messages and is told how many (contract CHAN-02, [Missed
+messages](../../guides/channels/subscriptions.md#missed-messages)). That is
+fine for "typing". It is the reason why a reply is not sent this way.
 
 ## One summary per chat at a time
 
@@ -212,6 +277,8 @@ of it. Two replies finishing at once must not start two summaries of the same
 chat, so the job holds a lock on the chat's id:
 
 ```ts
+const summaries = store.lock('summaries', { ttl: '30s' })
+
 const started = await summaries.tryHold(chatId, async lease => {
 	const summary = await model.summarize(await history(chatId))
 	const fence = lease.fence.toString().padStart(40, '0')
@@ -222,6 +289,8 @@ if (!started.acquired) return // another worker is writing this chat's summary
 ```
 
 ```python
+summaries = store.lock("summaries", ttl="30s")
+
 async with summaries.try_hold(chat_id) as lease:
     if lease is None:
         return  # another worker is writing this chat's summary
@@ -234,6 +303,8 @@ async with summaries.try_hold(chat_id) as lease:
 ```
 
 ```go
+summaries, err := locks.OpenLock(store, "summaries", locks.TTL(30*time.Second))
+
 started, err := summaries.TryHold(ctx, chatID, func(ctx context.Context, lease *locks.Lease) error {
 	summary, err := model.Summarize(ctx, history(ctx, chatID))
 	if err != nil {
@@ -250,6 +321,8 @@ if err == nil && !started {
 ```
 
 ```rust
+let summaries = store.lock("summaries").open()?;
+
 let started = summaries.try_hold(chat_id, |lease| -> Result<(), AppError> {
     let summary = model.summarize(&history(chat_id)?)?;
     let fence = format!("{:040}", lease.fence().get());
@@ -334,18 +407,21 @@ it is padded to 40 digits.
 
 ## Why this design?
 
-**Why channels keep nothing on the disk.** A typing indicator, "new reply
-in chat 7", "this tab should reload": these are worth something now and
-nothing in a minute. Writing them to a file would cost a sync per event and
-fill the disk with what nobody reads again. What must not be lost belongs in
-the database or in a queue, and an event only says "look again".
+**Why a live query and not an event per write.** The other way is to publish
+an event in every transaction that changes a message. It works until one write
+forgets it, and then nothing fails: a tab stays old until somebody reloads it.
+An event also cannot say what changed in the reader's own query, so the reader
+loads the whole chat again. The store sees every commit, so it can tell both.
 
-**Why a slow subscriber loses messages instead of slowing everyone.** The
-other choice is to make the publisher wait until every subscriber caught up.
-Then one phone on a train slows down every reply in the chat, and a frozen
-tab stops the worker. TinyStore keeps a bounded log per branch, lets each
-subscriber read at its own pace, and tells the slow one what it lost, with
-an exact count.
+**Why the query runs again.** TinyStore does not work out the difference from
+the written rows, because a join, a `limit` or a `group by` makes that
+different for every query. It runs the query, compares each row's digest with
+the one the tab holds, and sends the difference. A commit that changed nothing
+in the answer costs one run and no message.
+
+**Why channels keep nothing on the disk.** Writing "typing" to a file would
+cost a sync per event and fill the disk with what nobody reads again. What
+must not be lost belongs in the database or in a queue.
 
 **Why locks live in memory.** Every holder reaches the store through the
 process that owns it, so giving a lease is a change in memory with no disk
@@ -364,8 +440,11 @@ store](../../guides/locks/fences.md#fences-outside-the-store)).
 
 ## See also
 
-- [Replies in the background](replies.md): the worker that publishes the
-  events.
+- [Replies in the background](replies.md): the worker that saves the replies.
+- [Live queries](../../guides/sql/live.md): keys, tags, and a write that
+  happens only if an answer still stands.
+- [Logs](../../guides/sql/logs.md): numbers within a key, compaction, and what
+  a reader gets when entries are gone.
 - [Limits and defaults](../production/limits.md#channels-and-locks): every
   bound of Channels and Locks, from a message's size to `maxHold`.
 - [Channels API reference](../../reference/bun/channels.md) and
