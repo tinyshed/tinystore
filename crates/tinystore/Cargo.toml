@@ -31,7 +31,7 @@ locks = ["kv"]
 # transaction released at its commit
 channels = ["store"]
 jobs = ["store", "dep:jiff"]
-sql = ["store", "dep:sha2"]
+sql = ["store", "dep:sha2", "dep:libc"]
 blobs = ["store", "dep:sha2", "dep:libc"]
 # a set of files whose bytes lie in a bucket of S3, over TLS: off unless
 # asked, an HTTP client every program linking it would pay for
