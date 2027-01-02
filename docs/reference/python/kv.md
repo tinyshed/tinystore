@@ -450,14 +450,23 @@ The branch the owners name below this one, whose keys are apart from the same ke
 ### RateLimit.allow
 
 ```python
-async def allow(key: Key, n: int = 1) -> Allowance: ...
+async def allow(key: Key, n: int = 1, *, wait: Duration | None = None) -> Allowance: ...
 ```
 
-Asks for n uses of key, one unless given: all pass or none.
+Asks for n requests of key, one unless given: all pass or none.
 
-A quota counts them in every window of key, or in none when one has no
-room. More than a rate limit's burst, or a window's limit, is
-InvalidError.
+More than the burst is InvalidError. With ``wait`` the call waits for
+its turn:
+
+    turn = await api.allow("account-1", wait="10s")  # turn.ok, turn.retry_at
+
+Who came first goes first, whichever process of the store it came from,
+and a call that does not wait is refused while others do. One whose
+turn cannot come within the wait, as when the key is paused for longer,
+is answered at once with its ``retry_at``. A task cancelled while it
+waits uses nothing. Inside a transaction a wait is InvalidError. Past
+512 calls of this program that wait, one more is answered without
+waiting.
 
 ### RateLimit.peek
 
@@ -545,12 +554,17 @@ The answer is how key stands after it, its ``ok`` whether one use more would pas
 ### Quota.refund
 
 ```python
-async def refund(key: Key, n: int = 1) -> None: ...
+async def refund(key: Key, n: int = 1, *, of: Allowance | None = None) -> None: ...
 ```
 
-Gives n uses back to every window of key as it is now, one unless given.
+Gives n uses back, one unless given, and never below none.
 
-A use counted before a window reset is taken from the new window's.
+With ``of``, what the allow or the charge answered, they go to the
+windows they were counted in, and a window that reset since is left
+alone; without it, to every window of key as it is now:
+
+    held = await tokens.allow("team-1", 400)
+    await tokens.refund("team-1", 400 - used, of=held)
 
 ## Fetched
 

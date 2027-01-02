@@ -2626,6 +2626,16 @@ pub fn rate(self, count: u32, per: Duration) -> Self
 Jobs started in any span of `per`: 30 a second, as an API's limit asks.
 It counts starts, retries among them, and lives in memory.
 
+### aio::jobs::QueueBuilder.group_rate
+
+```rust
+pub fn group_rate(self, count: u32, per: Duration) -> Self
+```
+
+Jobs of each group started in any span of `per`, beside the queue's
+`rate`: each account's own limit at a provider; see
+`jobs::QueueBuilder::group_rate`.
+
 ### aio::jobs::QueueBuilder.dedupe
 
 ```rust

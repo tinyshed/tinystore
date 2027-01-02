@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from ._connection import check_name
 from ._time import Calendar, Duration, date_of, ms, unix_ms
 from ._wire.protocol import KvAllowance, KvQuotaOpen, KvRateLimitOpen
-from .errors import InvalidError
+from .errors import InvalidError, mistake
 from .kv import Branch, call_on
 
 if TYPE_CHECKING:
@@ -151,6 +151,33 @@ class KeyLimit(Branch):
 class RateLimit(KeyLimit):
     """A rate of requests a key: open it with ``store.rate_limit(name, rate=...)``."""
 
+    async def allow(self, key: Key, n: int = 1, *, wait: Duration | None = None) -> Allowance:
+        """Asks for n requests of key, one unless given: all pass or none.
+
+        More than the burst is InvalidError. With ``wait`` the call waits for
+        its turn::
+
+            turn = await api.allow("account-1", wait="10s")  # turn.ok, turn.retry_at
+
+        Who came first goes first, whichever process of the store it came from,
+        and a call that does not wait is refused while others do. One whose
+        turn cannot come within the wait, as when the key is paused for longer,
+        is answered at once with its ``retry_at``. A task cancelled while it
+        waits uses nothing. Inside a transaction a wait is InvalidError. Past
+        512 calls of this program that wait, one more is answered without
+        waiting.
+        """
+        from .sql import inside_database_tx
+        from .tx import inside_store_tx
+
+        if wait is None:
+            return await super().allow(key, n)
+        what = f"kv rate limit {self.name}: key {key!r}: a wait for a turn"
+        if inside_store_tx() or inside_database_tx():
+            raise mistake("tx/slow-call", f"{what} inside a transaction would keep its writer meanwhile")
+        fields = {"key": key, "n": None if n == 1 else n, "wait": ms(wait, what)}
+        return _allowance_of(await call_on(self._parts, "kv.allow", fields, "write"))
+
     async def pause(self, key: Key, *, until: Duration | datetime) -> None:
         """Lets no request of key through before until, a datetime or a span from now, whoever asks.
 
@@ -176,9 +203,26 @@ class Quota(KeyLimit):
         """
         return _allowance_of(await self._call("kv.charge", key, n, "write"))
 
-    async def refund(self, key: Key, n: int = 1) -> None:
-        """Gives n uses back to every window of key as it is now, one unless given.
+    async def refund(self, key: Key, n: int = 1, *, of: Allowance | None = None) -> None:
+        """Gives n uses back, one unless given, and never below none.
 
-        A use counted before a window reset is taken from the new window's.
+        With ``of``, what the allow or the charge answered, they go to the
+        windows they were counted in, and a window that reset since is left
+        alone; without it, to every window of key as it is now::
+
+            held = await tokens.allow("team-1", 400)
+            await tokens.refund("team-1", 400 - used, of=held)
         """
-        await self._call("kv.refund", key, n, "write")
+        windows = None if of is None else _counted_in(f"kv quota {self.name}: a refund", of)
+        fields = {"key": key, "n": None if n == 1 else n, "windows": windows}
+        await call_on(self._parts, "kv.refund", fields, "write")
+
+
+def _counted_in(what: str, answer: Allowance) -> list[dict[str, Any]]:
+    """The windows an answer's uses were counted in, as a refund names them."""
+    if not answer.windows:
+        raise InvalidError(f"{what} of an answer without windows: give it what the quota's allow or charge answered")
+    return [
+        {"name": name, "resets_at": None if window.resets_at is None else unix_ms(window.resets_at)}
+        for name, window in answer.windows.items()
+    ]

@@ -92,6 +92,14 @@ func Limit(n int) limit
 
 Limit is how many keys a page holds: 1000, and 10,000 at most.
 
+## Of
+
+```go
+func Of(answer Allowance) of
+```
+
+Of has a Refund give the uses back to the windows they were counted in, as the Allow or the Charge that counted them answered.
+
 ## Rate
 
 ```go
@@ -108,6 +116,22 @@ func TTL(d time.Duration) ttl
 
 TTL is how long a key lives from its last write: a bucket's or counters' for every key, or one write's own.
 
+## Uses
+
+```go
+func Uses(n int64) uses
+```
+
+Uses is how many requests or uses a call asks for, or gives back, in place of one: tokens.Allow(ctx, "team-1", kv.Uses(400)).
+
+## Wait
+
+```go
+func Wait(d time.Duration) wait
+```
+
+Wait is how long a rate limit's Allow waits for its turn; not at all unless given.
+
 ## Window
 
 ```go
@@ -123,6 +147,16 @@ func WindowCalendar(name string, n int, c tinystore.Calendar, timeZone string) w
 ```
 
 WindowCalendar is a quota's window of n uses every local day, week or month in a time zone, an IANA name, reset for every key as it ends: kv.WindowCalendar("daily", 1000, tinystore.Day, "Europe/Moscow").
+
+## AllowOption
+
+```go
+type AllowOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+AllowOption is what a rate limit is asked besides the key: Uses and Wait.
 
 ## Allowance
 
@@ -590,10 +624,10 @@ OpenQuota opens a quota of windows, each counted from a key's first use: kv.Open
 ### Quota.Allow
 
 ```go
-func (l *Quota) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
+func (q *Quota) Allow(ctx context.Context, key string, n ...uses) (Allowance, error)
 ```
 
-Allow asks for one request of key, or n: all pass or none, and in every window of a quota or in none. More than a rate limit's burst, or than a window's limit, is Invalid.
+Allow counts one use of key, or the Uses given, in every window or in none. More than a window's limit is Invalid.
 
 ### Quota.Charge
 
@@ -614,10 +648,13 @@ Peek is how key stands, in every window of a quota, using nothing: its OK is whe
 ### Quota.Refund
 
 ```go
-func (q *Quota) Refund(ctx context.Context, key string, n ...int64) error
+func (q *Quota) Refund(ctx context.Context, key string, opts ...RefundOption) error
 ```
 
-Refund gives one use back to every window of key as it is now, or n: a use counted before a window reset is taken from the new window's.
+Refund gives one use back, or the Uses given, and never below none. Given Of, what the Allow or the Charge answered, they go to the windows they were counted in, and a window that reset since is left alone; without it, to every window of key as it is now.
+
+	held, err := tokens.Allow(ctx, "team-1", kv.Uses(400))
+	err = tokens.Refund(ctx, "team-1", kv.Uses(400-used), kv.Of(held))
 
 ### Quota.Reset
 
@@ -666,10 +703,14 @@ OpenRateLimit opens a rate limit: kv.OpenRateLimit(store, "api", kv.Rate(100, ti
 ### RateLimit.Allow
 
 ```go
-func (l *RateLimit) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
+func (r *RateLimit) Allow(ctx context.Context, key string, opts ...AllowOption) (Allowance, error)
 ```
 
-Allow asks for one request of key, or n: all pass or none, and in every window of a quota or in none. More than a rate limit's burst, or than a window's limit, is Invalid.
+Allow asks for one request of key, or for the Uses given: all pass or none. More than the burst is Invalid. With Wait the call waits for its turn:
+
+	turn, err := api.Allow(ctx, "account-1", kv.Wait(10*time.Second))
+
+Who came first goes first, whichever process of the store it came from, and a call that does not wait is refused while others do. One whose turn cannot come within the wait, as when the key is paused for longer, is answered at once with its RetryAt. The end of ctx ends the wait and uses nothing. Past 512 calls of this program that wait, one more is answered without waiting. A wait inside Store.Tx keeps the transaction's writer meanwhile: ask before it.
 
 ### RateLimit.Pause
 
@@ -712,6 +753,16 @@ type RateLimitOption interface {
 ```
 
 RateLimitOption is how a rate limit opens.
+
+## RefundOption
+
+```go
+type RefundOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+RefundOption is what a quota is given back besides the key: Uses and Of.
 
 ## RunOption
 

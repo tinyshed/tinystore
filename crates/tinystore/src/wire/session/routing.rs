@@ -105,6 +105,7 @@ impl Shared {
                 let answered = guarded(|| self.call(method, &body, max_body));
                 self.answer_read(stream, answered, || self.read_again(stream, method, body, max_body));
             }
+            Route::Submit if kv::waits(method, &body) => self.allow_in_line(stream, &body),
             Route::Submit => self.submit(stream, method, body),
             Route::Handover => self.hand_over(stream, body),
             #[cfg(feature = "jobs")]
@@ -194,6 +195,21 @@ impl Shared {
                 shared.answer(stream, Err(failure));
             }
         }));
+    }
+
+    /// Puts an allow in line for its turn; the stream's RESPONSE goes once it
+    /// comes, from the thread that serves the line.
+    fn allow_in_line(self: &Arc<Self>, stream: u32, body: &[u8]) {
+        let answering = Arc::downgrade(self);
+        let done = move |answered| {
+            if let Some(shared) = answering.upgrade() {
+                shared.answer(stream, shared.written_within_agreed(answered));
+            }
+        };
+        if let Err(failure) = guarded(|| kv::allow_in_line(&self.kv, stream, body, done)) {
+            self.kv.cancel(stream);
+            self.answer(stream, Err(failure));
+        }
     }
 
     /// Asks for a once's key on a worker, the run handed to the client when

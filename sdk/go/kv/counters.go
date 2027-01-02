@@ -152,13 +152,6 @@ func allowanceOf(answer []byte, err error) (Allowance, error) {
 // limiter is what a rate limit and a quota are both asked.
 type limiter struct{ parts }
 
-// Allow asks for one request of key, or n: all pass or none, and in every
-// window of a quota or in none. More than a rate limit's burst, or than a
-// window's limit, is Invalid.
-func (l *limiter) Allow(ctx context.Context, key string, n ...int64) (Allowance, error) {
-	return allowanceOf(l.call(ctx, wire.MethodKvAllow, requests(key, n), core.Writing))
-}
-
 // Peek is how key stands, in every window of a quota, using nothing: its OK
 // is whether one request would pass.
 func (l *limiter) Peek(ctx context.Context, key string) (Allowance, error) {
@@ -213,12 +206,31 @@ func (r *RateLimit) Pause(ctx context.Context, key string, until time.Time) erro
 	return err
 }
 
-func requests(key string, n []int64) wire.KvCall {
-	call := wire.KvCall{Key: key}
-	if len(n) > 0 && n[0] != 1 {
-		call.N = &n[0]
+// Allow asks for one request of key, or for the Uses given: all pass or none.
+// More than the burst is Invalid. With Wait the call waits for its turn:
+//
+//	turn, err := api.Allow(ctx, "account-1", kv.Wait(10*time.Second))
+//
+// Who came first goes first, whichever process of the store it came from, and
+// a call that does not wait is refused while others do. One whose turn cannot
+// come within the wait, as when the key is paused for longer, is answered at
+// once with its RetryAt. The end of ctx ends the wait and uses nothing. Past
+// 512 calls of this program that wait, one more is answered without waiting.
+// A wait inside Store.Tx keeps the transaction's writer meanwhile: ask before it.
+func (r *RateLimit) Allow(ctx context.Context, key string, opts ...AllowOption) (Allowance, error) {
+	o := allowOptions{n: 1}
+	for _, opt := range opts {
+		opt.allow(&o)
 	}
-	return call
+	call := o.n.of(key)
+	if o.wait != nil {
+		wait, err := core.Millis(*o.wait, "kv rate limit "+r.name+": a wait for a turn")
+		if err != nil {
+			return Allowance{}, err
+		}
+		call.Wait = &wait
+	}
+	return allowanceOf(r.call(ctx, wire.MethodKvAllow, call, core.Writing))
 }
 
 // Quota counts uses by key in named windows that reset, all of them or none
@@ -257,6 +269,12 @@ func OpenQuota(home tinystore.Home, name string, opts ...QuotaOption) (*Quota, e
 // Under is the quota of a branch, each key apart from the same key elsewhere.
 func (q *Quota) Under(owners ...any) *Quota { return &Quota{limiter{q.below(owners)}} }
 
+// Allow counts one use of key, or the Uses given, in every window or in
+// none. More than a window's limit is Invalid.
+func (q *Quota) Allow(ctx context.Context, key string, n ...uses) (Allowance, error) {
+	return allowanceOf(q.call(ctx, wire.MethodKvAllow, uses(1).last(n).of(key), core.Writing))
+}
+
 // Charge counts n uses in key's every window, past their limits too: a cost
 // known once the work is done. The answer is how key stands after it, its OK
 // whether one use more would pass.
@@ -264,9 +282,32 @@ func (q *Quota) Charge(ctx context.Context, key string, n int64) (Allowance, err
 	return allowanceOf(q.call(ctx, wire.MethodKvCharge, wire.KvCall{Key: key, N: &n}, core.Writing))
 }
 
-// Refund gives one use back to every window of key as it is now, or n: a use
-// counted before a window reset is taken from the new window's.
-func (q *Quota) Refund(ctx context.Context, key string, n ...int64) error {
-	_, err := q.call(ctx, wire.MethodKvRefund, requests(key, n), core.Writing)
+// Refund gives one use back, or the Uses given, and never below none. Given
+// Of, what the Allow or the Charge answered, they go to the windows they were
+// counted in, and a window that reset since is left alone; without it, to
+// every window of key as it is now.
+//
+//	held, err := tokens.Allow(ctx, "team-1", kv.Uses(400))
+//	err = tokens.Refund(ctx, "team-1", kv.Uses(400-used), kv.Of(held))
+func (q *Quota) Refund(ctx context.Context, key string, opts ...RefundOption) error {
+	o := refundOptions{n: 1}
+	for _, opt := range opts {
+		opt.refund(&o)
+	}
+	call := o.n.of(key)
+	if o.of != nil {
+		if len(o.of.Windows) == 0 {
+			return core.Errorf(core.Invalid, "kv quota %s: a refund of an answer without windows: give it what the quota's Allow or Charge answered", q.name)
+		}
+		for name, window := range o.of.Windows {
+			counted := wire.KvWindowUse{Name: name}
+			if !window.ResetsAt.IsZero() {
+				resets := window.ResetsAt.UnixMilli()
+				counted.ResetsAt = &resets
+			}
+			call.Windows = append(call.Windows, counted)
+		}
+	}
+	_, err := q.call(ctx, wire.MethodKvRefund, call, core.Writing)
 	return err
 }

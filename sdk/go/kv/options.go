@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"tinyshed.org/tinystore"
+	"tinyshed.org/tinystore/internal/wire"
 )
 
 // Each call takes the options it has a use for, and a call given one it has
@@ -39,6 +40,12 @@ type RateLimitOption interface{ rateLimit(*rateLimitOptions) }
 
 // QuotaOption is how a quota opens.
 type QuotaOption interface{ quota(*quotaOptions) }
+
+// AllowOption is what a rate limit is asked besides the key: Uses and Wait.
+type AllowOption interface{ allow(*allowOptions) }
+
+// RefundOption is what a quota is given back besides the key: Uses and Of.
+type RefundOption interface{ refund(*refundOptions) }
 
 type bucketOptions struct {
 	ttl, idle *time.Duration
@@ -78,6 +85,16 @@ type rateLimitOptions struct {
 }
 
 type quotaOptions struct{ windows []window }
+
+type allowOptions struct {
+	n    uses
+	wait *time.Duration
+}
+
+type refundOptions struct {
+	n  uses
+	of *Allowance
+}
 
 type window struct {
 	name     string
@@ -221,3 +238,46 @@ func WindowCalendar(name string, n int, c tinystore.Calendar, timeZone string) w
 }
 
 func (w windowOption) quota(o *quotaOptions) { o.windows = append(o.windows, window(w)) }
+
+type uses int64
+
+// Uses is how many requests or uses a call asks for, or gives back, in place
+// of one: tokens.Allow(ctx, "team-1", kv.Uses(400)).
+func Uses(n int64) uses { return uses(n) }
+
+func (u uses) allow(o *allowOptions)   { o.n = u }
+func (u uses) refund(o *refundOptions) { o.n = u }
+
+// last is the last of n, or u for none.
+func (u uses) last(n []uses) uses {
+	for _, given := range n {
+		u = given
+	}
+	return u
+}
+
+// of is a call of key for these uses; one goes unsaid.
+func (u uses) of(key string) wire.KvCall {
+	call := wire.KvCall{Key: key}
+	if u != 1 {
+		n := int64(u)
+		call.N = &n
+	}
+	return call
+}
+
+type wait time.Duration
+
+// Wait is how long a rate limit's Allow waits for its turn; not at all unless
+// given.
+func Wait(d time.Duration) wait { return wait(d) }
+
+func (w wait) allow(o *allowOptions) { d := time.Duration(w); o.wait = &d }
+
+type of struct{ answer Allowance }
+
+// Of has a Refund give the uses back to the windows they were counted in, as
+// the Allow or the Charge that counted them answered.
+func Of(answer Allowance) of { return of{answer} }
+
+func (a of) refund(o *refundOptions) { o.of = &a.answer }

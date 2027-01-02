@@ -439,6 +439,7 @@ impl Session {
         let runs = std::mem::take(&mut *self.shared.lock_runs());
         drop(runs);
         self.shared.reads.cancel_all();
+        self.shared.kv.end();
         #[cfg(feature = "jobs")]
         {
             for watch in self.shared.jobs.take_watches() {

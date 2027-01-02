@@ -39,6 +39,7 @@ mod quota;
 mod rate_limit;
 mod renewals;
 mod scope;
+mod turns;
 mod tx;
 mod value;
 
@@ -52,10 +53,13 @@ pub use once::{Fetched, Once, OnceBuilder, OnceCall};
 pub use once_tx::TxOnce;
 pub use path::Key;
 pub use quota::{Quota, QuotaBuilder};
-pub use rate_limit::{RateLimit, RateLimitBuilder};
+pub use rate_limit::{RateLimit, RateLimitBuilder, RateLimitKey};
 pub use tx::{TxBucket, TxCounters};
 pub use value::{Bytes, Value};
 
+// A wait for a turn at a rate limit, which a connection keeps by its stream.
+#[cfg(feature = "wire")]
+pub(crate) use turns::{Turn, Waiting};
 // What the wire takes of kv, and its calls of a bucket inside a database's transaction.
 #[cfg(feature = "wire")]
 pub(crate) use {

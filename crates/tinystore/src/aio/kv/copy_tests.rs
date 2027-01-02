@@ -63,8 +63,17 @@ async fn on_a_copy_each_call_passes_on_to_its_home_and_answers_as_it_does_there(
     let at_its_home = home.rate_limit("api").rate(2, 60 * SECOND).open().unwrap();
     assert!(at_its_home.allow("42").await.unwrap().ok, "the second of the burst, at the home");
     assert!(!api.allow("42").await.unwrap().ok, "one limit for every node, decided at its home");
+    let soon = api.key("42").wait(SECOND).allow().await.unwrap();
+    assert!(!soon.ok && soon.retry_at.is_some(), "its turn is half a minute away");
+    let quick = copy.rate_limit("quick").rate(10, SECOND).burst(1).open().unwrap();
+    for _ in 0..3 {
+        assert!(quick.key("42").wait(20 * SECOND).allow().await.unwrap().ok, "asked again as its turn came");
+    }
     let messages = copy.quota("messages").window("daily", 3, 24 * 60 * 60 * SECOND).open().unwrap();
-    assert_eq!(messages.allow(42).await.unwrap().left, 2);
+    let counted = messages.allow(42).await.unwrap();
+    assert_eq!(counted.left, 2);
+    messages.refund_n(42, 1, &counted).await.unwrap();
+    assert_eq!(messages.allow(42).await.unwrap().left, 2, "given back at the home");
 
     let charges = copy.once::<String>("charges").open().unwrap();
     {

@@ -2,6 +2,8 @@
 //! opened, and the calls on it. A handle holds rows, nil, an integer or bin,
 //! so that the server reads what any language wrote.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::codec::{Message, Row};
@@ -17,19 +19,31 @@ use crate::clock::from_unix_millis;
 use crate::engine::Home;
 use crate::kv::{
     Allowance, Asked, Batch, Bucket, BucketBuilder, Cell, CellPage, Core, Counters, Hand, Handed, Kept, Kind, MAX_KEY,
-    OnceEnd, OnceWaiter, Outcome, Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Version, WriteOptions, once_rows,
+    OnceEnd, OnceWaiter, Outcome, Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Turn, Version, Waiting,
+    Window as WindowUse, WriteOptions, once_rows,
 };
 #[cfg(feature = "sql")]
 use crate::kv::{call_on_branch, call_on_key, claim_in, clear_work, delete_in, keep_in, kept_in};
 use crate::limits::ANSWER_BYTES;
 use crate::outcomes::Input;
+use crate::sync::lock;
 use crate::{Calendar, Error, Store, When, unix_millis};
 
 /// What a connection opened, by handle.
 #[derive(Debug, Default)]
 pub(crate) struct Handles {
     open: super::ByHandle<Opened>,
+    in_line: Arc<InLine>,
 }
+
+/// The allows of a connection that wait for their turn, by stream, each with
+/// its place in line once it has one.
+type InLine = Mutex<HashMap<u32, Option<Waiting>>>;
+
+/// The most allows of one connection that wait at once, half its streams, so
+/// that they leave the others to its other calls. One more is answered at
+/// once, as an allow without a wait is.
+const MOST_IN_LINE: usize = 512;
 
 #[derive(Clone, Debug)]
 enum Opened {
@@ -301,6 +315,19 @@ pub(crate) fn kept(handed: Handed, body: &[u8]) -> Answered {
 }
 
 impl Handles {
+    /// Takes an allow the client cancelled out of its line; says whether
+    /// there was one not yet answered.
+    pub(crate) fn cancel(&self, stream: u32) -> bool {
+        let asking = lock(&self.in_line).remove(&stream);
+        asking.is_some()
+    }
+
+    /// Takes every allow of the connection out of its line: it is gone.
+    pub(crate) fn end(&self) {
+        let asking = std::mem::take(&mut *lock(&self.in_line));
+        drop(asking);
+    }
+
     fn open(&self, opened: Opened) -> Answered {
         Ok(Handle { handle: self.open.keep(opened) }.encode())
     }
@@ -572,8 +599,68 @@ fn using(handles: &Handles, called: u16, body: &[u8], done: impl FnOnce(Answered
         method::KV_ALLOW => quota.allow_n_then(&call.key, n, move |allowance| done(stands(allowance))),
         method::KV_CHARGE => quota.charge_then(&call.key, n, move |allowance| done(stands(allowance))),
         method::KV_RESET => quota.reset_then(&call.key, move |reset| done(nothing(reset))),
-        _ => quota.refund_n_then(&call.key, n, move |refunded| done(nothing(refunded))),
+        _ => {
+            let counted = counted_by(&call);
+            quota.refund_n_then(&call.key, (n, counted.as_ref()), move |refunded| done(nothing(refunded)));
+        }
     }
+}
+
+/// The answer a refund gives back, as its call names the windows it was
+/// counted in; none when it names none.
+fn counted_by(call: &KvCall) -> Option<Allowance> {
+    let window = |window: &KvWindowUse| WindowUse {
+        name: window.name.clone(),
+        used: window.used,
+        limit: window.limit,
+        left: window.left,
+        resets_at: window.resets_at.map(from_unix_millis),
+    };
+    let windows: Vec<WindowUse> = call.windows.iter().map(window).collect();
+    (!windows.is_empty()).then_some(Allowance { ok: true, left: 0, retry_at: None, windows })
+}
+
+/// Whether a call is an allow that waits for its turn, which takes its place
+/// in line where its frame is read, so that a CANCEL after it finds it there.
+pub(crate) fn waits(called: u16, body: &[u8]) -> bool {
+    called == method::KV_ALLOW && KvCall::decode(body).is_ok_and(|call| call.wait.is_some_and(|wait| wait > 0))
+}
+
+/// Puts an allow of `stream` in line for its turn; `done` gets its answer
+/// unless the client cancels it first.
+pub(crate) fn allow_in_line(
+    handles: &Handles,
+    stream: u32,
+    body: &[u8],
+    done: impl FnOnce(Answered) + Send + 'static,
+) -> Result<(), Failure> {
+    let call = KvCall::decode(body)?;
+    let n = u64::try_from(call.n.unwrap_or(1)).map_err(|_| Failure::invalid("a negative count of requests"))?;
+    let limit = match handles.opened(call.handle)? {
+        Opened::RateLimit(limit) => call.under.iter().fold(limit, |limit, owner| limit.under(owner)),
+        Opened::Quota(_) => return Err(Failure::invalid("a quota's allow does not wait: its windows reset in hours")),
+        other => return Err(wrong(call.handle, &other, "a rate limit")),
+    };
+    let full = {
+        let mut in_line = lock(&handles.in_line);
+        let full = in_line.len() >= MOST_IN_LINE;
+        in_line.insert(stream, None);
+        full
+    };
+    let wait = Duration::from_millis(call.wait.filter(|_| !full).unwrap_or(0));
+    let in_line = Arc::downgrade(&handles.in_line);
+    let answer = move |turn: Result<Turn, Error>| {
+        let asking = in_line.upgrade().and_then(|in_line| lock(&in_line).remove(&stream));
+        // a turn for a client that cancelled or left is dropped, and so given back
+        if asking.is_some() {
+            done(turn.and_then(Turn::take).map(|answer| allowance_of(&answer).encode()).map_err(Failure::from));
+        }
+    };
+    let waiting = limit.wait_turn(&call.key, n, wait, Box::new(answer));
+    if let Some(asking) = lock(&handles.in_line).get_mut(&stream) {
+        *asking = waiting;
+    }
+    Ok(())
 }
 
 /// A rate limit's or a quota's call: n is the requests or uses asked, 1 when
@@ -601,7 +688,7 @@ fn limit(handles: &Handles, called: u16, call: KvCall) -> Answered {
                 method::KV_CHARGE => Some(quota.charge(key, n)?),
                 method::KV_PEEK => Some(quota.peek(key)?),
                 method::KV_RESET => quota.reset(key).map(|()| None)?,
-                _ => quota.refund_n(key, n).map(|()| None)?,
+                _ => quota.refund_n(key, n, counted_by(&call).as_ref()).map(|()| None)?,
             }
         }
         other => return Err(wrong(call.handle, &other, "a rate limit or a quota")),

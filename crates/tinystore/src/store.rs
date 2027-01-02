@@ -188,7 +188,7 @@ struct Inner {
     memory: Arc<Memory>,
     /// What ends the patience of the waits that hold no thread, as a
     /// reservation of memory an awaited call waits for.
-    #[cfg(any(feature = "async", feature = "sql"))]
+    #[cfg(any(feature = "async", feature = "sql", feature = "kv"))]
     timer: Arc<crate::timer::Timer>,
     /// What the store measures of itself goes through, heard only when it
     /// was opened with `self_metrics`.
@@ -322,7 +322,7 @@ impl Store {
         let self_metrics = options.self_metrics.filter(|_| !beside);
         let probe = Arc::new(Probe::default());
         let limit = options.memory.unwrap_or(MEMORY);
-        #[cfg(any(feature = "async", feature = "sql"))]
+        #[cfg(any(feature = "async", feature = "sql", feature = "kv"))]
         let timer = Arc::new(crate::timer::Timer::new());
         let inner = Inner {
             lock: Mutex::new(lock),
@@ -331,7 +331,7 @@ impl Store {
             memory: Memory::on(limit, Arc::clone(&timer)),
             #[cfg(not(feature = "async"))]
             memory: Memory::new(limit),
-            #[cfg(any(feature = "async", feature = "sql"))]
+            #[cfg(any(feature = "async", feature = "sql", feature = "kv"))]
             timer,
             scheduler: Scheduler::new(options.background, Arc::clone(&probe)),
             probe,
@@ -685,9 +685,10 @@ impl Store {
 
     /// What rings the deadlines of the waits that hold no thread, as an
     /// awaited wait for an index to be ready looks again at its status, a live
-    /// query waits for the commits right behind the first, and an awaited
-    /// update another write came before waits for its next try.
-    #[cfg(any(feature = "sql", all(feature = "async", any(feature = "search", feature = "kv"))))]
+    /// query waits for the commits right behind the first, an awaited update
+    /// another write came before waits for its next try, and a line at a rate
+    /// limit for its first turn.
+    #[cfg(any(feature = "sql", feature = "kv", all(feature = "async", any(feature = "search", feature = "blobs"))))]
     pub(crate) fn timer(&self) -> &Arc<crate::timer::Timer> {
         &self.inner.timer
     }
@@ -906,7 +907,7 @@ impl Inner {
         #[cfg(any(feature = "kv", feature = "jobs"))]
         lock(&self.files).clear();
         // a reservation still waiting for memory is answered closed
-        #[cfg(any(feature = "async", feature = "sql"))]
+        #[cfg(any(feature = "async", feature = "sql", feature = "kv"))]
         self.timer.stop();
         if let Some(held) = lock(&self.lock).take() {
             // while it is still held, so that no later holder's is removed

@@ -49,6 +49,7 @@ This page lists the bounds, the defaults, the error kinds, and the main promises
 | a raced `update` or transaction    | tried for 30 seconds, and 8 times at least    |
 | a quota                            | one to eight windows; a `charge` has no bound |
 | a rate limit's `pause`             | ends by the year 2262                         |
+| calls waiting at a rate limit      | 512 a connection; one more waits for nothing  |
 | rate limits and counters in memory | 100,000 keys per name, written every second   |
 | an idle key's renewal              | once a thirtieth of its span has passed       |
 | a `once` run's answer, kept        | 1 day unless `keep` says                      |

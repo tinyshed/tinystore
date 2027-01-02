@@ -375,7 +375,7 @@ Pass `backup: false` to keep temporary data in `local/` instead of `sql/`. Backu
 
 Pass `durability: 'os'` for cache databases you can rebuild. Writes skip syncing to disk and commit faster.
 
-Use `db.describe` to read a query's result columns (`name`, `type`, `nullable`, `table`, `column`) without running it. Writes, including `returning`, fail with `invalid`. Run `tinystore types ./migrations/app --out src/db/app.gen.ts` to generate row types, and use `--check` in CI.
+Use `db.describe` to read a query's result columns (`name`, `type`, `nullable`, `table`, `column`) without running it. Writes, including `returning`, fail with `invalid`. Run `tinystore types ./migrations/app --out src/db/app.gen.ts` to generate row types, and use `--check` in CI. It finds missing columns, nulls your types refuse, and an object or a number over a plain text column. Write `-- json` beside a column that holds JSON.
 
 ## Limits and defaults
 

@@ -574,6 +574,8 @@ GetOrCreate is the file at path, or, on a miss, the one fn makes, written with t
 
 While one call runs fn, every other GetOrCreate of the path, in this process or another of the store's clients, waits for it and gets the file it wrote. The call holds the path while fn runs, up to its Timeout; what fn gives lands only while it still does. A Put of the path meanwhile wins, and the calls get the put's file, unless they have an Input, which it is not known to be made from; a Delete drops what fn gave, and one of the calls runs it again, so fn may run more than once. An error of fn is the caller's own and the answer of every call that waited for it, a store error of its kind and any other Conflict with its text; the next call runs fn again, unless Backoff keeps the failure. A connection lost while fn runs loses the path, and the call asks again on the next connection.
 
+fn's ctx ends with the call's, and once fn's Timeout is over, the store closes or the connection is lost: what fn makes then lands nowhere, and the calls that waited ask again. A run behind a stale file outlives its call, and ends with the other three.
+
 ### Files.Head
 
 ```go

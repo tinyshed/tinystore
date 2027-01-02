@@ -44,6 +44,9 @@ pub struct Unread {
 pub struct Answered {
     pub name: String,
     pub nulls: Null,
+    /// A table's own column that SQLite keeps as text, with no comment that
+    /// says the text is JSON.
+    pub plain_text: bool,
 }
 
 /// Whether an answer's column may be null.
@@ -103,12 +106,19 @@ impl Migrated {
     /// fails in the words its run would.
     pub fn answers(&self, text: &str) -> Result<Vec<Answered>> {
         let (compiled, answered) = self.followed(text)?;
-        let nulls = answered.into_iter().map(|Found { nulls, .. }| match nulls {
-            Nulls::Never => Null::Never,
-            Nulls::Unknown => Null::Unknown,
-            Nulls::May(why) => Null::May(why),
+        let columns = compiled.into_iter().zip(answered).map(|((name, declared), Found { nulls, from })| Answered {
+            name,
+            nulls: match nulls {
+                Nulls::Never => Null::Never,
+                Nulls::Unknown => Null::Unknown,
+                Nulls::May(why) => Null::May(why),
+            },
+            plain_text: from.is_some_and(|(table, column)| {
+                let note = self.notes.find(&table, &column);
+                table::holds(declared.as_deref()) == Holds::Text && !matches!(note, Some(Note::Json(_)))
+            }),
         });
-        Ok(compiled.into_iter().zip(nulls).map(|((name, _), nulls)| Answered { name, nulls }).collect())
+        Ok(columns.collect())
     }
 
     /// The columns of `text` as SQLite compiles them, and what each answers.

@@ -285,7 +285,8 @@ connection.
   arrives on a stream it cancelled. A client ends an upload early with
   `CANCEL`: ERROR is the server's alone. A read under way stops at once,
   its statement interrupted, and answers `cancelled`, as do the reads of a
-  connection that ends; a call that writes runs to its end.
+  connection that ends; a call that writes runs to its end, but for a
+  `kv.allow` with a `wait`, which leaves the line it waits in.
 - **A frame for a stream no longer in use is dropped**: a `DATA` the client
   sent before the final frame reached it, a `CANCEL` or a `CREDIT` that
   crossed it. The dropped `DATA` still gives its connection credit back.

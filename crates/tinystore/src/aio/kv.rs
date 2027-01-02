@@ -33,6 +33,7 @@
 //! | a memory step | in the first poll, else on the pool           | applied then, or on the pool          |
 //! | a page        | on the store's pool                           | stops, and its reader goes back       |
 //! | a once's wait | a waiter in the engine's runs, on no thread   | leaves; nothing else changes          |
+//! | a turn's wait | a waiter in the key's line, on no thread      | leaves, and uses nothing              |
 //! | passed on     | on a copy, on a thread of its own             | runs to its end                       |
 //!
 //! - A write is a bucket's `set`, `create`, `add`, `take`, `delete`,
@@ -46,6 +47,7 @@
 //!   a later flush, so that once polled it applies as a write commits.
 //! - A page is a bucket's `list`, and each page of its `all`.
 //! - A once's wait is a run's for the run of its key under way.
+//! - A turn's wait is an `allow` of a rate limit's `key` with a `wait`.
 //! - Passed on, on a node that copies kv.db from its home, is every write
 //!   and memory step, and a once run's claim of its key, which the home
 //!   answers once the run under way there ends. An add of counters written
@@ -82,7 +84,7 @@ pub use counters::{Counters, CountersBuilder};
 pub use fresh::{Fresh, FreshBuilder, FreshCall};
 pub use once::{Once, OnceBuilder, OnceCall};
 pub use quota::{Quota, QuotaBuilder};
-pub use rate_limit::{RateLimit, RateLimitBuilder};
+pub use rate_limit::{RateLimit, RateLimitBuilder, RateLimitKey};
 
 /// What an awaited call is called in its errors: `kv bucket sessions: key "42": a set`.
 fn named(shown: String, call: &str) -> String {

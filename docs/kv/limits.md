@@ -97,6 +97,7 @@ if !answer.ok {
 |---------------------|------------------------------------------------------|
 | `allow(key)`        | counts one request and says if it passes             |
 | `allow(key, n)`     | counts `n` requests at once, all or none             |
+| `allow` with `wait` | waits for its turn, up to that long                  |
 | `peek(key)`         | checks if one request would pass, counting nothing   |
 | `pause(key, until)` | blocks the key until that time                       |
 | `reset(key)`        | clears the key and its pause, restoring a full burst |
@@ -104,6 +105,43 @@ if !answer.ok {
 `allow` returns `ok`, `left`, and `retryAt`. In Python and Rust it is `retry_at`. In Go it is `RetryAt`. Asking for more than `burst` at once fails with `invalid`.
 
 Rate limits run in memory and flush to `kv.db` every second. A crash can allow at most one extra burst. On a copy node, `allow`, `pause`, and `reset` wait for the home node. `peek` reads the local copy.
+
+## Wait for your turn
+
+When your code would sleep until `retryAt` and try again, pass `wait` instead. The store keeps a line for each key, so the first to come is the first to pass.
+
+```ts
+const turn = await api.allow('account-1', { wait: '10s' })
+if (!turn.ok) return run.snooze(turn.retryAt!) // its turn is more than 10 seconds away
+```
+
+```python
+turn = await api.allow("account-1", wait="10s")
+if not turn.ok:
+    return run.snooze(turn.retry_at)  # its turn is more than 10 seconds away
+```
+
+```go
+turn, err := api.Allow(ctx, "account-1", kv.Wait(10*time.Second))
+if err == nil && !turn.OK {
+	return run.SnoozeUntil(turn.RetryAt) // its turn is more than 10 seconds away
+}
+```
+
+```rust
+let turn = api.key("account-1").wait(Duration::from_secs(10)).allow()?;
+if let Some(retry_at) = turn.retry_at {
+    return Ok(run.snooze(retry_at)); // its turn is more than 10 seconds away
+}
+```
+
+- If the turn cannot come in time, the call answers at once and does not wait for nothing.
+- While others wait, an `allow` without `wait` is refused, and its `retryAt` is behind them.
+- A `pause` holds everyone in line. Those who cannot wait that long are answered right away.
+- If you cancel the call, its turn goes to the next caller.
+- A wait inside `store.tx` fails with `invalid`, because it would block every other write. Go does not check this.
+- One connection can have 512 waiting calls. One more is answered at once, as without `wait`.
+- On a copy node, callers ask the home node again when their turn comes, in no fixed order.
 
 ## Pause a key after a 429
 
@@ -221,7 +259,7 @@ Every `allow` and `charge` writes to `kv.db` right away, so a crash never gives 
 Each window gives `used`, `limit`, `left`, and `resetsAt`. In Python and Rust it is `resets_at`. In Go it is `ResetsAt`.
 
 - `allow(key, n)` fails with `invalid` if `n` exceeds a window's limit.
-- `refund(key, n)` lowers every current window, never below zero. If a window already reset, it lowers the new window.
+- `refund(key, n)` lowers every current window, never below zero. Pass it the answer of `allow` or `charge`, and a window that reset since then stays as it is.
 - A span window like `'100/5h'` starts at each key's first use. Its last uses and the next window's first uses can arrive close together.
 - `peek` reads without counting, and `reset` forgets the key.
 
@@ -300,7 +338,58 @@ assert!(!standing.ok); // the next allow is refused until the window resets
 
 `charge` counts in every window even past the limit. After it goes over, `ok` is `false`, `used` is above `limit`, and `left` is `0`. A charge of `0` counts nothing.
 
-`peek` does not reserve uses. Concurrent callers can all pass `peek` and push the key over its limit.
+## Count an estimate before the work
+
+Many calls at once can all pass `peek` and push the key over its limit. To stop that, count the most a call may cost first. Then correct it when you know the real cost.
+
+```ts
+const held = await tokens.allow('team-1', 400) // the most this call may cost
+if (!held.ok) return tooMany(held.retryAt)
+const { used } = await model.reply(messages)
+if (used < 400) await tokens.refund('team-1', 400 - used, { of: held })
+else await tokens.charge('team-1', used - 400)
+```
+
+```python
+held = await tokens.allow("team-1", 400)  # the most this call may cost
+if not held.ok:
+    return too_many(held.retry_at)
+used = (await model.reply(messages)).tokens
+if used < 400:
+    await tokens.refund("team-1", 400 - used, of=held)
+else:
+    await tokens.charge("team-1", used - 400)
+```
+
+```go
+held, err := tokens.Allow(ctx, "team-1", kv.Uses(400)) // the most this call may cost
+if err == nil && !held.OK {
+	return tooMany(held.RetryAt)
+}
+reply, err := model.Reply(ctx, messages)
+if reply.Tokens < 400 {
+	err = tokens.Refund(ctx, "team-1", kv.Uses(400-reply.Tokens), kv.Of(held))
+} else {
+	_, err = tokens.Charge(ctx, "team-1", reply.Tokens-400)
+}
+```
+
+```rust
+let held = tokens.allow_n("team-1", 400)?; // the most this call may cost
+if !held.ok {
+    return Ok(too_many(held.retry_at));
+}
+let used = model.reply(&messages)?.tokens;
+if used < 400 {
+    tokens.refund_n("team-1", 400 - used, &held)?;
+} else {
+    tokens.charge("team-1", used - 400)?;
+}
+```
+
+`of` names the answer you correct. If the day ended during the work, the new day keeps its own count. TinyStore does not remember refunds, so correct each answer only once.
+
+If the work fails, refund the whole estimate. If your program crashes before that, the estimate stays counted until its windows reset. The key can lose some uses this way, but it never gets extra ones.
 
 ## Limits and defaults
 
@@ -308,6 +397,7 @@ assert!(!standing.ok); // the next allow is refused until the window resets
 |-------------------------|---------------------------|
 | Windows per quota       | 1 to 8                    |
 | `charge` amount         | no limit                  |
+| Calls that wait at once | 512 per connection        |
 | Rate limit `pause` end  | by the year 2262          |
 | Keys in memory per name | 100,000, more flush early |
 | Counter value           | `int64`                   |

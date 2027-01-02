@@ -205,7 +205,7 @@ fn a_file_that_a_newer_program_migrated_opens_with_one_warning() {
     // line as its first use finds it, and another test's may be that first use
     f.opened(&[FIRST], 0).unwrap();
     f.reopen();
-    let ((), said) = crate::sql::heard::hearing(|| {
+    let ((), said) = crate::sql::heard::hearing(|_| {
         f.opened(&[FIRST], 0).unwrap();
         f.opened(&[FIRST], 0).unwrap();
     });

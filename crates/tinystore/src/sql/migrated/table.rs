@@ -64,7 +64,7 @@ impl TableColumn {
 /// ```text
 /// varchar(80) → Text     bigint → Integer     double → Real     decimal(10, 2) → Numeric
 /// ```
-fn holds(declared: Option<&str>) -> Holds {
+pub(super) fn holds(declared: Option<&str>) -> Holds {
     let declared = declared.unwrap_or_default().to_ascii_uppercase();
     let has = |words: &[&str]| words.iter().any(|word| declared.contains(word));
     match declared.as_str() {

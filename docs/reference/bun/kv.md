@@ -475,14 +475,25 @@ The limit of a branch, each key apart from the same key elsewhere.
 ### RateLimit.allow
 
 ```ts
-allow(key: Key, n?: number): Promise<Allowance<never>>
+allow(key: Key, options?: {
+        wait?: Duration | undefined
+    }): Promise<Allowance>
+allow(key: Key, n: number, options?: {
+        wait?: Duration | undefined
+    }): Promise<Allowance>
 ```
 
-Asks for n uses of key, one unless given: all pass or none, in every
-window of a quota. More than a rate limit's burst, or than a window's
-limit, is InvalidError.
+Asks for n requests of key, one unless given: all pass or none. More than
+the burst is InvalidError. With `wait` the call waits for its turn:
 
-    const { ok, retryAt } = await api.allow(user.id)
+    const { ok, retryAt } = await api.allow('account-1', { wait: '10s' })
+
+Who came first goes first, whichever process of the store it came from,
+and a call that does not wait is refused while others do. One whose turn
+cannot come within the wait, as when the key is paused for longer, is
+answered at once with its retryAt. A withSignal around the call ends the
+wait and uses nothing. Inside a transaction a wait is InvalidError. Past
+512 calls of this program that wait, one more is answered without waiting.
 
 ### RateLimit.peek
 
@@ -579,11 +590,21 @@ whether one use more would pass.
 ### Quota.refund
 
 ```ts
-refund(key: Key, n?: number): Promise<void>
+refund(key: Key, options?: {
+        of?: Allowance<W> | undefined
+    }): Promise<void>
+refund(key: Key, n: number, options?: {
+        of?: Allowance<W> | undefined
+    }): Promise<void>
 ```
 
-Gives n uses back to every window of key as it is now, one unless given:
-a use counted before a window reset is taken from the new window's.
+Gives n uses back, one unless given, and never below none. With `of`,
+what the allow or the charge answered, they go to the windows they were
+counted in, and a window that reset since is left alone; without it, to
+every window of key as it is now.
+
+    const held = await tokens.allow('team-1', 400)
+    await tokens.refund('team-1', 400 - used, { of: held })
 
 ## OnceOptions
 

@@ -243,3 +243,31 @@ async def test_a_build_past_its_bound_waits_its_turn_and_past_max_waiting_is_a_l
     assert sum(isinstance(one, tinystore.StoredFile) for one in came) == 5
     assert sum(isinstance(one, tinystore.LimitError) for one in came) == 7
     assert peak == 2
+
+
+# contract: BLOB-45
+async def test_an_async_function_is_cancelled_as_its_timeout_passes_and_the_next_call_runs_its_own(
+    store: tinystore.Store,
+) -> None:
+    pages = store.files("stopped")
+    ends: list[str] = []
+
+    async def hangs() -> Fill:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            ends.append("told")
+            raise
+        return Fill("never")
+
+    with pytest.raises(tinystore.CallCancelledError, match="ran past its timeout of 200ms"):
+        await pages.get_or_create("a.pdf", hangs, timeout="200ms")
+    assert ends == ["told"]
+
+    async def gives_up() -> Fill:
+        raise TimeoutError("the builder's own")
+
+    with pytest.raises(TimeoutError, match="the builder's own"):
+        await pages.get_or_create("a.pdf", gives_up)
+    made = await pages.get_or_create("a.pdf", lambda: Fill("its own"))
+    assert await made.text() == "its own"

@@ -107,3 +107,35 @@ fn a_pause_polled_once_waits_for_its_commit_off_the_executor_and_counts_though_d
     eventually("the dropped reset counted", || api.blocking().peek("42").unwrap().ok);
     f.store.close().unwrap();
 }
+
+// contract: KV-26, KV-27, STORE-10
+#[tokio::test]
+async fn an_awaited_turn_holds_no_thread_and_a_future_dropped_gives_it_back() {
+    let f = fixture();
+    let store = Store::from(f.store.clone());
+    let api = store.rate_limit("remote").rate(1, SECOND).open().unwrap();
+    let turn = || api.key("account-1").wait(60 * SECOND).allow();
+    assert!(turn().await.unwrap().ok);
+    let (mut gone, mut next) = (Box::pin(turn()), Box::pin(turn()));
+    assert!(poll_once(gone.as_mut()).is_pending() && poll_once(next.as_mut()).is_pending());
+    let after = |seconds: u32| Some(f.store.now() + seconds * SECOND);
+    assert_eq!(api.peek("account-1").await.unwrap().retry_at, after(3), "both are in line");
+    drop(gone);
+    assert_eq!(api.peek("account-1").await.unwrap().retry_at, after(2), "one left it");
+
+    let move_on = || {
+        f.clock.advance(SECOND);
+        f.store.clock_moved();
+    };
+    move_on();
+    assert!(next.await.unwrap().ok);
+
+    // answered, and its future dropped before it heard so
+    let mut unheard = Box::pin(turn());
+    assert!(poll_once(unheard.as_mut()).is_pending());
+    move_on();
+    eventually("its turn came", || api.blocking().scope.kv.turns().waiting() == 0);
+    drop(unheard);
+    eventually("the turn went back", || api.blocking().peek("account-1").unwrap().ok);
+    f.store.close().unwrap();
+}

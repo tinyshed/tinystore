@@ -109,10 +109,13 @@ const (
 	MethodKvCountersClear  = 0x0114
 	MethodKvRateLimitOpen  = 0x0120
 	MethodKvQuotaOpen      = 0x0121
-	MethodKvAllow          = 0x0122
-	MethodKvPeek           = 0x0123
-	MethodKvReset          = 0x0124
-	MethodKvRefund         = 0x0125
+	// An allow with a wait is answered once its turn came, or at once when it
+	// cannot come in time or 512 of the connection's wait already, so that they
+	// never take every stream it may have; a CANCEL leaves the line.
+	MethodKvAllow  = 0x0122
+	MethodKvPeek   = 0x0123
+	MethodKvReset  = 0x0124
+	MethodKvRefund = 0x0125
 	// Lets no request of a rate limit's key through until expiresAt, or for ttl
 	// from now; on disk as it answers. A shorter pause changes nothing.
 	MethodKvPause = 0x0126
@@ -8664,6 +8667,10 @@ type KvCall struct {
 	N *int64 `wire:"8,n"`
 	// the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
 	Input *[]byte `wire:"9,input"`
+	// the windows a refund's uses were counted in, as an allow or a charge answered them, their names and resets alone; every window there is now when empty
+	Windows []KvWindowUse `wire:"10,windows"`
+	// how long an allow of a rate limit waits for its turn in the key's line; not at all when absent
+	Wait *uint64 `wire:"11,wait"`
 }
 
 func (m KvCall) Write(w *Writer) {
@@ -8717,6 +8724,19 @@ func (m KvCall) Write(w *Writer) {
 		w.Bin(*m.Input)
 		n++
 	}
+	if len(m.Windows) > 0 {
+		w.Uint(10)
+		w.Array(len(m.Windows))
+		for _, item0 := range m.Windows {
+			item0.Write(w)
+		}
+		n++
+	}
+	if m.Wait != nil {
+		w.Uint(11)
+		w.Uint(*m.Wait)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -8755,6 +8775,18 @@ func (m *KvCall) Read(r *Reader) {
 		case 9:
 			v := r.Bin()
 			m.Input = &v
+		case 10:
+			v := []KvWindowUse{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 KvWindowUse
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Windows = v
+		case 11:
+			v := r.Uint()
+			m.Wait = &v
 		default:
 			r.Skip()
 		}
@@ -8772,7 +8804,9 @@ func (m KvCall) IsZero() bool {
 		m.ExpiresAt == nil &&
 		m.IfVersion == nil &&
 		m.N == nil &&
-		m.Input == nil
+		m.Input == nil &&
+		len(m.Windows) == 0 &&
+		m.Wait == nil
 }
 
 // KvEntry is the schema's kv.Entry.
