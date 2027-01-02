@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 
 use super::names::{python_field, type_name};
-use super::schema::{Field, Kind, Message, Schema, in_order};
+use super::schema::{Access, Field, Kind, Message, Schema, in_order};
 
 /// The widest line the SDK's lint takes.
 const WIDTH: usize = 120;
@@ -55,7 +55,36 @@ pub(crate) fn write(schema: &Schema) -> String {
         let _ = writeln!(out, "    \"{}\": {},", message.name, type_name(&message.name));
     }
     out.push_str("}\n\"\"\"Every message by its name in the schema.\"\"\"\n");
+    write_declared(&mut out, schema);
     out
+}
+
+/// The table of methods as their lines declare them, for what reads a request
+/// knowing its method alone: a recording, a trace, a test of orders.
+fn write_declared(out: &mut String, schema: &Schema) {
+    out.push_str("\ndeclared: dict[int, tuple[str, Message, Message, str, bool]] = {\n");
+    for method in &schema.methods {
+        let writes = if method.access == Access::Read { "False" } else { "True" };
+        let _ = writeln!(
+            out,
+            "    0x{:04X}: (\"{}\", {}, {}, \"{}\", {writes}),",
+            method.id,
+            method.name,
+            type_name(&method.request),
+            type_name(method.answer.sent()),
+            method.answer.shape(),
+        );
+    }
+    out.push_str(
+        "}
+\"\"\"Every method by its number, as the schema declares it.
+
+Its name, the message that asks it, the one the server sends back, its
+stream's shape, call, download, handover or exchange, and whether it may
+change what a client wrote.
+\"\"\"
+",
+    );
 }
 
 fn write_message(out: &mut String, message: &Message) {

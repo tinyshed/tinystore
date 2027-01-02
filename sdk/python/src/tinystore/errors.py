@@ -11,8 +11,14 @@ program asks ``errors.Is(err, tinystore.ErrConflict)``::
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
+
+from ._wire.reasons import reasons
+
+if TYPE_CHECKING:
+    from ._wire.reasons import Reason
 
 What = dict[str, str | bytes]
 """The item a failure is about, by the names the store gives: a bucket and a
@@ -61,6 +67,17 @@ def _constraint_of(what: What) -> Constraint | None:
     )
 
 
+def _reason_of(what: What) -> str | None:
+    """The reason an error's facts give: its own, or the limit's that a server older than the reasons names alone."""
+    reason, limit = what.get("reason"), what.get("limit")
+    if isinstance(reason, str):
+        return reason
+    if not isinstance(limit, str):
+        return None
+    named = f"limit/{re.sub('[^a-zA-Z0-9]+', '-', limit)}"
+    return named if named in reasons else None
+
+
 class TinystoreError(Exception):
     code: ClassVar[str] = "internal"
 
@@ -70,6 +87,21 @@ class TinystoreError(Exception):
         self.what: What = what if what is not None else {}
         self.constraint: Constraint | None = _constraint_of(self.what)
         """the constraint a database's write broke; None for any other failure"""
+        self.reason: str | None = _reason_of(self.what)
+        """the name of this mistake, which stays the same: ``tx/bypassed``; None where there is nothing to repair"""
+        remedy = None if self.reason is None else reasons.get(self.reason)
+        self.fix: str | None = None if remedy is None else remedy.fix
+        """what to write instead, as a traceback says it under the message; None for an error without a reason"""
+        self._say_the_way_on()
+
+    def __repr__(self) -> str:
+        reason = "" if self.reason is None else f", reason={self.reason!r}"
+        return f"{type(self).__name__}({self.message!r}{reason})"
+
+    def _say_the_way_on(self) -> None:
+        """Gives a traceback its lines under the message, which ``str`` leaves out so that a log's line stays one."""
+        notes = [] if self.fix is None else [self.fix]
+        self.__notes__ = notes if self.reason is None else [*notes, f"(reason {self.reason})"]
 
 
 class InvalidError(TinystoreError):
@@ -250,3 +282,8 @@ def error_of(code: str, message: str, what: What | None = None) -> TinystoreErro
     if known is None:
         return InternalError(f"{code}: {message}", what)
     return known(message, what)
+
+
+def mistake(reason: Reason, message: str, what: What | None = None) -> TinystoreError:
+    """An error the SDK raises itself by the reason the catalogue gives it, which says its class."""
+    return error_of(reasons[reason].code, message, {**(what or {}), "reason": reason})

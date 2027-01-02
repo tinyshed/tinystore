@@ -277,7 +277,12 @@ impl Answer {
         }
     }
 
-    /// The messages it names.
+    /// The message the server sends: the one of a call, or each of a stream's.
+    pub(crate) fn sent(&self) -> &str {
+        self.messages()[0]
+    }
+
+    /// The messages it names, the server's first.
     pub(crate) fn messages(&self) -> Vec<&str> {
         match self {
             Answer::Call(answer) | Answer::Handover(answer) => vec![answer],

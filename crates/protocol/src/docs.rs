@@ -19,28 +19,40 @@ const END: &str = "<!-- end of what `just protocol` writes -->";
 /// names no engine of the schema, or an engine whose methods have no block, is
 /// refused.
 pub(crate) fn write(schema: &Schema, page: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(page.len());
-    let mut written = Vec::new();
-    let mut rest = page;
-    while let Some(at) = rest.find(BEGIN) {
-        let (before, from) = rest.split_at(at);
-        out.push_str(before);
-        let (marker, after) = from.split_once("-->\n").ok_or("a marker that does not end")?;
-        let what = marker[BEGIN.len()..].trim();
-        let end = after.find(END).ok_or_else(|| format!("no end to the block of {what}"))?;
-        out.push_str(marker);
-        out.push_str("-->\n");
-        out.push_str(&block(schema, what)?);
-        out.push_str(END);
-        written.push(what.to_owned());
-        rest = &after[end + END.len()..];
-    }
-    out.push_str(rest);
+    let (out, written) = splice(page, BEGIN, |what| block(schema, what))?;
     if let Some(missing) = engines(schema).into_iter().find(|engine| !written.contains(&format!("methods of {engine}")))
     {
         return Err(format!("no block for the methods of {missing}"));
     }
     Ok(out)
+}
+
+/// A page with what lies between each marker that starts with `begin` and its
+/// end written again by `block`, which is given the marker's words; and the
+/// words of every marker.
+pub(crate) fn splice(
+    page: &str,
+    begin: &str,
+    block: impl Fn(&str) -> Result<String, String>,
+) -> Result<(String, Vec<String>), String> {
+    let mut out = String::with_capacity(page.len());
+    let mut written = Vec::new();
+    let mut rest = page;
+    while let Some(at) = rest.find(begin) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let (marker, after) = from.split_once("-->\n").ok_or("a marker that does not end")?;
+        let what = marker[begin.len()..].trim();
+        let end = after.find(END).ok_or_else(|| format!("no end to the block of {what}"))?;
+        out.push_str(marker);
+        out.push_str("-->\n");
+        out.push_str(&block(what)?);
+        out.push_str(END);
+        written.push(what.to_owned());
+        rest = &after[end + END.len()..];
+    }
+    out.push_str(rest);
+    Ok((out, written))
 }
 
 /// The table a block's marker names: `engines`, or `methods of <engine>`.
@@ -99,11 +111,11 @@ fn engine_of(method: &Method) -> &str {
 }
 
 /// A markdown table, its cells padded so that the pipes line up.
-fn table(heads: &[&str], rows: &[Vec<String>]) -> String {
-    let mut widths: Vec<usize> = heads.iter().map(|head| head.len()).collect();
+pub(crate) fn table(heads: &[&str], rows: &[Vec<String>]) -> String {
+    let mut widths: Vec<usize> = heads.iter().map(|head| head.chars().count()).collect();
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.len());
+            *width = (*width).max(cell.chars().count());
         }
     }
     let line = |cells: &mut dyn Iterator<Item = String>| {

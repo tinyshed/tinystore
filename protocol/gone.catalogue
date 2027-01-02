@@ -1,0 +1,282 @@
+# The public names that left a released TinyStore, each with the release that
+# no longer has it and what to write now. `just protocol` writes from it what
+# the JavaScript and the Python SDK answer at such a name, `name/gone`, and
+# `just gone 0.16.0` prints the table of a release's Changed names.
+#
+#   gone <release>      the name is there no more
+#     typescript, python, go, rust: the name as a program wrote it
+#     fix: what to write now, one sentence
+#
+#   changed <release>   the name is there and means something else: told in the
+#                       release's table, and answered by no SDK
+#
+# Only a name a release had belongs here. In TypeScript and Python it is its
+# owner's, a dot and its own, `limits.querySeries`, and in Python a name of the
+# package itself is `tinystore.FilePage`; a type of TypeScript's, which no
+# program meets as it runs, has no dot and stands in the release's table alone.
+# A language that never had a name has no line.
+
+changed 0.13.0
+  typescript: Database.describe
+  python: Database.describe
+  fix: Write `db.label` for the text that names the database; `describe` is the call that says what a statement answers.
+
+gone 0.5.0
+  typescript: limits.decodedSamples
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.5.0
+  typescript: limits.matchedSeries
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.5.0
+  typescript: limits.fetchedBytes
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.5.0
+  typescript: limits.outputSamples
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.5.0
+  typescript: limits.outputBuckets
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.aggregateRows
+  python: bounds.AGGREGATE_ROWS
+  go: limits.AggregateRows
+  rust: limits::AGGREGATE_ROWS
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.countBytes
+  python: bounds.COUNT_BYTES
+  go: limits.CountBytes
+  rust: limits::COUNT_BYTES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.sessions
+  python: bounds.SESSIONS
+  go: limits.Sessions
+  rust: limits::SESSIONS
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.sessionBytes
+  python: bounds.SESSION_BYTES
+  go: limits.SessionBytes
+  rust: limits::SESSION_BYTES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.filterRows
+  python: bounds.FILTER_ROWS
+  go: limits.FilterRows
+  rust: limits::FILTER_ROWS
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.rowsBytes
+  python: bounds.ROWS_BYTES
+  go: limits.RowsBytes
+  rust: limits::ROWS_BYTES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.querySeries
+  python: bounds.QUERY_SERIES
+  go: limits.QuerySeries
+  rust: limits::QUERY_SERIES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.queryBytes
+  python: bounds.QUERY_BYTES
+  go: limits.QueryBytes
+  rust: limits::QUERY_BYTES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.querySamples
+  python: bounds.QUERY_SAMPLES
+  go: limits.QuerySamples
+  rust: limits::QUERY_SAMPLES
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+gone 0.14.0
+  typescript: limits.queryAnswer
+  python: bounds.QUERY_ANSWER
+  go: limits.QueryAnswer
+  rust: limits::QUERY_ANSWER
+  fix: Take the cut out: no bound of its own holds such a call, only the store's memory.
+
+changed 0.16.0
+  typescript: Diff.added
+  python: Diff.added
+  go: Diff.Added
+  rust: Diff::added
+  fix: Read the row from `after`: each item is `{ before, after }`, where `before` is a row that came back after it was marked gone.
+
+gone 0.16.0
+  typescript: KvPage.entries
+  python: Page.entries
+  go: kv.Page.Entries
+  rust: kv::Page::entries
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: FilePage.files
+  python: FilePage.files
+  go: blobs.Page.Files
+  rust: blobs::Page::files
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: JobPage.jobs
+  python: JobPage.jobs
+  go: jobs.Page.Jobs
+  rust: jobs::Page::jobs
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: EventsPage.events
+  python: EventPage.events
+  go: records.Page.Events
+  rust: records::Page::events
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: RowPage.rows
+  python: RowPage.rows
+  go: sqldb.Page.Rows
+  rust: sql::Page::rows
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: NamePage.names
+  python: NamePage.names
+  go: metrics.NamePage.Names
+  rust: metrics::NamePage::names
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: LabelPage.labels
+  python: LabelPage.labels
+  go: metrics.TextPage.Texts
+  rust: metrics::LabelPage::labels
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: ValuePage.values
+  python: ValuePage.values
+  rust: metrics::ValuePage::values
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: SeriesPage.series
+  python: SeriesPage.series
+  go: metrics.SeriesPage.Series
+  rust: metrics::SeriesPage::series
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: AggregatePage.groups
+  python: AggregatePage.groups
+  go: metrics.AggregatePage.Groups
+  rust: metrics::AggregatePage::groups
+  fix: Read `page.items`.
+
+gone 0.16.0
+  typescript: ComparePage.groups
+  python: ComparePage.groups
+  go: metrics.ComparePage.Groups
+  rust: metrics::ComparePage::groups
+  fix: Read `page.items`.
+
+gone 0.16.0
+  python: tinystore.FilePage
+  fix: Write `tinystore.Page[tinystore.FileInfo]`.
+
+gone 0.16.0
+  python: tinystore.JobPage
+  fix: Write `tinystore.Page[tinystore.Job[T]]`.
+
+gone 0.16.0
+  python: tinystore.EventPage
+  fix: Write `tinystore.Page[tinystore.Event]`.
+
+gone 0.16.0
+  python: tinystore.RowPage
+  fix: Write `tinystore.Page[T]`, T the row's type.
+
+gone 0.16.0
+  python: tinystore.NamePage
+  fix: Write `tinystore.Page[tinystore.NameInfo]`.
+
+gone 0.16.0
+  typescript: KvPage
+  go: kv.Page
+  rust: kv::Page
+  fix: Write the `Page` every list answers, of what this one lists, `Page<Entry<T>>`, in Go `tinystore.Page[kv.Entry[T]]`.
+
+gone 0.16.0
+  typescript: FilePage
+  go: blobs.Page
+  rust: blobs::Page
+  fix: Write the `Page` every list answers, of what this one lists, `Page<FileInfo>`, in Go `tinystore.Page[blobs.FileInfo]`.
+
+gone 0.16.0
+  typescript: JobPage
+  go: jobs.Page
+  rust: jobs::Page
+  fix: Write the `Page` every list answers, of what this one lists, `Page<Job<T>>`, in Go `tinystore.Page[jobs.Job[T]]`.
+
+gone 0.16.0
+  typescript: EventsPage
+  go: records.Page
+  rust: records::Page
+  fix: Write the `Page` every list answers, of what this one lists, `Page<Event>`, in Go `tinystore.Page[records.Event]`.
+
+gone 0.16.0
+  typescript: RowPage
+  go: sqldb.Page
+  rust: sql::Page
+  fix: Write the `Page` every list answers, of what this one lists, `Page<T>`, in Go `tinystore.Page[T]`.
+
+gone 0.16.0
+  typescript: NamePage
+  go: metrics.NamePage
+  rust: metrics::NamePage
+  fix: Write the `Page` every list answers, of what this one lists, `Page<NameInfo>`, in Go `tinystore.Page[metrics.Name]`.
+
+gone 0.16.0
+  typescript: LabelPage
+  go: metrics.TextPage
+  rust: metrics::LabelPage
+  fix: Write the `Page` every list answers, of what this one lists, `Page<string>`, in Go `tinystore.Page[string]`.
+
+gone 0.16.0
+  typescript: ValuePage
+  rust: metrics::ValuePage
+  fix: Write the `Page` every list answers, of what this one lists, `Page<string>`.
+
+changed 0.16.0
+  python: Page
+  fix: Write a bucket's page as `tinystore.Page[tinystore.Entry[T]]`: the type given is the item's.
+
+gone 0.16.0
+  go: tinystore.Tx.CoreTx
+  fix: Take a handle into the transaction with its `In(tx)`.
+
+gone 0.16.0
+  go: sqldb.Tx.CoreTx
+  fix: Take a handle into the transaction with its `In(tx)`.
+
+gone 0.16.0
+  go: sqldb.CoreStatement
+  fix: Read a piece's `Text()` and `Values()`.
+
+gone 0.16.0
+  go: sqldb.CoreBound
+  fix: Give the statement to a stream's `Where`, which reads it.

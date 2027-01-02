@@ -87,7 +87,11 @@ impl Limit {
     /// move once more: its name and its bound, with no number wanted.
     #[cfg(any(feature = "store", feature = "config-load"))]
     pub(crate) fn run_out(self, what: impl Into<String>) -> Error {
-        Error::limit(what).naming("limit", self.name).naming("bound", self.bound.to_string())
+        let error = Error::limit(what).naming("limit", self.name).naming("bound", self.bound.to_string());
+        match crate::reasons::ALL.iter().find(|reason| reason.bound == Some(self.name)) {
+            Some(reason) => error.because(*reason),
+            None => error,
+        }
     }
 }
 
@@ -120,6 +124,9 @@ pub const PROGRESS_BYTES: Limit = Limit::of("progress bytes", 4 << 10, Kind::Ite
 /// The rows of a mirror's list, and those its scope holds.
 #[cfg(feature = "sql")]
 pub const MIRROR_ROWS: Limit = Limit::of("mirror rows", 100_000, Kind::Memory);
+/// An entry of a log of a database's, as its JSON or its bytes.
+#[cfg(feature = "sql")]
+pub const LOG_ENTRY_BYTES: Limit = Limit::of("log entry bytes", 1 << 20, Kind::Item);
 
 /// One event, its name, fields and text together.
 #[cfg(feature = "records")]
@@ -205,7 +212,7 @@ pub(crate) const STORE_MEMORY: Limit = Limit::of("store memory", u64::MAX, Kind:
 #[cfg(feature = "store")]
 pub(crate) const STORE_MEMORY_NOW: Limit = Limit::of("store memory, now", u64::MAX, Kind::Option);
 /// What the disk has free past what the store keeps of it, `keep_free`.
-#[cfg(any(feature = "blobs", feature = "backup"))]
+#[cfg(any(feature = "blobs", feature = "backup", feature = "sql"))]
 pub(crate) const DISK_SPACE: Limit = Limit::of("disk space", u64::MAX, Kind::Option);
 
 /// A counter's value: an `i64`.
@@ -277,6 +284,11 @@ pub(crate) const SET_BYTES: Limit = Limit::of("set bytes", u64::MAX, Kind::Optio
 #[cfg(feature = "blobs")]
 pub(crate) const FOLDER_BYTES: Limit = Limit::of("folder bytes", u64::MAX, Kind::Option);
 
+/// The builds of a set of files that wait for their turn, its handle's
+/// `max_waiting`.
+#[cfg(any(feature = "kv", feature = "blobs"))]
+pub(crate) const WAITING_BUILDS: Limit = Limit::of("waiting builds", u64::MAX, Kind::Option);
+
 /// What one request to a bucket writes, a slot's link's: S3's own bound.
 #[cfg(feature = "s3")]
 pub(crate) const LINK_BYTES: Limit = Limit::of("link bytes", 5 << 30, Kind::Item);
@@ -307,6 +319,7 @@ const ALL: &[Limit] = &[
     JOB_BYTES,
     PROGRESS_BYTES,
     MIRROR_ROWS,
+    LOG_ENTRY_BYTES,
     EVENT_BYTES,
     APPEND_BYTES,
     WHERE_VALUE_BYTES,
@@ -368,6 +381,7 @@ const INNER: &[Limit] = &[
     FILE_BYTES,
     SET_BYTES,
     FOLDER_BYTES,
+    WAITING_BUILDS,
     #[cfg(feature = "s3")]
     LINK_BYTES,
     BODY_MEMORY,
@@ -459,60 +473,27 @@ mod tests {
         assert_eq!(names.len(), ALL.len() + INNER.len(), "each bound has a name of its own");
     }
 
-    /// How a caller goes on past each bound, or why it is owed no way: a
-    /// ceiling with neither is one a real program meets and cannot pass.
-    ///
-    /// | Shape     | Means                                                         |
-    /// |-----------|---------------------------------------------------------------|
-    /// | `page:`   | the same call in pages with `limit` and `next`                |
-    /// | `parts:`  | one call whose list or answer travels in parts, still whole   |
-    /// | `split:`  | several calls, each whole on its own                          |
-    /// | `item:`   | one value's size: a larger one belongs elsewhere              |
-    /// | `memory:` | working memory one call holds, which no cut of it shrinks     |
-    /// | `later:`  | a page owed and not built yet, with the release it is planned |
+    /// The bounds met through damage, or after more writes than a store lives
+    /// for: no call of a program goes on past one.
     #[cfg(all(
         feature = "config",
         feature = "locks",
         feature = "channels",
         feature = "jobs",
         feature = "sql",
+        feature = "blobs",
         feature = "records",
         feature = "metrics",
         feature = "search",
+        feature = "replication",
         feature = "wire"
     ))]
-    const WAYS: &[(Limit, &str)] = &[
-        (VALUE_BYTES, "item: a larger value is a file in blobs"),
-        (SETTING_BYTES, "item: a setting, not data"),
-        (CONFIG_BYTES, "item: settings, not data"),
-        (LOCK_WAITERS, "memory: callers at once; one past them asks again later"),
-        (SUBSCRIPTIONS, "memory: listeners at once, not data"),
-        (JOB_BYTES, "item: a larger payload is a file in blobs, its path in the job"),
-        (PROGRESS_BYTES, "item: a run's progress, not its result"),
-        (MIRROR_ROWS, "parts: a mirror's run, begin, add and commit"),
-        (EVENT_BYTES, "item: one event"),
-        (APPEND_BYTES, "split: appends, each whole"),
-        (WHERE_VALUE_BYTES, "item: one value a statement gives"),
-        (SUM_RANGE, "item: an exact sum, never a float"),
-        (INGEST_SAMPLES, "split: ingests, each whole"),
-        (INGEST_BYTES, "split: ingests, each whole"),
-        (REPLACE_SAMPLES, "split: shorter ranges, each replaced whole"),
-        (REPLACE_BYTES, "split: shorter ranges, each replaced whole"),
-        (TEXT_SAMPLES, "item: one exporter's scrape"),
-        (TEXT_BYTES, "item: one exporter's scrape"),
-        (SET_MANY_DOCUMENTS, "split: set_many calls, each whole"),
-        (SET_MANY_BYTES, "split: set_many calls, each whole"),
-        (DOCUMENT_BYTES, "item: one document"),
-        (SEARCH_HITS, "memory: a ranking's depth; a narrower text or a filter"),
-        (SEARCH_TEXT, "item: one query's text"),
-        (FILTER_CONDITIONS, "item: one filter's shape"),
-        (FILTER_VALUES, "item: one filter's lists; a table's index takes a where's statement"),
-        (FILTER_TEXT, "item: one value a filter keeps"),
-        (VECTOR_DIMENSIONS, "item: one vector"),
-        (REQUEST_BYTES, "parts: frames joined into one message, up to it"),
-        (ANSWER_BYTES, "parts: frames joined into one message, up to it"),
-    ];
+    const NO_WAY: &[&str] =
+        &["head samples", "head bytes", "directory bytes", "series versions", "payload ids", "document numbers"];
 
+    /// A bound with no fix in protocol/errors.catalogue is one a real program
+    /// meets and cannot pass.
+    // contract: ERR-08
     #[test]
     #[cfg(all(
         feature = "config",
@@ -520,18 +501,18 @@ mod tests {
         feature = "channels",
         feature = "jobs",
         feature = "sql",
+        feature = "blobs",
         feature = "records",
         feature = "metrics",
         feature = "search",
+        feature = "replication",
         feature = "wire"
     ))]
-    fn every_bound_says_how_a_caller_goes_on_past_it_or_why_it_is_owed_none() {
-        const SHAPES: [&str; 6] = ["page: ", "parts: ", "split: ", "item: ", "memory: ", "later: "];
-        for limit in ALL {
-            let way = WAYS.iter().find(|(named, _)| named == limit).map(|(_, way)| *way);
-            let way = way.unwrap_or_else(|| panic!("{}: say in WAYS how a caller goes on past it", limit.name));
-            assert!(SHAPES.iter().any(|shape| way.starts_with(shape)), "{}: {way}", limit.name);
+    fn every_bound_says_how_a_caller_goes_on_past_it() {
+        for limit in ALL.iter().chain(INNER) {
+            let refused = limit.run_out("past it");
+            let has_way = !NO_WAY.contains(&limit.name);
+            assert_eq!(refused.fix().is_some(), has_way, "{}: say its fix in protocol/errors.catalogue", limit.name);
         }
-        assert_eq!(WAYS.len(), ALL.len(), "WAYS names a bound ALL does not");
     }
 }

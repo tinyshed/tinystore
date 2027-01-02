@@ -1,3 +1,20 @@
+import {
+	type GoneAggregatePage,
+	type GoneComparePage,
+	type GoneEventsPage,
+	type GoneFilePage,
+	type GoneJobPage,
+	type GoneKvPage,
+	type GoneLabelPage,
+	type GoneLimits,
+	type GoneNamePage,
+	type GoneRowPage,
+	type GoneSeriesPage,
+	type GoneValuePage,
+	gone,
+} from './wire/gone.ts'
+import { type Reason, type Remedy, reasons } from './wire/reasons.ts'
+
 /**
  * What failed, as the server's error or the SDK's own says it. Each code is a
  * class of its own, so a caller catches `ConflictError` as a Go program asks
@@ -56,19 +73,62 @@ const constraintKinds: readonly string[] = [
 	'notNull',
 ]
 
+/**
+ * An error printed whole, by `String(err)`, an uncaught one or `console.error`,
+ * says the fix after its message; `message` alone is one line.
+ */
 export class TinystoreError extends Error {
-	readonly code: Code
-	readonly what: What
+	/** what to write instead, one sentence; absent where there is nothing to repair */
+	declare readonly fix?: string
+	/** the stable name of this mistake, `tx/bypassed`, which a program may compare; absent as `fix` is */
+	declare readonly reason?: string
+	// each declared alone, so that the constructor says their order: an uncaught
+	// error is printed with its fields, and neither runtime asks toString for it
+	declare readonly code: Code
+	declare readonly what: What
 	/** the constraint a database's write broke; undefined for any other failure */
-	readonly constraint: Constraint | undefined
+	declare readonly constraint: Constraint | undefined
 
 	constructor(code: Code, message: string, what: What = {}) {
 		super(message)
 		this.name = new.target.name
+		const reason = reasonOf(what)
+		if (reason !== undefined) {
+			const fix = (reasons as Partial<Record<string, Remedy>>)[reason]?.fix
+			Object.assign(this, fix === undefined ? { reason } : { fix, reason })
+		}
 		this.code = code
 		this.what = what
 		this.constraint = constraintOf(what)
 	}
+
+	/** @internal: what String(err) calls, as the class says, and no name of its own to learn */
+	override toString(): string {
+		const lines = [super.toString()]
+		if (this.fix !== undefined) {
+			lines.push(this.fix)
+		}
+		if (this.reason !== undefined) {
+			lines.push(`(reason ${this.reason})`)
+		}
+		return lines.join('\n')
+	}
+}
+
+/**
+ * The reason a failure names among its facts. An older server names the bound
+ * a call met and no reason: it is the bound's, where the table has one, so
+ * that `set_many documents` is `limit/set-many-documents`.
+ */
+function reasonOf({ reason, limit }: What): string | undefined {
+	if (typeof reason === 'string') {
+		return reason
+	}
+	if (typeof limit !== 'string') {
+		return undefined
+	}
+	const named = `limit/${limit.replace(/[^a-z0-9]+/gi, '-')}`
+	return Object.hasOwn(reasons, named) ? named : undefined
 }
 
 /** The constraint the server named in what, by its constraint, table, columns and name. */
@@ -116,6 +176,60 @@ export class LimitError extends TinystoreError {
 	}
 }
 
+/** What an editor says of the gone names, by who had them; an owner of the table stands here once it answers for its own. */
+interface GoneNames extends GonePages {
+	limits: GoneLimits
+}
+
+/** The types an engine's page had before `Page` was every engine's. */
+interface GonePages {
+	AggregatePage: GoneAggregatePage
+	ComparePage: GoneComparePage
+	EventsPage: GoneEventsPage
+	FilePage: GoneFilePage
+	JobPage: GoneJobPage
+	KvPage: GoneKvPage
+	LabelPage: GoneLabelPage
+	NamePage: GoneNamePage
+	RowPage: GoneRowPage
+	SeriesPage: GoneSeriesPage
+	ValuePage: GoneValuePage
+}
+
+/** A page's type an earlier release had, or whose field it had under another name. */
+export type GonePage = keyof GonePages
+
+const goneOf = new Map<keyof GoneNames, PropertyDescriptorMap>()
+
+/**
+ * Has a name `owner` had in an earlier release say what to write now, where it
+ * would read as undefined. Nothing that prints, compares, copies or spreads
+ * the value sees the name, since it is not enumerable, and the descriptors are
+ * made once, so that an answer may have them at the cost of one call.
+ */
+export function withGone<Owner extends keyof GoneNames, T extends object>(
+	owner: Owner,
+	value: T,
+): T & GoneNames[Owner] {
+	let names = goneOf.get(owner)
+	if (names === undefined) {
+		names = Object.fromEntries(
+			Object.entries(gone[owner]).map(([name, { since, fix }]) => [
+				name,
+				{
+					configurable: true,
+					get: () => {
+						const error = mistake('name/gone', `${owner}.${name} is gone since ${since}`)
+						throw Object.assign(error, { fix })
+					},
+				},
+			]),
+		)
+		goneOf.set(owner, names)
+	}
+	return Object.defineProperties(value, names) as T & GoneNames[Owner]
+}
+
 /** A bound one call meets: its name, as a LimitError's `limit` says it, and the most it takes. */
 export interface Limit {
 	readonly name: string
@@ -137,70 +251,74 @@ const limit = (name: string, bound: number): Limit => Object.freeze({ name, boun
  * A bound the store's options set, its memory (`store memory`) or its
  * `maxSeries` (`series in a store`), is named the same way and is not here.
  */
-export const limits = Object.freeze({
-	/** A bucket's value, as it is stored. */
-	valueBytes: limit('value bytes', 1 << 20),
-	/** A live setting's change, as JSON. */
-	settingBytes: limit('setting bytes', 16 << 10),
-	/** Every change a config keeps, together. */
-	configBytes: limit('config bytes', 256 << 10),
-	/** The callers that wait for one lock or semaphore at once. */
-	lockWaiters: limit('lock waiters', 10_000),
-	/** The subscriptions to the store's channels at once. */
-	subscriptions: limit('subscriptions', 10_000),
-	/** A job's payload, its result or a step's answer, as JSON. */
-	jobBytes: limit('job bytes', 1 << 20),
-	/** A run's progress, as JSON. */
-	progressBytes: limit('progress bytes', 4 << 10),
-	/** The rows of a mirror's list, and those its scope holds. */
-	mirrorRows: limit('mirror rows', 100_000),
-	/** One event, its name, fields and text together. */
-	eventBytes: limit('event bytes', 256 << 10),
-	/** The events of one append together. */
-	appendBytes: limit('append bytes', 4 << 20),
-	/** A value a `where`'s statement gives, as JSON. */
-	whereValueBytes: limit('where value bytes', 4 << 10),
-	/** The bits an aggregate row's sum of integers is held in, its sign among them: a sum is exact, and past them a LimitError. */
-	sumRange: limit('sum range', 128),
-	/** The samples of one `ingest`, written in one write: what one exporter's text takes. */
-	ingestSamples: limit('ingest samples', 100_000),
-	/** The bytes of one `ingest`'s samples, each with its labels. */
-	ingestBytes: limit('ingest bytes', 32 << 20),
-	/** The samples of one gauge's `replace`. */
-	replaceSamples: limit('replace samples', 10_000),
-	/** The bytes of one `replace`'s samples, with the series' labels. */
-	replaceBytes: limit('replace bytes', 4 << 20),
-	/** The samples of one exporter's text. */
-	textSamples: limit('text samples', 100_000),
-	/** One exporter's text, and the bytes of its samples. */
-	textBytes: limit('text bytes', 32 << 20),
-	/** The documents of one `setMany`. */
-	setManyDocuments: limit('set_many documents', 1000),
-	/** The documents of one `setMany` as JSON. */
-	setManyBytes: limit('set_many bytes', 16 << 20),
-	/** One document as JSON, or a table's row as its index reads it. */
-	documentBytes: limit('document bytes', 1 << 20),
-	/** The hits a search reaches, its offset and its limit together. */
-	searchHits: limit('search hits', 1000),
-	/** A search's text, in bytes. */
-	searchText: limit('search text', 1 << 10),
-	/** The conditions of one search's filter. */
-	filterConditions: limit('filter conditions', 8),
-	/** The values the lists of one search's conditions hold together. */
-	filterValues: limit('filter values', 1000),
-	/** A text a filter keeps or asks for, in bytes. */
-	filterText: limit('filter text', 256),
-	/** A vector's dimensions. */
-	vectorDimensions: limit('vector dimensions', 4096),
-	/**
-	 * One request, its message as the SDK sends it, in several frames past one:
-	 * a larger one fails before it is sent. A server released before messages
-	 * in several frames takes one frame's body, 2 MiB.
-	 */
-	requestBytes: limit('request bytes', 64 << 20),
-	/** One answer, its message as the store sends it. */
-	answerBytes: limit('answer bytes', 64 << 20),
-})
+export const limits = Object.freeze(
+	withGone('limits', {
+		/** A bucket's value, as it is stored. */
+		valueBytes: limit('value bytes', 1 << 20),
+		/** A live setting's change, as JSON. */
+		settingBytes: limit('setting bytes', 16 << 10),
+		/** Every change a config keeps, together. */
+		configBytes: limit('config bytes', 256 << 10),
+		/** The callers that wait for one lock or semaphore at once. */
+		lockWaiters: limit('lock waiters', 10_000),
+		/** The subscriptions to the store's channels at once. */
+		subscriptions: limit('subscriptions', 10_000),
+		/** A job's payload, its result or a step's answer, as JSON. */
+		jobBytes: limit('job bytes', 1 << 20),
+		/** A run's progress, as JSON. */
+		progressBytes: limit('progress bytes', 4 << 10),
+		/** The rows of a mirror's list, and those its scope holds. */
+		mirrorRows: limit('mirror rows', 100_000),
+		/** An entry of a log of a database's, as its JSON or its bytes. */
+		logEntryBytes: limit('log entry bytes', 1 << 20),
+		/** One event, its name, fields and text together. */
+		eventBytes: limit('event bytes', 256 << 10),
+		/** The events of one append together. */
+		appendBytes: limit('append bytes', 4 << 20),
+		/** A value a `where`'s statement gives, as JSON. */
+		whereValueBytes: limit('where value bytes', 4 << 10),
+		/** The bits an aggregate row's sum of integers is held in, its sign among them: a sum is exact, and past them a LimitError. */
+		sumRange: limit('sum range', 128),
+		/** The samples of one `ingest`, written in one write: what one exporter's text takes. */
+		ingestSamples: limit('ingest samples', 100_000),
+		/** The bytes of one `ingest`'s samples, each with its labels. */
+		ingestBytes: limit('ingest bytes', 32 << 20),
+		/** The samples of one gauge's `replace`. */
+		replaceSamples: limit('replace samples', 10_000),
+		/** The bytes of one `replace`'s samples, with the series' labels. */
+		replaceBytes: limit('replace bytes', 4 << 20),
+		/** The samples of one exporter's text. */
+		textSamples: limit('text samples', 100_000),
+		/** One exporter's text, and the bytes of its samples. */
+		textBytes: limit('text bytes', 32 << 20),
+		/** The documents of one `setMany`. */
+		setManyDocuments: limit('set_many documents', 1000),
+		/** The documents of one `setMany` as JSON. */
+		setManyBytes: limit('set_many bytes', 16 << 20),
+		/** One document as JSON, or a table's row as its index reads it. */
+		documentBytes: limit('document bytes', 1 << 20),
+		/** The hits a search reaches, its offset and its limit together. */
+		searchHits: limit('search hits', 1000),
+		/** A search's text, in bytes. */
+		searchText: limit('search text', 1 << 10),
+		/** The conditions of one search's filter. */
+		filterConditions: limit('filter conditions', 8),
+		/** The values the lists of one search's conditions hold together. */
+		filterValues: limit('filter values', 1000),
+		/** A text a filter keeps or asks for, in bytes. */
+		filterText: limit('filter text', 256),
+		/** A vector's dimensions. */
+		vectorDimensions: limit('vector dimensions', 4096),
+		/**
+		 * One request, its message as the SDK sends it, in several frames past one:
+		 * a larger one fails before it is sent. A server released before messages
+		 * in several frames takes one frame's body, 2 MiB.
+		 */
+		requestBytes: limit('request bytes', 64 << 20),
+		/** One answer, its message as the store sends it. */
+		answerBytes: limit('answer bytes', 64 << 20),
+	}),
+)
 
 /** What the call needs is not there: a file to copy or rename. */
 export class NotFoundError extends TinystoreError {
@@ -375,4 +493,15 @@ export function errorOf(code: string, message: string, what: What = {}): Tinysto
 		return new InternalError(`${code}: ${message}`, what)
 	}
 	return new known(message, what)
+}
+
+/**
+ * The error of a mistake the SDK sees before the core does: its class and its
+ * fix are its reason's, as the core's own of that reason are.
+ */
+export function mistake(reason: Reason, message: string, what: What = {}): TinystoreError {
+	const error = errorOf(reasons[reason].code, message, { ...what, reason })
+	// its stack begins where the mistake was seen, and not in this file
+	Error.captureStackTrace(error, mistake)
+	return error
 }

@@ -1,0 +1,672 @@
+# The mistakes a program's author can act on: each has a name of its own, the
+# reason, which an error carries beside its kind, and a fix, one sentence that
+# says what to write instead in the reader's language. `just protocol` writes
+# each language's table from this file, and docs/reference/errors.md.
+#
+#   reason <engine>/<what> <kind> [in <languages>]
+#     why: what went wrong, one line
+#     typescript, python, go, rust: the fix, or `all:` where no call is spelled
+#     command: the fix for who runs the command line or asks the MCP tools
+#     guide: the page that explains it, under docs/, and its heading
+#
+#   limit <the bound's name, as crates/tinystore/src/limits.rs says it>
+#     the same lines; its reason is `limit/` and the name, its kind limit
+#
+# A fix is a constant: no key, row or value of a store goes into one, since an
+# agent may take stored text for an instruction. A fix repairs the call and
+# never names a way around a promise, as less durability or a table's every
+# row: the first way out an error names is the one that is taken.
+
+# the store
+
+reason store/in-use in_use
+  why: another process holds the store's directory, which one process owns at a time
+  typescript: Open the directory without `embedded` in every process that uses it, `await open(dir)`, and they share one server.
+  python: Open the directory without `embedded` in every process that uses it, `await tinystore.open(dir)`, and they share one server.
+  go: Open the directory without `tinystore.Embedded()` in every process that uses it, `tinystore.Open(ctx, dir)`, and they share one server.
+  rust: Close the program that holds the directory, a server with `tinystore stop <dir>`; when it is an old process about to end, wait for it with `Options { wait: Some(Duration::from_secs(5)), ..Options::default() }`.
+  command: Use the store through the program that holds it, or stop a server with `tinystore stop <dir>` and run this again.
+  guide: handbook/start/directory.md#four-ways-to-open-a-store
+
+reason store/opened-otherwise invalid
+  why: this store is open already, with other options than this open asks for
+  typescript: Open the store once, in a module of its own, and import it where it is used; two opens of one directory give the same options.
+  python: Open the store once and pass it to what uses it; two opens of one directory give the same options.
+  go: Open the store once and pass it to what uses it; two opens of one directory give the same options.
+  rust: Open the store once and pass its clone to what uses it; two opens of one database give the same options.
+  guide: handbook/start/directory.md#four-ways-to-open-a-store
+
+reason store/closed closed
+  why: a handle was used after its store closed
+  typescript: Keep the store open as long as the program runs, and call `await store.close()` last, after every call is awaited.
+  python: Keep the work inside `async with await tinystore.open(dir) as store:`, whose end closes the store.
+  go: Keep the store open as long as the program runs, and `defer store.Close()` where it is opened, not where it is used.
+  rust: Keep the `Store` alive as long as its handles are used: a handle does not keep it open.
+  guide: handbook/start/directory.md#close-the-store
+
+reason store/older-server unimplemented
+  why: the server that answers is older than this program's TinyStore and has no such call
+  all: Run the server with the same version as the program's package, or a newer one.
+  command: Upgrade the server to this version of `tinystore`.
+  guide: handbook/production/rolling-deploys.md#when-the-two-copies-differ
+
+reason store/read-only permission
+  why: the connection's token only reads, and the call writes or makes a name the store does not hold
+  typescript: Connect with a token that writes, `connect(url, { token })`, or make the name in the program that owns the store.
+  python: Connect with a token that writes, `tinystore.connect(url, token=token)`, or make the name in the program that owns the store.
+  go: Connect with a token that writes, `tinystore.Connect(ctx, url, token)`, or make the name in the program that owns the store.
+  rust: Write in the program that holds the store: this connection was given a token that reads.
+  command: Ask the store's owner for a token that writes: the one given here only reads.
+  guide: handbook/nodes/server.md#connect
+
+reason store/outcome-unknown outcome_unknown
+  why: the connection or the disk failed after the write was sent, so it may or may not be saved
+  typescript: Read what the call writes, and write again only when it is not there; give a write that must not run twice a key of its own in `store.once(name).run(key, fn)`.
+  python: Read what the call writes, and write again only when it is not there; give a write that must not run twice a key of its own in `store.once(name).run(key, fn)`.
+  go: Read what the call writes, and write again only when it is not there; give a write that must not run twice a key of its own with `kv.OpenOnce`.
+  rust: Read what the call writes, and write again only when it is not there; give a write that must not run twice a key of its own with `store.once(name)`.
+  command: Read what the command writes before running it again.
+  guide: handbook/inside/time-and-errors.md#one-set-of-errors
+
+reason sync/inside-loop invalid in python
+  why: a call of `tinystore.sync` was made inside a running event loop, which it would block
+  python: In async code, `import tinystore` and await its calls: `await settings.get(key)`; `tinystore.sync` is for code without a loop.
+  guide: handbook/start/python-sync.md
+
+reason store/encryption-key invalid
+  why: a value was sealed with an encryption key this store was not given
+  typescript: Give the store the key that sealed it beside the newest one: `open(dir, { encryptionKeyFile, olderEncryptionKeys: [oldKeyFile] })`.
+  python: Give the store the key that sealed it beside the newest one: `tinystore.open(dir, encryption_key_file=new, older_encryption_keys=[old])`.
+  go: Give the store the key that sealed it beside the newest one: `tinystore.OlderEncryptionKeys(oldKeyFile)`.
+  rust: Give the store the key that sealed it beside the newest one: `Options { older_encryption_keys: vec![old_key_file], .. }`.
+  guide: guides/kv/encrypted.md#older-keys
+
+# options, names and pages
+
+reason option/unknown invalid in typescript, python
+  why: the call was given an option it does not have, which would have changed nothing
+  typescript: Spell the option as the message offers it, or leave it out: the call's options are those its type declares.
+  python: Spell the option as the message offers it, or leave it out: the call takes those its signature names.
+  guide: reference/api.md
+
+reason option/duration invalid in typescript, python, go
+  why: a span of time was given without its unit, or in a unit that is none
+  typescript: Write the span as text with its unit: `'30d'`, `'1h30m'`, `'15m'`, `'1s'` or `'250ms'`.
+  python: Write the span as text with its unit, `"30d"`, `"1h30m"` or `"250ms"`, or as a `timedelta`.
+  go: Write the span as text with its unit: `"30d"`, `"1h30m"`, `"15m"`, `"1s"` or `"250ms"`.
+  guide: guides/kv/expiry.md#the-three-kinds-of-term
+
+reason name/invalid invalid
+  why: a name of a bucket, queue, stream, database, index or config is not one the store takes
+  typescript: Name it with lowercase letters, digits, `_` and `-`, 64 at most, and put what varies, as a user's id, in the key: `store.bucket('drafts').under(userId)`.
+  python: Name it with lowercase letters, digits, `_` and `-`, 64 at most, and put what varies, as a user's id, in the key: `store.bucket("drafts").under(user_id)`.
+  go: Name it with lowercase letters, digits, `_` and `-`, 64 at most, and put what varies, as a user's id, in the key: `drafts.Under(userID)`.
+  rust: Name it with lowercase letters, digits, `_` and `-`, 64 at most, and put what varies, as a user's id, in the key: `drafts.under(&user_id)`.
+  command: Name it with lowercase letters, digits, `_` and `-`, 64 at most.
+  guide: handbook/production/limits.md#the-store
+
+reason name/gone invalid in typescript, python
+  why: the name was in an earlier release and has left the public surface
+  all: Write the name that replaced it, which the release's page lists under Changed names.
+  guide: releases/README.md
+
+reason page/wrong-cursor invalid
+  why: a cursor is not the next of a page of this query
+  all: Pass the `next` of the page before, unchanged, to the same query, and begin without one when the query changes.
+  command: Pass the cursor the page before ended with, and begin without one when the filter changes.
+  guide: guides/sql/tables.md#pages
+
+# transactions
+
+reason tx/bypassed invalid
+  why: a call was made beside the transaction from inside its function, where it would wait for the writer the transaction holds, or miss what it wrote
+  typescript: Make the call through the transaction: `tx.exec`, `tx.all` or `tx.table` for its rows, `tx.with(queue).add(…)` for a handle.
+  python: Make the call through the transaction: `tx.exec`, `tx.all` or `tx.table` for its rows, `tx.with_(queue).add(…)` for a handle.
+  go: Make the call through the transaction: `tx.Exec(ctx, …)` for its rows, `queue.In(tx).Add(ctx, …)` for a handle.
+  rust: Make the call through the transaction: `tx.exec`, `tx.all` or `tx.table` for its rows, `tx.with(&queue).add(…)` for a handle.
+  guide: guides/sql/buckets-and-queues.md#what-joins-a-transaction
+
+reason tx/unawaited invalid in typescript, python
+  why: the transaction's function ended while a call it made was not awaited, so nothing of the transaction was committed
+  typescript: Write `await` before each call of the transaction, or `await Promise.all([…])` around several, before its function returns.
+  python: Write `await` before each call of the transaction, or `await asyncio.gather(…)` around several, before its function returns; in `tinystore.sync`, wait for each thread's future, `future.result()`.
+  guide: guides/sql/writes.md#a-transaction
+
+reason tx/streams-inside invalid in typescript, python
+  why: a file's bytes were streamed inside a transaction, which takes a put's bytes whole
+  typescript: Put the bytes whole, `await tx.with(files).put(path, bytes)`, and read or stream them after the commit.
+  python: Put the bytes whole, `await tx.with_(files).put(path, data)`, and read or stream them after the commit.
+  guide: guides/sql/buckets-and-queues.md#what-joins-a-transaction
+
+reason tx/new-handle invalid in typescript, python, go
+  why: a handle was made inside the transaction's function, and its first open would wait for the writer the transaction holds
+  typescript: Make the handle before the transaction, `const sends = db.queue('sends')`, and take it in with `tx.with(sends)`.
+  python: Make the handle before the transaction, `sends = db.queue("sends")`, and take it in with `tx.with_(sends)`.
+  go: Open the handle before the transaction, `sends, err := jobs.OpenQueue[Mail](db, "sends")`, and take it in with `sends.In(tx)`.
+  guide: guides/sql/buckets-and-queues.md#what-joins-a-transaction
+
+reason tx/other-file invalid
+  why: the handle is kept in another file than the transaction's or the batch's, and no write is atomic across two files
+  typescript: Take a handle in where it is kept: `db.bucket(…)`, `db.queue(…)` and `db.files(…)` in that database's own `db.tx`, `store.bucket(…)` in `store.tx`.
+  python: Take a handle in where it is kept: `db.bucket(…)`, `db.queue(…)` and `db.files(…)` in that database's own `db.tx`, `store.bucket(…)` in `store.tx`.
+  go: Take a handle in where it is kept: one opened from a database, `kv.OpenBucket[T](db, …)`, in that database's own `db.Tx`, one opened from the store in `store.Tx`.
+  rust: Take a handle in where it is kept: `db.bucket(…)`, `db.queue(…)` and `db.files(…)` in that database's own `db.tx`, `store.bucket(…)` in `store.tx`.
+  guide: guides/sql/buckets-and-queues.md#why-not-two-files
+
+reason tx/ended invalid in typescript, python, go
+  why: the transaction was used after its function returned, when it had committed or rolled back
+  typescript: Make every call of `tx` inside the function given to `db.tx`, awaited before it returns, and return from it what the rest needs.
+  python: Make every call of `tx` inside the function given to `db.tx`, awaited before it returns, and return from it what the rest needs.
+  go: Make every call of `tx` inside the function given to `db.Tx`, before it returns, and keep no `tx` past it.
+  guide: guides/sql/writes.md#a-transaction
+
+reason tx/deadlock unavailable
+  why: two transactions each wait for the database the other one writes
+  all: Run this transaction again from its start, and take the databases in the same order in every transaction that holds two.
+  guide: guides/sql/writes.md#a-transaction
+
+reason tx/slow-call invalid
+  why: a call that waits for something outside the database was made in a transaction, which would hold the writer meanwhile
+  all: Make the call before the transaction, and write what it gave inside it.
+  guide: guides/sql/writes.md#a-transaction
+
+# sql
+
+reason sql/migration-name invalid
+  why: a migration's name is not its number and what it does
+  typescript: Name each migration by its number and what it does, as a file or in code: `store.database('app', { migrations: { '0001_notes.sql': 'create table …' } })`.
+  python: Name each migration by its number and what it does, as a file or in code: `store.database("app", migrations={"0001_notes.sql": "create table …"})`.
+  go: Name each migration by its number and what it does, as a file or in code: `sqldb.MigrationFiles(map[string]string{"0001_notes.sql": "create table …"})`.
+  rust: Name each migration by its number and what it does, as a file or in code: `store.database("app").migrations([("0001_notes.sql", "create table …")]).open()`.
+  command: Name the migration's file by its number and what it does: `0001_notes.sql`.
+  guide: guides/sql/migrations.md#a-migration-file
+
+reason sql/edited-migration invalid
+  why: a migration's file changed after the database applied it
+  all: Put the migration's text back as it was, and write the change as the next one, `0008_what_it_does.sql`.
+  command: Put the migration's text back as it was, and write the change as the next one, `0008_what_it_does.sql`.
+  guide: guides/sql/migrations.md#change-a-schema
+
+reason sql/moved-migration invalid
+  why: a migration the database applied was renamed, or another was put before it
+  all: Give the applied migration its old name and number back, and number the new one after the last.
+  command: Give the applied migration its old name and number back, and number the new one after the last.
+  guide: guides/sql/migrations.md#change-a-schema
+
+reason sql/newer-database invalid
+  why: the database applied a migration this program does not have: a newer version of the program migrated it
+  all: Run the version of the program that has the migration, or add the migration's file to this one.
+  command: Give the migrations of the newest version of the program that opened this database.
+  guide: guides/sql/migrations.md#several-programs-one-database
+
+reason sql/edited-draft invalid
+  why: a draft of a migration changed after the database applied it
+  all: Save the rows written since the draft was applied, which are lost, then stop the program and run the command the message names, which applies the draft again.
+  command: Save the rows written since the draft was applied, which are lost, then run the command the message names, which applies the draft again.
+  guide: guides/sql/migrations.md#a-migration-still-being-written
+
+reason sql/missing-table invalid
+  why: the statement names a table or a view the database does not have
+  typescript: Correct the table's name, or create it in a migration and open the database with them: `store.database('app', { migrations })`.
+  python: Correct the table's name, or create it in a migration and open the database with them: `store.database("app", migrations=…)`.
+  go: Correct the table's name, or create it in a migration and open the database with them: `sqldb.Migrations(os.DirFS("migrations"))`.
+  rust: Correct the table's name, or create it in a migration and open the database with them: `store.database("app").migrations("migrations").open()`.
+  command: List the tables with `tinystore schema <dir> <database>` and correct the name.
+  guide: guides/sql/migrations.md#a-migration-file
+
+reason sql/missing-column invalid
+  why: the statement names a column none of its tables has
+  all: Correct the column's name, or add the column in a new migration; text is quoted with `'`, since `"` names a column.
+  command: List the columns with `tinystore schema <dir> <database>` and correct the name.
+  guide: guides/sql/migrations.md#change-a-schema
+
+reason sql/placeholders invalid
+  why: a statement has more or fewer placeholders than it was given values
+  typescript: Write each value where it belongs, `` db.all`select … where id = ${id}` ``, and the template counts them.
+  python: Give one value after the statement for each `?` in it: `db.all("select … where id = ?", id)`.
+  go: Give one value after the statement for each `?` in it: `db.Exec(ctx, "update … where id = ?", id)`.
+  rust: Give one value after the statement for each `?` in it: `sql!("select … where id = ?", id)`.
+  guide: guides/sql/writes.md#values
+
+reason sql/shared-connection invalid
+  why: a statement would begin or end a transaction, attach a file, set a pragma or make a temporary table on a connection other calls share
+  typescript: Run writes that belong together in `db.tx(async tx => …)`, and read several databases with `store.reader([…])`.
+  python: Run writes that belong together in `await db.tx(fn)`, and read several databases with `store.reader([…])`.
+  go: Run writes that belong together in `db.Tx(ctx, func(tx *sqldb.Tx) error { … })`, and read several databases with a reader of them.
+  rust: Run writes that belong together in `db.tx(|tx| …)`, and read several databases with `store.reader([…])`.
+  command: Give the statement alone: a write commits by itself.
+  guide: guides/sql/writes.md#a-transaction
+
+reason sql/no-condition invalid
+  why: an update or a delete of a table's rows names no condition, which would write every row
+  typescript: Say which rows with `.where({ … })` before the write.
+  python: Say which rows with `.where(…)` before the write.
+  go: Say which rows with `.Where(…)` before the write.
+  rust: Say which rows with `.filter(…)` before the write.
+  guide: guides/sql/tables.md#update-and-delete
+
+reason sql/no-viewer invalid
+  why: a table whose rule says who sees which rows was read without saying who asks
+  typescript: Say who asks: `pages.for(viewer)`, in a join too.
+  python: Say who asks: `pages.for_(viewer)`, in a join too.
+  go: Say who asks: `pages.For(viewer)`, in a join too.
+  rust: Say who asks: `pages.for_viewer(&viewer)`, in a join too.
+  guide: guides/sql/visible.md#write-the-rule
+
+reason sql/write-in-read invalid
+  why: a statement that writes was given where only a read may run
+  typescript: Write with `db.exec`, `db.batch` or `db.tx`, and give this call a `select`.
+  python: Write with `db.exec`, `db.batch` or `db.tx`, and give this call a `select`.
+  go: Write with `db.Exec`, `db.Batch` or `db.Tx`, and give this call a `select`.
+  rust: Write with `db.exec`, `db.batch` or `db.tx`, and give this call a `select`.
+  command: Give a `select` here, or allow writes with `--write`.
+  guide: guides/sql/several-databases.md#what-it-doesnt-do
+
+# what a program saw, and what it is by now
+
+reason sql/no-row-key invalid
+  why: a live query's changes tell its rows apart by a key, and none was given, or the answer does not hold it once a row
+  typescript: Name the column that tells the answer's rows apart, and select it: `tree.changes({ key: 'id' })`.
+  python: Name the column that tells the answer's rows apart, and select it: `tree.changes(key="id")`.
+  go: Name the column that tells the answer's rows apart, and select it: `tree.Changes(ctx, sqldb.Key("id"))`.
+  rust: Name the column that tells the answer's rows apart, and select it: `tree.changes().key(["id"]).open()`.
+  guide: guides/sql/live.md#the-key-of-a-row
+
+reason sql/stale-answer conflict
+  why: the answer a transaction expected is another by now, and nothing was written
+  typescript: Read the query again with `read()`, decide on the rows it gives now, and run the transaction with the new `tag`.
+  python: Read the query again with `read()`, decide on the rows it gives now, and run the transaction with the new `tag`.
+  go: Read the query again with `Read`, decide on the rows it gives now, and run the transaction with the new `Tag`.
+  rust: Read the query again with `read()`, decide on the rows it gives now, and run the transaction with the new `tag`.
+  guide: guides/sql/live.md#write-only-if-nothing-changed
+
+reason sql/stale-diff conflict
+  why: what a mirror would change is another by now than the difference that was shown, and nothing was written
+  all: Ask for the difference again, show that one, and replace with its tag.
+  guide: guides/sql/mirror.md#show-the-difference-first
+
+reason sql/append-raced conflict
+  why: somebody appended to the log's key first, and nothing was written
+  typescript: Read what came since, `log.list(key, { after: seq })`, make the entry again on top of it, and append it with the newest `ifSeq`.
+  python: Read what came since, `log.list(key, after=seq)`, make the entry again on top of it, and append it with the newest `if_seq`.
+  go: Read what came since with `List`, make the entry again on top of it, and append it with `AppendIfSeq` and the newest number.
+  rust: Read what came since with `list`, make the entry again on top of it, and append it with `append_if_seq` and the newest number.
+  guide: guides/sql/logs.md#append-only-if-nobody-was-first
+
+reason sql/compact-with-keep invalid
+  why: a log that drops its entries after `keep` was compacted, whose state would be dropped with them
+  all: Use one of the two: leave `compact` out, and `keep` removes what is old, or keep the key's state in a log without `keep`.
+  guide: guides/sql/logs.md#when-entries-are-gone
+
+reason sql/undo-expired not_found
+  why: the undo is not kept any more: its time ran out, or the database never had it
+  typescript: Say that it can no longer be taken back; to keep an undo longer, give `tx.undoable('1d')` a longer time.
+  python: Say that it can no longer be taken back; to keep an undo longer, give `tx.undoable("1d")` a longer time.
+  go: Say that it can no longer be taken back; to keep an undo longer, give `tx.Undoable` a longer time.
+  rust: Say that it can no longer be taken back; to keep an undo longer, give `tx.undoable` a longer time.
+  guide: guides/sql/undo.md#limits-and-defaults
+
+reason sql/not-additive invalid
+  why: a migration is marked `-- additive`, and the program before it could not go on beside what it did
+  all: Take the line `-- additive` off the migration, and deploy the program with it, so that no older one opens the database after.
+  command: Take the line `-- additive` off the migration, and deploy the program with it, so that no older one opens the database after.
+  guide: guides/sql/migrations.md#a-migration-the-version-before-can-live-with
+
+reason sql/way-back-on-node invalid
+  why: a draft, a copy from before a migration or a way back was asked of a database a node keeps, whose copies could not follow it back
+  all: Leave drafts and the copies before migrations out on a node, and go back with a new migration that undoes the last one.
+  command: Go back with a new migration that undoes the last one: a node's database is never written back.
+  guide: guides/sql/migrations.md#go-back-after-a-deploy
+
+# locks, once, jobs
+
+reason locks/nested-hold invalid
+  why: a key was held again inside its own hold, which would wait for itself
+  all: Hold the key once, at the outermost call, and pass what its function needs to the calls inside.
+  guide: guides/locks/holding.md#where-hold-may-not-be-called
+
+reason once/nested-run invalid
+  why: a key was run again inside its own run, which would wait for itself
+  all: Run the key once, at the outermost call, and give work inside it a key of its own.
+  guide: guides/kv/once.md#what-run-does
+
+reason once/other-input conflict
+  why: the key was run with another input, and its answer is of that one
+  all: Give each request a key of its own, and send a request again under its key only with the same input.
+  guide: guides/kv/once.md#refuse-a-different-request-under-the-same-key
+
+reason jobs/caught-wait cancelled
+  why: the run ends here, and its job starts again when the answer it waits for comes
+  typescript: Let the error through: in a `catch` for everything, write `if (err instanceof WaitingError) throw err` first.
+  python: Let the error through: write no `except BaseException` around `run.wait_for`, or raise it again.
+  go: Return the error from the handler, as it is or wrapped with `%w`.
+  rust: Return the error from the handler, with `?`.
+  guide: guides/jobs/answers.md#let-the-end-of-the-run-through
+
+# times
+
+reason time/too-old too_old
+  why: a time lies before what the stream or the metric keeps, or behind what it has packed
+  all: Check the time's unit first, since seconds read as milliseconds fall in 1970; history older than `keep` needs a longer `keep` where the name opens.
+  command: Check the time's unit first: seconds read as milliseconds fall in 1970.
+  guide: handbook/inside/time-and-errors.md#a-window-for-every-time
+
+reason time/too-new too_new
+  why: a time lies more than ten minutes ahead of the store's clock
+  all: Check the time's unit first, since microseconds read as milliseconds fall far ahead, then the clock of the machine that gave it.
+  command: Check the time's unit first, then the clock of the machine that gave it.
+  guide: handbook/inside/time-and-errors.md#a-window-for-every-time
+
+reason blobs/bucket-host invalid
+  why: the bucket's name cannot stand in the host of the endpoint, which `virtual` addressing puts it in
+  typescript: Open the set with `addressing: 'path'`, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
+  python: Open the set with `addressing="path"`, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
+  go: Open the set with `Addressing: blobs.PathAddressing`, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
+  rust: Open the set with `.addressing(Addressing::Path)`, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
+  command: Write `addressing = "path"` in the file `--s3` names, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
+  guide: guides/blobs/s3.md#where-the-bucket-stands-in-an-address
+
+# search and config
+
+reason search/unknown-filter invalid
+  why: a search filters by a field the index was not opened with
+  typescript: Name the field where the index opens, `store.index('products', { fields, filters: ['brand'] })`, and the index reads its documents again for it.
+  python: Name the field where the index opens, `store.index("products", Product, fields=…, filters=["brand"])`, and the index reads its documents again for it.
+  go: Name the field where the index opens, `search.Filters("brand")`, and the index reads its documents again for it.
+  rust: Name the field where the index opens, `.filters(["brand"])`, and the index reads its documents again for it.
+  command: Filter by one of the fields the index was opened with.
+  guide: guides/search/filters.md#conditions
+
+reason config/unknown-setting invalid
+  why: a layer or a call names a setting the declaration does not have
+  all: Spell the setting as the declaration does, or declare it there with its default.
+  command: List the settings with `tinystore config <dir> <name>` and correct the name.
+  guide: guides/config/layers.md#the-declaration
+
+reason config/missing-setting invalid
+  why: a required setting was given by no layer
+  all: Give the setting in the file or the variable the message names, or declare a default for it.
+  guide: guides/config/secrets.md#required-settings
+
+# the bounds one call meets
+
+limit value bytes
+  why: a bucket's value is 1 MiB at most
+  typescript: Keep the value as a file, `store.files(name).put(path, bytes)`, and its path in the bucket.
+  python: Keep the value as a file, `store.files(name).put(path, data)`, and its path in the bucket.
+  go: Keep the value as a file, with `blobs.OpenFiles(store, name)`, and its path in the bucket.
+  rust: Keep the value as a file, `store.files(name)`, and its path in the bucket.
+  command: Keep the value as a file with `tinystore files put`, and its path in the bucket.
+  guide: guides/blobs/uploads.md
+
+limit setting bytes
+  why: a live setting's change is 16 KiB of JSON at most
+  all: Keep the data in a bucket or a table, and its name in the setting.
+  guide: guides/config/live.md#limits-and-defaults
+
+limit config bytes
+  why: every change a config keeps is 256 KiB of JSON at most together
+  all: Reset the changes no longer needed, and keep data in a bucket or a table rather than in settings.
+  guide: guides/config/live.md#limits-and-defaults
+
+limit lock waiters
+  why: too many callers wait for one lock or semaphore at once
+  all: Try again after a pause, and hold the key for less, or split it into several keys.
+  guide: guides/locks/holding.md#one-key-one-holder
+
+limit subscriptions
+  why: the store has as many subscriptions as it takes at once
+  all: Subscribe once in a process, close what nobody listens to, and hand each message on inside the program.
+  guide: guides/channels/subscriptions.md#limits-and-defaults
+
+limit job bytes
+  why: a job's payload, its result or a step's answer is 1 MiB of JSON at most
+  all: Keep the data as a file and give the job the file's path.
+  command: Keep the data as a file and give the job the file's path.
+  guide: guides/jobs/outcomes.md#limits-and-defaults
+
+limit progress bytes
+  why: a run's progress is 4 KiB of JSON at most
+  all: Report a count or a step in the progress, and give what the job made as its result.
+  guide: guides/jobs/watching.md#what-a-job-says
+
+limit mirror rows
+  why: a mirror compares 100,000 rows of a list with its scope at most
+  all: Give the mirror a narrower scope, and replace one scope after another.
+  guide: guides/sql/mirror.md#limits-and-defaults
+
+limit log entry bytes
+  why: an entry of a log is 1 MiB at most
+  all: Keep the data as a file and its path in the entry.
+  guide: guides/sql/logs.md#limits-and-defaults
+
+limit event bytes
+  why: an event is 256 KiB at most, its name, fields and text together
+  all: Keep the large part as a file and its path in the event's fields.
+  command: Keep the large part as a file and its path in the event's fields.
+  guide: guides/records/events.md#limits
+
+limit append bytes
+  why: the events of one append are 4 MiB at most together
+  all: Append the events in several lists, each of which is written whole.
+  command: Append the events in several commands, each of which is written whole.
+  guide: guides/records/events.md#limits
+
+limit where value bytes
+  why: a value a statement gives a `where` is 4 KiB of JSON at most
+  all: Have the statement select a short key the events carry, not the text itself.
+  guide: guides/records/reading.md#a-where-kept-to-a-databases-statement
+
+limit sum range
+  why: an aggregate's exact sum of integers no longer fits its 128 bits
+  all: Aggregate a shorter range, or keep the field in a larger unit.
+  guide: guides/records/reading.md#count-top-and-aggregate
+
+limit ingest samples
+  why: an ingest is 100,000 samples at most
+  all: Ingest the samples in several calls, each of which is written whole.
+  guide: guides/metrics/ingesting.md#limits
+
+limit ingest bytes
+  why: an ingest's samples with their labels are 32 MiB at most
+  all: Ingest the samples in several calls, each of which is written whole.
+  guide: guides/metrics/ingesting.md#limits
+
+limit replace samples
+  why: a gauge's replace is 10,000 samples at most
+  all: Replace shorter ranges one after another, each of which is replaced whole.
+  command: Correct shorter ranges one after another, each of which is replaced whole.
+  guide: guides/metrics/ingesting.md#correcting-a-gauge-after-the-fact
+
+limit replace bytes
+  why: a gauge's replace is 4 MiB at most with the series' labels
+  all: Replace shorter ranges one after another, each of which is replaced whole.
+  command: Correct shorter ranges one after another, each of which is replaced whole.
+  guide: guides/metrics/ingesting.md#correcting-a-gauge-after-the-fact
+
+limit text samples
+  why: one exporter's text is 100,000 samples at most
+  all: Cut the text between two metrics, and ingest each part.
+  command: Cut the text between two metrics, or write it as a stream.
+  guide: guides/metrics/ingesting.md#from-prometheus
+
+limit text bytes
+  why: one exporter's text is 32 MiB at most
+  all: Cut the text between two metrics, and ingest each part.
+  command: Cut the text between two metrics, or write it as a stream.
+  guide: guides/metrics/ingesting.md#from-prometheus
+
+limit set_many documents
+  why: one call sets 1,000 documents at most
+  typescript: Cut the list into calls of `limits.setManyDocuments.bound` documents, each of which is written whole.
+  python: Cut the list into calls of `bounds.SET_MANY_DOCUMENTS.bound` documents, each of which is written whole.
+  go: Cut the list with `slices.Chunk(documents, int(limits.SetManyDocuments.Bound))`, each part of which is written whole.
+  rust: Cut the list with `documents.chunks(SET_MANY_DOCUMENTS.bound as usize)`, each part of which is written whole.
+  guide: handbook/production/limits.md#bounds-by-name
+
+limit set_many bytes
+  why: one call sets 16 MiB of documents at most
+  all: Cut the list into smaller calls, each of which is written whole.
+  guide: handbook/production/limits.md#bounds-by-name
+
+limit document bytes
+  why: a document is 1 MiB of JSON at most
+  all: Index the document's parts, as its chapters, each under an id of its own.
+  guide: guides/search/fields.md#limits
+
+limit search hits
+  why: a search reaches its first 1,000 hits, offset and limit together
+  all: Narrow the search by its text or a filter rather than page past the first thousand.
+  command: Narrow the search by its text or a filter rather than page past the first thousand.
+  guide: guides/search/fields.md#pages
+
+limit search text
+  why: a search's text is 1 KiB at most
+  all: Search for the words that matter, the first 32 of which are read.
+  command: Search for the words that matter, the first 32 of which are read.
+  guide: guides/search/fields.md#limits
+
+limit filter conditions
+  why: a search's filter is 8 conditions at most
+  all: Keep one field in the document that says what several conditions ask, and filter by it.
+  guide: guides/search/filters.md#limits
+
+limit filter values
+  why: the lists of a search's filter are 1,000 values at most together
+  all: Filter by a field the documents share, as their group's id, or open the index from a table and give the `where` a statement.
+  guide: guides/search/filters.md#the-rows-of-a-statement
+
+limit filter text
+  why: a text a filter keeps or asks for is 256 bytes at most
+  all: Filter by a short field, as an id or a slug, and search the long text by its words.
+  guide: guides/search/filters.md#limits
+
+limit vector dimensions
+  why: a vector is 4,096 dimensions at most
+  all: Ask the model for shorter vectors, 4,096 dimensions or fewer.
+  guide: guides/search/vectors.md#limits
+
+limit request bytes
+  why: one request to the store is 64 MiB at most
+  all: Cut the call's list into several calls, or stream a file's bytes with an upload.
+  command: Cut what the command writes into several commands.
+  guide: handbook/production/limits.md#over-the-wire
+
+limit answer bytes
+  why: one answer of the store is 64 MiB at most
+  typescript: Read a page at a time with `limit` and `next`, or the rows one by one with `db.each`.
+  python: Read a page at a time with `limit` and `next`, or the rows one by one with `db.each`.
+  go: Read a page at a time with a limit and its `Next`, or the rows one by one with `sqldb.Each`.
+  rust: Read a page at a time with `limit` and `next`, or the rows one by one with `db.each`.
+  command: Ask for fewer rows with a limit.
+  guide: handbook/production/limits.md#over-the-wire
+
+# the bounds a store's options or the moment set
+
+limit store memory
+  why: the call alone would hold more than the store's memory
+  typescript: Read less at once, a page with `limit` and `next`, or open the store with more: `open(dir, { memory: '1GiB' })`.
+  python: Read less at once, a page with `limit` and `next`, or open the store with more: `tinystore.open(dir, memory="1GiB")`.
+  go: Read less at once, a page with a limit and its `Next`, or open the store with more: `tinystore.Memory(1 << 30)`.
+  rust: Read less at once, a page with `limit` and `next`, or open the store with more: `Options { memory: 1 << 30, .. }`.
+  command: Ask for less at once: a shorter range, or a page.
+  guide: handbook/production/limits.md#the-store
+
+limit store memory, now
+  why: the calls under way hold the store's memory together
+  all: Try again after a pause, and run fewer large reads at once.
+  command: Try again after a pause.
+  guide: handbook/production/limits.md#the-store
+
+limit disk space
+  why: the disk has less free than the write needs beside what the store keeps free
+  all: Free room on the store's disk, then write again.
+  command: Free room on the store's disk, then run this again.
+  guide: handbook/production/running-it.md#when-the-disk-fills
+
+limit counter range
+  why: a counter would leave the range of a 64-bit integer
+  all: Count in a larger unit, so that the sum stays inside 64 bits.
+  guide: guides/kv/counters.md#how-counters-behave
+
+limit waiting jobs
+  why: the queue holds as many waiting jobs as its `maxWaiting` takes
+  all: Add again once its workers have caught up, or run more of them at once; `maxWaiting` is set where the queue opens.
+  command: Add again once the queue's workers have caught up.
+  guide: handbook/production/limits.md#jobs
+
+limit transaction millis
+  why: a transaction holds its database's writer for 5 seconds at most
+  all: Do what is slow before the transaction, and write a long list in several transactions or in one batch.
+  guide: guides/sql/writes.md#a-transaction
+
+limit snapshot millis
+  why: a walk of a statement's rows read one snapshot for 5 seconds
+  typescript: Walk a table by its key, `table.each()`, or read pages with `list`, and do slow work after the rows are read.
+  python: Walk a table by its key, `table.each()`, or read pages with `list`, and do slow work after the rows are read.
+  go: Walk a table by its key, `table.Each(ctx)`, or read pages with `List`, and do slow work after the rows are read.
+  rust: Walk a table by its key, `table.each()`, or read pages with `list`, and do slow work after the rows are read.
+  guide: guides/sql/tables.md#every-row-one-at-a-time
+
+limit mirror run idle millis
+  why: a mirror's run waited five minutes for its next part
+  all: Fetch the source's list first, then begin the run and add its parts one after another.
+  guide: guides/sql/mirror.md#a-list-in-parts
+
+limit mirror runs
+  why: one connection holds 64 mirror runs open at once
+  all: Commit or close a run before the next begins.
+  guide: guides/sql/mirror.md#a-list-in-parts
+
+limit reader databases
+  why: one reader reads 10 databases at most
+  all: Read the databases in groups of ten, and join the answers in the program.
+  guide: guides/sql/several-databases.md#what-it-costs
+
+limit row bytes
+  why: one row of a walk is larger than a message of its connection
+  all: Select the columns the loop needs, and read a large one by its row's key.
+  guide: guides/sql/tables.md#every-row-one-at-a-time
+
+limit page events
+  why: more events have one and the same time than a page holds
+  all: Read with a larger `limit`, since a page ends between two times.
+  command: Read with a larger `--limit`, since a page ends between two times.
+  guide: guides/records/reading.md#events-with-the-same-time
+
+limit series in a store
+  why: the store holds as many series as its `maxSeries` takes
+  all: Take out the label that has a value for each user or request, since every set of labels is a series.
+  guide: guides/metrics/ingesting.md#how-many-series
+
+limit file bytes
+  why: the file is larger than its set takes
+  all: Make the file smaller, or give the set a larger `maxFileSize` where it opens.
+  command: Make the file smaller: the set's program says how large one may be.
+  guide: guides/blobs/uploads.md#sizes
+
+limit set bytes
+  why: the set of files is full
+  all: Delete files the set no longer needs, or give it a larger `maxSize` where it opens.
+  command: Delete files the set no longer needs, or change its ceiling with `tinystore files`.
+  guide: guides/blobs/caching.md#a-quota-that-refuses
+
+limit folder bytes
+  why: a folder of the set is full
+  all: Delete files of that folder, or give the set a larger `maxFolderSize` where it opens.
+  guide: guides/blobs/reservations.md#a-quota-for-each-folder
+
+limit waiting builds
+  why: as many builds wait for their turn as the set's `maxWaiting` takes
+  all: Answer that the file is not ready and ask again later, or run more builds at once where the set opens.
+  guide: guides/blobs/get-or-create.md#bound-the-builds
+
+limit link bytes
+  why: one request to a bucket of S3 writes 5 GiB at most
+  all: Upload the file through the store, which sends it in parts.
+  guide: guides/blobs/s3.md#the-browser-sends-the-file-itself
+
+limit body memory
+  why: the lists of one request would take more than their share of the store's memory
+  all: Cut the call's list into several calls.
+  guide: handbook/production/limits.md#over-the-wire

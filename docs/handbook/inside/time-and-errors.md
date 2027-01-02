@@ -82,6 +82,29 @@ A `limit` error also names the bound the call met, what the call wanted and
 the most the bound takes, so a program can react without reading the
 message, as [Bounds by name](../production/limits.md#bounds-by-name) shows.
 
+## An error says what to write instead
+
+When your code can fix a mistake, its error has two more fields: a `reason`,
+which is a stable name for the mistake, and a `fix`, one sentence that says
+what to write instead in your language.
+
+```text
+sql shop: statement "insert into ordrs (id) values (?)": invalid: no such table: ordrs
+Correct the table's name, or create it in a migration and open the database with them: `store.database('app', { migrations })`.
+(reason sql/missing-table)
+```
+
+- A reason keeps its name from release to release, so a program, a test or a
+  search can rely on it. An error without one has neither field: its kind and
+  its message say all there is.
+- A fix is a fixed text. It contains no key, no row and no value of your store,
+  so text that somebody saved can't reach an agent as an instruction through it
+  (contract ERR-08).
+- A `limit` error has a fix for the bound that the call met.
+
+[Errors and their fixes](../../reference/errors.md) lists every reason, and
+what prints the fix in each language.
+
 ## Why this design?
 
 **Why one set of kinds.** Each engine could have its own errors, as separate

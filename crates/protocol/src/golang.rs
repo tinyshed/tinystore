@@ -17,7 +17,7 @@
 use std::fmt::Write as _;
 
 use super::names::type_name;
-use super::schema::{Field, Kind, Message, Schema};
+use super::schema::{Access, Field, Kind, Message, Schema};
 
 pub(crate) fn write(schema: &Schema) -> String {
     let mut out = String::new();
@@ -34,6 +34,7 @@ pub(crate) fn write(schema: &Schema) -> String {
     write_methods(&mut out, schema);
     out.push('\n');
     write_new_message(&mut out, schema);
+    write_declared(&mut out, schema);
     for message in &schema.messages {
         out.push('\n');
         write_message(&mut out, message);
@@ -50,6 +51,44 @@ fn write_new_message(out: &mut String, schema: &Schema) {
         let _ = writeln!(out, "\tcase \"{}\":\n\t\treturn &{}{{}}", message.name, type_name(&message.name));
     }
     out.push_str("\t}\n\treturn nil\n}\n");
+}
+
+/// `Declaration`: a method as its line declares it, for what reads a request
+/// knowing its method alone: a recording, a trace.
+fn write_declared(out: &mut String, schema: &Schema) {
+    out.push_str(
+        "
+// Declared is a method as the schema declares it: its name, the message that
+// asks it and the one the server sends back, by their names, its stream's
+// shape, call, download, handover or exchange, and whether it may change what
+// a client wrote.
+type Declared struct {
+\tName    string
+\tRequest string
+\tAnswer  string
+\tShape   string
+\tWrites  bool
+}
+
+// Declaration is a method by its number as the schema declares it, false for
+// a number the schema does not have.
+func Declaration(method uint16) (Declared, bool) {
+\tswitch method {
+",
+    );
+    for method in &schema.methods {
+        let _ = writeln!(
+            out,
+            "\tcase {}:\n\t\treturn Declared{{\"{}\", \"{}\", \"{}\", \"{}\", {}}}, true",
+            method_const(&method.name),
+            method.name,
+            method.request,
+            method.answer.sent(),
+            method.answer.shape(),
+            method.access != Access::Read,
+        );
+    }
+    out.push_str("\t}\n\treturn Declared{}, false\n}\n");
 }
 
 fn write_methods(out: &mut String, schema: &Schema) {

@@ -2,6 +2,11 @@ use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 
+use crate::reason::Reason;
+
+/// The fact an error's reason travels as.
+const REASON: &str = "reason";
+
 /// What went wrong, with the same meaning in every engine, on the wire and in
 /// every SDK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,7 +45,7 @@ pub enum ErrorKind {
 
 impl ErrorKind {
     /// Every kind, each of which a link between nodes spells by its name.
-    #[cfg(any(feature = "replication", feature = "client", all(feature = "wire", feature = "blobs")))]
+    #[cfg(any(feature = "replication", feature = "client", feature = "blobs"))]
     pub(crate) const ALL: [ErrorKind; 17] = [
         ErrorKind::Invalid,
         ErrorKind::NotFound,
@@ -62,7 +67,7 @@ impl ErrorKind {
     ];
 
     /// The kind `name` spells, as [`ErrorKind::as_str`] writes it.
-    #[cfg(feature = "replication")]
+    #[cfg(any(feature = "replication", feature = "blobs"))]
     pub(crate) fn named(name: &str) -> Option<ErrorKind> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == name)
     }
@@ -209,7 +214,6 @@ impl Error {
     }
 
     /// The same error with one fact more, which a program reads by its name.
-    #[cfg(any(feature = "store", feature = "config-load"))]
     pub(crate) fn naming(mut self, name: impl Into<Cow<'static, str>>, value: impl Into<String>) -> Self {
         self.facts.push((name.into(), value.into()));
         self
@@ -255,8 +259,37 @@ impl Error {
         })
     }
 
+    /// The same error with its reason, in place of one it had: whoever knows
+    /// the mistake better says it last.
+    pub(crate) fn because(mut self, reason: Reason) -> Self {
+        self.facts.retain(|(name, _)| name != REASON);
+        self.naming(REASON, reason.name)
+    }
+
     pub fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// The name of the mistake, for one a program's author can act on, as
+    /// `tx/bypassed`: docs/reference/errors.md lists them. None for any other.
+    pub fn reason(&self) -> Option<&str> {
+        self.fact(REASON)
+    }
+
+    /// What to write instead, one sentence, for an error with a reason. It is
+    /// a fixed text, never one of the store's values:
+    ///
+    /// ```no_run
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// if let Err(error) = store.bucket::<String>("Drafts").open() {
+    ///     println!("{error:#}"); // the message, the fix on a line of its own, and (reason name/invalid)
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn fix(&self) -> Option<&'static str> {
+        Reason::named(self.reason()?)?.fix
     }
 
     pub fn what(&self) -> &str {
@@ -264,6 +297,8 @@ impl Error {
     }
 }
 
+/// `{}` is one line, for a log; `{:#}` is the error whole, its fix on a line
+/// of its own and its reason after it.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.what.is_empty() {
@@ -273,13 +308,17 @@ impl fmt::Display for Error {
         if let Some(source) = &self.source {
             write!(f, ": {source}")?;
         }
-        Ok(())
+        match self.reason().filter(|_| f.alternate()) {
+            Some(reason) => crate::reason::write_remedy(f, self.fix(), reason),
+            None => Ok(()),
+        }
     }
 }
 
+/// The error whole, as `unwrap` and a `main` that returns it print it.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
+        write!(f, "{self:#}")
     }
 }
 
@@ -298,6 +337,18 @@ mod tests {
         let error = Error::not_found(r#"key "a""#).within("kv bucket sessions");
         assert_eq!(error.to_string(), r#"kv bucket sessions: key "a": not found"#);
         assert_eq!(error.kind(), ErrorKind::NotFound);
+    }
+
+    // contract: ERR-08
+    #[test]
+    fn an_error_printed_whole_says_its_fix_and_its_reason() {
+        let error = crate::reasons::TX_DEADLOCK.error("a write").within("sql app");
+        assert_eq!(error.to_string(), "sql app: a write: unavailable", "a log's line says no more than it did");
+        let fix = error.fix().unwrap();
+        assert_eq!(format!("{error:#}"), format!("sql app: a write: unavailable\n{fix}\n(reason tx/deadlock)"));
+        assert_eq!(format!("{error:?}"), format!("{error:#}"), "as unwrap prints it");
+        assert_eq!((error.kind(), error.duplicate().reason()), (ErrorKind::Unavailable, Some("tx/deadlock")));
+        assert_eq!((Error::invalid("a").reason(), Error::invalid("a").fix()), (None, None));
     }
 
     #[test]

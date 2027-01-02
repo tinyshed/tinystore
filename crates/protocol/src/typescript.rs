@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use super::names::type_name;
-use super::schema::{Field, Kind, Message, Schema, in_order};
+use super::schema::{Access, Field, Kind, Message, Method, Schema, in_order};
 
 /// What protocol.ts takes from sdk/js/src/wire/codec.ts, in the order biome
 /// sorts them: every codec and helper, used or not, so that a schema's
@@ -49,7 +49,47 @@ pub(crate) fn write(schema: &Schema) -> String {
         out.push('\n');
         write_message(&mut out, message);
     }
+    write_declared(&mut out, schema);
     out
+}
+
+/// The table of methods as their lines declare them, for what reads a request
+/// knowing its method alone: a recording, a trace, a test of orders.
+fn write_declared(out: &mut String, schema: &Schema) {
+    out.push_str(
+        "
+/** How a method's stream goes: one answer, parts, a run handed over, or messages both ways. */
+export type Shape = 'call' | 'download' | 'handover' | 'exchange'
+
+/**
+ * Every method as the schema declares it: the message that asks it, the one
+ * the server sends back, its stream's shape, and whether it may change what a
+ * client wrote.
+ */
+export const declared = {
+",
+    );
+    for method in &schema.methods {
+        write_declaration(out, method);
+    }
+    out.push_str("} as const\n");
+}
+
+/// A method's line of the table, broken where biome breaks one past its width.
+fn write_declaration(out: &mut String, method: &Method) {
+    let parts = [
+        type_name(&method.request),
+        type_name(method.answer.sent()),
+        format!("'{}'", method.answer.shape()),
+        (method.access != Access::Read).to_string(),
+    ];
+    let line = format!("'{}': [{}],", method.name, parts.join(", "));
+    // a tab is two columns to biome
+    if 2 + line.len() <= 100 {
+        let _ = writeln!(out, "\t{line}");
+    } else {
+        let _ = writeln!(out, "\t'{}': [\n\t\t{},\n\t],", method.name, parts.join(",\n\t\t"));
+    }
 }
 
 /// A message's or a method's doc as a JSDoc block, nothing for none.

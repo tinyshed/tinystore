@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -61,17 +62,31 @@ type Error struct {
 	Limit  string
 	Wanted int64
 	Bound  int64
+	// Reason names the mistake, when it is one a program's author can act on,
+	// "tx/bypassed", and Fix says what to write instead. Both are empty for
+	// any other error; docs/reference/errors.md lists them.
+	Reason string
+	Fix    string
 	cause  error
 	// ended says the connection ended under a stream, and sent whether the
 	// stream's REQUEST had left
 	ended, sent bool
 }
 
+// Error is the message and, for an error with a reason, its fix and the
+// reason, on one line: it may end in a log or inside another error's text.
 func (e *Error) Error() string {
-	if e.cause != nil && !strings.Contains(e.Message, e.cause.Error()) {
-		return e.Message + ": " + e.cause.Error()
+	said := e.Message
+	if e.cause != nil && !strings.Contains(said, e.cause.Error()) {
+		said += ": " + e.cause.Error()
 	}
-	return e.Message
+	if e.Fix != "" {
+		said += ": " + e.Fix
+	}
+	if e.Reason != "" {
+		said += " (reason " + e.Reason + ")"
+	}
+	return said
 }
 
 func (e *Error) Unwrap() error { return e.cause }
@@ -125,6 +140,27 @@ func Errorf(kind ErrorKind, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
 
+// remedy is what a reason of the catalogue says of its error.
+type remedy struct {
+	kind ErrorKind
+	fix  string
+}
+
+// Mistake is the error of a reason of the catalogue, its message formatted:
+// its kind and its fix are the catalogue's.
+func Mistake(reason, format string, args ...any) *Error {
+	e := Errorf(remedies[reason].kind, format, args...)
+	e.Reason, e.Fix = reason, remedies[reason].fix
+	return e
+}
+
+// MistakeFrom is Mistake for an error that wraps cause.
+func MistakeFrom(reason string, cause error, format string, args ...any) *Error {
+	e := Mistake(reason, format, args...)
+	e.cause = cause
+	return e
+}
+
 // Wrap is an error of kind whose message says what failed and wraps cause.
 func Wrap(kind ErrorKind, cause error, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...), cause: cause}
@@ -145,12 +181,30 @@ func Failed(code, message string, what map[string]string) *Error {
 	}
 	e := &Error{Kind: kind, Message: message, What: what}
 	e.Constraint = constraintOf(what)
+	e.Reason = reasonOf(what)
+	e.Fix = remedies[e.Reason].fix
 	if kind == Limit && what != nil {
 		e.Limit = what["limit"]
 		e.Wanted, _ = strconv.ParseInt(what["wanted"], 10, 64)
 		e.Bound, _ = strconv.ParseInt(what["bound"], 10, 64)
 	}
 	return e
+}
+
+// notInReason is what of a bound's name its reason writes as one dash.
+var notInReason = regexp.MustCompile("[^A-Za-z0-9]+")
+
+// reasonOf is the reason a failure names, or the one of the bound it met,
+// which a server from before reasons names alone.
+func reasonOf(what map[string]string) string {
+	if reason := what["reason"]; reason != "" {
+		return reason
+	}
+	bound := "limit/" + notInReason.ReplaceAllString(what["limit"], "-")
+	if _, known := remedies[bound]; known {
+		return bound
+	}
+	return ""
 }
 
 func constraintOf(what map[string]string) *Constraint {
