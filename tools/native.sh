@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds one target of a release, as the release skill says: the version stamped
-# into the workspace, then `tinystore` and the core three times, copied into
-# native/<target>/ as tools/release.ts reads them.
+# into the workspace, then `tinystore` and the core three times, through
+# tools/core.sh, into native/<target>/ as tools/release.ts reads them.
 #
 #     VERSION=v0.1.0 TARGET=linux-x64 TRIPLE=x86_64-unknown-linux-gnu sh tools/native.sh
 #
@@ -41,24 +41,7 @@ sh tools/stamp.sh
 
 built="target/$TRIPLE/release"
 out="native/$TARGET"
-rm -rf "$out"
-mkdir -p "$out/bin" "$out/lib" "$out/python"
-case "$TRIPLE" in
-*-windows-*) exe=tinystore.exe library=tinystore_ffi.dll module=_core.pyd ;;
-*-apple-*) exe=tinystore library=libtinystore_ffi.dylib module=_core.abi3.so ;;
-*) exe=tinystore library=libtinystore_ffi.so module=_core.abi3.so ;;
-esac
-
-cargo build --release --locked --target "$TRIPLE" -p tinystore-cli -p tinystore-ffi
-cp "$built/$exe" "$out/bin/$exe"
-cp "$built/$library" "$out/lib/$library"
-
-# each feature set writes the same file name: copied out before the next
-cargo build --release --locked --target "$TRIPLE" -p tinystore-ffi --features node
-cp "$built/$library" "$out/lib/tinystore.node"
-
-PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release --locked --target "$TRIPLE" -p tinystore-ffi --features python
-cp "$built/$library" "$out/python/$module"
+sh tools/core.sh "$out"
 
 # SQLite's own archive says which sync a commit calls: v0.1.0's Linux builds
 # called fsync for want of HAVE_FDATASYNC, and nothing failed
@@ -77,6 +60,6 @@ esac
 # sh, bash 3.2, misreads a quoted pattern inside "$(...)", so none is there
 host=$(rustc -vV | grep '^host:' | cut -d ' ' -f 2)
 if [ "$host" = "$TRIPLE" ]; then
-	"$out/bin/$exe" version
+	"$out/bin/tinystore" version
 fi
 ls -l "$out/bin" "$out/lib" "$out/python"

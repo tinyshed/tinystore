@@ -1,6 +1,6 @@
 ---
 name: release
-description: Use when preparing, trying or publishing a TinyStore release - the Release workflow, the seven targets, tools/native.sh, tools/stamp.sh, tools/release.ts and tools/smoke.sh, npm's packages, PyPI's wheels, the crates on crates.io, the GitHub release, the server image and the tags - or when changing any of them.
+description: Use when preparing, trying or publishing a TinyStore release - the Release workflow, the seven targets, tools/native.sh, tools/core.sh, tools/stamp.sh, tools/release.ts and tools/smoke.sh, npm's packages, PyPI's wheels, the crates on crates.io, the GitHub release, the server image and the tags - or when changing any of them.
 ---
 
 # Releasing TinyStore
@@ -42,16 +42,27 @@ said to, for that version.
 
 ## What a target builds
 
-From one checkout, with the workspace's version stamped first, `cargo
-build --release --locked`, three times for `tinystore-ffi`, once for each
-feature set, each copied out before the next writes over it:
+From one checkout, with the workspace's version stamped first, `tools/core.sh`:
+`cargo build --release --locked -p tinystore-ffi -p tinystore-cli`, three
+times, once for each feature set, each copied out before the next writes over
+it:
 
-| File                                                   | Built as                             | Carried by                        |
-|--------------------------------------------------------|--------------------------------------|-----------------------------------|
-| `tinystore`, `tinystore.exe`                           | `-p tinystore-cli`                   | every package                     |
-| `libtinystore_ffi.so` · `.dylib` · `tinystore_ffi.dll` | `-p tinystore-ffi`                   | npm, for Bun; the archive, for Go |
-| `tinystore.node`                                       | `-p tinystore-ffi --features node`   | npm, for Node                     |
-| `_core.abi3.so`, `_core.pyd`                           | `-p tinystore-ffi --features python` | the wheel                         |
+| File                                                   | Built with                        | Carried by                        |
+|--------------------------------------------------------|-----------------------------------|-----------------------------------|
+| `tinystore`, `tinystore.exe`                           | nothing more                      | every package                     |
+| `libtinystore_ffi.so` · `.dylib` · `tinystore_ffi.dll` | nothing more                      | npm, for Bun; the archive, for Go |
+| `tinystore.node`                                       | `--features tinystore-ffi/node`   | npm, for Node                     |
+| `_core.abi3.so`, `_core.pyd`                           | `--features tinystore-ffi/python` | the wheel                         |
+
+- The library is compiled once and linked three times: each build names both
+  packages, whose features Cargo joins, and `crates/ffi/Cargo.toml` asks of
+  `syn` what pyo3's and napi's macros ask of it. CI's `sdk` job builds through
+  the same script and fails when `tinystore` is compiled twice, which a new pyo3
+  or napi may bring.
+- **A release builds from nothing.** It reads no cache of compiled code, no
+  shelf of ready cores (`target/cores`) and no artifact of another run: who may
+  write there could put code into every package. `release.yml`'s `build` has no
+  cache step, and none is added.
 
 ## Packages
 
@@ -103,8 +114,8 @@ docs skill has both, what the page holds and who does what.
    published from another branch.
 2. `ci` runs on the commit unless a push passed it already.
 3. `build`, seven jobs: `tools/native.sh` stamps the version into the
-   workspace through `tools/stamp.sh` and builds the target's `tinystore` and its core three times,
-   plain, with `node` and with `python`, into `native/<target>/`. Linux's run
+   workspace through `tools/stamp.sh` and builds the target's `tinystore` and its core three times
+   through `tools/core.sh`, plain, with `node` and with `python`, into `native/<target>/`. Linux's run
    in `manylinux_2_28` and `alpine` through `docker run`.
 4. `package`: `tools/release.ts` packs `native/` into `dist/`: the archives,
    `npm/*.tgz`, `pypi/*.whl`, `SHA256SUMS`, `NOTES.md`. The notes are a link

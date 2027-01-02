@@ -1,3 +1,9 @@
+// Named for their features alone, which Cargo.toml says why it asks for:
+// unnamed, Cargo reports them as unused.
+use proc_macro2 as _;
+use quote as _;
+use syn as _;
+
 // Built as Python's extension module, the library links no libpython: the
 // interpreter that loads it has the symbols. Linux leaves them to the loader
 // by itself, and macOS's linker must be told, as maturin tells it. Node's

@@ -1451,7 +1451,10 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "proc-macro2",
  "pyo3",
+ "quote",
+ "syn 3.0.6",
  "tempfile",
  "tinystore",
 ]

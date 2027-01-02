@@ -117,9 +117,9 @@ sdk-go: build
     go vet ./...
     go test ./...
 
-# build the core's library as the Python SDK's tinystore._core, beside its sources: a build apart from Bun's, since it links Python
+# build the core's library as the Python SDK's tinystore._core, beside its sources: a link apart from Bun's, since it holds PyO3, over the same build of the library
 python-core:
-    cargo build --release --locked -p tinystore-ffi --features python
+    cargo build --release --locked -p tinystore-ffi -p tinystore-cli --features tinystore-ffi/python
     cp target/release/{{library}} sdk/python/src/tinystore/{{python_module}}
 
 # run the Python SDK over the core in its own process, a private child, a sidecar and a remote server, and its codecs
@@ -134,9 +134,9 @@ sdk-python-check:
     uv run --frozen ruff format --check src tests
     uv run --frozen pyright
 
-# build the core's library as Node's addon, tinystore.node: a build apart from Bun's, since Node's process gives it Node-API
+# build the core's library as Node's addon, tinystore.node: a link apart from Bun's, since Node's process gives it Node-API, over the same build of the library
 node-core:
-    cargo build --release --locked -p tinystore-ffi --features node
+    cargo build --release --locked -p tinystore-ffi -p tinystore-cli --features tinystore-ffi/node
     cp target/release/{{library}} target/release/tinystore.node
 
 # run the Bun SDK's suites under Node, bun:test answered by node:test and Jest's expect, and Node's own: the core in its own process through the addon, a private child, a sidecar and a remote server

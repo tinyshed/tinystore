@@ -31,6 +31,12 @@ napi-derive = { version = "3.6.12", optional = true }
 
 [build-dependencies]
 napi-build = { version = "2.6.0", optional = true }
+# nothing here calls these three: they ask of syn, always, what pyo3's and napi's macros ask of it, so that serde's
+# derive, and tinystore above it, is one build for Bun's library, Python's module and Node's addon, where another
+# syn made each compile tinystore again. CI's sdk job fails once a new pyo3 or napi asks for more
+syn = { version = "3", features = ["full", "extra-traits", "fold", "visit-mut"] }
+quote = "1"
+proc-macro2 = "1"
 
 [dev-dependencies]
 tempfile = "3.27"
