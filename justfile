@@ -6,16 +6,12 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 library := if os() == "windows" { "tinystore_ffi.dll" } else if os() == "macos" { "libtinystore_ffi.dylib" } else { "libtinystore_ffi.so" }
 binary := if os() == "windows" { "tinystore.exe" } else { "tinystore" }
 
-# the core the Bun SDK loads in its own process, and the tinystore it starts as a private child or a sidecar
-export TINYSTORE_LIBRARY := justfile_directory() / "target" / "release" / library
-export TINYSTORE_BIN := justfile_directory() / "target" / "release" / binary
+# what just build puts in target/core: the core the Bun SDK loads in its own process, and the tinystore it starts
+# as a private child or a sidecar
+export TINYSTORE_LIBRARY := justfile_directory() / "target" / "core" / "lib" / library
+export TINYSTORE_BIN := justfile_directory() / "target" / "core" / "bin" / binary
 # the core the SDK loads under Node, the same library built as its addon
-export TINYSTORE_ADDON := justfile_directory() / "target" / "release" / "tinystore.node"
-
-# the core's library as Python's extension module, the name an abi3 build takes on each platform;
-# it links no libpython, whose symbols the interpreter that loads it has
-python_module := if os() == "windows" { "_core.pyd" } else { "_core.abi3.so" }
-export PYO3_BUILD_EXTENSION_MODULE := "1"
+export TINYSTORE_ADDON := justfile_directory() / "target" / "core" / "lib" / "tinystore.node"
 
 # a go.work left from the Go engine names modules that are gone
 export GOWORK := "off"
@@ -100,9 +96,9 @@ codec-go:
 codec-python:
     uv run pytest tests/test_protocol.py --noconftest -q
 
-# build the core's library that bun:ffi loads, and tinystore
+# the core for every SDK, and tinystore, in target/core: taken from target/cores when this very source was built before, so that an SDK's work compiles no Rust
 build:
-    cargo build --release --locked -p tinystore-ffi -p tinystore-cli
+    bun tools/core.ts
 
 # run the Bun SDK's kv, jobs, sql, files, events, metrics, configs, backups, locks, channels and search over the core in its own process, a private child, a sidecar and a remote server, its test clock, its codecs against the vectors, and its console lines
 [working-directory: 'sdk/js']
@@ -117,14 +113,13 @@ sdk-go: build
     go vet ./...
     go test ./...
 
-# build the core's library as the Python SDK's tinystore._core, beside its sources: a link apart from Bun's, since it holds PyO3, over the same build of the library
+# the same, and the core's library as the Python SDK's tinystore._core, beside its sources
 python-core:
-    cargo build --release --locked -p tinystore-ffi -p tinystore-cli --features tinystore-ffi/python
-    cp target/release/{{library}} sdk/python/src/tinystore/{{python_module}}
+    bun tools/core.ts python
 
 # run the Python SDK over the core in its own process, a private child, a sidecar and a remote server, and its codecs
 [working-directory: 'sdk/python']
-sdk-python: build python-core
+sdk-python: python-core
     uv run --frozen pytest -q
 
 # lint, format-check and typecheck the Python SDK
@@ -134,14 +129,12 @@ sdk-python-check:
     uv run --frozen ruff format --check src tests
     uv run --frozen pyright
 
-# build the core's library as Node's addon, tinystore.node: a link apart from Bun's, since Node's process gives it Node-API, over the same build of the library
-node-core:
-    cargo build --release --locked -p tinystore-ffi -p tinystore-cli --features tinystore-ffi/node
-    cp target/release/{{library}} target/release/tinystore.node
+# the same as build, whose tinystore.node is Node's addon
+node-core: build
 
 # run the Bun SDK's suites under Node, bun:test answered by node:test and Jest's expect, and Node's own: the core in its own process through the addon, a private child, a sidecar and a remote server
 [working-directory: 'sdk/js']
-sdk-node: build node-core
+sdk-node: node-core
     bun install --frozen-lockfile
     node --run test:node
 

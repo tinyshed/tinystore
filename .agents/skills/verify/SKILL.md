@@ -26,6 +26,27 @@ does here. Say in your report which checks ran, where, and which could not.
 - Not `just t wire`: the wire speaks for every engine, and the test of its
   vectors fails without them all. `just quick` runs it.
 
+## Runs that cost little
+
+On a day of 435 runs, agents of an SDK built a core they had not changed for
+37 minutes, 98 runs ended in a compile error, and a check of 30 seconds waited
+behind a run of 20 minutes (2 January 2027, Ryzen 7 7700, Windows 11).
+
+- **An SDK's work compiles no Rust.** `just build`, `python-core` and
+  `node-core` put the core into `target/core/`, and take it from
+  `target/cores/` when the same source was built before: a second. The key is a
+  digest of `crates/` and what builds it, uncommitted edits included, and the
+  last five stay. CI and a release never read it.
+- **These need no core**, so they wait for no build: `just sdk-check`,
+  `sdk-python-check`, `codec-go`, `codec-python`, `contracts`, `surface`,
+  `tables`, `fmt-check`, and `bun run check` in `web/`.
+- **Join steps with `&&`**, since after `;` the next one runs on the old build.
+  A pipe answers with its last command: `set -o pipefail` before `| tail`.
+- **Ask for failures alone**: `AGENT=1 bun test`, `pytest -q`, one file or one
+  filter while you work.
+- **Leave one line a run** where several share a machine: the name, when it was
+  asked, began and ended, and its exit. Without it nobody can say what waited.
+
 ## Before every commit
 
 - `just quick`: what changed since the branch's upstream, the working tree
@@ -57,6 +78,9 @@ does here. Say in your report which checks ran, where, and which could not.
 
 ## A test that fails, or seems to
 
+- A suite of an SDK that fails now and then on CI: `gh workflow run ci.yml
+  --ref <branch> -f repeat=10 -f systems='["windows-latest"]'` runs Bun's and
+  Python's ten times each and counts the failures, beside the branch's own run.
 - Reproduce before theorising: the test alone a few hundred times,
   `cargo test -p tinystore --lib <name>` in a loop, then its module's tests
   while another suite runs beside it for load.

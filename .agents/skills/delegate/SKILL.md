@@ -49,6 +49,13 @@ Every brief carries the same parts, in this order:
 Effort `medium` is enough for a brief that decided everything; a model
 above Haiku is a sign the chore still holds a decision.
 
+A brief for a run names the cheapest command that answers it, as the verify
+skill's "Runs that cost little" lists them: an SDK's agent takes its core from
+`just build` and compiles none, steps are joined with `&&`, the output is
+failures alone, and a check that needs no build does not wait behind one that
+does. Ask for the run's one line in the report: its name, how long it waited and
+took, its exit.
+
 ## Several at once
 
 Split by folder, one agent a folder, so that no two touch one file:

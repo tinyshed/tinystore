@@ -17,9 +17,9 @@
 set -eu
 
 out=$1
-built=target/release
+built=${CARGO_TARGET_DIR:-target}/release
 if [ -n "${TRIPLE:-}" ]; then
-	built="target/$TRIPLE/release"
+	built="${CARGO_TARGET_DIR:-target}/$TRIPLE/release"
 fi
 # macOS's sh, bash 3.2, misreads a quoted pattern inside "$(...)", so none is there
 host=$(rustc -vV | grep '^host:' | cut -d ' ' -f 2)
