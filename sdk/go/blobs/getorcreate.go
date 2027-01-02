@@ -123,6 +123,11 @@ func (f *Files) claimOf(path string, opts []WriteOption) (wire.BlobsClaim, error
 // kind and any other Conflict with its text; the next call runs fn again,
 // unless Backoff keeps the failure. A connection lost while fn runs loses
 // the path, and the call asks again on the next connection.
+//
+// fn's ctx ends with the call's, and once fn's Timeout is over, the store
+// closes or the connection is lost: what fn makes then lands nowhere, and the
+// calls that waited ask again. A run behind a stale file outlives its call, and
+// ends with the other three.
 func (f *Files) GetOrCreate(ctx context.Context, path string, fn func(ctx context.Context) (Fill, error), opts ...WriteOption) (*StoredFile, error) {
 	claim, err := f.claimOf(path, opts)
 	if err != nil {
@@ -204,7 +209,13 @@ func (f *Files) getOrCreateOnce(ctx context.Context, claim wire.BlobsClaim, fn f
 // DATA: none, or the failure every waiting call then gets. It says whether
 // the write landed, or gives the file fn said not to keep.
 func (f *Files) run(ctx context.Context, c *core.Connection, stream *core.Stream, claim wire.BlobsClaim, fn func(ctx context.Context) (Fill, error), opts []WriteOption) (*StoredFile, bool, error) {
-	fill, err := fn(ctx)
+	// what fn gave may still read under its ctx as it is written
+	building, over := stopping(ctx, stream, claim)
+	defer over()
+	fill, err := fn(building)
+	if err != nil && building.Err() != nil {
+		return nil, false, stoppedWith(ctx, stream, err)
+	}
 	var given *StoredFile
 	var written *wire.BlobsInfo
 	if err == nil {
@@ -228,6 +239,46 @@ func (f *Files) run(ctx context.Context, c *core.Connection, stream *core.Stream
 	// fn's own error, or the write's, is the one to give
 	_ = ended(ctx, stream, &wire.Failure{Code: code, Message: err.Error()})
 	return nil, false, err
+}
+
+// buildTimeout is how long a call holds its path while its function runs,
+// unless its Timeout says.
+const buildTimeout = 10 * time.Minute
+
+// stopping is ctx for the function of a run handed over on stream, which ends
+// too once the run's time is over or its stream ended, as a store's close and
+// a lost connection end it. Its cause says which.
+func stopping(ctx context.Context, stream *core.Stream, claim wire.BlobsClaim) (context.Context, context.CancelFunc) {
+	timeout := buildTimeout
+	if claim.Timeout != nil {
+		timeout = time.Duration(*claim.Timeout) * time.Millisecond
+	}
+	late := core.Errorf(core.Cancelled, "a getOrCreate's function ran past its timeout of %s", timeout)
+	timed, over := context.WithTimeoutCause(ctx, timeout, late)
+	stopped, stop := context.WithCancelCause(timed)
+	go func() {
+		select {
+		case <-stream.Ended():
+			stop(core.Errorf(core.Closed, "the store closed or the connection was lost while a getOrCreate's function ran"))
+		case <-stopped.Done():
+		}
+	}()
+	return stopped, func() { stop(nil); over() }
+}
+
+// stoppedWith is what a run ends with whose function was told to stop and gave
+// err: the lost connection, which has the call ask again, or err. The run goes
+// back, and is no failure of the file.
+func stoppedWith(ctx context.Context, stream *core.Stream, err error) error {
+	if stream.Finished() {
+		if _, failure := stream.Next(ctx); failure != nil {
+			if lost, _ := core.IsConnectionLost(failure); lost {
+				return failure
+			}
+		}
+	}
+	stream.Cancel()
+	return err
 }
 
 // writing is the write of what fn gave, naming the run's stream in fill, and

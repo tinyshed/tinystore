@@ -23,6 +23,8 @@ mod runs;
 use std::sync::Arc;
 
 pub(crate) use builds::Builds;
+#[cfg(feature = "blobs")]
+pub(crate) use builds::Stop;
 #[cfg(all(test, feature = "kv"))]
 pub(crate) use builds::{MOST_BUILDS, THREAD};
 pub(crate) use input::Input;

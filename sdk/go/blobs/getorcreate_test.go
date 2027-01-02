@@ -327,3 +327,25 @@ func TestABuildPastItsBoundWaitsItsTurnAndPastMaxWaitingIsALimit(t *testing.T) {
 		}
 	})
 }
+
+// contract: BLOB-45
+func TestAFunctionsContextEndsAsItsTimeoutPasses(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		pages := ways.Must(blobs.OpenFiles(store, "stopped"))
+		hangs := func(ctx context.Context) (blobs.Fill, error) {
+			<-ctx.Done()
+			return blobs.Fill{}, context.Cause(ctx)
+		}
+		_, err := pages.GetOrCreate(ctx, "a.pdf", hangs, blobs.Timeout(200*time.Millisecond))
+		if !errors.Is(err, tinystore.ErrCancelled) || !strings.Contains(err.Error(), "ran past its timeout of 200ms") {
+			t.Fatalf("past its timeout: %v", err)
+		}
+		page := ways.Must(pages.GetOrCreate(ctx, "a.pdf", func(context.Context) (blobs.Fill, error) {
+			return blobs.Fill{Data: []byte("its own")}, nil
+		}))
+		if string(readAll(t, page)) != "its own" {
+			t.Fatal("the next call runs its own")
+		}
+	})
+}

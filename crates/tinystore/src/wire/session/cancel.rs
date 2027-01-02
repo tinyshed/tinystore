@@ -10,11 +10,15 @@ use crate::wire::protocol::method::{self, Access};
 impl Shared {
     /// Lets go of a client's run of once, answering `cancelled`. A read under
     /// way stops, its statement interrupted, and answers `cancelled`; a call
-    /// that writes runs to its end, short as a call is. A worker cancelled
+    /// that writes runs to its end, short as a call is, and an allow that
+    /// waits for its turn leaves the line. A worker cancelled
     /// ends as its END would end it, the jobs it held failing their attempt,
     /// and a watch cancelled ends.
     pub(super) fn cancel(self: &Arc<Self>, stream: u32) {
         self.reads.cancel(&stream);
+        if self.kv.cancel(stream) {
+            return self.answer(stream, Err(Failure::cancelled("the client waits for its turn no more")));
+        }
         #[cfg(feature = "sql")]
         if self.sql.cancel(stream) {
             return;
@@ -55,14 +59,14 @@ impl Shared {
         if let Some(watch) = self.jobs.take_watch(stream) {
             return watch.close(Err(Failure::cancelled("the client cancelled its watch")));
         }
-        let mut runs = self.lock_runs();
         let cancelled = Failure::cancelled("the client cancelled the run");
-        match runs.remove(&stream) {
+        let run = self.lock_runs().remove(&stream);
+        match run {
             Some(ClientRun::Asking(_)) => self.answer(stream, Err(cancelled)),
             Some(ClientRun::Handed(handed)) => {
-                self.end_stream(stream, Err(cancelled));
-                drop(runs);
+                // its key is free before the client hears so, whose next call finds it free
                 drop(handed);
+                self.end_stream(stream, Err(cancelled));
             }
             None => {}
         }

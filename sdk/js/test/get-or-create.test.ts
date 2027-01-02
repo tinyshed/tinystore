@@ -9,7 +9,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { ConflictError, InvalidError, LimitError, type Store } from '../src/index.ts'
+import {
+	CancelledError,
+	ConflictError,
+	InvalidError,
+	LimitError,
+	type Store,
+	TinystoreError,
+} from '../src/index.ts'
 import { caught, removed, ways } from './ways.ts'
 
 function pattern(n: number, seed = 7): Uint8Array<ArrayBuffer> {
@@ -177,6 +184,28 @@ for (const way of ways) {
 		})
 
 		// contract: BLOB-40, BLOB-41
+		// contract: BLOB-45
+		test('a function is told to stop as its timeout passes, and by its caller', async () => {
+			const pages = store.files('stopped')
+			const until = async ({ signal }: { signal: AbortSignal }) => {
+				await new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason)),
+				)
+				return { data: 'never' }
+			}
+			const late = await caught(pages.getOrCreate('a.pdf', until, { timeout: '200ms' }))
+			expect(late).toBeInstanceOf(CancelledError)
+			expect((late as Error).message).toContain('ran past its timeout of 200ms')
+			const gone = new AbortController()
+			const call = caught(pages.getOrCreate('a.pdf', until, { signal: gone.signal }))
+			await sleep(100)
+			const waiting = pages.getOrCreate('a.pdf', async () => ({ data: 'its own' }))
+			await sleep(100)
+			gone.abort(new Error('the visitor left'))
+			expect(((await call) as Error).message).toBe('the visitor left')
+			expect(await (await waiting).text()).toBe('its own')
+		})
+
 		test('a file is made again when its input differs, the old one served meanwhile', async () => {
 			const pdfs = store.files('inputs')
 			const made = (data: string) => () => ({ data })
@@ -276,3 +305,26 @@ for (const way of ways) {
 		})
 	})
 }
+
+// contract: BLOB-45
+test.skipIf(!ways[0]?.ready)(
+	'a store that closes tells the function of a build to stop',
+	async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'tinystore-fill-'))
+		const store = await (ways[0] as (typeof ways)[0]).open(dir)
+		const began = gate()
+		const building = caught(
+			store.files('pages').getOrCreate('a.pdf', async ({ signal }) => {
+				began.open()
+				await new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason)),
+				)
+				return { data: 'never' }
+			}),
+		)
+		await began.opened
+		await store.close()
+		expect(await building).toBeInstanceOf(TinystoreError)
+		await removed(dir)
+	},
+)

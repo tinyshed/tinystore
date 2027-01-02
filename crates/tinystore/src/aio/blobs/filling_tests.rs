@@ -150,3 +150,40 @@ async fn an_awaited_run_s_failure_is_the_answer_of_a_blocking_call_that_waited()
     assert_eq!(error.kind(), ErrorKind::Invalid, "a store error as it is: {error}");
     assert!(error.to_string().contains("the document does not parse"), "{error}");
 }
+
+// contract: BLOB-45
+#[tokio::test]
+async fn an_awaited_function_past_its_timeout_is_dropped_where_it_stood() {
+    struct Dropped(std::sync::Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let f = fixture();
+    let pages = awaited(&f);
+    let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+    let hung = || {
+        let guard = Dropped(dropped.clone());
+        async move {
+            let _guard = guard;
+            std::future::pending::<Result<&str, Error>>().await
+        }
+    };
+    let short = Duration::from_millis(20);
+    let error = pages.key("a.pdf").timeout(short).get_or_create(hung).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+    assert_eq!((dropped.load(Ordering::SeqCst), f.blobs().fills.under_way()), (1, (0, 0)));
+
+    let closing = tokio::spawn({
+        let pages = pages.clone();
+        async move {
+            let pending = || std::future::pending::<Result<&str, Error>>();
+            pages.key("b.pdf").get_or_create(pending).await.map(drop)
+        }
+    });
+    until_under_way(&f, 1, 0).await;
+    let store = f.store.clone();
+    tokio::task::spawn_blocking(move || store.close()).await.unwrap().unwrap();
+    assert_eq!(closing.await.unwrap().unwrap_err().kind(), ErrorKind::Cancelled, "its store closed");
+}

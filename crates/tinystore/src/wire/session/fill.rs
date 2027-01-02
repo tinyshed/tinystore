@@ -52,15 +52,19 @@ impl Shared {
         }));
     }
 
-    /// Lets go of a getOrCreate the client cancelled, answering `cancelled`;
-    /// says whether the stream was one.
+    /// Lets go of a getOrCreate the client cancelled, answering `cancelled`
+    /// once its path, or its place in line, is free: the client's next call
+    /// finds it so. Says whether the stream was one.
     pub(super) fn cancel_fill(&self, stream: u32) -> bool {
         let cancelled = Failure::cancelled("the client cancelled its getOrCreate");
         match self.blobs.cancel_fill(stream) {
-            Some(ClientFill::Asking(..)) => self.answer(stream, Err(cancelled)),
+            Some(ClientFill::Asking(_, turn)) => {
+                drop(turn);
+                self.answer(stream, Err(cancelled));
+            }
             Some(ClientFill::Handed(handed)) => {
-                self.end_stream(stream, Err(cancelled));
                 drop(handed);
+                self.end_stream(stream, Err(cancelled));
             }
             None => return false,
         }

@@ -331,6 +331,89 @@ fn a_run_holds_its_path_up_to_its_timeout_and_no_longer() {
     assert_eq!(hung.join().unwrap().unwrap(), "next", "only the run that holds the path lands");
 }
 
+/// Works until it is told to stop, ten seconds at most; whether it was.
+fn until_stopped() -> Result<&'static str> {
+    let (stop, began) = (CancellationToken::current(), Instant::now());
+    while !stop.is_cancelled() {
+        assert!(began.elapsed() < Duration::from_secs(10), "not told to stop within ten seconds");
+        thread::sleep(Duration::from_millis(1));
+    }
+    Err(Error::new(ErrorKind::Cancelled, "it was told to stop"))
+}
+
+// contract: BLOB-45
+#[test]
+fn a_function_is_told_to_stop_as_its_timeout_passes_its_caller_gives_up_or_the_store_closes() {
+    let f = fixture();
+    let pages = f.files("pages");
+    let short = Duration::from_millis(20);
+    let error = pages.key("a.pdf").timeout(short).get_or_create(until_stopped).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "its timeout: {error}");
+    let input = pages.key("a.pdf").input(&1).backoff(Duration::from_secs(60)).timeout(short);
+    input.get_or_create(until_stopped).unwrap_err();
+    let next = pages.key("a.pdf").input(&1).get_or_create(|| Ok::<_, Error>("next"));
+    assert_eq!(text(next.unwrap()), "next", "a build told to stop is no failure of the file to keep");
+
+    let token = CancellationToken::new();
+    let call = {
+        let (pages, token) = (pages.clone(), token.clone());
+        thread::spawn(move || token.run(|| pages.key("b.pdf").get_or_create(until_stopped).map(drop)))
+    };
+    until_under_way(&f, 1, 0);
+    let waiter = waiting_call(&f, "b.pdf", "its own");
+    until_under_way(&f, 1, 1);
+    token.cancel();
+    assert_eq!(call.join().unwrap().unwrap_err().kind(), ErrorKind::Cancelled, "its caller's token");
+    assert_eq!(waiter.join().unwrap().unwrap(), "its own", "who waited runs its own function");
+
+    pages.key("c.pdf").input(&1).get_or_create(|| Ok::<_, Error>("old")).unwrap();
+    let old = pages.key("c.pdf").input(&2).serve_stale().get_or_create(until_stopped).unwrap();
+    assert!(old.stale());
+    until_under_way(&f, 1, 0);
+    f.store.close().unwrap();
+}
+
+#[cfg(feature = "console")]
+#[test]
+fn a_build_says_in_the_log_why_it_runs() {
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    #[derive(Clone, Default)]
+    struct Whys(Arc<Mutex<Vec<String>>>);
+    struct Why<'w>(&'w Whys);
+    impl tracing::field::Visit for Why<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "why" {
+                lock(&self.0.0).push(value.to_owned());
+            }
+        }
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Whys {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            event.record(&mut Why(self));
+        }
+    }
+
+    let f = fixture();
+    let (pages, whys) = (f.files("pages"), Whys::default());
+    let build = |input: i64| pages.key("a.pdf").input(&input).get_or_create(|| Ok::<_, Error>("a page")).unwrap();
+    // with one subscriber alive, tracing asks the thread that logs a line first whether anybody wants
+    // it, and a test beside this one that heard nothing would answer for all
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(whys.clone()), || {
+        build(1);
+        build(1);
+        build(2);
+        pages.put("a.pdf", b"by hand").unwrap();
+        build(2);
+    });
+    let said = lock(&whys.0).clone();
+    let expected =
+        ["no file is there", "the one there was made from another input", "the one there was made without an input"];
+    assert_eq!(said, expected);
+}
+
 #[test]
 fn a_call_of_the_path_inside_its_own_run_is_invalid() {
     let f = fixture();

@@ -15,6 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::engine::{Engine, Host};
+#[cfg(feature = "blobs")]
+use crate::{CancellationToken, cancel, sync::lock};
 use crate::{Result, Store};
 
 /// Builds that run at once at most; those after them wait for a thread.
@@ -31,6 +33,65 @@ pub(crate) struct Builds {
     queue: Mutex<Queue>,
     ready: Condvar,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// What tells each function under way to stop as the store does.
+    #[cfg(feature = "blobs")]
+    stops: Mutex<Stops>,
+}
+
+/// The tokens of the functions under way, by a number of their own; none once
+/// the store stopped.
+#[cfg(feature = "blobs")]
+#[derive(Default)]
+struct Stops {
+    last: u64,
+    under_way: std::collections::HashMap<u64, CancellationToken>,
+    stopped: bool,
+}
+
+/// What tells one function to stop: its time is over, its store stops, or,
+/// for one that runs in its caller's place, its caller's own token says so.
+#[cfg(feature = "blobs")]
+pub(crate) struct Stop {
+    builds: Option<(Arc<Builds>, u64)>,
+    token: CancellationToken,
+    /// The caller's tokens cancel this one while it is held.
+    caller: Option<cancel::Given>,
+}
+
+#[cfg(feature = "blobs")]
+impl Stop {
+    /// Tells a function started now, whose caller does not wait for it.
+    pub(crate) fn after(store: Result<Store>, timeout: Duration) -> Stop {
+        let token = CancellationToken::timeout(timeout);
+        let builds = store.and_then(|store| Builds::of(&store)).ok();
+        let builds = builds.and_then(|builds| Some((Arc::clone(&builds), builds.tell_to_stop(&token)?)));
+        if builds.is_none() {
+            token.cancel();
+        }
+        Stop { builds, token, caller: None }
+    }
+
+    /// Tells a function its caller runs on this thread, now.
+    pub(crate) fn with_its_caller(store: Result<Store>, timeout: Duration) -> Stop {
+        let left = cancel::deadline().map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        let mut stop = Stop::after(store, left.map_or(timeout, |left| left.min(timeout)));
+        let token = stop.token.clone();
+        stop.caller = cancel::on_cancel(move || token.cancel());
+        stop
+    }
+
+    pub(crate) fn token(&self) -> &CancellationToken {
+        &self.token
+    }
+}
+
+#[cfg(feature = "blobs")]
+impl Drop for Stop {
+    fn drop(&mut self) {
+        if let Some((builds, number)) = &self.builds {
+            lock(&builds.stops).under_way.remove(number);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -42,6 +103,20 @@ struct Queue {
 }
 
 impl Builds {
+    /// Keeps `token` to cancel as the store stops, by the number this gives;
+    /// none once it stopped.
+    #[cfg(feature = "blobs")]
+    fn tell_to_stop(&self, token: &CancellationToken) -> Option<u64> {
+        let mut stops = lock(&self.stops);
+        if stops.stopped {
+            return None;
+        }
+        stops.last += 1;
+        let number = stops.last;
+        stops.under_way.insert(number, token.clone());
+        Some(number)
+    }
+
     /// The store's builds, which start no thread before the first.
     pub(crate) fn of(store: &Store) -> Result<Arc<Builds>> {
         store.engine(|_| Ok(Arc::new(Builds::default())))
@@ -121,10 +196,18 @@ impl Builds {
 }
 
 impl Engine for Builds {
-    /// Drops the builds waiting, which lets their keys go, and waits for those
-    /// under way: the program's functions, which end while every file they
-    /// write is open.
+    /// Tells the functions under way to stop, drops the builds waiting, which
+    /// lets their keys go, and waits for those on these threads: the
+    /// program's functions, which end while every file they write is open.
     fn stop(&self) {
+        #[cfg(feature = "blobs")]
+        {
+            let mut stops = lock(&self.stops);
+            stops.stopped = true;
+            let under_way = std::mem::take(&mut stops.under_way);
+            drop(stops);
+            under_way.values().for_each(CancellationToken::cancel);
+        }
         let waiting = {
             let mut queue = self.lock();
             queue.stopped = true;
