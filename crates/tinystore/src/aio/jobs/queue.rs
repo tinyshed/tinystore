@@ -74,6 +74,13 @@ where
         self.with(|builder| builder.rate(count, per))
     }
 
+    /// Jobs of each group started in any span of `per`, beside the queue's
+    /// `rate`: each account's own limit at a provider; see
+    /// [`jobs::QueueBuilder::group_rate`].
+    pub fn group_rate(self, count: u32, per: Duration) -> Self {
+        self.with(|builder| builder.group_rate(count, per))
+    }
+
     /// How long a done job keeps its id taken, so that adding it again adds
     /// nothing: a span, or a local calendar's day, week or month; see
     /// [`jobs::QueueBuilder::dedupe`].

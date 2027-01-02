@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::named;
 use crate::Result;
 use crate::aio::{Store, run};
+use crate::calendar::Calendar;
 use crate::kv::{Allowance, Key};
 use crate::pool::Pool;
 
@@ -29,6 +30,12 @@ impl QuotaBuilder {
     /// Lets a key use up to `limit` every `span` from its first use.
     pub fn window(self, name: &str, limit: u64, span: Duration) -> Self {
         QuotaBuilder { builder: self.builder.window(name, limit, span), ..self }
+    }
+
+    /// Lets a key use up to `limit` every local day, week or month in `zone`,
+    /// as [`crate::kv::QuotaBuilder::calendar`] says.
+    pub fn calendar(self, name: &str, limit: u64, unit: Calendar, zone: &str) -> Self {
+        QuotaBuilder { builder: self.builder.calendar(name, limit, unit, zone), ..self }
     }
 
     /// Opens the quota: a plain call, made once at start.
@@ -79,14 +86,23 @@ impl Quota {
     /// Gives one use back to each of `key`'s windows as they are now, a use
     /// counted before a window reset taken from the new window's.
     pub fn refund(&self, key: impl Key) -> impl Future<Output = Result<()>> + Send + 'static {
-        self.refund_n(key, 1)
+        self.refund_n(key, 1, None)
     }
 
-    /// Gives `n` uses back, never below nothing.
-    pub fn refund_n(&self, key: impl Key, n: u64) -> impl Future<Output = Result<()>> + Send + 'static {
-        let (quota, key) = (self.quota.clone(), key.text().into_owned());
+    /// Gives `n` uses back, never below nothing. Given `of`, the answer of the
+    /// `allow` or the `charge` that counted them, it gives them to the windows
+    /// they were counted in, and leaves alone one that reset since.
+    pub fn refund_n<'a>(
+        &self,
+        key: impl Key,
+        n: u64,
+        of: impl Into<Option<&'a Allowance>>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
+        let (quota, key, of) = (self.quota.clone(), key.text().into_owned(), of.into().cloned());
         let what = named(quota.scope.shown_key(&key), "a refund");
-        run::write(&self.pool, what, move |answer| quota.refund_n_then(&key, n, move |refunded| answer.send(refunded)))
+        run::write(&self.pool, what, move |answer| {
+            quota.refund_n_then(&key, (n, of.as_ref()), move |refunded| answer.send(refunded));
+        })
     }
 
     /// Forgets `key`'s windows, so that its next use starts each anew.

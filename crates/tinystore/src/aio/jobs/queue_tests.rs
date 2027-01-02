@@ -75,6 +75,14 @@ async fn a_listed_job_without_an_id_is_cancelled_and_counted_as_blocking() {
     f.store.close().await.unwrap();
 }
 
+#[test]
+fn a_groups_rate_reaches_the_queue_the_awaited_builder_opens() {
+    let f = fixture();
+    let refused = f.store.queue::<Draft>("grouped").group_rate(1, Duration::MAX).open().unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Invalid, "{refused}");
+    f.store.queue::<Draft>("grouped").group_rate(2, Duration::from_secs(1)).open().unwrap();
+}
+
 #[tokio::test]
 async fn a_call_refused_before_its_write_answers_as_the_blocking_one() {
     let f = fixture();
