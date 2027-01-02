@@ -47,7 +47,13 @@ sh tools/core.sh "$out"
 # called fsync for want of HAVE_FDATASYNC, and nothing failed
 case "$TRIPLE" in
 *-linux-*)
-	for archive in "$built"/build/libsqlite3-sys-*/out/libsqlite3.a; do
+	# found by its name, since Cargo moved it from build/libsqlite3-sys-<hash>/ to build/libsqlite3-sys/<hash>/ in 1.100
+	archives=$(find "$built/build" -name libsqlite3.a)
+	if [ -z "$archives" ]; then
+		echo "$built/build holds no libsqlite3.a to read which sync it calls" >&2
+		exit 1
+	fi
+	for archive in $archives; do
 		if ! nm "$archive" | grep -q ' U fdatasync$'; then
 			echo "$archive: SQLite was built without HAVE_FDATASYNC and calls fsync on every commit" >&2
 			exit 1
