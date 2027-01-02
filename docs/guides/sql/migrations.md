@@ -50,16 +50,16 @@ refused.
 
 ## What opening does
 
-| The file has                                          | Opening                                              |
-|-------------------------------------------------------|------------------------------------------------------|
-| no migrations applied                                 | applies them all                                     |
-| `0001` and `0002`, the folder has `0001`–`0003`       | applies `0003`                                       |
-| every one applied, unchanged                          | checks them and opens                                |
-| `0001` applied, the file since edited                 | fails: `0001_users.sql changed after it was applied` |
-| an applied one renamed, deleted or put before another | fails, naming it                                     |
-| more migrations than the folder                       | fails: an older program on a newer file              |
-| a draft applied, the file since edited                | fails, naming the command that applies it again      |
-| a draft applied, renamed without `.draft`             | records the new name and removes the copy            |
+| The file has                                          | Opening                                                                                 |
+|-------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| no migrations applied                                 | applies them all                                                                        |
+| `0001` and `0002`, the folder has `0001`–`0003`       | applies `0003`                                                                          |
+| every one applied, unchanged                          | checks them and opens                                                                   |
+| `0001` applied, the file since edited                 | fails: `0001_users.sql changed after it was applied`                                    |
+| an applied one renamed, deleted or put before another | fails, naming it                                                                        |
+| more migrations than the folder                       | fails, unless each of them is [additive](#a-migration-the-version-before-can-live-with) |
+| a draft applied, the file since edited                | fails, naming the command that applies it again                                         |
+| a draft applied, renamed without `.draft`             | records the new name and removes the copy                                               |
 
 The file keeps the name and the text of each migration it applied, in
 `_tinystore_migrations`, and each open compares them with the folder's. Line
@@ -85,7 +85,7 @@ alter table orders add column note text;
 ```
 
 There are no "down" migrations. To undo a change, write the next migration
-that undoes it. During development, before anything is deployed, deleting
+that undoes it, or [go back to a copy](#go-back-after-a-deploy). During development, before anything is deployed, deleting
 the database's file and starting again is the fastest undo, or write the
 migration as a draft.
 
@@ -220,6 +220,9 @@ let db = store
     .open()?;
 ```
 
+A name given in code may leave `.sql` out: `0001_users` is the same migration
+as the file `0001_users.sql`.
+
 ## Several programs, one database
 
 Every program that opens a database passes its migrations, and each open
@@ -229,24 +232,127 @@ silence. During a rolling deploy:
 - The new version opens first, applies `0005`, and works.
 - An old version that opens the file later fails at start: the file has a
   migration it does not know. Stop the old versions before the new one
-  starts, or make `0005` a change the old code does not notice, a new
-  table or a new nullable column, and deploy it a version ahead.
+  starts, or make `0005` an
+  [additive migration](#a-migration-the-version-before-can-live-with).
 
 `tinystore migrate <dir> <db> <migrations>` applies a folder from a deploy,
 before the program starts: no program may hold the directory meanwhile. See
 [migrate](../cli/kv-sql-schema.md#migrate).
 
+## A migration the version before can live with
+
+Some changes don't disturb a program that doesn't know them, such as a new
+table or a new column that may be null. Say so in the file's first lines:
+
+```sql title="migrations/0005_week.sql"
+-- additive
+alter table orders add column week integer;
+```
+
+A program that has only `0001` to `0004` now opens the file, with one warning
+in the log. This works as long as every migration that it lacks is marked
+(contract SQL-96). So a rolling deploy can overlap, and a rollback starts.
+
+You can't mark a migration by mistake. When the migration runs, the store
+checks what it did, and refuses the mark if the program before would notice
+(contract SQL-95):
+
+| The mark stands on                                                   | The mark is refused on                                                |
+|----------------------------------------------------------------------|-----------------------------------------------------------------------|
+| a new table, view or index                                           | anything dropped, renamed or changed                                  |
+| a new column that may be null, or that has a default                 | a new column that is `not null` without a default                     |
+| an `update` of the new column                                        | an `update` of an old column, or a `delete` of old rows               |
+| a new table with a foreign key and `on delete cascade` or `set null` | a new table whose foreign key would block a `delete` in an old table  |
+|                                                                      | a new unique index on an old table, or a trigger that raises an error |
+
+```text
+sql shop: …/sql/shop.db: migrations: 0005_week.sql: invalid: marked `-- additive`, and a program without it could not go on: it drops the column orders.note
+Take the line `-- additive` off the migration, and deploy the program with it, so that no older one opens the database after.
+(reason sql/not-additive)
+```
+
+- The old program still runs its own SQL. An `insert into orders values (…)`
+  without column names fails once the table has one more column, so name the
+  columns.
+- If a table keeps [a history](deleted-and-versions.md), add the new column to
+  the table and to its history in the same migration.
+- The mark counts from the release that added it. An older TinyStore ignores
+  it and refuses the file, and a migration that an older TinyStore applied is
+  never treated as additive.
+- The mark is part of the file's text. Don't add it to a migration that
+  already ran.
+
+## Go back after a deploy
+
+When a migration isn't additive, the previous version of your program can't
+open the database any more. To be able to go back, let the open keep a copy of
+the database from before it migrates:
+
+```ts
+const db = await store.database('shop', { migrations: './migrations', migrationCopies: 2 })
+```
+
+```python
+db = await store.database("shop", migrations="./migrations", migration_copies=2)
+```
+
+```go
+db, err := sqldb.Open(ctx, store, "shop", sqldb.Migrations(migrations), sqldb.MigrationCopies(2))
+```
+
+```rust
+let db = store.database("shop").migrations("migrations").migration_copies(2).open()?;
+```
+
+Before an open applies new migrations, it copies the database to
+`sql/shop.before-0005`, and it keeps the newest two copies. To go back, stop
+the program and run:
+
+```sh
+tinystore migrate ./data shop --take-back
+```
+
+The command first tells you what you lose: the migrations, and everything that
+was written since the copy. Then it asks. Files from `db.files` come back with
+the rows (contract SQL-94).
+
+- Each copy is a full copy, and nothing else can write the database while it is
+  made. [What a fork costs](fork.md#what-a-fork-costs) says on which disks that
+  is immediate. If the disk has too little room, the open fails and applies
+  nothing.
+- A new database has nothing to copy, and an open without new migrations makes
+  no copy.
+- A database that a node keeps for
+  [replication](../../handbook/nodes/copies.md) takes no `migrationCopies`,
+  because its copies on other nodes can't follow it back.
+- [`tinystore rehearse`](../cli/rehearse.md) tells you before the deploy
+  whether you will need the copy.
+
+## A migration that takes long
+
+An open waits until the migrations have run, and so does everything that
+waits for your program. When one runs longer than five seconds, the log says so
+every five seconds, so that you can tell it from a program that hangs:
+
+```text
+sql shop: applying 0006_backfill.sql, 15 s so far: nothing else writes the database meanwhile
+```
+
 ## Limits and defaults
 
-| What                    | Limit                                                                                          |
-|-------------------------|------------------------------------------------------------------------------------------------|
-| a database's name       | `[a-z0-9][a-z0-9_-]{0,63}`, its file `sql/<name>.db`                                           |
-| a new database's name   | none Windows reads as a device: `con`, `prn`, `aux`, `nul`, `com0` to `com9`, `lpt0` to `lpt9` |
-| the engine's own tables | names that start with `_tinystore_`, beside yours                                              |
+| What                           | Limit                                                                                          |
+|--------------------------------|------------------------------------------------------------------------------------------------|
+| a database's name              | `[a-z0-9][a-z0-9_-]{0,63}`, its file `sql/<name>.db`                                           |
+| copies from before a migration | none, unless `migrationCopies` says how many                                                   |
+| a new database's name          | none Windows reads as a device: `con`, `prn`, `aux`, `nul`, `com0` to `com9`, `lpt0` to `lpt9` |
+| the engine's own tables        | names that start with `_tinystore_`, beside yours                                              |
 
 ## See also
 
 - [SQL](README.md): the engine's overview.
 - [Writes and transactions](writes.md): what runs against the schema.
+- [rehearse](../cli/rehearse.md): what new migrations would do to your data.
+- [types](../cli/types.md): row types printed from these files, and your SQL
+  checked against them.
 - [Messages](../../handbook/chat/messages.md#the-schema) in the Handbook
   writes a chat's schema.

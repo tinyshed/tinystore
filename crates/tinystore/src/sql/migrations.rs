@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::sqlite::Migration;
-use crate::{Error, Result};
+use crate::{Error, Result, reasons};
 
 /// A database's migrations: a directory of `.sql` files named
 /// `0001_notes.sql`, `0002_tags.sql`, applied in the order of their numbers,
@@ -68,6 +68,7 @@ impl Migrations {
             Migrations::Files(files) => files,
         };
         let numbered = |(name, sql): (String, String)| {
+            let name = as_file(name);
             Ok(Migration { version: number(&name)?, name: Cow::Owned(name), sql: Cow::Owned(sql) })
         };
         let mut migrations = files.into_iter().map(numbered).collect::<Result<Vec<Migration>>>()?;
@@ -95,19 +96,22 @@ fn read_dir(dir: &Path) -> Result<Vec<(String, String)>> {
     Ok(files)
 }
 
+/// A migration's name as its file has it: one given in code may leave `.sql`
+/// out, and stays the same migration when it moves to a file.
+fn as_file(name: String) -> String {
+    if name.contains('.') { name } else { name + ".sql" }
+}
+
 /// The number a migration's name starts with: `0002_tags.sql` is 2.
 fn number(name: &str) -> Result<u32> {
     let digits: &str = &name[..name.find(|c: char| !c.is_ascii_digit()).unwrap_or(name.len())];
     let numbered = !digits.is_empty() && name[digits.len()..].starts_with('_');
     match digits.parse() {
-        // a name given in code, `{ name: '0001_plants' }`, is a file's name and keeps its extension
-        Ok(_) if numbered && !name.ends_with(".sql") && !name.contains('.') => {
-            Err(Error::invalid(format!("migration {name}: a migration's name ends with .sql, as {name}.sql")))
-        }
         Ok(number) if numbered && name.ends_with(".sql") => Ok(number),
-        _ => Err(Error::invalid(format!(
-            "migration {name}: a migration is named by its number and what it does, as 0001_notes.sql"
-        ))),
+        _ => {
+            let why = format!("migration {name}: a migration is named by its number and what it does");
+            Err(reasons::SQL_MIGRATION_NAME.error(why))
+        }
     }
 }
 
@@ -119,13 +123,21 @@ mod tests {
     fn a_migrations_name_numbers_it() {
         assert_eq!(number("0002_tags.sql").unwrap(), 2);
         assert_eq!(number("12_x.sql").unwrap(), 12);
-        for name in ["tags.sql", "0002tags.sql", "_tags.sql", "0002_tags.txt"] {
-            assert!(number(name).is_err(), "{name}");
+        for name in ["tags.sql", "0002tags.sql", "_tags.sql", "0002_tags.txt", "0002", "0002.sql"] {
+            assert_eq!(number(name).unwrap_err().reason(), Some("sql/migration-name"), "{name}");
         }
-        let why = number("0001_plants").unwrap_err().to_string();
-        assert!(why.contains("ends with .sql, as 0001_plants.sql"), "{why}");
         let why = number("0001_init.txt").unwrap_err().to_string();
         assert!(why.contains("named by its number and what it does"), "{why}");
+    }
+
+    #[test]
+    fn a_name_given_in_code_may_leave_the_extension_out() {
+        let files = ["0001_notes", "0002_tags.sql"].map(|name| (name.to_owned(), String::new()));
+        let loaded = Migrations::Files(files.to_vec()).load().unwrap();
+        let names: Vec<&str> = loaded.iter().map(|migration| &*migration.name).collect();
+        assert_eq!(names, ["0001_notes.sql", "0002_tags.sql"]);
+        let bare = Migrations::Files(vec![("0001".to_owned(), String::new())]).load().unwrap_err();
+        assert_eq!(bare.reason(), Some("sql/migration-name"));
     }
 
     // contract: SQL-03
