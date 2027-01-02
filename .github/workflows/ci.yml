@@ -16,15 +16,19 @@ on:
       - AGENTS.md
   pull_request:
     paths-ignore: *prose
-  # by hand, to hunt a flaky test or to trust a suite run another way: Bun's and Python's suites alone, each
-  # in a job of its own, as many times as asked:
-  # gh workflow run ci.yml --ref <branch> -f repeat=10 -f systems='["windows-latest"]'
+  # by hand, to hunt a flaky test or to trust a suite run another way: Bun's suite, Python's or both, each in a
+  # job of its own, as many times as asked:
+  # gh workflow run ci.yml --ref <branch> -f repeat=10 -f suites='["python"]' -f systems='["windows-latest"]'
   workflow_dispatch:
     inputs:
       repeat:
-        description: Run Bun's and Python's suites this many times, and nothing else
+        description: Run the suites named below this many times, and nothing else
         type: number
         default: 1
+      suites:
+        description: The suites to repeat
+        type: string
+        default: '["bun", "python"]'
       systems:
         description: The systems to repeat them on
         type: string
@@ -153,7 +157,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.repeat > 1 && inputs.systems || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
-        suite: ${{ fromJSON(inputs.repeat > 1 && '["bun", "python"]' || '["every"]') }}
+        suite: ${{ fromJSON(inputs.repeat > 1 && inputs.suites || '["every"]') }}
     env:
       REPEAT: ${{ inputs.repeat || 1 }}
     steps:
@@ -207,14 +211,15 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      # every engine through the core in Bun's process, a private child, a sidecar and a remote server
+      # every engine through the core in Bun's process, a private child, a sidecar and a remote server; one file after
+      # another, since with --parallel search.test.ts failed in 1 run of 10 on Linux, and encrypted.test.ts on Windows
       - name: Bun over the core and tinystore serve
         if: matrix.suite != 'python'
         shell: bash
         working-directory: sdk/js
         run: |
           bun install --frozen-lockfile
-          sh "$GITHUB_WORKSPACE/tools/repeat.sh" "$REPEAT" bun test --parallel
+          sh "$GITHUB_WORKSPACE/tools/repeat.sh" "$REPEAT" bun test
 
       - uses: actions/setup-go@v7
         if: matrix.suite == 'every'

@@ -79,8 +79,11 @@ behind a run of 20 minutes (2 January 2027, Ryzen 7 7700, Windows 11).
 ## A test that fails, or seems to
 
 - A suite of an SDK that fails now and then on CI: `gh workflow run ci.yml
-  --ref <branch> -f repeat=10 -f systems='["windows-latest"]'` runs Bun's and
-  Python's ten times each and counts the failures, beside the branch's own run.
+  --ref <branch> -f repeat=10 -f suites='["python"]' -f systems='["windows-latest"]'`
+  runs it ten times and counts the failures, beside the branch's own run;
+  without `suites`, Bun's and Python's. A suite is run another way, on more
+  processors above all, once such a run is clean: Python's was on Linux, and
+  Bun's with `--parallel` was not.
 - Reproduce before theorising: the test alone a few hundred times,
   `cargo test -p tinystore --lib <name>` in a loop, then its module's tests
   while another suite runs beside it for load.

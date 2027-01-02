@@ -120,7 +120,7 @@ python-core:
 # run the Python SDK over the core in its own process, a private child, a sidecar and a remote server, and its codecs
 [working-directory: 'sdk/python']
 sdk-python: python-core
-    uv run --frozen pytest -q
+    uv run --frozen pytest -q -n 4
 
 # lint, format-check and typecheck the Python SDK
 [working-directory: 'sdk/python']

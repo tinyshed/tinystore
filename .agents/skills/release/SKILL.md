@@ -133,7 +133,8 @@ docs skill has both, what the page holds and who does what.
    makes the release last, with the archives and `SHA256SUMS`.
 
 Without publish the run stops after the smoke tests and keeps `dist` as an
-artifact: that is how a release is tried in CI.
+artifact: that is how a release is tried in CI, from a branch of its own, beside
+a release under way.
 
 ## Trying it here
 

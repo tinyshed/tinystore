@@ -21,9 +21,9 @@ on:
 permissions:
   contents: read
 
-# one release at a time, never cancelled halfway
+# one release at a time, never cancelled halfway; a try, which publishes nothing, waits for none and holds none up
 concurrency:
-  group: release
+  group: release${{ !inputs.publish && format('-try-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
