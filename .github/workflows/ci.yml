@@ -16,14 +16,27 @@ on:
       - AGENTS.md
   pull_request:
     paths-ignore: *prose
+  # by hand, to hunt a flaky test or to trust a suite run another way: Bun's and Python's suites alone, each
+  # in a job of its own, as many times as asked:
+  # gh workflow run ci.yml --ref <branch> -f repeat=10 -f systems='["windows-latest"]'
   workflow_dispatch:
+    inputs:
+      repeat:
+        description: Run Bun's and Python's suites this many times, and nothing else
+        type: number
+        default: 1
+      systems:
+        description: The systems to repeat them on
+        type: string
+        default: '["ubuntu-latest", "windows-latest", "macos-latest"]'
   workflow_call:
 
 permissions:
   contents: read
 
+# a run that repeats suites stands beside the branch's own, which a push replaces
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.repeat > 1 && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -33,6 +46,7 @@ jobs:
   # the workspace's tests, beside the SDKs' job and the lint
   rust:
     name: rust (${{ matrix.os }})
+    if: ${{ !(inputs.repeat > 1) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -84,6 +98,7 @@ jobs:
   # each platform's lint beside its tests, so that neither waits for the other
   lint:
     name: lint (${{ matrix.os }})
+    if: ${{ !(inputs.repeat > 1) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -132,12 +147,15 @@ jobs:
   # every SDK over the core built for release, a private child, a sidecar and a
   # remote server
   sdk:
-    name: sdk (${{ matrix.os }})
+    name: sdk (${{ matrix.os }}${{ matrix.suite != 'every' && format(', {0}', matrix.suite) || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.repeat > 1 && inputs.systems || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        suite: ${{ fromJSON(inputs.repeat > 1 && '["bun", "python"]' || '["every"]') }}
+    env:
+      REPEAT: ${{ inputs.repeat || 1 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -191,13 +209,15 @@ jobs:
 
       # every engine through the core in Bun's process, a private child, a sidecar and a remote server
       - name: Bun over the core and tinystore serve
+        if: matrix.suite != 'python'
         shell: bash
         working-directory: sdk/js
         run: |
           bun install --frozen-lockfile
-          bun test
+          sh "$GITHUB_WORKSPACE/tools/repeat.sh" "$REPEAT" bun test --parallel
 
       - uses: actions/setup-go@v7
+        if: matrix.suite == 'every'
         with:
           go-version-file: sdk/go/go.mod
           # no go.sum: the module depends on nothing, and its builds are kept all the same
@@ -206,6 +226,7 @@ jobs:
       # the Go SDK through the core in its own process, a private child, a sidecar and a remote server:
       # the core through syscall on Windows and cgo elsewhere
       - name: Go over the core and tinystore serve
+        if: matrix.suite == 'every'
         shell: bash
         run: |
           cd sdk/go
@@ -217,24 +238,28 @@ jobs:
 
       # the Python SDK through the core in its own process, a private child, a sidecar and a remote server
       - name: Python over the core and tinystore serve
+        if: matrix.suite != 'bun'
         shell: bash
         run: |
           cp "target/core/python/$PYTHON_MODULE" sdk/python/src/tinystore/
           cd sdk/python
-          uv run --frozen pytest -q
+          sh "$GITHUB_WORKSPACE/tools/repeat.sh" "$REPEAT" uv run --frozen pytest -q -n auto
 
       - uses: actions/setup-node@v7
+        if: matrix.suite == 'every'
         with:
           node-version: 24
 
       # the Bun SDK's suites under Node, through its core as Node's addon, a private child, a sidecar
       # and a remote server
       - name: Node over its addon and tinystore serve
+        if: matrix.suite == 'every'
         working-directory: sdk/js
         run: node --run test:node
 
   quality:
     name: quality
+    if: ${{ !(inputs.repeat > 1) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

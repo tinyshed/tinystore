@@ -35,6 +35,7 @@ dev = [
     "pytest-cov>=7.1",
     "ruff>=0.16",
     "pyright>=1.1.414",
+    "pytest-xdist>=3.9",
 ]
 
 [tool.ruff]
