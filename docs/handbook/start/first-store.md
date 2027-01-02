@@ -222,6 +222,14 @@ the program ends, `await using` in TypeScript, `async with` in Python,
 `defer store.Close()` in Go and `store.close()` in Rust close the store. A
 store that is closed has written everything it was given.
 
+<div data-for="python">
+
+In Python, a program without an event loop, such as a Django view or a
+script, makes the same calls without `await` through `tinystore.sync`, as
+[Python without asyncio](python-sync.md) shows.
+
+</div>
+
 One process holds a directory at a time. If a second program opens the same
 directory, it does not get a second copy of the data: it joins the first
 store, as [How the store runs](#how-the-store-runs) shows.

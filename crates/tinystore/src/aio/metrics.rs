@@ -29,7 +29,7 @@
 //! ```
 //!
 //! What a call takes and gives back, a [`Series`], an [`Aggregate`], a
-//! [`NamePage`] or a [`Description`], is the blocking module's own type,
+//! [`NameInfo`] or a [`Description`], is the blocking module's own type,
 //! re-exported here, and so are the instruments: a [`Counter`], a [`Gauge`]
 //! or a [`Timer`] counts in memory, and its calls are plain.
 //!
@@ -62,14 +62,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use super::run;
-use crate::Result;
 use crate::cancel;
 use crate::pool::Pool;
+use crate::{Page, Result};
 
 pub use crate::metrics::{
     Aggregate, Bucket, Buckets, Builder, Compared, ComparedGroup, Condition, Counter, Damage, Description, Exceeds,
-    Gauge, GaugeFunc, Histogram, Kind, LabelPage, Labels, Latest, NameInfo, NamePage, Not, Op, Plan, Prefix, Reading,
-    Recorder, Sample, Series, Timer, Timing, Value, ValuePage, Values, Written, exponential_buckets,
+    Gauge, GaugeFunc, Histogram, Kind, Labels, Latest, NameInfo, Not, Op, Plan, Prefix, Reading, Recorder, Sample,
+    Series, Timer, Timing, Value, Values, Written, exponential_buckets,
 };
 
 mod page;
@@ -171,17 +171,17 @@ impl Metrics {
 
     /// The names the store holds samples of, as
     /// [`crate::metrics::Metrics::names`] lists them.
-    pub fn names(&self) -> List<NamePage> {
+    pub fn names(&self) -> List<NameInfo> {
         self.list(self.blocking.names())
     }
 
     /// A name's label names, but the store's own.
-    pub fn label_names(&self, name: impl Into<String>) -> List<LabelPage> {
+    pub fn label_names(&self, name: impl Into<String>) -> List<String> {
         self.list(self.blocking.label_names(name))
     }
 
     /// The values a label of a name's series holds.
-    pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<ValuePage> {
+    pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<String> {
         self.list(self.blocking.label_values(name, label))
     }
 
@@ -483,18 +483,18 @@ where
 /// [`crate::metrics::List`] builds one: 1000 unless `limit` says.
 #[derive(Clone)]
 #[must_use = "a list reads nothing until its page"]
-pub struct List<P> {
-    blocking: crate::metrics::List<P>,
+pub struct List<T> {
+    blocking: crate::metrics::List<T>,
     pool: Arc<Pool>,
 }
 
-impl<P> fmt::Debug for List<P> {
+impl<T> fmt::Debug for List<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.blocking, f)
     }
 }
 
-impl<P> List<P> {
+impl<T> List<T> {
     /// Only those that start with this text.
     pub fn prefix(self, prefix: impl Into<String>) -> Self {
         List { blocking: self.blocking.prefix(prefix), pool: self.pool }
@@ -511,24 +511,17 @@ impl<P> List<P> {
     }
 }
 
-impl List<NamePage> {
-    pub fn page(self) -> impl Future<Output = Result<NamePage>> + Send + 'static {
+impl List<NameInfo> {
+    pub fn page(self) -> impl Future<Output = Result<Page<NameInfo>>> + Send + 'static {
         let list = self.blocking;
-        run::read(&self.pool, "metrics: a page of names".to_owned(), move || list.page())
+        run::read(&self.pool, list.what().to_owned(), move || list.page())
     }
 }
 
-impl List<LabelPage> {
-    pub fn page(self) -> impl Future<Output = Result<LabelPage>> + Send + 'static {
+impl List<String> {
+    pub fn page(self) -> impl Future<Output = Result<Page<String>>> + Send + 'static {
         let list = self.blocking;
-        run::read(&self.pool, "metrics: a page of labels".to_owned(), move || list.page())
-    }
-}
-
-impl List<ValuePage> {
-    pub fn page(self) -> impl Future<Output = Result<ValuePage>> + Send + 'static {
-        let list = self.blocking;
-        run::read(&self.pool, "metrics: a page of values".to_owned(), move || list.page())
+        run::read(&self.pool, list.what().to_owned(), move || list.page())
     }
 }
 

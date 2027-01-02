@@ -72,7 +72,7 @@ fn hold(asked: &Asked, ended: &Cell<Option<u8>>) -> Done {
     };
     reach::store_at(&dir)?;
     let mut client = reach::connected(&dir, COMMAND)?.into_client();
-    let Some(lease) = client.hold(&asking).map_err(failed)? else {
+    let Some(lease) = client.hold(&asking).map_err(Refused::from)? else {
         return Err(failed(format!("lock {lock}: key {key} is held by another; --wait stands in line longer")));
     };
     // the lease runs from the server's answer, not from the command's start, which takes a while

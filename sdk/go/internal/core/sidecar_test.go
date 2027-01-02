@@ -130,8 +130,8 @@ func TestADirectoryHeldThroughTheWholeWaitIsInUseSayingWhoHoldsItAndHowToShareIt
 	defer link.Close()
 	_, err := link.Connection(context.Background())
 	want := "another process holds " + dir + ", and no sidecar answered in 500ms: " +
-		"to share a directory between processes, open it without Embedded in each: tinystore serve: in use by pid 4242"
-	if KindOf(err) != InUse || err.Error() != want {
+		"tinystore serve: in use by pid 4242"
+	if KindOf(err) != InUse || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "(reason store/in-use)") {
 		t.Fatalf("got %v, want an in-use error %q", err, want)
 	}
 }

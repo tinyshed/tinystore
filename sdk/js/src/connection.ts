@@ -12,9 +12,8 @@ import { checkSignal, currentSignal, unlessCancelled, withoutSignal } from './ca
 import {
 	CancelledError,
 	ClosedError,
-	InUseError,
 	InvalidError,
-	OutcomeUnknownError,
+	mistake,
 	TinystoreError,
 	UnavailableError,
 } from './errors.ts'
@@ -22,10 +21,12 @@ import { lastLines, notStarted } from './runtime/shared.ts'
 import type { Detached, PrivateChild, Runtime, TlsOptions, Transport } from './runtime.ts'
 import {
 	ConnectionLostError,
+	type Gate,
 	protocol,
 	Session,
 	type SessionOptions,
 	type Stream,
+	type Watcher,
 	watch,
 } from './session.ts'
 import type { NodeOptions } from './store.ts'
@@ -77,7 +78,8 @@ export function asking(dial: Dialer, dir: string, durability: Durability | undef
 				opened === undefined
 					? 'with no durability set, full but os for records and metrics'
 					: `with durability '${opened}'`
-			throw new InvalidError(
+			throw mistake(
+				'store/opened-otherwise',
 				`the store in ${dir} is open ${as}, and this program asked for '${durability}': ` +
 					`open it without durability, or start its server with --durability ${durability}`,
 			)
@@ -205,7 +207,7 @@ export class Connection {
 
 	/** Ends the connection; a private child is waited for until it has exited. */
 	async close(): Promise<void> {
-		this.session.end(new ClosedError('the store closed'))
+		this.session.end(mistake('store/closed', 'the store closed'))
 		this.#closeTransport()
 		await this.#closing()
 	}
@@ -478,10 +480,10 @@ async function startSidecar(
 }
 
 /** Why a directory another process kept through the whole wait does not open, and the way to share it. */
-function heldElsewhere(dir: string, said: string): InUseError {
-	return new InUseError(
-		`another process holds ${dir}, and no sidecar answered in ${startTime / 1000} s: ` +
-			`to share a directory between processes, open it without \`embedded\` in each: ${said}`,
+function heldElsewhere(dir: string, said: string): TinystoreError {
+	return mistake(
+		'store/in-use',
+		`another process holds ${dir}, and no sidecar answered in ${startTime / 1000} s: ${said}`,
 	)
 }
 
@@ -629,6 +631,8 @@ const addedIn = {
 	parts: '0.11.0',
 	/** the store's time as a statement's first ? */
 	now: '0.13.1',
+	/** what a client's tables declare: the version columns and the histories */
+	track: '0.16.0',
 } as const
 
 /** Whether a server of this release knows a field; one that is no release, a development copy's, does. */
@@ -717,9 +721,10 @@ async function refuseEmbedded(reached: Reached | undefined, serve: string): Prom
 		return
 	}
 	await reached.connection.close()
-	throw new InUseError(
+	throw mistake(
+		'store/in-use',
 		`a program holds ${join(serve, '..', '..')} inside its own process, pid ${reached.embedded}, ` +
-			'and lets the command line alone in: use the store in that program, or close it there first',
+			'and lets the command line alone in',
 	)
 }
 
@@ -920,9 +925,42 @@ export class Link {
 	/** what the dial under way waits for, which a caller who gives up on it is told */
 	#waiting = 'the store has not answered'
 	#closed = false
+	/** what each connection's calls are told to, and what stops telling it on the one there now */
+	readonly #watching = new Map<(connection: Connection) => Watcher, () => void>()
+	#gate: ((connection: Connection) => Gate) | undefined
+	/** runs each call where it says where the program made it, while a recording wants to know */
+	placed: (<T>(call: () => T) => T) | undefined
 
 	constructor(dial: Dialer) {
 		this.#dial = dial
+	}
+
+	/**
+	 * Tells a watcher `make` makes for each connection of its calls, this one's
+	 * from now on and those dialled later, until what it returns is called.
+	 */
+	watch(make: (connection: Connection) => Watcher): () => void {
+		const current = this.ready()
+		this.#watching.set(make, current?.session.watch(make(current)) ?? (() => {}))
+		return () => {
+			this.#watching.get(make)?.()
+			this.#watching.delete(make)
+		}
+	}
+
+	/** Has each connection's frames go through a gate `make` makes for it: set before the first is dialled. */
+	gated(make: (connection: Connection) => Gate): void {
+		this.#gate = make
+	}
+
+	// before any caller has the connection, so that its first call is seen
+	#attach(connection: Connection): void {
+		if (this.#gate !== undefined) {
+			connection.session.gated(this.#gate(connection))
+		}
+		for (const make of this.#watching.keys()) {
+			this.#watching.set(make, connection.session.watch(make(connection)))
+		}
 	}
 
 	/**
@@ -932,7 +970,7 @@ export class Link {
 	 */
 	connection(signal?: AbortSignal, of = 'a call'): Promise<Connection> {
 		if (this.#closed) {
-			return Promise.reject(new ClosedError('the store is closed'))
+			return Promise.reject(mistake('store/closed', 'the store is closed'))
 		}
 		return unlessCancelled(
 			this.#connected(),
@@ -943,7 +981,7 @@ export class Link {
 
 	#connected(): Promise<Connection> {
 		if (this.#closed) {
-			return Promise.reject(new ClosedError('the store is closed'))
+			return Promise.reject(mistake('store/closed', 'the store is closed'))
 		}
 		const current = this.#current
 		if (current !== undefined) {
@@ -967,7 +1005,7 @@ export class Link {
 		// a caller that waited on a dial the close let go of finds the link
 		// closed: a dial now would be a connection nothing closes
 		if (this.#closed) {
-			return Promise.reject(new ClosedError('the store is closed'))
+			return Promise.reject(mistake('store/closed', 'the store is closed'))
 		}
 		if (this.#current !== dead && this.#current !== undefined) {
 			return this.#connected()
@@ -1018,6 +1056,7 @@ export class Link {
 			async connection => {
 				settled()
 				if (!controller.signal.aborted) {
+					this.#attach(connection)
 					return connection
 				}
 				await connection.close()
@@ -1034,10 +1073,19 @@ export class Link {
 	 * Runs a call on the link's connection. build makes its REQUEST's body for
 	 * that connection, whose handles it may open; run sends it.
 	 */
-	async run<T>(
+	run<T>(
 		idempotence: Idempotence,
 		attempt: (connection: Connection) => Promise<T>,
 		signal?: AbortSignal,
+	): Promise<T> {
+		const run = () => this.#run(idempotence, attempt, signal)
+		return this.placed === undefined ? run() : this.placed(run)
+	}
+
+	async #run<T>(
+		idempotence: Idempotence,
+		attempt: (connection: Connection) => Promise<T>,
+		signal: AbortSignal | undefined,
 	): Promise<T> {
 		const given = signal ?? currentSignal()
 		for (let tries = 0; ; tries++) {
@@ -1062,11 +1110,19 @@ export class Link {
 	 */
 	follow(stream: Stream): () => void {
 		if (this.#closed) {
-			stream.cancel(new ClosedError('the store is closed'))
+			stream.cancel(mistake('store/closed', 'the store is closed'))
 			return () => {}
 		}
 		this.#followers.add(stream)
 		return () => this.#followers.delete(stream)
+	}
+
+	/**
+	 * `follow` until the stream ends: for one the program may leave half way,
+	 * a file's or a walk's it never reads on, or an upload it never ends.
+	 */
+	followToEnd(stream: Stream): void {
+		void stream.finishing().then(this.follow(stream))
 	}
 
 	/** Keeps the event loop running until what it returns is called: for work under way between calls, as a lock's hold. */
@@ -1096,11 +1152,11 @@ export class Link {
 	 */
 	async close(): Promise<void> {
 		this.#closed = true
-		this.#dialling?.abort(new ClosedError('the store is closed'))
+		this.#dialling?.abort(mistake('store/closed', 'the store is closed'))
 		const followers = [...this.#followers]
 		this.#followers.clear()
 		for (const stream of followers) {
-			stream.cancel(new ClosedError('the store is closed'))
+			stream.cancel(mistake('store/closed', 'the store is closed'))
 		}
 		await within(
 			followerWait,
@@ -1145,8 +1201,9 @@ export function goesAgain(err: unknown, idempotence: Idempotence): boolean {
 	if (!sent || idempotence === 'read') {
 		return true
 	}
-	throw new OutcomeUnknownError(
-		`the connection was lost with the write in flight; read what it wrote before writing again: ${err.message}`,
+	throw mistake(
+		'store/outcome-unknown',
+		`the connection was lost with the write in flight: ${err.message}`,
 	)
 }
 

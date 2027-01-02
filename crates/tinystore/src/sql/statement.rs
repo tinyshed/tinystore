@@ -118,7 +118,7 @@ impl Sql {
             return Err(Error::invalid(why.clone()));
         }
         if placeholders != self.values.len() {
-            return Err(Error::invalid(format!(
+            return Err(crate::reasons::SQL_PLACEHOLDERS.error(format!(
                 "{placeholders} placeholders and {} values: each `?` takes one value",
                 self.values.len()
             )));

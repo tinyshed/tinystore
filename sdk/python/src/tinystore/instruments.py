@@ -12,15 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import inspect
 import json
 import math
 import secrets
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from ._background import FailureLog, message_of, say_own
 from ._session import ConnectionLostError, Stream
@@ -277,6 +279,12 @@ class Instruments:
 
     def __init__(self, link: Link) -> None:
         self._link = link
+        self.lock = threading.RLock()
+        """what a call changes and what a send takes are under it, since a handler in a thread counts too"""
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
         self._session = secrets.token_bytes(16)
         self._declared: dict[str, _Declared] = {}
         self._by_id: dict[int, _Declared] = {}
@@ -310,6 +318,10 @@ class Instruments:
     ) -> _Declared:
         """An instrument of name, made the first time; another form or other options than it has are refused."""
         told = _told_of(name, form, unit, help_, keep, buckets, max_series)
+        with self.lock:
+            return self._declare(name, form, told, read)
+
+    def _declare(self, name: str, form: Form, told: _Told, read: bool) -> _Declared:
         held = self._declared.get(name)
         if held is not None:
             same = (held.unit, held.help, held.keep, held.bounds, held.exponential, held.max_series) == (
@@ -458,12 +470,18 @@ class Instruments:
                     await asyncio.wait_for(asyncio.shield(opened.listening), _LAST_ANSWER)
 
     def _start(self) -> None:
-        """Starts the sends on the running loop; an instrument made before one runs starts them at its first call."""
+        """Starts the sends on the running loop; an instrument made before one runs starts them at its first call.
+
+        A call from a thread without a loop starts them on the store's.
+        """
         if self._ticking is not None or self._stopped:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            if self._loop is not None:
+                with contextlib.suppress(RuntimeError):
+                    self._loop.call_soon_threadsafe(self._start)
             return
         self._ticking = loop.create_task(self._tick_loop())
 
@@ -484,22 +502,27 @@ class Instruments:
             self._tick()
 
     def _tick(self) -> None:
-        now = time.monotonic()
+        with self.lock:
+            self._forget_idle(time.monotonic())
+        if self._pending and len(self._unanswered) < _MOST_UNANSWERED:
+            self._batches(False)
+        self._pump()
+
+    def _forget_idle(self, now: float) -> None:
+        """Lets go of the sets of labels no call has touched for long."""
         for instrument in self._declared.values():
             if instrument.form == "gauge":
                 continue
             for key, set_ in list(instrument.sets.items()):
                 if now - set_.touched >= _IDLE and set_ not in self._pending:
                     del instrument.sets[key]
-        if self._pending and len(self._unanswered) < _MOST_UNANSWERED:
-            self._batches(False)
-        self._pump()
 
     def _batches(self, flush: bool) -> list[_Batch]:
         """What waits, as batches of _MOST_CHANGES changes each; with flush, the last asks the store to write."""
         made: list[_Batch] = []
-        pending = list(self._pending.items())
-        self._pending = {}
+        with self.lock:
+            pending = list(self._pending.items())
+            self._pending = {}
         start = 0
         while start < len(pending) or (flush and not made):
             changes = dict(pending[start : start + _MOST_CHANGES])
@@ -632,6 +655,11 @@ class Instruments:
                 self._fail_with([waiter for batch in lost for waiter in batch.waiters], unknown)
             self._answered = applied
             self._renumber()
+        with self.lock:
+            self._gauges_again()
+
+    def _gauges_again(self) -> None:
+        """Every gauge's value goes with the next batch."""
         for instrument in self._declared.values():
             if instrument.form != "gauge":
                 continue
@@ -696,9 +724,9 @@ class Instruments:
         """Calls each gauge's function whose last call ended; a value it gives goes with the next batch."""
         reads = [
             self._read_gauge(instrument, gauge)
-            for instrument in self._declared.values()
+            for instrument in list(self._declared.values())
             if not instrument.refused
-            for gauge in (instrument.reads or {}).values()
+            for gauge in list((instrument.reads or {}).values())
             if not gauge.reading
         ]
         await asyncio.gather(*reads)
@@ -711,9 +739,10 @@ class Instruments:
                 value = await value
             if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise InvalidError(f"a gauge's function gave {value!r}, where a finite number is")
-            set_ = self.set_of(instrument, gauge.labels)
-            set_.value = float(value)
-            self.change(set_).value = float(value)
+            with self.lock:
+                set_ = self.set_of(instrument, gauge.labels)
+                set_.value = float(value)
+                self.change(set_).value = float(value)
             gauge.failed = None
         except Exception as err:
             error = message_of(err)
@@ -783,17 +812,26 @@ def _encode(batch: _Batch, opened: _Opened) -> bytes:
     )
 
 
-class Counter:
-    """A total that only goes up, which the store keeps: processes counting into one series count into one total."""
+class Labelled:
+    """What every instrument is: a series of its name, or one of more labels."""
+
+    _keeps_buckets: ClassVar[bool] = False
+    """whether its series has buckets, whose label ``le`` a program may not give"""
 
     def __init__(self, instruments: Instruments, declared: _Declared, labels: dict[str, str]) -> None:
         self._instruments = instruments
         self._declared = declared
         self._labels = labels
 
-    def labels(self, **labels: LabelValue) -> Counter:
-        """The same counter with more labels, a series of its own; the same labels in any order are one."""
-        return Counter(self._instruments, self._declared, {**self._labels, **labels_of(labels, False)})
+    def labels(self, **labels: LabelValue) -> Self:
+        """The same instrument with more labels, a series of its own; the same labels in any order are one."""
+        more = copy.copy(self)
+        more._labels = {**self._labels, **labels_of(labels, self._keeps_buckets)}
+        return more
+
+
+class Counter(Labelled):
+    """A total that only goes up, which the store keeps: processes counting into one series count into one total."""
 
     def inc(self) -> None:
         self.add(1)
@@ -804,23 +842,16 @@ class Counter:
             raise InvalidError(f"metrics {self._declared.name}: a counter adds {n}; it only grows")
         if self._declared.refused:
             return
-        set_ = self._instruments.set_of(self._declared, self._labels)
-        pending = self._instruments.pending(set_)
-        added = (0.0 if pending is None or pending.add is None else pending.add) + n
-        _sums(self._declared, added)
-        self._instruments.change(set_).add = added
+        with self._instruments.lock:
+            set_ = self._instruments.set_of(self._declared, self._labels)
+            pending = self._instruments.pending(set_)
+            added = (0.0 if pending is None or pending.add is None else pending.add) + n
+            _sums(self._declared, added)
+            self._instruments.change(set_).add = added
 
 
-class Gauge:
+class Gauge(Labelled):
     """A value that goes up and down, written while this program is connected."""
-
-    def __init__(self, instruments: Instruments, declared: _Declared, labels: dict[str, str]) -> None:
-        self._instruments = instruments
-        self._declared = declared
-        self._labels = labels
-
-    def labels(self, **labels: LabelValue) -> Gauge:
-        return Gauge(self._instruments, self._declared, {**self._labels, **labels_of(labels, False)})
 
     def set(self, value: float) -> None:
         self._to(_finite(self._declared.name, "a gauge set to", value))
@@ -828,8 +859,9 @@ class Gauge:
     def add(self, n: float) -> None:
         """Moves it by n, from zero when it was never set."""
         _finite(self._declared.name, "a gauge moved by", n)
-        set_ = self._instruments.set_of(self._declared, self._labels)
-        self._to(_finite(self._declared.name, "a gauge moved to", (set_.value or 0.0) + n))
+        with self._instruments.lock:
+            set_ = self._instruments.set_of(self._declared, self._labels)
+            self._to(_finite(self._declared.name, "a gauge moved to", (set_.value or 0.0) + n))
 
     def inc(self) -> None:
         self.add(1)
@@ -840,15 +872,21 @@ class Gauge:
     def _to(self, value: float) -> None:
         if self._declared.refused:
             return
-        set_ = self._instruments.set_of(self._declared, self._labels)
-        set_.value = value
-        self._instruments.change(set_).value = value
+        with self._instruments.lock:
+            set_ = self._instruments.set_of(self._declared, self._labels)
+            set_.value = value
+            self._instruments.change(set_).value = value
 
 
 def _measured(instruments: Instruments, declared: _Declared, labels: dict[str, str], value: float) -> None:
     """Counts a duration or a value into a timer's or a histogram's change: its count, sum, longest and bucket."""
     if declared.refused:
         return
+    with instruments.lock:
+        _count_in(instruments, declared, labels, value)
+
+
+def _count_in(instruments: Instruments, declared: _Declared, labels: dict[str, str], value: float) -> None:
     set_ = instruments.set_of(declared, labels)
     pending = instruments.pending(set_)
     _sums(declared, (0.0 if pending is None else pending.sum) + value)
@@ -864,16 +902,10 @@ def _measured(instruments: Instruments, declared: _Declared, labels: dict[str, s
         change.bins[found] = change.bins.get(found, 0) + 1
 
 
-class Timer:
+class Timer(Labelled):
     """How many things took how long: their count, sum and longest in milliseconds, and their spread."""
 
-    def __init__(self, instruments: Instruments, declared: _Declared, labels: dict[str, str]) -> None:
-        self._instruments = instruments
-        self._declared = declared
-        self._labels = labels
-
-    def labels(self, **labels: LabelValue) -> Timer:
-        return Timer(self._instruments, self._declared, {**self._labels, **labels_of(labels, True)})
+    _keeps_buckets = True
 
     def record(self, duration: timedelta | Duration) -> None:
         """Records a duration measured elsewhere: a timedelta, or text such as "250ms"."""
@@ -931,16 +963,10 @@ class Timing:
         self.stop()
 
 
-class Histogram:
+class Histogram(Labelled):
     """A timer of numbers that are not durations: a response's size in bytes."""
 
-    def __init__(self, instruments: Instruments, declared: _Declared, labels: dict[str, str]) -> None:
-        self._instruments = instruments
-        self._declared = declared
-        self._labels = labels
-
-    def labels(self, **labels: LabelValue) -> Histogram:
-        return Histogram(self._instruments, self._declared, {**self._labels, **labels_of(labels, True)})
+    _keeps_buckets = True
 
     def record(self, value: float) -> None:
         """Records a value of 0 or more."""

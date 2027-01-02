@@ -39,7 +39,8 @@
 		"src",
 		"dist",
 		"bin",
-		"README.md"
+		"README.md",
+		"skills"
 	],
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",

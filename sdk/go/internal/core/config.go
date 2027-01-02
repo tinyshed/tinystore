@@ -19,9 +19,6 @@ import (
 // changes; a typed config of the root package, and a store's logger, read
 // their values from here.
 
-// configTries is how many times a change goes again while other changes race it.
-const configTries = 8
-
 // ConfigFollowWait is how long a store's close waits for a config's stream to end.
 const ConfigFollowWait = 2 * time.Second
 
@@ -186,9 +183,11 @@ func (c *Config) OnChange(watcher func(json.RawMessage)) (stop func()) {
 // Update keeps a change of live settings, changes in the declaration's
 // shape. The value it makes passes check first, all of it or none; with
 // ifVersion, one another change came before is Conflict. Without it, a
-// change raced by another goes again on the newer value, as made says.
+// change raced by another goes again on the newer value a moment later, as
+// made says, and is Conflict once others came first for 30 seconds.
 func (c *Config) Update(ctx context.Context, ifVersion *int64, made func(value json.RawMessage) (json.RawMessage, error)) error {
-	for tries := 1; ; tries++ {
+	var race Race
+	for {
 		value, version, _ := c.Value()
 		if ifVersion != nil {
 			version = *ifVersion
@@ -209,8 +208,15 @@ func (c *Config) Update(ctx context.Context, ifVersion *int64, made func(value j
 		err = c.call(ctx, Writing, wire.MethodConfigUpdate, func(handle uint64) []byte {
 			return wire.Encode(&wire.ConfigUpdate{Handle: handle, Version: version, Changes: string(changes)})
 		})
-		if KindOf(err) != Conflict || ifVersion != nil || tries == configTries {
+		if KindOf(err) != Conflict || ifVersion != nil {
 			return err
+		}
+		again, ended := race.NextTry(ctx)
+		if ended != nil {
+			return ended
+		}
+		if !again {
+			return Errorf(Conflict, "config %s: other changes came first each time it was tried, for 30 seconds", c.Name)
 		}
 		c.newerThan(ctx, version)
 	}

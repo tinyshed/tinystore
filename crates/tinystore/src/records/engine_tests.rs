@@ -54,15 +54,15 @@ fn shown(events: &[Event]) -> Vec<String> {
 /// What reads of every stream, of each stream and newest first give.
 fn read_every_way(fixture: &Fixture, expected: &[String], when: &str) {
     let all = fixture.store.all_events().unwrap();
-    assert_eq!(shown(&all.list().page().unwrap().events), expected, "{when}");
+    assert_eq!(shown(&all.list().page().unwrap().items), expected, "{when}");
     let backwards: Vec<String> = expected.iter().rev().cloned().collect();
-    assert_eq!(shown(&all.list().newest().page().unwrap().events), backwards, "newest, {when}");
+    assert_eq!(shown(&all.list().newest().page().unwrap().items), backwards, "newest, {when}");
     let walked: Vec<String> = all.list().limit(20).all().map(|event| shown(&[event.unwrap()]).remove(0)).collect();
     assert_eq!(walked, expected, "all, {when}");
     for stream in ["api", "web"] {
         let own: Vec<String> =
             expected.iter().filter(|name| name.starts_with(&format!("{stream}/"))).cloned().collect();
-        assert_eq!(shown(&fixture.events(stream).list().page().unwrap().events), own, "{stream}, {when}");
+        assert_eq!(shown(&fixture.events(stream).list().page().unwrap().items), own, "{stream}, {when}");
     }
 }
 

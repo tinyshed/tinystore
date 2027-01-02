@@ -113,6 +113,23 @@ async fn an_awaited_update_answers_as_the_blocking_one_and_reaches_every_handle_
     store.close().await.unwrap();
 }
 
+// contract: CFG-18
+#[tokio::test]
+async fn fifty_awaited_changes_of_one_setting_at_once_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = opened(&dir);
+    let (config, _) = handles(&store);
+    let mut changes = tokio::task::JoinSet::new();
+    for _ in 0..50 {
+        changes.spawn(config.update(|settings| *settings.rps += 1));
+    }
+    while let Some(changed) = changes.join_next().await {
+        changed.unwrap().unwrap();
+    }
+    assert_eq!(*config.get().rps, 150);
+    store.close().await.unwrap();
+}
+
 // contract: CFG-04
 #[tokio::test]
 async fn if_version_refuses_an_awaited_change_made_since_as_the_blocking_one_does() {

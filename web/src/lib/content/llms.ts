@@ -12,7 +12,8 @@ export function llmsIndex(site: Site): string {
 		'with its signature, are one file per language instead: ' +
 			apiLanguages.map(language => `${site.origin}/llms-${language}.txt`).join(', ') +
 			'. Add .md to any page of the site for its markdown, or ask for the page with',
-		'Accept: text/markdown.',
+		'Accept: text/markdown. To write code with TinyStore, read the skill of its language first:',
+		`${apiLanguages.map(language => `${site.origin}/skill-${language}.md`).join(', ')}.`,
 		'',
 	)
 
@@ -76,11 +77,15 @@ export function llmsFiles(site: Site): string[] {
 	const api = apiLanguages.map(
 		language => `[${apiLanguageNames[language]}](${site.origin}/llms-${language}.txt)`,
 	)
+	const skills = apiLanguages.map(
+		language => `[${apiLanguageNames[language]}](${site.origin}/skill-${language}.md)`,
+	)
 	return [
 		`- [llms.txt](${site.origin}/llms.txt): every page with a line on it, each as markdown`,
 		`- [llms-full.txt](${site.origin}/llms-full.txt): every guide in one file`,
 		`- [The docs index](${site.origin}/docs.md): the pages as the site's sidebar lists them`,
 		`- The API, one file per language: ${api.join(', ')}`,
+		`- How to write code with it, a skill per language: ${skills.join(', ')}`,
 	]
 }
 

@@ -29,10 +29,10 @@ fn a_changed_head_row_is_named_as_a_drop_names_it_and_once_dropped_reads_go_past
     assert_eq!((damage.part, damage.stream.as_str(), damage.first), (Part::HeadRow, "audit", fixture.now()));
 
     all.drop(damage).unwrap();
-    assert!(audit.list().page().unwrap().events.is_empty());
+    assert!(audit.list().page().unwrap().items.is_empty());
     assert!(all.damaged().unwrap().is_empty());
     audit.append("again", &()).unwrap();
-    assert_eq!(names(&audit.list().page().unwrap().events), ["again"]);
+    assert_eq!(names(&audit.list().page().unwrap().items), ["again"]);
 }
 
 // contract: ERR-07
@@ -58,7 +58,7 @@ fn only_what_no_longer_reads_is_dropped_a_segment_whole_and_a_poll_behind_it_tol
     assert!(failed.to_string().contains(&format!("{damage}: block ")), "{failed} names {damage}");
 
     all.drop(damage).unwrap();
-    assert!(audit.list().page().unwrap().events.is_empty());
+    assert!(audit.list().page().unwrap().items.is_empty());
     assert_eq!((fixture.rows("segments"), fixture.rows("blocks")), (0, 0));
     // a poll says what it passed with the segment after
     audit.append("c", &()).unwrap();
@@ -194,5 +194,5 @@ fn a_dropped_part_lets_go_of_the_ids_of_its_events_so_that_they_are_appended_aga
     let damaged = all.damaged().unwrap();
     all.drop(&damaged[0]).unwrap();
     assert!(deploys.event("push").id(delivery).append(&()).unwrap());
-    assert_eq!(names(&deploys.list().page().unwrap().events), ["push"]);
+    assert_eq!(names(&deploys.list().page().unwrap().items), ["push"]);
 }

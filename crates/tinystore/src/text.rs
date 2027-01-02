@@ -53,7 +53,8 @@ pub(crate) fn check_name(what: &str, name: &str) -> crate::Result<()> {
         return Ok(());
     }
     let nearest = nearest_name(name).map_or_else(String::new, |nearest| format!(", as {nearest:?}"));
-    Err(crate::Error::invalid(format!("{what} name {name:?}: a name is [a-z0-9][a-z0-9_-]{{0,63}}{nearest}")))
+    Err(crate::reasons::NAME_INVALID
+        .error(format!("{what} name {name:?}: a name is [a-z0-9][a-z0-9_-]{{0,63}}{nearest}")))
 }
 
 /// `name` in lower case, each other character an `_`, its leading `_` and `-`

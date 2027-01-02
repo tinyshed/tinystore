@@ -18,7 +18,7 @@ default = ["kv", "config", "locks", "channels", "jobs", "sql", "blobs", "records
 # Each engine is a feature: a program links the engines it opens. Every engine
 # stands on the store, its directory and SQLite; the console alone does not.
 store = ["dep:rusqlite"]
-kv = ["store", "dep:chacha20poly1305", "dep:sha2"]
+kv = ["store", "dep:chacha20poly1305", "dep:sha2", "dep:jiff"]
 # a program's settings read from its declaration, its files and the environment,
 # with no store: config::load, and the parsers of the files that give them
 config-load = ["dep:toml", "dep:yaml-rust2", "typos"]
@@ -31,7 +31,7 @@ locks = ["kv"]
 # transaction released at its commit
 channels = ["store"]
 jobs = ["store", "dep:jiff"]
-sql = ["store"]
+sql = ["store", "dep:sha2"]
 blobs = ["store", "dep:sha2", "dep:libc"]
 # a set of files whose bytes lie in a bucket of S3, over TLS: off unless
 # asked, an HTTP client every program linking it would pay for

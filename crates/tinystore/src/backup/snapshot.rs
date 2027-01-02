@@ -15,12 +15,12 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use crate::engine::{Copied, Copying, Then};
 use crate::sqlite::Source;
-use crate::{Error, Result, Store, unix_nanos};
+use crate::staging::{Staging, bytes_of, link_all};
+use crate::{Error, Result, Store};
 
 /// What a snapshot's directory starts with, which no engine's file does, and
 /// a store's open removes once no backup holds it.
@@ -38,24 +38,13 @@ pub(super) const FILES: [(&str, &str); 5] = [
 
 /// A copy of every engine's files, removed with its directory once dropped.
 pub(super) struct Snapshot {
-    pub(super) dir: PathBuf,
+    staging: Staging,
     pub(super) files: Vec<Copied>,
-    /// The `LOCK` of its directory, held while the backup runs: a store that
-    /// opens meanwhile, a holder that came back, leaves it.
-    lock: Option<fs::File>,
 }
 
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        // let go first, as Windows removes no directory with a file open; a
-        // store that opens then may remove it before this does
-        drop(self.lock.take());
-        if let Err(error) = fs::remove_dir_all(&self.dir)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            let dir = self.dir.display();
-            tracing::warn!(target: "tinystore", %error, %dir, "a backup's snapshot is left in the store's directory");
-        }
+impl Snapshot {
+    pub(super) fn dir(&self) -> &Path {
+        self.staging.dir()
     }
 }
 
@@ -63,8 +52,8 @@ impl Drop for Snapshot {
 /// the files of those that are not are found as they lie.
 pub(super) fn take(store: &Store) -> Result<Snapshot> {
     let (engines, claimed) = store.engines_open()?;
-    let mut snapshot = Snapshot { dir: made_dir(store.dir())?, files: Vec::new(), lock: None };
-    snapshot.lock = Some(crate::store::take_lock(&snapshot.dir)?);
+    let staging = Staging::in_store(store.dir())?;
+    let mut copied_files = Vec::new();
     let copying = engines.iter().map(|engine| engine.snapshot()).collect::<Result<Vec<Copying<'_>>>>()?;
     let mut files = Vec::new();
     let mut at_the_moment = Vec::new();
@@ -73,27 +62,27 @@ pub(super) fn take(store: &Store) -> Result<Snapshot> {
         at_the_moment.extend(engine.at_the_moment);
     }
     let named: HashSet<String> = files.iter().map(|(copied, _)| copied.name.clone()).collect();
-    let unopened = Unopened { store: store.dir(), into: &snapshot.dir, claimed: &claimed, named: &named };
+    let unopened = Unopened { store: store.dir(), into: &staging, claimed: &claimed, named: &named };
     files.extend(unopened.databases()?);
     room_for(store, &files)?;
     let mut to_copy = Vec::with_capacity(files.len());
     for (copied, source) in files {
-        to_copy.push((source, unopened.target(&copied.name)?));
-        snapshot.files.push(copied);
+        to_copy.push((source, staging.place(&copied.name)?));
+        copied_files.push(copied);
     }
     let then = crate::sqlite::copy_at_one_moment(store.gate(), &to_copy, || {
         at_the_moment.into_iter().map(|at_the_moment| at_the_moment()).collect::<Vec<Then<'_>>>()
     })?;
     for then in then {
-        snapshot.files.extend(then(&snapshot.dir)?);
+        copied_files.extend(then(staging.dir())?);
     }
     // the bytes of a blobs no handle opened, beside blobs.db or a database's
     // file, which nothing removes while it is not open
-    let folders: Vec<String> = snapshot.files.iter().filter_map(|copied| folder_of(&copied.name)).collect();
+    let folders: Vec<String> = copied_files.iter().filter_map(|copied| folder_of(&copied.name)).collect();
     for folder in folders.into_iter().filter(|folder| !claimed.contains(folder)) {
-        snapshot.files.extend(unopened.objects(&folder)?);
+        copied_files.extend(unopened.objects(&folder)?);
     }
-    Ok(snapshot)
+    Ok(Snapshot { staging, files: copied_files })
 }
 
 /// Refuses a snapshot that would leave the disk less free than the store
@@ -104,22 +93,6 @@ pub(super) fn take(store: &Store) -> Result<Snapshot> {
 fn room_for(store: &Store, files: &[(Copied, Source)]) -> Result<()> {
     let needs: u64 = files.iter().map(|(copied, _)| bytes_of(&store.dir().join(&copied.name))).sum();
     crate::space::room(store.dir(), store.keep_free(), needs).map_err(|error| error.within("its snapshot"))
-}
-
-/// The bytes of an SQLite file and of its WAL, either of them absent none.
-fn bytes_of(file: &Path) -> u64 {
-    let mut wal = file.as_os_str().to_owned();
-    wal.push("-wal");
-    let size = |path: &Path| fs::metadata(path).map_or(0, |metadata| metadata.len());
-    size(file) + size(Path::new(&wal))
-}
-
-fn made_dir(store: &Path) -> Result<PathBuf> {
-    static MADE: AtomicU64 = AtomicU64::new(0);
-    let stamp = unix_nanos(std::time::SystemTime::now());
-    let dir = store.join(format!("{PREFIX}{stamp:x}-{:x}", MADE.fetch_add(1, Ordering::Relaxed)));
-    fs::create_dir(&dir).map_err(|error| Error::io(format!("snapshot {}", dir.display()), error))?;
-    Ok(dir)
 }
 
 /// blobs.db, by its path in the store's directory.
@@ -140,7 +113,7 @@ fn folder_of(file: &str) -> Option<String> {
 /// walked.
 struct Unopened<'a> {
     store: &'a Path,
-    into: &'a Path,
+    into: &'a Staging,
     /// The names engines open hold, as they claimed them.
     claimed: &'a HashSet<String>,
     /// What the engines open name already.
@@ -171,26 +144,13 @@ impl Unopened<'_> {
     }
 
     /// Links every file of the folder's `objects/`, which nothing removes
-    /// while its blobs is not open.
+    /// while its blobs is not open, but one that opened meanwhile, which
+    /// names it no more.
     fn objects(&self, folder: &str) -> Result<Vec<Copied>> {
-        let mut copied = Vec::new();
-        let mut folders = vec![format!("{folder}/objects")];
-        while let Some(folder) = folders.pop() {
-            for name in self.names_in(&folder)? {
-                let path = format!("{folder}/{name}");
-                if self.store.join(&path).is_dir() {
-                    folders.push(path);
-                    continue;
-                }
-                match link(&self.store.join(&path), &self.target(&path)?) {
-                    Ok(()) => copied.push(Copied { name: path, engine: "blobs" }),
-                    // removed by a blobs that opened meanwhile, which named it no more
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(Error::io(format!("snapshot {path}"), error)),
-                }
-            }
-        }
-        Ok(copied)
+        let objects = format!("{folder}/objects");
+        let linked = link_all(&self.store.join(&objects), &self.into.dir().join(&objects))
+            .map_err(|error| error.within(format!("snapshot {folder}")))?;
+        Ok(linked.into_iter().map(|name| Copied { name: format!("{objects}/{name}"), engine: "blobs" }).collect())
     }
 
     /// The names in a folder of the store's, none when it is not there.
@@ -212,18 +172,4 @@ impl Unopened<'_> {
         names.sort();
         Ok(names)
     }
-
-    /// Where `name` goes in the snapshot, its folder made.
-    fn target(&self, name: &str) -> Result<PathBuf> {
-        let target = self.into.join(name);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| Error::io(format!("snapshot {name}"), error))?;
-        }
-        Ok(target)
-    }
-}
-
-/// A hard link, which copies no byte, or a copy where the system links none.
-fn link(source: &Path, target: &Path) -> io::Result<()> {
-    fs::hard_link(source, target).or_else(|_| fs::copy(source, target).map(drop))
 }

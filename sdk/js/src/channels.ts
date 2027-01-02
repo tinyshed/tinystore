@@ -12,6 +12,7 @@ import { ClosedError, InvalidError, UnavailableError } from './errors.ts'
 import { checkName } from './handles.ts'
 import { keyText } from './kv.ts'
 import { sayOwn } from './logger.ts'
+import { checkOptions, named } from './options.ts'
 import { ConnectionLostError, Stream } from './session.ts'
 import type { Key } from './wire/codec.ts'
 import {
@@ -48,33 +49,46 @@ export interface SubscribeOptions {
 	onError?: ((error: unknown, message: Message<unknown>) => unknown) | undefined
 }
 
+const subscribeNames = named<SubscribeOptions>({ recursive: true, onMissed: true, onError: true })
+
 export interface EachOptions {
 	recursive?: boolean | undefined
 	onMissed?: ((missed: Missed) => unknown) | undefined
 }
 
+const eachNames = named<EachOptions>({ recursive: true, onMissed: true })
+
 /** How long a subscription without onMissed or onError waits between two lines of the store's log. */
 const quiet = 60_000
 
-/** A channel of messages of one type, or one of its branches: open it with `store.channel(name)`. */
-export class Channel<T> {
+/** Sends a publish's body: over the link, or through a transaction, which hands it over once it commits. */
+export type SendPublish = (body: Uint8Array) => Promise<void>
+
+/**
+ * The calls of a channel that a transaction takes in, from `tx.with(channel)`:
+ * what they publish is handed over once the transaction commits, and never
+ * when it rolls back. A `Channel` has them too.
+ */
+export class TxChannel<T> {
 	readonly name: string
 	readonly branch: readonly string[]
-	readonly #link: Link
+	readonly #send: SendPublish
 
-	/** A channel comes from `store.channel` and its `under`. */
-	constructor(link: Link, name: string, branch: readonly string[] = []) {
-		if (branch.length === 0) {
-			checkName(name, 'channel')
-		}
-		this.#link = link
+	/** Comes from `tx.with(channel)`. */
+	constructor(name: string, branch: readonly string[], send: SendPublish) {
 		this.name = name
 		this.branch = branch
+		this.#send = send
 	}
 
 	/** The branch of owners under this one: whose messages these are. */
-	under(...owners: Key[]): Channel<T> {
-		return new Channel(this.#link, this.name, [...this.branch, ...owners.map(keyText)])
+	under(...owners: Key[]): this {
+		return this.branched([...this.branch, ...owners.map(keyText)]) as this
+	}
+
+	/** @internal */
+	protected branched(branch: readonly string[]): TxChannel<T> {
+		return new TxChannel(this.name, branch, this.#send)
 	}
 
 	/**
@@ -83,10 +97,30 @@ export class Channel<T> {
 	 * has the message, not once anyone handled it.
 	 */
 	async publish(value: T): Promise<void> {
-		const body = publishBody(this.name, this.branch, value)
-		await this.#link.run('write', connection =>
-			connection.session.call(methods['channels.publish'], body),
-		)
+		await this.#send(publishBody(this.name, this.branch, value))
+	}
+}
+
+/** A channel of messages of one type, or one of its branches: open it with `store.channel(name)`. */
+export class Channel<T> extends TxChannel<T> {
+	readonly #link: Link
+
+	/** A channel comes from `store.channel` and its `under`. */
+	constructor(link: Link, name: string, branch: readonly string[] = []) {
+		if (branch.length === 0) {
+			checkName(name, 'channel')
+		}
+		super(name, branch, async body => {
+			await link.run('write', connection =>
+				connection.session.call(methods['channels.publish'], body),
+			)
+		})
+		this.#link = link
+	}
+
+	/** @internal */
+	protected override branched(branch: readonly string[]): Channel<T> {
+		return new Channel(this.#link, this.name, branch)
 	}
 
 	/**
@@ -117,6 +151,7 @@ export class Channel<T> {
 		handler: (message: Message<T>) => unknown,
 		options?: SubscribeOptions,
 	): Promise<Subscription> {
+		checkOptions(`${this.#shown()}: subscribe`, options, subscribeNames)
 		const subscription = new Subscription(
 			this.#link,
 			this.#asked(options?.recursive),
@@ -133,6 +168,7 @@ export class Channel<T> {
 	 *     for await (const m of chat.under(roomId).each()) await save(m.value)
 	 */
 	async *each(options?: EachOptions): AsyncGenerator<Message<T>> {
+		checkOptions(`${this.#shown()}: each`, options, eachNames)
 		const told = new Told(this.#shown(), options?.onMissed, undefined)
 		for (let first = true; ; first = false) {
 			let stream: Stream
@@ -220,7 +256,10 @@ export class Subscription {
 		await this.#done
 	}
 
-	/** Registers the subscription, then runs its handler in the background. */
+	/**
+	 * Registers the subscription, then runs its handler in the background.
+	 * @internal
+	 */
 	async start(
 		handler: (message: Message<unknown>) => unknown,
 		options: SubscribeOptions | undefined,
@@ -310,8 +349,8 @@ function subscribed(link: Link, asked: Uint8Array): Promise<Stream> {
 	})
 }
 
-/** Whether a subscription ended by its connection subscribes again on another. */
-function again(err: unknown): boolean {
+/** Whether what a connection ended, a subscription or a live query's changes, goes on over another. */
+export function again(err: unknown): boolean {
 	return err instanceof ConnectionLostError || err instanceof UnavailableError
 }
 
@@ -389,27 +428,9 @@ export function publishBody(name: string, branch: readonly string[], value: unkn
 	return ChannelsPublish.encode({ name, under: [...branch], value: json })
 }
 
-/** A channel inside a transaction: its messages are handed over once the transaction commits. */
-export interface TxChannel<T> {
-	under(...owners: Key[]): TxChannel<T>
-	publish(value: T): Promise<void>
-}
-
 /** A channel's name and branch, when handle is a channel. */
 export function channelParts(
 	handle: unknown,
 ): { name: string; branch: readonly string[] } | undefined {
 	return handle instanceof Channel ? { name: handle.name, branch: handle.branch } : undefined
-}
-
-/** A channel inside a transaction, its publishes sent by send. */
-export function txChannel<T>(
-	name: string,
-	branch: readonly string[],
-	send: (body: Uint8Array) => Promise<void>,
-): TxChannel<T> {
-	return {
-		under: (...owners) => txChannel(name, [...branch, ...owners.map(keyText)], send),
-		publish: value => send(publishBody(name, branch, value)),
-	}
 }

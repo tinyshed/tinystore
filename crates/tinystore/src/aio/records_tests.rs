@@ -61,7 +61,7 @@ async fn an_awaited_append_of_an_id_its_stream_holds_is_false_and_writes_nothing
     assert!(!deploys.event("push").id(delivery).append(&json!({ "sha": "26a0865" })).await.unwrap());
     let list = [NewEvent::new("push").id(delivery), NewEvent::new("tag").id("v0.2.0"), NewEvent::new("tick")];
     assert_eq!(deploys.append_all(list).await.unwrap(), 2);
-    assert_eq!(names(&deploys.blocking().list().page().unwrap().events), ["push", "tag", "tick"]);
+    assert_eq!(names(&deploys.blocking().list().page().unwrap().items), ["push", "tag", "tick"]);
 }
 
 #[tokio::test]
@@ -145,7 +145,7 @@ async fn an_awaited_append_refuses_what_the_blocking_one_refuses_naming_the_same
     let refused = audit.append_all(batch()).await.unwrap_err();
     assert_eq!(refused.to_string(), audit.blocking().append_all(batch()).unwrap_err().to_string());
     assert!(refused.to_string().contains("event 1"), "{refused}");
-    assert!(audit.list().page().await.unwrap().events.is_empty(), "all of them or none");
+    assert!(audit.list().page().await.unwrap().items.is_empty(), "all of them or none");
 }
 
 // contract: DUR-04
@@ -160,7 +160,7 @@ fn a_polled_append_commits_though_its_future_is_dropped_and_one_never_polled_wri
         let appending = pin!(audit.append("polled.once", &()));
         polled_once(appending);
     }
-    let found = || names(&audit.blocking().list().page().unwrap().events).join(",");
+    let found = || names(&audit.blocking().list().page().unwrap().items).join(",");
     eventually("the polled append committed", || found() == "polled.once");
     audit.blocking().append("after", &()).unwrap();
     assert_eq!(found(), "polled.once,after", "nothing else was written meanwhile");
@@ -183,9 +183,9 @@ fn an_append_waits_for_the_stores_memory_on_no_thread_and_once_polled_commits_th
         assert!(polled_once(appending), "it waits for the memory");
         assert!(started.elapsed() < Duration::from_secs(1), "and its poll did not wait for it");
     }
-    assert!(audit.blocking().list().page().unwrap().events.is_empty(), "nothing is written while it waits");
+    assert!(audit.blocking().list().page().unwrap().items.is_empty(), "nothing is written while it waits");
     drop(held);
-    let found = || names(&audit.blocking().list().page().unwrap().events).join(",");
+    let found = || names(&audit.blocking().list().page().unwrap().items).join(",");
     eventually("the append that waited committed", || found() == "waited");
     eventually("the append gave its memory back", || blocking.memory().used() == 0);
     blocking.close().unwrap();
@@ -258,7 +258,7 @@ fn an_append_commits_while_every_thread_of_the_pool_waits_for_the_memory_it_hold
     }
     let waited = started.elapsed();
     assert!(waited < Duration::from_secs(5), "the reads waited {waited:?} for the append's commit");
-    assert_eq!(names(&audit.blocking().list().page().unwrap().events), ["signed.in"]);
+    assert_eq!(names(&audit.blocking().list().page().unwrap().items), ["signed.in"]);
     blocking.close().unwrap();
 }
 
@@ -369,7 +369,7 @@ fn a_tail_gives_events_of_one_time_in_a_reads_order_when_a_blocking_and_an_await
         tailed.extend(batch.events.into_iter().map(|event| event.name));
     }
     let read = fixture.store.all_events().unwrap().list().page().unwrap();
-    assert_eq!(names(&read.events), ["blocking", "awaited"], "the order their commit wrote them");
+    assert_eq!(names(&read.items), ["blocking", "awaited"], "the order their commit wrote them");
     assert_eq!(tailed, ["blocking", "awaited"], "and the tail's");
 }
 
@@ -401,7 +401,7 @@ async fn lines_written_and_flushed_become_the_events_the_blocking_writer_makes()
 
     let events = |stream: &str| {
         let page = fixture.store.events(stream).open().unwrap().list().page().unwrap();
-        page.events.into_iter().map(|event| Event { stream: String::new(), ..event }).collect::<Vec<_>>()
+        page.items.into_iter().map(|event| Event { stream: String::new(), ..event }).collect::<Vec<_>>()
     };
     assert_eq!(names(&events("worker")), ["log", "json", "logfmt"]);
     assert_eq!(events("worker"), events("blocking"));
@@ -427,7 +427,7 @@ async fn what_no_longer_reads_is_listed_and_dropped_as_the_blocking_calls_do() {
     assert_eq!(damaged, all.blocking().damaged().unwrap());
     let [damage] = damaged.as_slice() else { panic!("{damaged:?}") };
     spawnable(all.drop(damage)).await.unwrap();
-    assert!(audit.list().page().await.unwrap().events.is_empty());
+    assert!(audit.list().page().await.unwrap().items.is_empty());
     assert!(all.damaged().await.unwrap().is_empty());
 }
 
@@ -437,8 +437,8 @@ async fn a_handle_crosses_to_and_from_the_blocking_api_and_answers_closed_once_i
     let blocking = fixture.store.events("audit").open().unwrap();
     let audit = Events::from(blocking.clone());
     audit.append("crossed", &()).await.unwrap();
-    assert_eq!(names(&blocking.list().page().unwrap().events), ["crossed"]);
-    assert_eq!(names(&audit.blocking().list().page().unwrap().events), ["crossed"]);
+    assert_eq!(names(&blocking.list().page().unwrap().items), ["crossed"]);
+    assert_eq!(names(&audit.blocking().list().page().unwrap().items), ["crossed"]);
     let all = AllEvents::from(fixture.store.all_events().unwrap());
     assert_eq!(all.list().count().await.unwrap(), all.blocking().list().count().unwrap());
 
@@ -474,7 +474,7 @@ async fn a_databases_stream_appends_with_an_awaited_transaction_and_batch_or_not
     assert_eq!(refused.kind(), ErrorKind::Conflict, "{refused}");
     let done = spawnable(db.batch([audit.event("role.seen").id("seen-1").appending(&changed)])).await.unwrap();
     assert_eq!(done[0].changes, 1);
-    let read = fixture.store.events("audit").open().unwrap().list().page().unwrap().events;
+    let read = fixture.store.events("audit").open().unwrap().list().page().unwrap().items;
     assert_eq!(names(&read), ["role.changed", "role.seen"], "in the stream when each returned");
 }
 
@@ -493,7 +493,7 @@ async fn an_awaited_read_keeps_to_the_values_a_statement_of_a_database_gives() {
     }
     let teachers = db.statement("select id from teachers");
     assert_eq!(spawnable(activity.list().filter("userId", &teachers).count()).await.unwrap(), 1);
-    assert_eq!(activity.list().filter("userId", crate::Not(teachers)).page().await.unwrap().events.len(), 1);
+    assert_eq!(activity.list().filter("userId", crate::Not(teachers)).page().await.unwrap().items.len(), 1);
 }
 
 // contract: REC-23

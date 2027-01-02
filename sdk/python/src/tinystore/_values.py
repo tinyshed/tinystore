@@ -107,15 +107,24 @@ def convert(value: Any, of: Any) -> Any:
     if origin is dict:
         args = typing.get_args(of) or (Any, Any)
         return {k: convert(v, args[1]) for k, v in value.items()}
-    if dataclasses.is_dataclass(of) and isinstance(of, type):
-        hints = typing.get_type_hints(of)
-        given = {
-            f.name: convert(value[f.name], hints.get(f.name, Any)) for f in dataclasses.fields(of) if f.name in value
-        }
-        return of(**given)
+    made = origin if origin is not None else of
+    if dataclasses.is_dataclass(made) and isinstance(made, type):
+        return _dataclass(value, made, typing.get_args(of))
     if isinstance(of, type):
         return _plain(value, of)
     return value
+
+
+def _dataclass(value: Any, of: type[Any], args: tuple[Any, ...]) -> Any:
+    """A dataclass from its fields' names, a generic one's parameters as args give them: ``Failed[Import]``."""
+    given: dict[Any, Any] = dict(zip(getattr(of, "__type_params__", ()), args, strict=False))
+    hints = typing.get_type_hints(of)
+    read: dict[str, Any] = {}
+    for f in dataclasses.fields(of):
+        if f.name in value:
+            hint = hints.get(f.name, Any)
+            read[f.name] = convert(value[f.name], given.get(hint, hint) if isinstance(hint, typing.TypeVar) else hint)
+    return of(**read)
 
 
 def _union(value: Any, args: tuple[Any, ...]) -> Any:

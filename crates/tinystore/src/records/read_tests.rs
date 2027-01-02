@@ -22,7 +22,7 @@ fn pages(list: &List) -> Vec<Vec<String>> {
         let asked = next.as_deref().map_or(list.clone(), |next| list.clone().after(next));
         let page = asked.page().unwrap();
         assert!(pages.len() < 50, "the pages do not end");
-        pages.push(page.events.iter().map(|event| event.name.clone()).collect());
+        pages.push(page.items.iter().map(|event| event.name.clone()).collect());
         match page.next {
             Some(after) => next = Some(after),
             None => return pages,
@@ -39,8 +39,8 @@ fn events_come_in_the_order_of_their_times_and_those_of_one_time_as_they_were_wr
     let at = |name: &str, seconds: u64| NewEvent::new(name).at(now - Duration::from_secs(seconds));
     api.append_all([at("c", 1), at("a", 3), at("b1", 2)]).unwrap();
     api.append_all([at("b2", 2), at("d", 0)]).unwrap();
-    assert_eq!(names(&api.list().page().unwrap().events), ["a", "b1", "b2", "c", "d"]);
-    assert_eq!(names(&api.list().newest().page().unwrap().events), ["d", "c", "b2", "b1", "a"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["a", "b1", "b2", "c", "d"]);
+    assert_eq!(names(&api.list().newest().page().unwrap().items), ["d", "c", "b2", "b1", "a"]);
 }
 
 /// The names of one stream's events among a read's of every stream, in their order.
@@ -64,12 +64,12 @@ fn a_streams_events_of_one_time_come_as_appended_while_late_ones_and_other_strea
         whole.sort_by_key(|(time, _)| *time);
         let whole: Vec<String> = whole.into_iter().map(|(_, name)| name).collect();
         let backwards: Vec<String> = whole.iter().rev().cloned().collect();
-        assert_eq!(names(&api.list().page().unwrap().events), whole, "{when}");
-        assert_eq!(names(&api.list().newest().page().unwrap().events), backwards, "{when}");
+        assert_eq!(names(&api.list().page().unwrap().items), whole, "{when}");
+        assert_eq!(names(&api.list().newest().page().unwrap().items), backwards, "{when}");
         assert_eq!(pages(&api.list().limit(13)).concat(), whole, "pages, {when}");
         let walked: Vec<String> = api.list().limit(13).all().map(|event| event.unwrap().name).collect();
         assert_eq!(walked, whole, "all, {when}");
-        let every = fixture.store.all_events().unwrap().list().page().unwrap().events;
+        let every = fixture.store.all_events().unwrap().list().page().unwrap().items;
         assert_eq!(of_stream(&every, "api"), whole, "every stream, {when}");
         assert_eq!(of_stream(&every, "web"), webs, "every stream, {when}");
     };
@@ -113,18 +113,18 @@ fn shown(events: &[Event]) -> Vec<String> {
 /// stream's own page.
 fn read_every_way(fixture: &Fixture, expected: &[String], when: &str) {
     let all = fixture.store.all_events().unwrap();
-    assert_eq!(shown(&all.list().page().unwrap().events), expected, "{when}");
+    assert_eq!(shown(&all.list().page().unwrap().items), expected, "{when}");
     let backwards: Vec<String> = expected.iter().rev().cloned().collect();
-    assert_eq!(shown(&all.list().newest().page().unwrap().events), backwards, "newest, {when}");
+    assert_eq!(shown(&all.list().newest().page().unwrap().items), backwards, "newest, {when}");
     let walked: Vec<Event> = all.list().limit(100).all().map(Result::unwrap).collect();
     assert_eq!(shown(&walked), expected, "all, {when}");
     for wide in 2..=4 {
         let page = all.list().limit(100).read_ahead(&mut Pace::starting(wide)).unwrap();
-        assert_eq!(shown(&page.events), expected, "{wide} read ahead, {when}");
+        assert_eq!(shown(&page.items), expected, "{wide} read ahead, {when}");
     }
     for stream in ["api", "web"] {
         let own: Vec<&String> = expected.iter().filter(|name| name.starts_with(&format!("{stream}/"))).collect();
-        let read = shown(&fixture.events(stream).list().page().unwrap().events);
+        let read = shown(&fixture.events(stream).list().page().unwrap().items);
         assert_eq!(read.iter().collect::<Vec<_>>(), own, "{stream}, {when}");
     }
 }
@@ -212,7 +212,7 @@ fn a_page_reads_on_past_the_events_that_match_nothing_until_it_holds_its_limit_o
     for when in ["waiting", "packed"] {
         for list in [uploads(), uploads().newest()] {
             let page = list.page().unwrap();
-            assert_eq!((names(&page.events), page.next), (vec!["upload"], None), "{when}");
+            assert_eq!((names(&page.items), page.next), (vec!["upload"], None), "{when}");
         }
         fixture.pass(Duration::from_hours(1));
         maintain(&fixture.store).unwrap();
@@ -308,15 +308,15 @@ fn a_range_is_a_span_before_now_counted_once_or_a_start_in_it_and_an_end_not() {
     let api = fixture.events("api");
     timeline(&fixture, &api, 10);
     let now = fixture.now();
-    assert_eq!(names(&api.list().since(SECOND * 3).page().unwrap().events), ["6", "7", "8", "9"]);
+    assert_eq!(names(&api.list().since(SECOND * 3).page().unwrap().items), ["6", "7", "8", "9"]);
     let ranged = api.list().from(now - SECOND * 5).to(now - SECOND * 2);
-    assert_eq!(names(&ranged.page().unwrap().events), ["4", "5", "6"]);
+    assert_eq!(names(&ranged.page().unwrap().items), ["4", "5", "6"]);
 
     let first = api.list().since(SECOND * 5).limit(2).page().unwrap();
-    assert_eq!(names(&first.events), ["4", "5"]);
+    assert_eq!(names(&first.items), ["4", "5"]);
     fixture.pass(SECOND * 3);
     let second = api.list().since(SECOND * 5).limit(2).after(&first.next.unwrap()).page().unwrap();
-    assert_eq!(names(&second.events), ["6", "7"]);
+    assert_eq!(names(&second.items), ["6", "7"]);
 
     let both = api.list().since(SECOND).from(now).page().unwrap_err();
     let no_next = api.list().after("yesterday").page().unwrap_err();
@@ -357,16 +357,16 @@ fn mixed(fixture: &Fixture) -> Events {
 fn a_name_a_level_and_a_trace_find_their_events() {
     let fixture = fixture();
     let api = mixed(&fixture);
-    let found = |list: List| names(&list.page().unwrap().events).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let found = |list: List| names(&list.page().unwrap().items).into_iter().map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(found(api.list().names(["signup", "click"])), ["signup", "click"]);
     assert_eq!(found(api.list().names(["log"])).len(), 3);
-    let grave = api.list().min_level(Level::WARN).page().unwrap().events;
+    let grave = api.list().min_level(Level::WARN).page().unwrap().items;
     assert_eq!(
         grave.iter().map(|event| event.message.as_deref().unwrap()).collect::<Vec<_>>(),
         ["slow request", "Charge failed"]
     );
     // an event without a level is found by no level
-    assert_eq!(api.list().min_level(Level::TRACE).page().unwrap().events.len(), 3);
+    assert_eq!(api.list().min_level(Level::TRACE).page().unwrap().items.len(), 3);
     assert_eq!(found(api.list().trace_id(TraceId([5; 16]))), ["click"]);
     assert!(found(api.list().trace_id(TraceId([9; 16]))).is_empty());
 }
@@ -375,7 +375,7 @@ fn a_name_a_level_and_a_trace_find_their_events() {
 fn a_filter_finds_a_key_in_the_fields_or_the_context_by_the_json_of_its_value() {
     let fixture = fixture();
     let api = mixed(&fixture);
-    let found = |list: List| names(&list.page().unwrap().events).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let found = |list: List| names(&list.page().unwrap().items).into_iter().map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(found(api.list().filter("user", &42)), ["signup", "role.changed"]);
     assert_eq!(found(api.list().filter("user", "42")), ["click"]);
     assert_eq!(found(api.list().filter("x", &42.0)), ["click"]);
@@ -401,7 +401,7 @@ fn a_list_finds_any_of_its_values_not_finds_an_absent_key_and_a_prefix_a_text_wa
     ])
     .unwrap();
     let found = |list: List| {
-        let events = list.page().unwrap().events;
+        let events = list.page().unwrap().items;
         events.iter().map(|event| event.fields.json("userId").unwrap_or("-").to_owned()).collect::<Vec<_>>()
     };
     let finds = || {
@@ -414,9 +414,9 @@ fn a_list_finds_any_of_its_values_not_finds_an_absent_key_and_a_prefix_a_text_wa
         // a prefix is of a text, never of a number's digits
         assert!(found(api.list().filter("op", Prefix("4"))).is_empty());
         // a list as the value itself goes inside a list; items keep the exact JSON
-        assert_eq!(api.list().filter("tags", &[["a", "b"]]).page().unwrap().events.len(), 1);
-        assert_eq!(api.list().filter("op", &json!([42, "42"])).page().unwrap().events.len(), 1);
-        assert!(api.list().filter("op", &[42.0]).page().unwrap().events.is_empty());
+        assert_eq!(api.list().filter("tags", &[["a", "b"]]).page().unwrap().items.len(), 1);
+        assert_eq!(api.list().filter("op", &json!([42, "42"])).page().unwrap().items.len(), 1);
+        assert!(api.list().filter("op", &[42.0]).page().unwrap().items.is_empty());
         let by_op = api.list().filter("op", &["review.list", "drafts.get"]).aggregate(&Aggregate::new().by(["op"]));
         assert_eq!(by_op.unwrap().len(), 2, "the issue's aggregate");
     };
@@ -454,7 +454,7 @@ fn a_key_written_twice_is_found_by_its_last_value_waiting_and_packed() {
         twice("click", r#"{"tag": "a"}"#, r#"{"component": "http"}"#),
     ])
     .unwrap();
-    let found = |list: List| names(&list.page().unwrap().events).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let found = |list: List| names(&list.page().unwrap().items).into_iter().map(str::to_owned).collect::<Vec<_>>();
     let finds = || {
         assert_eq!(found(api.list().filter("component", "access")), ["log"]);
         assert_eq!(found(api.list().filter("component", "http")), ["click"]);
@@ -473,7 +473,7 @@ fn a_search_finds_its_phrase_in_the_message_the_name_and_the_values_whatever_its
     let fixture = fixture();
     let api = mixed(&fixture);
     let found = |text: &str| {
-        let events = api.list().search(text).page().unwrap().events;
+        let events = api.list().search(text).page().unwrap().items;
         events.iter().map(|event| event.message.clone().unwrap_or_else(|| event.name.clone())).collect::<Vec<_>>()
     };
     assert_eq!(found("charge FAILED"), ["Charge failed"]);
@@ -653,5 +653,5 @@ fn a_page_or_a_count_whose_token_was_cancelled_fails_cancelled() {
     assert_eq!(page.kind(), ErrorKind::Cancelled, "{page}");
     let counted = token.run(|| api.list().count()).unwrap_err();
     assert_eq!(counted.kind(), ErrorKind::Cancelled, "{counted}");
-    assert_eq!(api.list().page().unwrap().events.len(), 5, "a read without the token answers");
+    assert_eq!(api.list().page().unwrap().items.len(), 5, "a read without the token answers");
 }

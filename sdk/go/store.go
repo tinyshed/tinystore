@@ -20,12 +20,14 @@ import (
 // once: its close stops every worker, sends what instruments changed, hands
 // over the loggers' lines, and lets the directory go.
 type Store struct {
+	home
 	core  *core.Store
 	clock *TestClock
 }
 
-// CoreHome is how this module's packages reach the store; a program has no use for it.
-func (s *Store) CoreHome() core.HomeOf { return core.HomeOf{Store: s.core} }
+// home is how this module's packages reach the store, embedded by a name of
+// this package's own, so that a program sees no field of it.
+type home = core.At
 
 // Option is how a store opens.
 type Option func(*options)
@@ -46,6 +48,8 @@ type options struct {
 	maxSeriesSet      bool
 	memory            int64
 	memorySet         bool
+	traceCalls        bool
+	tracing           core.Tracing
 	// embeddedUnlessPrivate is tinystoretest's: the core in this process,
 	// unless the test asks for a child
 	embeddedUnlessPrivate bool
@@ -159,6 +163,39 @@ func Memory(bytes int64) Option {
 	}
 }
 
+// TraceCalls keeps the calls this program makes with a ctx of
+// records.WithTrace, for Store.Calls to read: a statement's text and never
+// its values. Alone it keeps every trace's, for development; with Sample or
+// SlowerThan, the traces either takes:
+//
+//	tinystore.TraceCalls(tinystore.Sample(0.01), tinystore.SlowerThan(200*time.Millisecond))
+//
+// They are kept seven days in the stream tinystore_calls. Off unless asked for.
+func TraceCalls(opts ...TraceCallsOption) Option {
+	return func(o *options) {
+		o.traceCalls = true
+		if len(opts) == 0 {
+			o.tracing = core.Tracing{Sample: 1}
+		}
+		for _, opt := range opts {
+			opt(&o.tracing)
+		}
+	}
+}
+
+// TraceCallsOption is which traces' calls are kept.
+type TraceCallsOption func(*core.Tracing)
+
+// Sample keeps a share of the traces, 0.01 one in a hundred: the same ones in
+// every process, picked by the trace's id.
+func Sample(share float64) TraceCallsOption { return func(t *core.Tracing) { t.Sample = share } }
+
+// SlowerThan keeps a trace whose calls took longer than d, from its first
+// call to its last answer.
+func SlowerThan(d time.Duration) TraceCallsOption {
+	return func(t *core.Tracing) { t.SlowerThan = d }
+}
+
 // Open opens the store in a directory, and returns once it answers: through
 // the directory's sidecar, found through its SERVE file or started, unless
 // Private or Embedded says otherwise. A directory that cannot be served fails
@@ -196,6 +233,9 @@ func Open(ctx context.Context, directory string, opts ...Option) (*Store, error)
 	if o.memorySet && o.memory < 1 {
 		return nil, core.Errorf(core.Invalid, "open: Memory %d: bytes above 0", o.memory)
 	}
+	if err := checkTracing(o); err != nil {
+		return nil, err
+	}
 	started := core.Started{Durability: o.durability, EncryptionKeyFile: o.encryptionKeyFile, OlderEncryptionKeys: o.olderKeys, SelfMetrics: o.selfMetrics, WithoutSystem: o.withoutSystem, MaxSeries: uint64(max(o.maxSeries, 0)), Memory: uint64(max(o.memory, 0)), CLI: o.cli}
 	if o.idleSet {
 		ms, err := core.Millis(o.idle, "a sidecar's idle")
@@ -222,7 +262,25 @@ func Open(ctx context.Context, directory string, opts ...Option) (*Store, error)
 	if o.durability != "" {
 		dial = asking(dial, directory, o.durability)
 	}
-	return reach(ctx, core.NewLink(dial), "open "+directory)
+	s, err := reach(ctx, core.NewLink(dial), "open "+directory)
+	if err == nil && o.traceCalls {
+		s.core.Trace(o.tracing)
+	}
+	return s, err
+}
+
+// checkTracing refuses options that keep no trace, and a share that is none.
+func checkTracing(o options) error {
+	t := o.tracing
+	switch {
+	case !o.traceCalls:
+		return nil
+	case !(t.Sample >= 0 && t.Sample <= 1):
+		return core.Errorf(core.Invalid, "open: TraceCalls Sample %v: a share of the traces, 0 to 1", t.Sample)
+	case t.SlowerThan < 0 || t.Sample == 0 && t.SlowerThan == 0:
+		return core.Errorf(core.Invalid, "open: TraceCalls keeps no trace without a Sample or a SlowerThan above 0")
+	}
+	return nil
 }
 
 // asking dials as dial does, and refuses a store whose files commit another
@@ -284,8 +342,8 @@ func reach(ctx context.Context, link *core.Link, of string) (*Store, error) {
 		}
 		return nil, err
 	}
-	s := &Store{core: core.NewStore(link)}
-	s.clock = &TestClock{link: link}
+	kept := core.NewStore(link)
+	s := &Store{home: core.AtHome(core.HomeOf{Store: kept}), core: kept, clock: &TestClock{link: link}}
 	return s, nil
 }
 
@@ -341,6 +399,26 @@ func fileInTheWay(directory string) string {
 func (s *Store) Close() error {
 	s.core.Close()
 	return nil
+}
+
+// CallSum is calls that are the same, summed: the same method on the same
+// handle with the same statement.
+type CallSum = core.CallSum
+
+// TracedCalls is the calls of one trace, as Calls gives them.
+type TracedCalls = core.TracedCalls
+
+// Calls is the calls made inside a trace, summed by what they are, of
+// whichever process made them: kept by a store opened with TraceCalls, for
+// seven days. A trace nothing was kept of has a Count of 0.
+//
+//	seen, err := store.Calls(ctx, traceID)
+//	fmt.Println(seen.Summary())
+//	// 51 calls, 14 ms
+//	//   ×50 sql.one app select title from pages where id = ?  (9 ms)
+//	//    ×1 sql.all app select id from pages  (1 ms)
+func (s *Store) Calls(ctx context.Context, traceID string) (TracedCalls, error) {
+	return s.core.Calls(ctx, traceID)
 }
 
 // Status is what a server is, as its WELCOME said it to this store's connection.
@@ -419,16 +497,18 @@ func (c *TestClock) move(ctx context.Context, message wire.ServerClock) (time.Ti
 
 // Tx is the store's transaction while its function runs: a handle takes it
 // in with In, stock.In(tx), and its calls then go through it.
-type Tx struct{ tx *core.StoreTx }
+type Tx struct{ inside }
 
-// CoreTx is how this module's packages reach the transaction; a program has no use for it.
-func (tx *Tx) CoreTx() core.TxOf { return core.TxOf{Store: tx.tx} }
+// inside is what In reads of a transaction, embedded by a name of this
+// package's own so that it shows nowhere.
+type inside = core.Inside
 
 // Tx runs fn as one transaction over the handles it takes in with In: reads
 // go at once; writes commit together when fn returns, after a check that
-// nothing it read has changed, and fn runs again when something did, five
-// times at most, so it does nothing else that must happen once. An error fn
-// returns rolls it back and is Tx's.
+// nothing it read has changed, and fn runs again a moment later when something
+// did, so it does nothing else that must happen once. An error fn returns
+// rolls it back and is Tx's; a Conflict of Tx's own comes only once other
+// writes came first for 30 seconds.
 func (s *Store) Tx(ctx context.Context, fn func(tx *Tx) error) error {
-	return core.RunTx(ctx, s.core, func(tx *core.StoreTx) error { return fn(&Tx{tx}) })
+	return core.RunTx(ctx, s.core, func(tx *core.StoreTx) error { return fn(&Tx{core.InsideOf(core.TxOf{Store: tx})}) })
 }

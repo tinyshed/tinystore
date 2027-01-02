@@ -36,6 +36,8 @@ var (
 	ProgressBytes = Limit{"progress bytes", 4 << 10}
 	// MirrorRows is the rows of a mirror's list, and those its scope holds.
 	MirrorRows = Limit{"mirror rows", 100_000}
+	// LogEntryBytes is an entry of a log of a database's, as its JSON or its bytes.
+	LogEntryBytes = Limit{"log entry bytes", 1 << 20}
 	// EventBytes is one event, its name, fields and text together.
 	EventBytes = Limit{"event bytes", 256 << 10}
 	// AppendBytes is the events of one append together.
@@ -87,7 +89,7 @@ var (
 
 // all is every bound above, which testdata/wire/limits.json holds.
 var all = []Limit{
-	ValueBytes, SettingBytes, ConfigBytes, LockWaiters, Subscriptions, JobBytes, ProgressBytes, MirrorRows,
+	ValueBytes, SettingBytes, ConfigBytes, LockWaiters, Subscriptions, JobBytes, ProgressBytes, MirrorRows, LogEntryBytes,
 	EventBytes, AppendBytes, WhereValueBytes, SumRange, IngestSamples, IngestBytes, ReplaceSamples,
 	ReplaceBytes, TextSamples, TextBytes, SetManyDocuments, SetManyBytes, DocumentBytes, SearchHits,
 	SearchText, FilterConditions, FilterValues, FilterText, VectorDimensions, RequestBytes, AnswerBytes,

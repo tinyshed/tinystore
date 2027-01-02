@@ -49,9 +49,8 @@ impl<T: DeserializeOwned> Each<T> {
     ) -> Result<Each<T>> {
         let fail = database.failed_by(&statement);
         if database.file().held_here() {
-            let refused = "a walk from inside a transaction of its file would not see what the transaction wrote: \
-                           make it through the transaction";
-            return Err(fail(Error::invalid(refused)));
+            let refused = "a walk from inside a transaction of its file would not see what the transaction wrote";
+            return Err(fail(crate::reasons::TX_BYPASSED.error(refused)));
         }
         if database.known_to_write(&statement) {
             return Ok(Each::read(database.rows_of(&statement, Wanted::All)?, nested, fail));

@@ -11,7 +11,7 @@ const latency = store.metrics.timer('http_request_ms', { buckets: [5, 10, 25, 50
 
 requests.with({ route: '/notes' }).inc()
 await latency.measure(() => handle(request))
-const { groups: p95 } = await store.metrics.aggregate({ name: 'http_request_ms', since: '1h', every: '5m', op: 'p95' })
+const { items: p95 } = await store.metrics.aggregate({ name: 'http_request_ms', since: '1h', every: '5m', op: 'p95' })
 ```
 
 ```python
@@ -21,7 +21,7 @@ latency = store.metrics.timer("http_request_ms", buckets=[5, 10, 25, 50, 100, 25
 requests.labels(route="/notes").inc()
 async with latency.measure():
     await handle(request)
-p95 = (await store.metrics.aggregate(name="http_request_ms", since="1h", every="5m", op="p95")).groups
+p95 = (await store.metrics.aggregate(name="http_request_ms", since="1h", every="5m", op="p95")).items
 ```
 
 ```go
@@ -47,7 +47,7 @@ let latency = stats
 
 requests.with(&[("route", "/notes")]).inc();
 latency.measure(|| handle(&request));
-let p95 = stats.query().name("http_request_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.groups;
+let p95 = stats.query().name("http_request_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.items;
 ```
 
 ## What it guarantees
@@ -112,7 +112,7 @@ let requests = stats.counter("http_requests_total").open()?; // instruments are 
 requests.with(&[("route", "/notes")]).inc();
 
 stats.ingest(&[Series::gauge("cpu").label("host", "web-1").sample(SystemTime::now(), 0.42)]).await?;
-let cpu = stats.query().name("cpu").since(Duration::from_hours(1)).read().await?.series;
+let cpu = stats.query().name("cpu").since(Duration::from_hours(1)).read().await?.items;
 let p95 = stats
     .query()
     .name("http_request_ms")
@@ -120,7 +120,7 @@ let p95 = stats
     .every(Duration::from_mins(5))
     .aggregate(Op::Percentile(95.0))
     .await?
-    .groups;
+    .items;
 ```
 
 Each call has the same name, builder and answer as in blocking Rust, and

@@ -7,7 +7,7 @@
 //! let audit = store.events("audit").open()?;
 //! audit.append("role.changed", &serde_json::json!({ "user": 42 }))?;
 //! let page = audit.list().filter("user", &42).newest().limit(50).page()?;
-//! assert_eq!(page.events[0].name, "role.changed");
+//! assert_eq!(page.items[0].name, "role.changed");
 //! # Ok(())
 //! # }
 //! ```
@@ -62,7 +62,7 @@ pub use lines::Lines;
 pub use logger::{Levels, LoggerBuilder};
 pub use maintain::{Maintenance, maintain};
 pub use poll::PollBatch;
-pub use read::{All, List, PAGE_EVENTS, Page};
+pub use read::{All, List, PAGE_EVENTS};
 pub use repair::{Damage, Part};
 pub use sessions::{Session, Sessions};
 pub use tail::{Tail, TailBatch};

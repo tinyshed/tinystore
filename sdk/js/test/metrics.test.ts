@@ -78,7 +78,7 @@ function seen(series: Series): string {
 
 /** The last value of each series of a name, by the labels given. */
 async function last(store: Store, name: string): Promise<Record<string, number>> {
-	const { series: read } = await store.metrics.read({ name, since: '1h' })
+	const { items: read } = await store.metrics.read({ name, since: '1h' })
 	return Object.fromEntries(
 		read.map(series => [JSON.stringify(series.labels), series.values.at(-1)!]),
 	)
@@ -113,7 +113,7 @@ for (const way of ways) {
 				values,
 			})
 			const {
-				series: [cpu],
+				items: [cpu],
 			} = await store.metrics.read({ name: 'cpu', where: { host: 'web-1' }, since: '1h' })
 			expect(cpu?.labels).toEqual({ host: 'web-1' })
 			expect(Array.from(cpu?.times ?? [])).toEqual(times)
@@ -151,7 +151,7 @@ for (const way of ways) {
 			await store.metrics.replace(corrected, range)
 			await store.metrics.replace(corrected, range)
 			const {
-				series: [revenue],
+				items: [revenue],
 			} = await store.metrics.read({ name: 'revenue', since: '7d' })
 			expect(Array.from(revenue?.times ?? [])).toEqual(days.filter((_, i) => i !== 3))
 			expect(Array.from(revenue?.values ?? [])).toEqual([1000, 1000, 1000, 900, 1000])
@@ -168,11 +168,11 @@ for (const way of ways) {
 			}
 			const query = { name: 'paged', since: '1h' } as const
 			const whole = await store.metrics.read(query)
-			expect([whole.series.length, whole.next]).toEqual([2, undefined])
+			expect([whole.items.length, whole.next]).toEqual([2, undefined])
 			const first = await store.metrics.read({ ...query, limit: 300 })
-			expect([first.series.at(-1)?.more, first.next === undefined]).toEqual([true, false])
+			expect([first.items.at(-1)?.more, first.next === undefined]).toEqual([true, false])
 			const more = await store.metrics.read({ ...query, limit: 300, after: first.next })
-			expect(more.series[0]?.labels).toEqual(first.series.at(-1)?.labels)
+			expect(more.items[0]?.labels).toEqual(first.items.at(-1)?.labels)
 			const walked: Series[] = []
 			for await (const part of first) {
 				walked.push(part)
@@ -191,15 +191,15 @@ for (const way of ways) {
 				by: ['host'],
 				limit: 3,
 			})
-			expect(paged.groups.at(-1)?.more).toBe(true)
+			expect(paged.items.at(-1)?.more).toBe(true)
 			for await (const group of paged) {
 				groups.push(group)
 			}
 			const once = await store.metrics.aggregate({ ...query, every: '1m', op: 'avg', by: ['host'] })
 			// each group once, its parts joined
-			expect(groups).toEqual(once.groups)
+			expect(groups).toEqual(once.items)
 			expect(JSON.parse(JSON.stringify(first))).toEqual({
-				series: expect.any(Array),
+				items: expect.any(Array),
 				next: first.next,
 			})
 		})
@@ -222,7 +222,7 @@ for (const way of ways) {
 				})
 				const got: string[] = []
 				for (const name of new Set(series.map(one => one.name))) {
-					const { series: read } = await store.metrics.read({ name, since: prometheus.keep })
+					const { items: read } = await store.metrics.read({ name, since: prometheus.keep })
 					got.push(...read.map(one => seen({ ...one, labels: sorted(one.labels) })))
 				}
 				expect([each.name, ...got.sort()]).toEqual([each.name, ...want.sort()])
@@ -243,7 +243,7 @@ for (const way of ways) {
 			)
 			await store.metrics.ingestPrometheus(`${lines.join('\n')}\n`)
 			for (let read = 0; read < 200; read++) {
-				const { series: answered } = await store.metrics.read({
+				const { items: answered } = await store.metrics.read({
 					name: `wide_answer_${read % 10}`,
 					since: '1h',
 				})
@@ -262,7 +262,7 @@ for (const way of ways) {
 			expect(text.length).toBeGreaterThan(3 << 20)
 			await store.metrics.ingestPrometheus(text, { labels: { instance: 'web-1' } })
 			for (let name = 0; name < 10; name++) {
-				const { series: read } = await store.metrics.read({ name: `wide_${name}`, since: '1h' })
+				const { items: read } = await store.metrics.read({ name: `wide_${name}`, since: '1h' })
 				const wrong = read.filter(
 					series =>
 						series.labels.instance !== 'web-1' ||
@@ -308,7 +308,7 @@ for (const way of ways) {
 					samples: [[recent, 1]] as const,
 				})),
 			)
-			const { series: widened } = await store.metrics.read({ name: 'seeded_wide', since: '1h' })
+			const { items: widened } = await store.metrics.read({ name: 'seeded_wide', since: '1h' })
 			expect(widened.length).toBe(600)
 			const past = await caught(
 				store.metrics.ingest([...hosts, { ...hosts[0]!, labels: { host: 'h' } }]),
@@ -328,7 +328,7 @@ for (const way of ways) {
 				to: new Date(midnight + 86_400_000),
 			}
 			const {
-				groups: [local],
+				items: [local],
 			} = await store.metrics.aggregate({
 				...range,
 				op: 'sum',
@@ -339,7 +339,7 @@ for (const way of ways) {
 				[midnight, 2],
 			])
 			const {
-				groups: [utc],
+				items: [utc],
 			} = await store.metrics.aggregate({ ...range, op: 'sum', every: '1d' })
 			expect(utc?.buckets.map(bucket => bucket.value)).toEqual([1, 1])
 			// contract: MET-27
@@ -357,8 +357,8 @@ for (const way of ways) {
 			await store.metrics.ingest({ name: 'filled_errors', kind: 'counter', labels: {}, samples })
 			const query = { name: 'filled_errors', since: '1d', every: '1h', op: 'increase' } as const
 			const sparse = await store.metrics.aggregate(query)
-			expect(sparse.groups[0]?.buckets.length).toBe(2)
-			const { groups } = await store.metrics.aggregate({ ...query, fill: true })
+			expect(sparse.items[0]?.buckets.length).toBe(2)
+			const { items: groups } = await store.metrics.aggregate({ ...query, fill: true })
 			const buckets = groups[0]?.buckets ?? []
 			expect(buckets.length).toBe(25)
 			const starts = buckets.map(bucket => bucket.at.getTime())
@@ -396,7 +396,7 @@ for (const way of ways) {
 				from: new Date(minute),
 				to: new Date(minute + 180_000),
 			}
-			const { groups } = await store.metrics.aggregate({
+			const { items: groups } = await store.metrics.aggregate({
 				...range,
 				every: '1m',
 				op: 'avg',
@@ -443,7 +443,7 @@ for (const way of ways) {
 				samples: values.map((value, i) => [at + i * 1000, value] as const),
 			})
 			await store.metrics.ingest([route('/a', [0, 10, 25]), route('/b', [0, 3, 1])])
-			const { groups: traffic } = await store.metrics.aggregate({
+			const { items: traffic } = await store.metrics.aggregate({
 				name: 'requests_total',
 				since: '1h',
 				op: 'increase',
@@ -455,7 +455,7 @@ for (const way of ways) {
 			expect(byRoute['/a']).toMatchObject({ value: 25, resets: 0 })
 			expect(byRoute['/b']).toMatchObject({ value: 4, resets: 1 })
 			const routes = async (where: NonNullable<MetricsQuery['where']>) => {
-				const { series: read } = await store.metrics.read({
+				const { items: read } = await store.metrics.read({
 					name: 'requests_total',
 					where,
 					since: '1h',
@@ -471,11 +471,11 @@ for (const way of ways) {
 			}
 			await store.metrics.flush()
 			const {
-				groups: [p50],
+				items: [p50],
 			} = await store.metrics.aggregate({ name: 'db_ms', since: '1h', op: 'p50' })
 			expect(p50?.buckets[0]).toMatchObject({ lower: 5, upper: 10, samples: 4 })
 			const {
-				groups: [p99],
+				items: [p99],
 			} = await store.metrics.aggregate({
 				name: 'db_ms',
 				since: '1h',
@@ -488,7 +488,7 @@ for (const way of ways) {
 				estimate: 25,
 			})
 			const {
-				groups: [mean],
+				items: [mean],
 			} = await store.metrics.aggregate({ name: 'db_ms', since: '1h', op: 'avg' })
 			expect(mean?.buckets[0]?.value).toBe(32.5)
 			const unranked = store.metrics.aggregate({ name: 'db_ms', since: '1h', op: 'p' as 'p95' })
@@ -540,7 +540,7 @@ for (const way of ways) {
 		test("a read sees what the program's instruments counted, with no flush", async () => {
 			const calls = store.metrics.counter('read_back_total')
 			calls.with({ op: 'a' }).inc()
-			const { groups } = await store.metrics.aggregate({
+			const { items: groups } = await store.metrics.aggregate({
 				name: 'read_back_total',
 				since: '1h',
 				op: 'increase',
@@ -571,7 +571,7 @@ for (const way of ways) {
 			const said = told.filter(line => line.includes('counting into __overflow'))
 			expect(said.length).toBe(1)
 			expect(said[0]).toContain('op_people')
-			const { groups } = await store.metrics.aggregate({
+			const { items: groups } = await store.metrics.aggregate({
 				name: 'op_people',
 				since: '1h',
 				op: 'last',
@@ -716,8 +716,8 @@ for (const way of ways) {
 				limit: 5,
 			} as const
 			const page = await store.metrics.compareGroups(asked)
-			expect([page.groups.length, page.next === undefined]).toEqual([5, false])
-			expect(page.groups[1]).toEqual({
+			expect([page.items.length, page.next === undefined]).toEqual([5, false])
+			expect(page.items[1]).toEqual({
 				name: 'paged_rtt',
 				labels: { host: '01' },
 				value: 2,
@@ -730,13 +730,13 @@ for (const way of ways) {
 			for await (const group of page) {
 				groups.push(group)
 			}
-			const { groups: whole, next } = await store.metrics.compareGroups({
+			const { items: whole, next } = await store.metrics.compareGroups({
 				...asked,
 				limit: undefined,
 			})
 			expect([groups, next]).toEqual([whole, undefined])
 			const one = await store.metrics.compareGroups({ ...asked, by: undefined })
-			expect(one.groups.map(group => [group.labels, group.value])).toEqual([[{}, 6.5]])
+			expect(one.items.map(group => [group.labels, group.value])).toEqual([[{}, 6.5]])
 		})
 
 		// contract: MET-35
@@ -753,12 +753,12 @@ for (const way of ways) {
 			} as const
 			const whole = await store.metrics.aggregate(query)
 			const page = await store.metrics.aggregate({ ...query, limit: 10 })
-			expect([page.groups[0]?.buckets.length, page.next === undefined]).toEqual([10, false])
+			expect([page.items[0]?.buckets.length, page.next === undefined]).toEqual([10, false])
 			const walked = []
 			for await (const group of page) {
 				walked.push(group)
 			}
-			expect(walked).toEqual(whole.groups)
+			expect(walked).toEqual(whole.items)
 		})
 
 		// contract: MET-25
@@ -782,7 +782,7 @@ for (const way of ways) {
 
 		test('what a store holds, a page at a time, and its removal', async () => {
 			const page = await store.metrics.names({ prefix: 'http_' })
-			const requests = page.names.find(name => name.name === 'http_requests_total')
+			const requests = page.items.find(name => name.name === 'http_requests_total')
 			expect(requests).toMatchObject({
 				kind: 'counter',
 				seriesCount: 2,
@@ -792,16 +792,16 @@ for (const way of ways) {
 			expect(requests?.retainedFrom.getTime()).toBeLessThanOrEqual(requests?.newest.getTime() ?? 0)
 			expect(page.next).toBeUndefined()
 			const first = await store.metrics.names({ limit: 1 })
-			expect(first.names.length).toBe(1)
+			expect(first.items.length).toBe(1)
 			const rest = await store.metrics.names({ after: first.next })
-			expect(rest.names.map(name => name.name)).not.toContain(first.names[0]?.name)
+			expect(rest.items.map(name => name.name)).not.toContain(first.items[0]?.name)
 			expect(await store.metrics.labelNames('http_requests_total')).toEqual({
-				labels: ['route', 'status'],
+				items: ['route', 'status'],
 			})
 			expect(
 				await store.metrics.labelValues('http_requests_total', 'route', { prefix: '/n' }),
 			).toEqual({
-				values: ['/notes'],
+				items: ['/notes'],
 			})
 			await store.metrics.describe('cpu', { unit: '%', help: 'Busy.' })
 			expect(await store.metrics.description('cpu')).toEqual({ unit: '%', help: 'Busy.' })
@@ -903,11 +903,11 @@ test('what a program writes wrong does not compile: a duration, an op, a label i
 		// @ts-expect-error: mean is no op; avg is
 		await metrics.aggregate({ name: 'cpu', op: 'mean' })
 		const {
-			groups: [mean],
+			items: [mean],
 		} = await metrics.aggregate({ name: 'cpu', since: '1h', op: 'avg' })
 		const exact: number | undefined = mean?.buckets[0]?.value
 		const {
-			groups: [p95],
+			items: [p95],
 		} = await metrics.aggregate({ name: 'cpu', since: '1h', op: 'p95' })
 		// @ts-expect-error: a percentile may have bounds in place of a value
 		const ranked: number = p95!.buckets[0]!.value
@@ -1073,7 +1073,7 @@ for (const way of sizedWays) {
 			const refused = await caught(store.metrics.aggregate(day))
 			expect(refused).toBeInstanceOf(LimitError)
 			expect((refused as Error).message).toContain("the store's memory")
-			expect((await store.metrics.aggregate({ ...day, every: '1h' })).groups).toEqual([])
+			expect((await store.metrics.aggregate({ ...day, every: '1h' })).items).toEqual([])
 			await store.close()
 			await removed(dir)
 		},

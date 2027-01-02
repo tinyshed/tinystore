@@ -7,6 +7,7 @@
 // |------------------------------------|--------------------------------------------------------------|
 // | any .rs                            | cargo fmt --check                                            |
 // | CONTRACTS.md, any test's source    | just contracts                                               |
+// | docs/reference/                    | just surface                                                 |
 // | crates/tinystore/src/<area>/...    | clippy, the tests of <area>, its set alone and the widest    |
 // | crates/tinystore/src/<root>.rs     | clippy, every library test, the console, kv, wire and widest |
 // | sqlite/, engine/, compress/, walk/ | as a root file: several engines stand on them                |
@@ -73,6 +74,7 @@ const add = (to: string[][], ...step: string[]) => {
 
 if (files.some((file) => file.endsWith('.rs'))) add(beside, 'cargo', 'fmt', '--all', '--check')
 if (files.some((file) => file === 'CONTRACTS.md' || /\.(rs|ts|py|go)$/.test(file))) add(beside, 'just', 'contracts')
+if (files.some((file) => file.startsWith('docs/reference/') || file.startsWith('tools/surface'))) add(beside, 'just', 'surface')
 if (files.some((file) => file.startsWith('sdk/js/'))) add(beside, 'just', 'sdk-check')
 if (files.some((file) => file.startsWith('sdk/python/'))) add(beside, 'just', 'sdk-python-check')
 if (files.some((file) => file.startsWith('.github/'))) add(beside, 'just', 'lint-actions')

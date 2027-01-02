@@ -5,13 +5,14 @@ use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 
+use super::applying::Applied;
 use super::batch::{Batch, Ran, Write};
 use super::describe::{self, Column};
 use super::each::Each;
-use super::engine::{Base, Databases, Opening, folder_of};
+use super::engine::{Asked, Base, Databases, Opening, folder_of};
 use super::migrations::Migrations;
 use super::rows::{Answer, Held, Rows};
-use super::run::{self, Read, Wanted};
+use super::run::{self, Read, Wanted, Writer};
 use super::statement::{BoundStatement, Sql};
 use super::tx::Tx;
 #[cfg(any(feature = "kv", feature = "jobs", feature = "blobs", feature = "search", feature = "records"))]
@@ -34,7 +35,16 @@ impl Store {
     /// ```
     pub fn database(&self, name: &str) -> DatabaseBuilder {
         let name = name.to_owned();
-        DatabaseBuilder { store: self.clone(), name, migrations: None, durability: None, backup: true, redo: false }
+        DatabaseBuilder {
+            store: self.clone(),
+            name,
+            migrations: None,
+            copies: None,
+            durability: None,
+            backup: true,
+            redo: false,
+            only_a_fork: false,
+        }
     }
 }
 
@@ -45,9 +55,13 @@ pub struct DatabaseBuilder {
     store: Store,
     name: String,
     migrations: Option<Migrations>,
+    /// The copies from before a migration that are kept.
+    copies: Option<u32>,
     durability: Option<Durability>,
     backup: bool,
     redo: bool,
+    /// Whether the name must be a fork's the store holds.
+    only_a_fork: bool,
 }
 
 impl DatabaseBuilder {
@@ -56,14 +70,55 @@ impl DatabaseBuilder {
     /// edited, renamed or missing one, or more than the program has. Without
     /// them the file opens as it is.
     ///
+    /// Each is named by its number and what it does, a file of a directory or
+    /// a pair given in code; `"0001"` alone is `Invalid`:
+    ///
+    /// ```no_run
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// let notes = [("0001_notes.sql", "create table notes (id text primary key) strict")];
+    /// let db = store.database("app").migrations(notes).open()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// The newest may be drafts, named `0007_messages.draft.sql`: they apply
     /// in a transaction of their own once the file is copied to
     /// `sql/<name>.before-drafts`, and one edited since it was applied
     /// refuses the file, naming `tinystore migrate --redo-drafts`, which
     /// takes it back to the copy and applies them again. A draft renamed
     /// without `.draft`, its text the same, has shipped, and the copy goes.
+    ///
+    /// One whose first lines are comments, one of them `-- additive`, says
+    /// that a program without it may go on: such a program opens the file
+    /// with a warning, as long as every one it lacks says so. The mark is
+    /// checked on what the migration does, and is `Invalid` on one that
+    /// drops, renames or changes what was there, or asks a value of every
+    /// insert.
     pub fn migrations(mut self, migrations: impl Into<Migrations>) -> Self {
         self.migrations = Some(migrations.into());
+        self
+    }
+
+    /// Keeps a copy of the database as it was before an open applies
+    /// migrations that shipped, and of those copies the newest `copies`:
+    /// `sql/<name>.before-0007`, what a deploy that has to be rolled back
+    /// goes back to. `tinystore migrate <store> <database> --take-back`
+    /// takes the database back to the newest, and loses what was written
+    /// since. Each is a full copy, made before the first of the migrations
+    /// runs and while nothing else writes the database; one that would leave
+    /// the disk less free than the store keeps fails the open, a `Limit`,
+    /// with nothing applied. In a file a node keeps it is `Invalid`.
+    ///
+    /// ```no_run
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// let db = store.database("app").migrations("migrations").migration_copies(2).open()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn migration_copies(mut self, copies: u32) -> Self {
+        self.copies = Some(copies);
         self
     }
 
@@ -109,7 +164,23 @@ impl DatabaseBuilder {
         self
     }
 
+    /// Opens a fork the store holds, and makes no database in its place once
+    /// it is gone: how a client opens again what it forked.
+    #[cfg(feature = "wire")]
+    pub(crate) fn only_a_fork(mut self) -> Self {
+        self.only_a_fork = true;
+        self
+    }
+
     pub fn open(self) -> Result<Database> {
+        self.open_applying().map(|(database, _)| database)
+    }
+
+    /// Opens the database, and says which migrations that applied and how
+    /// long each took: what `tinystore migrate` prints. It promises a program
+    /// nothing.
+    #[doc(hidden)]
+    pub fn open_applying(self) -> Result<(Database, Vec<Applied>)> {
         let describe = super::engine::described(&self.name);
         let (durability, backup, name) = (self.durability, self.backup, &self.name);
         let folder = folder_of(backup);
@@ -118,14 +189,21 @@ impl DatabaseBuilder {
             redo: self.redo,
             command: redo_command(self.store.dir(), name, migrations),
         };
-        let opened = check_name(name)
-            .and_then(|()| refuse_a_device(self.store.dir(), folder, name))
-            .and_then(|()| self.migrations.map(|migrations| Ok((drafts(&migrations), migrations.load()?))).transpose())
+        let copies = self.copies.filter(|copies| *copies > 0).map(|copies| copies as usize);
+        let asked = |migrations: Migrations| {
+            Ok::<_, Error>(Asked { drafts: drafts(&migrations), steps: migrations.load()?, copies })
+        };
+        let opened = check_new_name(self.store.dir(), folder, name)
+            .and_then(|()| self.migrations.map(asked).transpose())
             .and_then(|migrations| {
                 let opening = Opening { name, backup, migrations, durability };
-                Databases::of(&self.store)?.open(&self.store, opening)
+                let databases = Databases::of(&self.store)?;
+                if self.only_a_fork {
+                    databases.holds_fork(&self.store, name, backup)?;
+                }
+                databases.open_applying(&self.store, opening)
             });
-        opened.map(|base| Database { base }).map_err(|error| error.within(describe))
+        opened.map(|(base, applied)| (Database { base }, applied)).map_err(|error| error.within(describe))
     }
 
     /// Opens the database as the store holds it, for a connection that may
@@ -277,10 +355,10 @@ impl Database {
             return done.into_iter().next().ok_or_else(|| Error::internal("a write's home answered no result"));
         }
         let weight = statement.weight();
-        let running = statement.clone();
+        let (running, commits) = (statement.clone(), Arc::clone(&self.base.commits));
         self.base
             .file()
-            .write(weight, move |tx| run::exec(tx, &running))
+            .write(weight, move |tx| run::exec(&Writer::new(tx, &commits), &running))
             .map_err(|error| self.base.failed(&statement, error))
     }
 
@@ -310,7 +388,7 @@ impl Database {
             }
             return Ok(done);
         }
-        let (weight, write) = batch.write();
+        let (weight, write) = batch.write(Arc::clone(&self.base.commits));
         self.base.file().write(weight, write).map(Ran::finish).map_err(|error| error.within(owner))
     }
 
@@ -336,7 +414,26 @@ impl Database {
     ) -> Result<T, E> {
         let bound = || self.base.within_bound(started);
         let owner = self.base.describe();
-        Transaction::run(self.base.file(), &owner, Some(&bound), |transaction| work(&Tx::new(transaction, &self.base)))
+        Transaction::run(self.base.file(), &owner, Some(&bound), |transaction| self.ran_in(transaction, work))
+    }
+
+    /// A transaction of the store's own work, which runs to its end however
+    /// long it takes.
+    pub(crate) fn tx_of_the_store<T>(&self, work: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
+        let owner = self.base.describe();
+        Transaction::run(self.base.file(), &owner, None, |transaction| self.ran_in(transaction, work))
+    }
+
+    /// Runs `work` and writes the undo it asked for, if it asked for one.
+    fn ran_in<T, E: From<Error>>(
+        &self,
+        transaction: &Transaction<'_>,
+        work: impl FnOnce(&Tx<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = Tx::new(transaction, &self.base);
+        let value = work(&tx)?;
+        tx.save_undo()?;
+        Ok(value)
     }
 
     /// Passes statements to the home of the copy the database's file is, and
@@ -366,7 +463,9 @@ impl Database {
             return;
         }
         let (weight, fail) = (statement.weight(), self.failed_by(&statement));
-        self.base.file().submit(weight, move |tx| run::exec(tx, &statement), move |ran| done(ran.map_err(fail)));
+        let commits = Arc::clone(&self.base.commits);
+        let write = move |tx: &crate::sqlite::Tx<'_>| run::exec(&Writer::new(tx, &commits), &statement);
+        self.base.file().submit(weight, write, move |ran| done(ran.map_err(fail)));
     }
 
     /// `batch` without waiting: `done` is called on the thread that commits it,
@@ -381,7 +480,7 @@ impl Database {
         }
         let owner = self.base.describe();
         let (weight, write) = match Batch::checked(writes, self.base.file(), &owner) {
-            Ok(batch) => batch.write(),
+            Ok(batch) => batch.write(Arc::clone(&self.base.commits)),
             Err(error) => return done(Err(error.within(owner))),
         };
         let answer = move |ran: Result<Ran>| done(ran.map(Ran::finish).map_err(|error| error.within(owner)));
@@ -430,7 +529,8 @@ impl Database {
         done: impl FnOnce(Result<A>) + Send + 'static,
     ) {
         let (fail, weight, held) = (self.failed_by(&statement), statement.weight(), Held::of(&self.base.memory));
-        let write = move |tx: &crate::sqlite::Tx<'_>| run::write(tx, &statement, wanted, held);
+        let commits = Arc::clone(&self.base.commits);
+        let write = move |tx: &crate::sqlite::Tx<'_>| run::write(&Writer::new(tx, &commits), &statement, wanted, held);
         self.base.file().submit(weight, write, move |rows| done(rows.map_err(fail)));
     }
 
@@ -453,7 +553,9 @@ impl Database {
             return Ok(rows);
         }
         let (running, held) = (statement.clone(), Held::of(&self.base.memory));
-        self.base.file().write(statement.weight(), move |tx| run::write(tx, &running, wanted, held))
+        let commits = Arc::clone(&self.base.commits);
+        let write = move |tx: &crate::sqlite::Tx<'_>| run::write(&Writer::new(tx, &commits), &running, wanted, held);
+        self.base.file().write(statement.weight(), write)
     }
 
     /// A statement's rows from a reader, or none when it writes: one known
@@ -516,6 +618,23 @@ impl Database {
         &self.base
     }
 
+    /// The tables a handle gave a rule of who sees their rows.
+    pub(crate) fn ruled(&self) -> &super::visible::Ruled {
+        &self.base.ruled
+    }
+
+    /// Who is asked what the database's transactions change.
+    pub(crate) fn row_changes(&self) -> &super::changes::Changes {
+        self.base.commits.changes()
+    }
+
+    /// Passes an undo to the home of the copy the database's file is.
+    #[cfg(feature = "replication")]
+    pub(super) fn pass_an_undo_on(&self, undo: &str, if_unchanged: bool) -> Result<super::Undone> {
+        let store = self.base.shared.store().map_err(|error| error.within(self.base.describe()))?;
+        super::forward::pass_an_undo_on(&store, &self.base.name, undo, if_unchanged)
+    }
+
     /// What reads several databases, as a database that takes no write.
     pub(super) fn over(base: Arc<Base>) -> Database {
         Database { base }
@@ -555,6 +674,11 @@ impl fmt::Debug for Database {
 /// cannot climb out of `sql/` or meet another on a file system that folds case.
 fn check_name(name: &str) -> Result<()> {
     crate::text::check_name("a database's", name)
+}
+
+/// Checks the name of a database that may be made in `folder`.
+pub(super) fn check_new_name(dir: &Path, folder: &str, name: &str) -> Result<()> {
+    check_name(name).and_then(|()| refuse_a_device(dir, folder, name))
 }
 
 /// Refuses a new database whose name Windows reads as a device, on every

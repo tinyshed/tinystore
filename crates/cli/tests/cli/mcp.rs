@@ -43,6 +43,23 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
+// contract: ERR-08
+#[test]
+fn a_tool_that_fails_tells_the_agent_the_fix_and_the_reason() {
+    let dirs = tempfile::tempdir().unwrap();
+    let data = dirs.path().join("data");
+    let store = Store::open(&data, Options::default()).unwrap();
+    store.database("shop").open().unwrap();
+    store.close().unwrap();
+    let query = json!({ "name": "sql_query", "arguments": { "database": "shop", "query": "select id from ordrs" } });
+    let read = answers(&data, &[], &[request(1, "tools/call", query)]);
+    assert_eq!(read[0]["result"]["isError"], true, "{}", read[0]);
+    let told = read[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(told.contains("no such table: ordrs"), "{told}");
+    assert!(told.contains("\nList the tables with `tinystore schema"), "{told}");
+    assert!(told.ends_with("\n(reason sql/missing-table)"), "{told}");
+}
+
 // contract: CLI-05
 #[test]
 fn an_agent_writes_with_the_tools_its_host_was_given_and_no_other() {

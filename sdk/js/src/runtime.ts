@@ -1,3 +1,5 @@
+import { named } from './options.ts'
+
 // What the SDK needs of the runtime it runs in: a byte stream to a server, a
 // child process, a file, a random byte. Everything else is plain TypeScript
 // over Uint8Array, so a runtime is one file implementing this, runtime/bun.ts or
@@ -32,6 +34,8 @@ export interface TlsOptions {
 	/** the name the certificate must carry, the endpoint's host when absent */
 	serverName?: string
 }
+
+export const tlsNames = named<TlsOptions>({ ca: true, serverName: true })
 
 /** A process the SDK started. */
 export interface Child {

@@ -53,6 +53,30 @@ IngestPrometheus reads the text an exporter serves, in Prometheus' format or Ope
 	body, err := io.ReadAll(resp.Body)
 	err = metrics.IngestPrometheus(ctx, store, body, metrics.Labels{"instance": "web-1"})
 
+## LabelNames
+
+```go
+func LabelNames(ctx context.Context, store *tinystore.Store, name string, opts ...PageOption) (tinystore.Page[string], error)
+```
+
+LabelNames is a page of a name's label names, but the store's own.
+
+## LabelValues
+
+```go
+func LabelValues(ctx context.Context, store *tinystore.Store, name, label string, opts ...PageOption) (tinystore.Page[string], error)
+```
+
+LabelValues is a page of the values a label of a name's series holds.
+
+## Names
+
+```go
+func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (tinystore.Page[Name], error)
+```
+
+Names is a page of the names the store holds samples of, in the byte order of their text; none of it reads a sample.
+
 ## OpenGaugeFunc
 
 ```go
@@ -80,7 +104,7 @@ Replace replaces a gauge's samples from from to to, to excluded, with the series
 
 ```go
 type AggregatePage struct {
-	Groups []Group
+	Items []Group
 	// Next is where the page after it begins; empty on the last.
 	Next string
 	// contains filtered or unexported fields
@@ -140,7 +164,7 @@ Bucket is a bucket of an aggregate. One of count … last has its Value; a perce
 
 ```go
 type ComparePage struct {
-	Groups []ComparedGroup
+	Items []ComparedGroup
 	// Next is where the page after it begins; empty on the last.
 	Next string
 	// contains filtered or unexported fields
@@ -510,25 +534,6 @@ type Name struct {
 
 Name is a name the store holds samples of.
 
-## NamePage
-
-```go
-type NamePage struct {
-	Names []Name
-	Next  string
-}
-```
-
-NamePage is a page of names and where the next starts: "" on the last.
-
-### Names
-
-```go
-func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (NamePage, error)
-```
-
-Names is a page of the names the store holds samples of, in the byte order of their text; none of it reads a sample.
-
 ## Op
 
 ```go
@@ -777,7 +782,7 @@ Series is a series: what Ingest writes, and what a read gives back. Ingest takes
 
 ```go
 type SeriesPage struct {
-	Series []Series
+	Items []Series
 	// Next is where the page after it begins; empty on the last.
 	Next string
 	// contains filtered or unexported fields
@@ -801,33 +806,6 @@ func (p SeriesPage) All(ctx context.Context) iter.Seq2[Series, error]
 ```
 
 All is the page's series, then those of each page after it, read one page at a time as the walk reaches the end of the one it holds.
-
-## TextPage
-
-```go
-type TextPage struct {
-	Texts []string
-	Next  string
-}
-```
-
-TextPage is a page of a name's labels or a label's values, and where the next starts.
-
-### LabelNames
-
-```go
-func LabelNames(ctx context.Context, store *tinystore.Store, name string, opts ...PageOption) (TextPage, error)
-```
-
-LabelNames is a page of a name's label names, but the store's own.
-
-### LabelValues
-
-```go
-func LabelValues(ctx context.Context, store *tinystore.Store, name, label string, opts ...PageOption) (TextPage, error)
-```
-
-LabelValues is a page of the values a label of a name's series holds.
 
 ## Timer
 

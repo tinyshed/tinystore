@@ -28,7 +28,7 @@ fn kept(f: &Fixture) -> [i64; 5] {
 
 /// The series' samples as a read gives them.
 fn read(f: &Fixture) -> Vec<(i64, u64)> {
-    bits(&f.metrics().query().name("revenue").since(4 * HOUR).read().unwrap().series[0])
+    bits(&f.metrics().query().name("revenue").since(4 * HOUR).read().unwrap().items[0])
 }
 
 /// `series` with its sample at `index` given another value.
@@ -129,7 +129,7 @@ fn a_counter_sent_again_across_a_reset_keeps_its_increase() {
     counted.extend([100.0, 110.0, 5.0, 20.0].into_iter().zip(0_u32..).map(|(value, day)| (first + DAY * day, value)));
     let increase = || {
         let answer =
-            f.metrics().query().name("jobs_total").from(first).to(f.now()).aggregate(Op::Increase).unwrap().groups;
+            f.metrics().query().name("jobs_total").from(first).to(f.now()).aggregate(Op::Increase).unwrap().items;
         answer[0].buckets[0].value.exact().unwrap()
     };
     f.metrics().ingest(std::slice::from_ref(&counted)).unwrap();

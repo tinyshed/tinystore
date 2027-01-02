@@ -15,25 +15,29 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::changes::Changes;
 use super::database::{Database, Done};
 use super::each::Each;
+use super::engine::Base;
 use super::history::{self, History, Keeper, Past};
 use super::included::{literal_of, names_of};
+use super::live::{Live, RowsKey};
 use super::mark::{Mark, Unit};
-use super::pieces::{checked, joined_with, quote, quote_all, quote_one};
+use super::pieces::{checked, conditions_text, quote, quote_all, quote_one};
 use super::rows::{Nested, Rows};
 use super::run::Wanted;
 use super::statement::Sql;
 use super::tx::Tx;
 use super::values::{Value, row_of};
+use super::visible::{Joined, Ruled, own_name};
 use super::walk::Key;
-use crate::{Clock, Error, ErrorKind, Result};
+use crate::{Clock, Error, ErrorKind, Page, Result, Transaction, reasons};
 
 /// What runs a table's statements: the database, or a transaction of it.
 #[derive(Clone, Debug)]
 enum Runner<'r> {
     Database(Database),
-    Tx(&'r Tx<'r>),
+    Tx(Tx<'r>),
     /// A test's runner, which keeps the last statement and answers no row, or
     /// a scalar's zero.
     #[cfg(test)]
@@ -41,6 +45,16 @@ enum Runner<'r> {
 }
 
 impl Runner<'_> {
+    /// The tables of the database that have a rule of who sees their rows.
+    fn ruled(&self) -> Option<&Ruled> {
+        match self {
+            Runner::Database(database) => Some(database.ruled()),
+            Runner::Tx(tx) => Some(&tx.base().ruled),
+            #[cfg(test)]
+            Runner::Recorder(_) => None,
+        }
+    }
+
     fn rows_of(&self, statement: &Sql, wanted: Wanted) -> Result<Rows> {
         match self {
             Runner::Database(database) => database.rows_of(statement, wanted),
@@ -79,6 +93,16 @@ impl Runner<'_> {
             Runner::Tx(tx) => edit.run_in(tx),
             #[cfg(test)]
             Runner::Recorder(_) => self.exec_of(edit.into_statement()),
+        }
+    }
+
+    /// Who is asked what the database's transactions change.
+    fn changes(&self) -> Option<&Changes> {
+        match self {
+            Runner::Database(database) => Some(database.row_changes()),
+            Runner::Tx(tx) => Some(tx.base().commits.changes()),
+            #[cfg(test)]
+            Runner::Recorder(_) => None,
         }
     }
 
@@ -217,14 +241,6 @@ impl Direction {
     }
 }
 
-/// A page of a query's rows, and the cursor that reads the next; none after
-/// the last.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page<T> {
-    pub rows: Vec<T>,
-    pub next: Option<String>,
-}
-
 /// What an upsert does when the row's key is taken:
 /// `Upsert::on("id").update(["title"]).only_if(sql::eq("author_id", &user_id))`.
 #[derive(Clone, Debug)]
@@ -275,6 +291,16 @@ struct Order {
     direction: Direction,
 }
 
+/// A table a query joins, and on what.
+#[derive(Clone, Debug)]
+struct Join {
+    /// `join` or `left join`.
+    kind: &'static str,
+    /// The table, with what its handle keeps its rows to.
+    table: Parts,
+    on: Sql,
+}
+
 /// A query whose rows each row of another holds as a list under a name.
 #[derive(Clone, Debug)]
 struct Included {
@@ -291,7 +317,7 @@ pub(crate) struct Parts {
     table: String,
     alias: Option<String>,
     select: Option<Sql>,
-    joins: Vec<Sql>,
+    joins: Vec<Join>,
     conditions: Vec<Sql>,
     groups: Vec<String>,
     having: Vec<Sql>,
@@ -300,6 +326,9 @@ pub(crate) struct Parts {
     offset: Option<u64>,
     includes: Vec<Included>,
     tracked: Tracked,
+    /// The condition that shows the rows somebody may see, of a table with a
+    /// rule asked for them.
+    rule: Option<Sql>,
     /// The first piece the query could not take, told when it runs.
     refused: Option<String>,
 }
@@ -323,7 +352,7 @@ pub(crate) struct Parts {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Query<'r, T> {
     runner: Runner<'r>,
     parts: Parts,
@@ -355,9 +384,22 @@ pub struct Query<'r, T> {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Table<'r, T> {
     query: Query<'r, T>,
+}
+
+// written out, since a derived clone would ask it of the rows' type too
+impl<T> Clone for Query<'_, T> {
+    fn clone(&self) -> Self {
+        Query { runner: self.runner.clone(), parts: self.parts.clone(), row: PhantomData }
+    }
+}
+
+impl<T> Clone for Table<'_, T> {
+    fn clone(&self) -> Self {
+        Table { query: self.query.clone() }
+    }
 }
 
 impl<'r, T> std::ops::Deref for Table<'r, T> {
@@ -380,7 +422,7 @@ impl Database {
 impl<'t> Tx<'t> {
     /// A table inside the transaction: its calls are the transaction's.
     pub fn table<T>(&'t self, name: &str) -> Table<'t, T> {
-        Table::new(Runner::Tx(self), name)
+        Table::new(Runner::Tx(*self), name)
     }
 }
 
@@ -406,6 +448,7 @@ impl<'r, T> Table<'r, T> {
     #[must_use]
     pub fn deleted(mut self, mark: impl Into<Mark>) -> Self {
         self.query.parts.track_deleted(mark.into());
+        self.declare();
         self
     }
 
@@ -418,6 +461,7 @@ impl<'r, T> Table<'r, T> {
     #[must_use]
     pub fn version(mut self, column: &str) -> Self {
         self.query.parts.track_version(column);
+        self.declare();
         self
     }
 
@@ -441,8 +485,13 @@ impl<'r, T> Table<'r, T> {
     ///
     /// An update, a delete that marks, a restore and an upsert's update each
     /// keep the rows they change, in the same write: both or neither. A row
-    /// deleted for good takes its history with it. A statement written by
-    /// hand, a batch and a mirror keep nothing.
+    /// deleted for good takes its history with it.
+    ///
+    /// From the handle on, every other write of this process keeps them too,
+    /// until the store closes: a statement written by hand, a batch, a mirror
+    /// and a trigger. One that leaves the version as it was has it raised, and
+    /// one that does not say who made it, on a history told by authors, leaves
+    /// the row with none, where the column may be null.
     ///
     /// The history's table has every column of the table, `changed_at`, an
     /// integer in the unit the deleted column marks in, milliseconds without
@@ -452,7 +501,54 @@ impl<'r, T> Table<'r, T> {
     pub fn keep_history(mut self, history: History) -> Self {
         let clock = self.query.runner.clock();
         self.query.parts.track_history(Keeper { history, clock });
+        self.declare();
         self
+    }
+
+    /// The table inside `tx`, with everything the handle was opened with.
+    pub(super) fn inside<'t>(&'t self, tx: &'t Transaction<'t>) -> Table<'t, T> {
+        let parts = self.query.parts.clone();
+        match &self.query.runner {
+            Runner::Database(database) => Table::taken_into(tx, database.base(), parts),
+            Runner::Tx(outer) => Table::taken_into(tx, outer.base(), parts),
+            #[cfg(test)]
+            Runner::Recorder(_) => self.clone(),
+        }
+    }
+
+    /// The table of `parts` inside `tx`, its database being `base`; one of
+    /// another database fails at its first call.
+    fn taken_into(tx: &'r Transaction<'r>, base: &'r Base, mut parts: Parts) -> Self {
+        if let Err(error) = tx.takes(base.file(), &base.describe()) {
+            let why = format!("table {}: {}", parts.table, error.what());
+            refuse(&mut parts, why);
+        }
+        Table { query: Query { runner: Runner::Tx(Tx::new(tx, base)), parts, row: PhantomData } }
+    }
+
+    /// The table an awaited handle of `database` is, inside `tx`.
+    #[cfg(feature = "async")]
+    pub(crate) fn of_parts(database: &'r Database, parts: &Parts, tx: &'r Transaction<'r>) -> Self {
+        Table::taken_into(tx, database.base(), parts.clone())
+    }
+
+    /// Has a join that names the table alone refused from here on.
+    pub(super) fn has_a_rule(&self) {
+        if let Some(ruled) = self.query.runner.ruled() {
+            ruled.add(&self.query.parts.table);
+        }
+    }
+
+    pub(super) fn changed(&self, change: impl FnOnce(&mut Parts)) -> Self {
+        Table { query: self.query.with(change) }
+    }
+
+    /// Says what the handle counts by and keeps to what sees every write of
+    /// the table, whoever makes it.
+    fn declare(&self) {
+        if let Some(changes) = self.query.runner.changes() {
+            self.query.parts.declare(changes);
+        }
     }
 
     /// A table whose statements a test reads rather than runs.
@@ -561,16 +657,19 @@ impl<'r, T> Query<'r, T> {
         self.with(|parts| parts.include(name, &query.parts))
     }
 
-    /// Joins a table, `"users as u"`, on a condition.
+    /// Joins a table on a condition: by its name, `"users as u"`, which reads
+    /// every row of it, or by its handle, `&pages.for_viewer(&viewer)`, which
+    /// reads the rows the handle shows. A table with a rule of who sees its
+    /// rows is joined by its handle, and `Invalid` by its name.
     #[must_use]
-    pub fn join(&self, table: &str, on: impl Into<Sql>) -> Self {
-        self.with(|parts| parts.join(table, on.into()))
+    pub fn join(&self, table: impl Into<Joined>, on: impl Into<Sql>) -> Self {
+        self.with(|parts| parts.join(table.into(), on.into(), self.runner.ruled()))
     }
 
     /// Joins a table whose columns may be null where no row of it meets the condition.
     #[must_use]
-    pub fn left_join(&self, table: &str, on: impl Into<Sql>) -> Self {
-        self.with(|parts| parts.left_join(table, on.into()))
+    pub fn left_join(&self, table: impl Into<Joined>, on: impl Into<Sql>) -> Self {
+        self.with(|parts| parts.left_join(table.into(), on.into(), self.runner.ruled()))
     }
 
     /// Groups the rows by columns, quoted as names.
@@ -684,6 +783,10 @@ impl<'r, T> Query<'r, T> {
         if self.parts.tracks() { built.map_err(|error| error.within(self.runner.shown())) } else { built }
     }
 
+    pub(super) fn parts(&self) -> &Parts {
+        &self.parts
+    }
+
     fn with(&self, change: impl FnOnce(&mut Parts)) -> Self {
         let mut parts = self.parts.clone();
         change(&mut parts);
@@ -716,6 +819,34 @@ impl<T> AtVersion<'_, T> {
     pub fn delete(&self) -> Result<Done> {
         let query = &self.query;
         query.runner.edit(query.built(query.parts.delete_sql(|| query.runner.now(), Some(self.version)))?)
+    }
+}
+
+impl<T> Query<'_, T> {
+    /// The query as one whose answer can be asked about later: its `read`
+    /// gives the rows with a tag, and its `changes` tell the rows apart by
+    /// the table's primary key, which its select names. One of a transaction
+    /// is `invalid`: what it would watch ends with it.
+    ///
+    /// ```no_run
+    /// # use tinystore::sql;
+    /// # #[derive(serde::Deserialize)] struct Page { id: i64, title: String }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let db = tinystore::Store::open("data", Default::default())?.database("app").open()?;
+    /// let tree = db.table::<Page>("pages").filter(sql::eq("space", &1)).live()?;
+    /// for change in tree.changes().open()? {
+    ///     let change = change?; // the whole answer first, then what changed of it
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn live(&self) -> Result<Live<T>> {
+        let Runner::Database(database) = &self.runner else {
+            return Err(
+                Error::invalid("a live query of a transaction: make it of the database").within(self.runner.shown())
+            );
+        };
+        self.parts.live(database)
     }
 }
 
@@ -794,6 +925,7 @@ impl Parts {
             offset: None,
             includes: Vec::new(),
             tracked: Tracked::default(),
+            rule: None,
             refused,
         }
     }
@@ -822,6 +954,20 @@ impl Parts {
             return refuse(self, why);
         }
         self.tracked.history = Some(keeper);
+    }
+
+    /// Tells `changes` the version column and the history of the handle, which
+    /// then stand for every write of its table.
+    pub(crate) fn declare(&self, changes: &Changes) {
+        if self.refused.is_some() {
+            return;
+        }
+        if let Some(version) = &self.tracked.version {
+            changes.count_versions(&self.table, version);
+        }
+        if let Ok((keeper, version)) = self.kept_history() {
+            changes.keep_history(keeper.keeping((&self.table, version), self.tracked.unit, true));
+        }
     }
 
     /// The handle's history, and the version column its table counts by.
@@ -864,13 +1010,16 @@ impl Parts {
 
     /// The columns of the table's key, which a read of its history starts from.
     pub(crate) fn key_sql(&self) -> Result<Sql> {
+        self.unrefused()?;
         self.kept_history().map(|_| history::key_sql(&self.table))
     }
 
-    /// The past versions of the row whose key, `columns`, holds `values`.
+    /// The past versions of the row whose key, `columns`, holds `values`, of
+    /// those the handle's rule shows.
     pub(crate) fn past_sql(&self, columns: &[String], values: Vec<Value>) -> Result<Sql> {
         let (keeper, version) = self.kept_history()?;
-        history::past_sql((&self.table, keeper, version), columns, values)
+        let row = history::row_of_key(&self.table, columns, values)?;
+        history::past_sql((&self.table, keeper, version), row, self.rule.as_ref())
     }
 
     /// The past versions `rows` hold, each with when it was replaced.
@@ -892,9 +1041,69 @@ impl Parts {
         self.tracked.sees = sees;
     }
 
-    /// Whether the handle keeps a deleted or a version column.
+    /// Whether the handle keeps a column of its rows, or has a rule of who
+    /// sees them.
     pub(crate) fn tracks(&self) -> bool {
-        self.tracked.deleted.is_some() || self.tracked.version.is_some() || self.tracked.history.is_some()
+        self.tracked.deleted.is_some()
+            || self.tracked.version.is_some()
+            || self.tracked.history.is_some()
+            || self.rule.is_some()
+    }
+
+    /// Keeps every statement of the handle to the rows `rule` shows, a
+    /// condition its table's rule gave for somebody.
+    pub(crate) fn keep_to(&mut self, rule: Sql) {
+        let rule = checked(rule);
+        let why = match rule.why_refused() {
+            Some(why) => Some(why.to_owned()),
+            None if rule.text().trim().is_empty() => {
+                Some("it gave no SQL: a rule that shows every row says 1".to_owned())
+            }
+            None => None,
+        };
+        if let Some(why) = why {
+            refuse(self, format!("table {}: its rule of who sees its rows: {why}", self.table));
+        }
+        self.rule = Some(rule);
+    }
+
+    /// The query as it reads without its rules, which whom it is read for and
+    /// when change and its cursors do not.
+    fn without_rules(&self) -> Parts {
+        let mut parts = self.clone();
+        parts.rule = None;
+        for join in &mut parts.joins {
+            join.table.rule = None;
+        }
+        for included in &mut parts.includes {
+            included.parts = included.parts.without_rules();
+        }
+        parts
+    }
+
+    pub(crate) fn why_refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    fn unrefused(&self) -> Result<()> {
+        self.refused.as_ref().map_or(Ok(()), |why| Err(Error::invalid(why.clone())))
+    }
+
+    /// Whether the query is its table's rows and no more: no condition, join,
+    /// order or bound of its own.
+    pub(super) fn is_a_table_alone(&self) -> bool {
+        self.conditions.is_empty() && self.joins.is_empty() && !self.is_shaped()
+    }
+
+    /// Whether the query has what an update or a delete of SQLite's takes none of.
+    fn is_shaped(&self) -> bool {
+        self.limit.is_some()
+            || self.offset.is_some()
+            || !self.order.is_empty()
+            || !self.groups.is_empty()
+            || !self.having.is_empty()
+            || self.select.is_some()
+            || !self.includes.is_empty()
     }
 
     fn refusal(&self, why: &str) -> Error {
@@ -916,12 +1125,12 @@ impl Parts {
         }
     }
 
-    pub(crate) fn join(&mut self, table: &str, on: Sql) {
-        self.joined("join", table, on);
+    pub(crate) fn join(&mut self, table: Joined, on: Sql, ruled: Option<&Ruled>) {
+        self.joined("join", table, on, ruled);
     }
 
-    pub(crate) fn left_join(&mut self, table: &str, on: Sql) {
-        self.joined("left join", table, on);
+    pub(crate) fn left_join(&mut self, table: Joined, on: Sql, ruled: Option<&Ruled>) {
+        self.joined("left join", table, on, ruled);
     }
 
     pub(crate) fn group_by<I: IntoIterator<Item = S>, S: AsRef<str>>(&mut self, columns: I) {
@@ -963,6 +1172,13 @@ impl Parts {
     /// The query as one statement: what `all`, `one` and `scalar` run.
     pub(crate) fn to_sql(&self) -> Result<Sql> {
         render(self)
+    }
+
+    /// The query as a live one of `database`, its rows told apart by the
+    /// table's primary key.
+    pub(crate) fn live<T>(&self, database: &Database) -> Result<Live<T>> {
+        let key = RowsKey::PrimaryOf(self.table.clone());
+        Ok(Live::of(database, self.to_sql()?, self.nested().into(), key))
     }
 
     /// The columns of the query's rows that hold the rows of the queries it
@@ -1013,7 +1229,7 @@ impl Parts {
                 "list after a limit or an offset: list pages the rows itself and takes its own limit",
             ));
         }
-        let digest = digest_of(&render(self)?);
+        let digest = digest_of(&render(&self.without_rules())?);
         let mut parts = self.clone();
         // One row more than the page's: whether it shares the last row's
         // order says where the next page starts.
@@ -1022,7 +1238,7 @@ impl Parts {
         if let Some(after) = &after {
             // A cursor is anyone's to send: one short of the order's values is no page's.
             if after.values.len() != order.len() {
-                return Err(Error::invalid("a cursor that is not one: pass the next of a page"));
+                return Err(reasons::PAGE_WRONG_CURSOR.error("a cursor that is not one"));
             }
             parts.conditions.push(keyset(order, &after.values, after.given > 0));
             parts.offset = (after.given > 0).then_some(after.given);
@@ -1085,7 +1301,7 @@ impl Parts {
             if if_version.is_some() {
                 return Err(self.refusal("if_version on a delete is a mark's: open the table with a deleted column"));
             }
-            let (table, condition, values) = self.target(None)?;
+            let (table, condition, values) = self.target(self.tracked.sees)?;
             let statement = Sql::piece(format!("delete from {table} where {condition}"), values, false);
             return Ok(Edit { statement: self.keeping(statement, false)?, check: None });
         };
@@ -1114,7 +1330,7 @@ impl Parts {
                 "a purge deletes for good, and only what deleted_only() or with_deleted() shows: ask one first",
             ));
         }
-        let (table, condition, values) = self.target(self.mark(self.tracked.sees, None))?;
+        let (table, condition, values) = self.target(self.tracked.sees)?;
         self.keeping(Sql::piece(format!("delete from {table} where {condition}"), values, false), false)
     }
 
@@ -1142,9 +1358,8 @@ impl Parts {
         if let Some(version) = &version {
             sets.push(format!("{version} = {version} + 1"));
         }
-        let mark = self.mark(sees, None);
         let Some(if_version) = if_version else {
-            let (table, condition, condition_values) = self.target(mark)?;
+            let (table, condition, condition_values) = self.target(sees)?;
             values.extend(condition_values);
             let statement =
                 Sql::piece(format!("update {table} set {} where {condition}", sets.join(", ")), values, false);
@@ -1154,7 +1369,7 @@ impl Parts {
             return Err(self.refusal("if_version is a versioned table's: open the table with a version column"));
         };
         let table = quote(&self.table).map_err(Error::invalid)?;
-        let named = self.conditions.iter().cloned().chain(mark);
+        let named = self.conditions.iter().cloned().chain(self.shown(sees));
         let at = |test: &str| Sql::piece(format!("{version} {test} ?"), vec![Value::Integer(if_version)], true);
         let (other, other_values) = conditions_text(&named.clone().chain([at("is not")]).collect::<Vec<_>>())?;
         let guard = format!("not exists (select 1 from {table} where {other})");
@@ -1184,51 +1399,48 @@ impl Parts {
         Some(Sql::piece(format!("{named} {test}"), Vec::new(), true))
     }
 
-    /// The table an update or a delete writes, quoted, and the condition
-    /// that picks its rows, `mark` last, with the condition's values.
-    fn target(&self, mark: Option<Sql>) -> Result<(String, String, Vec<Value>)> {
-        let (condition, values) = match mark {
-            None => conditions_text(&self.conditions)?,
-            Some(mark) => conditions_text(&self.conditions.iter().cloned().chain([mark]).collect::<Vec<_>>())?,
-        };
+    /// What the handle keeps the table's rows to, beside a query's own
+    /// conditions, where the table has its own name: the mark `sees` asks for
+    /// and the rule of who sees them.
+    fn shown(&self, sees: Sees) -> impl Iterator<Item = Sql> + Clone + use<> {
+        self.mark(sees, None).into_iter().chain(self.rule.clone())
+    }
+
+    /// The table an update or a delete writes, quoted, and the condition that
+    /// picks its rows, of those `sees` and the rule show, with its values.
+    fn target(&self, sees: Sees) -> Result<(String, String, Vec<Value>)> {
+        let conditions: Vec<Sql> = self.conditions.iter().cloned().chain(self.shown(sees)).collect();
+        let (condition, values) = conditions_text(&conditions)?;
         Ok((quote(&self.table).map_err(Error::invalid)?, condition, values))
     }
 
-    fn joined(&mut self, kind: &str, table: &str, on: Sql) {
-        let joined = table_ref(table).map(|(name, alias)| table_text(&name, alias.as_deref()));
-        match joined {
-            Ok(table) => {
-                let (text, values, refused) = checked(on).into_parts();
-                if let Some(why) = refused {
-                    return refuse(self, why);
-                }
-                self.joins.push(Sql::piece(format!("{kind} {table} on {text}"), values, false));
-            }
-            Err(why) => refuse(self, why),
+    fn joined(&mut self, kind: &'static str, table: Joined, on: Sql, ruled: Option<&Ruled>) {
+        let on = checked(on);
+        match (table.parts(ruled), on.why_refused()) {
+            (Ok(table), None) => self.joins.push(Join { kind, table, on }),
+            (Err(why), _) => refuse(self, why),
+            (Ok(_), Some(why)) => refuse(self, why.to_owned()),
         }
+    }
+
+    /// The name the query's own table goes by in a read.
+    fn named(&self) -> &str {
+        let own = if self.rule.is_some() { own_name(&self.table) } else { &self.table };
+        self.alias.as_deref().unwrap_or(own)
     }
 
     /// Refuses an update or a delete of every row, which SQL says plainly.
     fn refuse_every_row(&self, what: &str) -> Result<()> {
-        if let Some(why) = &self.refused {
-            return Err(Error::invalid(why.clone()));
-        }
+        self.unrefused()?;
         if self.conditions.iter().all(|condition| condition.text() == "1") {
-            return Err(Error::invalid(format!("{what} without a condition: every row is said in SQL, delete from …")));
+            return Err(reasons::SQL_NO_CONDITION.error(format!("{what} without a condition")));
         }
         if !self.joins.is_empty() {
             return Err(Error::invalid(format!("{what} of a join: write it in SQL")));
         }
         // SQLite's update and delete take none of these: `limit(10).delete()`
         // would delete every row the conditions match.
-        let shaped = self.limit.is_some()
-            || self.offset.is_some()
-            || !self.order.is_empty()
-            || !self.groups.is_empty()
-            || !self.having.is_empty()
-            || self.select.is_some()
-            || !self.includes.is_empty();
-        if shaped {
+        if self.is_shaped() {
             return Err(Error::invalid(format!(
                 "{what} with a limit, offset, order, group, select or include: narrow it by conditions, or write it in SQL"
             )));
@@ -1270,7 +1482,7 @@ impl Paging {
         let next = self.next(&rows)?;
         rows.keep(usize::try_from(self.limit).unwrap_or(usize::MAX));
         let next = next.map(|cursor| cursor_text(&cursor, &self.digest));
-        Ok(Page { rows: rows.nesting(self.nested).decode()?, next })
+        Ok(Page { items: rows.nesting(self.nested).decode()?, next })
     }
 
     /// The cursor of the page after `rows`, the page's and the one read
@@ -1403,12 +1615,10 @@ pub(crate) fn upsert_sql<T: Serialize>(parts: &Parts, rows: &[T], upsert: Upsert
         sets.push(format!("{version} = {version} + 1"));
     }
     let mut text = format!("{insert_text} on conflict ({}) do update set {}", conflict.join(", "), sets.join(", "));
-    if let Some(condition) = upsert.only_if {
-        // in an upsert's update, a column is the row's that holds the key
-        let (condition, condition_values, refused) = checked(condition).into_parts();
-        if let Some(why) = refused {
-            return Err(Error::invalid(why));
-        }
+    // in an upsert's update, a column is the row's that holds the key
+    let kept: Vec<Sql> = upsert.only_if.map(checked).into_iter().chain(parts.rule.clone()).collect();
+    if !kept.is_empty() {
+        let (condition, condition_values) = conditions_text(&kept)?;
         text.push_str(&format!(" where {condition}"));
         values.extend(condition_values);
     }
@@ -1454,41 +1664,28 @@ fn table_text(name: &str, alias: Option<&str>) -> String {
     }
 }
 
-fn conditions_text(conditions: &[Sql]) -> Result<(String, Vec<Value>)> {
-    let (text, values, refused) = joined_with(conditions.to_vec(), "and").into_parts();
-    match refused {
-        Some(why) => Err(Error::invalid(why)),
-        None => Ok((text, values)),
-    }
-}
-
 /// The query as one statement.
 fn render(parts: &Parts) -> Result<Sql> {
-    if let Some(why) = &parts.refused {
-        return Err(Error::invalid(why.clone()));
-    }
+    parts.unrefused()?;
     let (columns, mut values) = selected(parts)?;
-    let mut text = format!("select {columns} from {}", table_text(&parts.table, parts.alias.as_deref()));
-    for join in &parts.joins {
-        text.push(' ');
-        text.push_str(join.text());
-        values.extend(join.values().iter().cloned());
-    }
     // a join's columns of the same name would make the bare column ambiguous
-    let owner = parts.alias.as_deref().or((!parts.joins.is_empty()).then_some(parts.table.as_str()));
-    match parts.mark(parts.tracked.sees, owner) {
-        None if parts.conditions.is_empty() => {}
-        None => {
-            let (condition, condition_values) = conditions_text(&parts.conditions)?;
-            text.push_str(&format!(" where {condition}"));
-            values.extend(condition_values);
-        }
-        Some(mark) => {
-            let all: Vec<Sql> = parts.conditions.iter().cloned().chain([mark]).collect();
-            let (condition, condition_values) = conditions_text(&all)?;
-            text.push_str(&format!(" where {condition}"));
-            values.extend(condition_values);
-        }
+    let owner = (parts.alias.is_some() || !parts.joins.is_empty()).then(|| parts.named());
+    let (inside, outside) = if owner.is_some() { (parts.rule.clone(), None) } else { (None, parts.rule.clone()) };
+    let (source, source_values) = source_of(parts, inside)?;
+    let mut text = format!("select {columns} from {source}");
+    values.extend(source_values);
+    for join in &parts.joins {
+        let (source, source_values) = source_of(&join.table, join.table.shown(join.table.tracked.sees))?;
+        text.push_str(&format!(" {} {source} on {}", join.kind, join.on.text()));
+        values.extend(source_values);
+        values.extend(join.on.values().iter().cloned());
+    }
+    let mark = parts.mark(parts.tracked.sees, owner);
+    let conditions: Vec<Sql> = parts.conditions.iter().cloned().chain(mark).chain(outside).collect();
+    if !conditions.is_empty() {
+        let (condition, condition_values) = conditions_text(&conditions)?;
+        text.push_str(&format!(" where {condition}"));
+        values.extend(condition_values);
     }
     if !parts.groups.is_empty() {
         text.push_str(&format!(" group by {}", parts.groups.join(", ")));
@@ -1500,6 +1697,26 @@ fn render(parts: &Parts) -> Result<Sql> {
     }
     push_order_and_bounds(parts, &mut text, &mut values)?;
     Ok(Sql::piece(text, values, false))
+}
+
+/// A table as a read names it after `from` or `join`: its name, or, when its
+/// rows are kept to `shown`, a query of those rows under that name. There the
+/// conditions read as they do alone, whatever the query around joins, and a
+/// left join gives a row it hides as it gives one that is not there. SQLite
+/// reads such a query as part of the one around it, by the same indexes.
+///
+/// ```text
+/// (select * from "pages" where "deleted_at" is null and (opens_at is null or opens_at <= ?)) as "p"
+/// ```
+fn source_of(table: &Parts, shown: impl IntoIterator<Item = Sql>) -> Result<(String, Vec<Value>)> {
+    let shown: Vec<Sql> = shown.into_iter().collect();
+    if shown.is_empty() {
+        return Ok((table_text(&table.table, table.alias.as_deref()), Vec::new()));
+    }
+    let (condition, values) = conditions_text(&shown)?;
+    let named = table.alias.as_deref().unwrap_or_else(|| own_name(&table.table));
+    let (name, named) = (quote(&table.table).map_err(Error::invalid)?, quote(named).map_err(Error::invalid)?);
+    Ok((format!("(select * from {name} where {condition}) as {named}"), values))
 }
 
 /// What the query selects: its own columns, then the rows of each query it
@@ -1516,7 +1733,7 @@ fn selected(parts: &Parts) -> Result<(String, Vec<Value>)> {
             select.text().to_owned()
         }
         None if !parts.joins.is_empty() || !parts.includes.is_empty() => {
-            format!("{}.*", quote(parts.alias.as_deref().unwrap_or(&parts.table)).unwrap_or_default())
+            format!("{}.*", quote(parts.named()).unwrap_or_default())
         }
         None => "*".to_owned(),
     };
@@ -1598,6 +1815,7 @@ fn included_text(included: &Included) -> Result<Sql> {
 /// An insert of rows of one shape, the first row's columns, each row's
 /// version 0 on a versioned table whatever the row gave.
 fn insert_of<T: Serialize>(parts: &Parts, rows: &[T]) -> Result<Sql> {
+    parts.unrefused()?;
     let version = parts.tracked.version.as_deref();
     let mut columns: Option<Vec<String>> = None;
     let mut values = Vec::new();
@@ -1722,7 +1940,7 @@ fn cursor_text(cursor: &Cursor, digest: &str) -> String {
 }
 
 fn cursor_of(cursor: &str, digest: &str) -> Result<Cursor> {
-    let not_one = || Error::invalid("a cursor that is not one: pass the next of a page");
+    let not_one = || reasons::PAGE_WRONG_CURSOR.error("a cursor that is not one");
     let bytes = (0..cursor.len())
         .step_by(2)
         .map(|at| cursor.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
@@ -1730,7 +1948,7 @@ fn cursor_of(cursor: &str, digest: &str) -> Result<Cursor> {
         .ok_or_else(not_one)?;
     let read: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| not_one())?;
     if read.get("q").and_then(serde_json::Value::as_str) != Some(digest) {
-        return Err(Error::invalid("a cursor of another query: a page's next reads only the query that made it"));
+        return Err(reasons::PAGE_WRONG_CURSOR.error("a cursor of another query"));
     }
     let values = read.get("v").and_then(serde_json::Value::as_array).ok_or_else(not_one)?;
     let values = values.iter().map(value_of).collect::<Option<Vec<_>>>().ok_or_else(not_one)?;

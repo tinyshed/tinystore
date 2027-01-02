@@ -167,7 +167,7 @@ impl Exposition {
         loop {
             let list = self.metrics.names().prefix(&self.prefix).limit(NAMES_AT_ONCE);
             let page = after.map_or(list.clone(), |after| list.after(after)).page()?;
-            for info in &page.names {
+            for info in &page.items {
                 writing.name(info)?;
             }
             match page.next {

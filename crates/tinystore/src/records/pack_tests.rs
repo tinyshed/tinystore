@@ -25,7 +25,7 @@ fn a_streams_events_are_packed_once_its_oldest_row_has_waited_an_hour() {
     fixture.pass(SECOND);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance { packed: 2, segments: 1, ..Maintenance::default() });
     assert_eq!(lie(&fixture), (0, 1, 1));
-    assert_eq!(names(&api.list().page().unwrap().events), ["first", "second"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["first", "second"]);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance::default());
 }
 
@@ -59,8 +59,8 @@ fn a_segment_holds_its_events_in_the_order_of_their_times_those_of_one_time_as_t
     fixture.pass(HOUR);
     maintain(&fixture.store).unwrap();
     assert_eq!(lie(&fixture), (0, 1, 1));
-    assert_eq!(names(&api.list().page().unwrap().events), ["menu", "menu again", "save", "buy"]);
-    assert_eq!(names(&api.list().newest().page().unwrap().events), ["buy", "save", "menu again", "menu"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["menu", "menu again", "save", "buy"]);
+    assert_eq!(names(&api.list().newest().page().unwrap().items), ["buy", "save", "menu again", "menu"]);
     let times: (i64, i64) = fixture
         .records()
         .file
@@ -88,15 +88,15 @@ fn a_read_finds_each_event_once_in_what_is_packed_and_what_waits() {
     assert_eq!(lie(&fixture), (1, 1, 1));
 
     let whole = ["1", "2", "3", "same packed", "same fresh", "5", "6"];
-    assert_eq!(names(&api.list().page().unwrap().events), whole);
+    assert_eq!(names(&api.list().page().unwrap().items), whole);
     let backwards: Vec<&str> = whole.iter().rev().copied().collect();
-    assert_eq!(names(&api.list().newest().page().unwrap().events), backwards);
+    assert_eq!(names(&api.list().newest().page().unwrap().items), backwards);
 
     let mut paged = Vec::new();
     let mut list = api.list().limit(2);
     loop {
         let page = list.page().unwrap();
-        paged.extend(page.events.into_iter().map(|event| event.name));
+        paged.extend(page.items.into_iter().map(|event| event.name));
         match page.next {
             Some(next) => list = api.list().limit(2).after(&next),
             None => break,
@@ -104,7 +104,7 @@ fn a_read_finds_each_event_once_in_what_is_packed_and_what_waits() {
     }
     assert_eq!(paged, whole);
     let found = api.list().from(start + SECOND * 2).to(start + SECOND * 5).page().unwrap();
-    assert_eq!(names(&found.events), ["2", "3", "same packed", "same fresh"]);
+    assert_eq!(names(&found.items), ["2", "3", "same packed", "same fresh"]);
 }
 
 #[test]
@@ -116,11 +116,11 @@ fn what_a_read_looks_for_is_found_in_a_block_as_in_a_head() {
     fixture.pass(HOUR);
     maintain(&fixture.store).unwrap();
     assert_eq!(lie(&fixture), (0, 1, 1));
-    assert_eq!(names(&api.list().min_level(Level::WARN).page().unwrap().events), ["log"]);
-    assert_eq!(names(&api.list().names(["click"]).page().unwrap().events), ["click"]);
-    assert_eq!(names(&api.list().filter("route", "/notes").page().unwrap().events), ["log"]);
-    assert_eq!(names(&api.list().search("SLOW").page().unwrap().events), ["log"]);
-    assert!(api.list().min_level(Level::ERROR).page().unwrap().events.is_empty());
+    assert_eq!(names(&api.list().min_level(Level::WARN).page().unwrap().items), ["log"]);
+    assert_eq!(names(&api.list().names(["click"]).page().unwrap().items), ["click"]);
+    assert_eq!(names(&api.list().filter("route", "/notes").page().unwrap().items), ["log"]);
+    assert_eq!(names(&api.list().search("SLOW").page().unwrap().items), ["log"]);
+    assert!(api.list().min_level(Level::ERROR).page().unwrap().items.is_empty());
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn a_segment_is_cut_into_blocks_of_the_events_and_the_bytes_a_block_holds() {
     maintain(&fixture.store).unwrap();
     // 2503 events of one time: two blocks of 1024, and the rest cut where the large ones pass a block's bytes
     assert_eq!(lie(&fixture), (0, 1, 4));
-    let read = api.list().limit(10_000).page().unwrap().events;
+    let read = api.list().limit(10_000).page().unwrap().items;
     assert_eq!(read.len(), 2503);
     assert_eq!((read[0].name.as_str(), read[2499].name.as_str(), read[2502].name.as_str()), ("0", "2499", "large"));
 }
@@ -152,7 +152,7 @@ fn a_segment_goes_whole_once_its_newest_event_is_past_what_its_stream_keeps() {
 
     fixture.pass(DAY - HOUR + SECOND);
     // the early event is past a day and read no more, and its segment stays for the late one
-    assert_eq!(names(&api.list().page().unwrap().events), ["late"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["late"]);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance::default());
     assert_eq!(lie(&fixture), (0, 1, 1));
 
@@ -170,7 +170,7 @@ fn each_stream_is_packed_by_itself() {
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance { packed: 1, segments: 1, ..Maintenance::default() });
     assert_eq!(lie(&fixture), (1, 1, 1));
     let all = fixture.store.all_events().unwrap();
-    assert_eq!(names(&all.list().page().unwrap().events), ["request", "click"]);
+    assert_eq!(names(&all.list().page().unwrap().items), ["request", "click"]);
 }
 
 // contract: DUR-01, DUR-09, REC-03
@@ -287,7 +287,7 @@ fn a_head_packing_cannot_hold_waits_and_the_other_heads_are_packed() {
     let error = maintain(&store).unwrap_err();
     assert_eq!(error.fact("limit"), Some(crate::limits::STORE_MEMORY.name), "{error}");
     let web = store.events("web").open().unwrap();
-    assert_eq!(names(&web.list().page().unwrap().events), ["click"]);
+    assert_eq!(names(&web.list().page().unwrap().items), ["click"]);
     let segments = Records::of(&store).unwrap().file.read(|connection| {
         Ok(connection.query_row("select count(*) from segments", [], |row| row.get::<_, i64>(0)).unwrap())
     });

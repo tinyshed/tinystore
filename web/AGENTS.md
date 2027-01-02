@@ -12,8 +12,8 @@ Built: the landing page, a page for every file `docs/README.md` links, search, s
 charts, both themes and the looks a reader picks over them, the language switch, a markdown copy of each page,
 which links the other pages' copies and opens with a line saying where `llms.txt` is, `llms.txt`,
 also at `/.well-known/llms.txt`, `skill.md`, also at `/.well-known/agent-skills/tinystore/SKILL.md`
-beside the discovery index that lists it with its SHA-256: what TinyStore is, how each language
-installs it and the first examples of each engine's guide, whose calls the build checks,
+beside the discovery index that lists it with its SHA-256: it sends an agent to the skill of its
+language, `skill-<language>.md`, which is the file that language's package carries,
 a `robots.txt` whose `Content-Signal` lets the docs train a model, be searched and answer a question,
 `llms-full.txt`, the API pages with `llms-<language>.txt`, a page per release, the sitemap,
 and the server with its analytics. The docs

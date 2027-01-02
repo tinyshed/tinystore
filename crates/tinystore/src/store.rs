@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
     feature = "records",
     feature = "metrics",
     feature = "replication",
+    feature = "blobs",
     all(feature = "search", feature = "async")
 ))]
 use std::sync::Weak;
@@ -25,7 +26,7 @@ use crate::schedule::Scheduler;
 #[cfg(any(feature = "kv", feature = "jobs"))]
 use crate::sqlite::File as EngineFile;
 use crate::sync::lock;
-use crate::{Clock, Durability, Error, ErrorKind, Memory, Result, SystemClock};
+use crate::{Clock, Durability, Error, ErrorKind, Memory, Result, SystemClock, reasons};
 
 /// How a store opens.
 pub struct Options {
@@ -155,6 +156,7 @@ pub struct Store {
     feature = "sql",
     feature = "records",
     feature = "metrics",
+    feature = "blobs",
     feature = "replication",
     all(feature = "search", feature = "async")
 ))]
@@ -166,6 +168,7 @@ pub(crate) struct WeakStore(Weak<Inner>);
     feature = "sql",
     feature = "records",
     feature = "metrics",
+    feature = "blobs",
     feature = "replication",
     all(feature = "search", feature = "async")
 ))]
@@ -185,7 +188,7 @@ struct Inner {
     memory: Arc<Memory>,
     /// What ends the patience of the waits that hold no thread, as a
     /// reservation of memory an awaited call waits for.
-    #[cfg(feature = "async")]
+    #[cfg(any(feature = "async", feature = "sql"))]
     timer: Arc<crate::timer::Timer>,
     /// What the store measures of itself goes through, heard only when it
     /// was opened with `self_metrics`.
@@ -319,7 +322,7 @@ impl Store {
         let self_metrics = options.self_metrics.filter(|_| !beside);
         let probe = Arc::new(Probe::default());
         let limit = options.memory.unwrap_or(MEMORY);
-        #[cfg(feature = "async")]
+        #[cfg(any(feature = "async", feature = "sql"))]
         let timer = Arc::new(crate::timer::Timer::new());
         let inner = Inner {
             lock: Mutex::new(lock),
@@ -328,7 +331,7 @@ impl Store {
             memory: Memory::on(limit, Arc::clone(&timer)),
             #[cfg(not(feature = "async"))]
             memory: Memory::new(limit),
-            #[cfg(feature = "async")]
+            #[cfg(any(feature = "async", feature = "sql"))]
             timer,
             scheduler: Scheduler::new(options.background, Arc::clone(&probe)),
             probe,
@@ -681,8 +684,10 @@ impl Store {
     }
 
     /// What rings the deadlines of the waits that hold no thread, as an
-    /// awaited wait for an index to be ready looks again at its status.
-    #[cfg(all(feature = "async", feature = "search"))]
+    /// awaited wait for an index to be ready looks again at its status, a live
+    /// query waits for the commits right behind the first, and an awaited
+    /// update another write came before waits for its next try.
+    #[cfg(any(feature = "sql", all(feature = "async", any(feature = "search", feature = "kv"))))]
     pub(crate) fn timer(&self) -> &Arc<crate::timer::Timer> {
         &self.inner.timer
     }
@@ -753,6 +758,7 @@ impl Store {
         feature = "sql",
         feature = "records",
         feature = "metrics",
+        feature = "blobs",
         feature = "replication",
         all(feature = "jobs", feature = "async"),
         all(feature = "search", feature = "async")
@@ -783,7 +789,7 @@ impl Store {
     }
 
     /// What holds every file of the store still for a snapshot's moment.
-    #[cfg(feature = "backup")]
+    #[cfg(any(feature = "backup", feature = "sql"))]
     pub(crate) fn gate(&self) -> &crate::sqlite::Gate {
         &self.inner.gate
     }
@@ -810,9 +816,15 @@ impl Store {
         Ok(engine)
     }
 
+    /// Forgets an engine that closed before the store does.
+    #[cfg(feature = "sql")]
+    pub(crate) fn detach(&self, engine: &Arc<dyn Engine>) {
+        lock(&self.inner.engines).retain(|held| !Arc::ptr_eq(held, engine));
+    }
+
     pub(crate) fn refuse_when_closed(&self, what: &str) -> Result<()> {
         if self.inner.closed.load(Ordering::SeqCst) {
-            return Err(Error::closed(format!("{}: {what}", self.describe())));
+            return Err(reasons::STORE_CLOSED.error(format!("{}: {what}", self.describe())));
         }
         Ok(())
     }
@@ -894,7 +906,7 @@ impl Inner {
         #[cfg(any(feature = "kv", feature = "jobs"))]
         lock(&self.files).clear();
         // a reservation still waiting for memory is answered closed
-        #[cfg(feature = "async")]
+        #[cfg(any(feature = "async", feature = "sql"))]
         self.timer.stop();
         if let Some(held) = lock(&self.lock).take() {
             // while it is still held, so that no later holder's is removed
@@ -969,7 +981,7 @@ pub(crate) fn take_lock(dir: &Path) -> Result<File> {
         .map_err(|error| Error::io(what(), error))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::new(ErrorKind::InUse, held_by(dir, what()))),
+        Err(TryLockError::WouldBlock) => Err(reasons::STORE_IN_USE.error(held_by(dir, what()))),
         Err(TryLockError::Error(error)) => Err(Error::io(what(), error)),
     }
 }
@@ -1060,18 +1072,14 @@ fn held_by(dir: &Path, what: String) -> String {
     let Ok(serve) = fs::read_to_string(dir.join("server").join("SERVE")) else {
         let pid = fs::read_to_string(dir.join(HOLDER)).ok().and_then(|pid| pid.trim().parse::<u32>().ok());
         let pid = pid.map_or_else(String::new, |pid| format!(", pid {pid}"));
-        return format!(
-            "{what}: another store holds it{pid}; processes that share a directory reach it through one server, \
-             `tinystore serve`"
-        );
+        return format!("{what}: another store holds it{pid}");
     };
     let published: serde_json::Value = serde_json::from_str(&serve).unwrap_or_default();
     if published["embedded"] == true {
         let pid = &published["pid"];
         return format!("{what}: a program holds it inside its own process, pid {pid}");
     }
-    let dir = dir.display();
-    format!("{what}: a tinystore server holds it; connect to it, or stop it first with `tinystore stop {dir}`")
+    format!("{what}: a tinystore server holds it")
 }
 
 #[cfg(test)]
@@ -1134,7 +1142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path(), Options::default()).unwrap();
         let error = Store::open(dir.path(), Options::default()).unwrap_err().to_string();
-        assert!(error.contains(&format!("another store holds it, pid {};", std::process::id())), "{error}");
+        assert!(error.contains(&format!("another store holds it, pid {}", std::process::id())), "{error}");
         first.close().unwrap();
         assert!(!dir.path().join(HOLDER).exists());
     }
@@ -1168,7 +1176,7 @@ mod tests {
         let error = Store::open(dir.path(), Options::default()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InUse, "{error}");
         assert!(error.to_string().contains("a tinystore server holds it"), "{error}");
-        assert!(error.to_string().contains(&format!("tinystore stop {}", dir.path().display())), "{error}");
+        assert!(error.fix().is_some_and(|fix| fix.contains("tinystore stop")), "{error:?}");
         server.close().unwrap();
     }
 

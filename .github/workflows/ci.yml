@@ -209,6 +209,10 @@ jobs:
       - name: Contracts
         run: bun tools/contracts.ts
 
+      # the public names of each language, held to the budget in tools/surface.json
+      - name: Surface
+        run: bun tools/surface.ts
+
       - name: The Python SDK's lint and types
         working-directory: sdk/python
         run: |

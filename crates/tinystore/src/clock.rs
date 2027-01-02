@@ -62,6 +62,29 @@ impl fmt::Debug for TestClock {
     }
 }
 
+/// A moment a call names, a job's next run or a pause's end: a span from now,
+/// or a time.
+#[cfg(any(feature = "kv", feature = "jobs"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    After(Duration),
+    At(SystemTime),
+}
+
+#[cfg(any(feature = "kv", feature = "jobs"))]
+impl From<Duration> for When {
+    fn from(span: Duration) -> When {
+        When::After(span)
+    }
+}
+
+#[cfg(any(feature = "kv", feature = "jobs"))]
+impl From<SystemTime> for When {
+    fn from(time: SystemTime) -> When {
+        When::At(time)
+    }
+}
+
 /// Milliseconds since the Unix epoch; negative before it.
 pub fn unix_millis(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {

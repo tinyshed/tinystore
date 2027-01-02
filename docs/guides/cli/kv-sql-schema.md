@@ -61,6 +61,7 @@ command line does.
 ```sh
 tinystore sql ./data shop "select id, email, plan from users"
 tinystore sql ./data shop "select count(*) as n from users" --json
+tinystore sql ./data shop "delete from users where id = 7" --preview
 tinystore sql ./data shop "delete from users where id = 7" --write
 ```
 
@@ -82,13 +83,17 @@ id  email            plan
   write twice; there, a statement that gives rows back, a read or a
   `returning`, is refused. A program that opened the store `embedded` keeps
   its writer to itself: stop it, or write from it.
+- `--preview` runs the statement, prints every row that it would change, and
+  writes nothing, as [`db.preview`](../sql/undo.md#see-what-a-change-would-do)
+  does. It runs where `--write` would, and a cascade's or a trigger's rows are
+  in the list too.
 - `--json` gives one document, the rows by their columns' names.
 
 ## schema
 
 ```sh
 tinystore schema ./data          # the store's databases
-tinystore schema ./data shop     # a database's tables, columns and indexes
+tinystore schema ./data shop     # a database's tables, columns, indexes and logs
 ```
 
 ```text
@@ -97,7 +102,15 @@ CREATE TABLE users (id integer primary key, email text not null unique, plan tex
 CREATE TABLE orders (id integer primary key, user_id integer not null references users (id), total integer not null, …) strict;
 
 CREATE INDEX orders_by_user on orders (user_id, id);
+
+-- log activity, kept 30d
+
+-- changes of orders, kept 7d
 ```
+
+A [log](../sql/logs.md) and the [changes of a table](../sql/changes.md) are
+comments, so the output stays valid SQL. With `--json` they have the types
+`log` and `changes`.
 
 ## migrate
 
@@ -109,6 +122,38 @@ It applies the migrations the database has not applied, in one transaction,
 and checks the applied ones as opening the database from a program does: see
 [Migrations](../sql/migrations.md). No program may hold the directory
 meanwhile, so run it in a deploy before the program starts.
+
+```text
+● shop  applied 0003_orders_note.sql, 0004_refunds.sql
+  0003_orders_note.sql  2 ms
+  0004_refunds.sql      1.4 s
+```
+
+`--json` prints the same as one JSON document. To know these times before the
+deploy, run [rehearse](rehearse.md).
+
+### Take it back
+
+`--copies 2` keeps a copy of the database from before the migrations, as
+[`migrationCopies`](../sql/migrations.md#go-back-after-a-deploy) does in a
+program. `--take-back` takes the database back to the newest copy:
+
+```sh
+tinystore migrate ./data shop --take-back
+```
+
+```text
+● shop  to go back to its copy of 2 Jan 10:14:03, 3h ago
+  undone  0004_refunds.sql
+  lost    everything written in it since
+  orders  1204 rows now, 1180 rows then
+take it back? [y/N]
+```
+
+It asks only in a terminal. A script adds `--yes`, and without it nothing
+changes (contract CLI-19).
+
+### Redo drafts
 
 A draft, a migration named `….draft.sql`, applies in a transaction of its
 own once the database is copied. When a draft changed after it ran,

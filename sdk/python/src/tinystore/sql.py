@@ -20,51 +20,77 @@ import re
 import struct
 import sys
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast, overload
 
 from ._connection import Durability, check_durability, check_name, download, server_knows
-from ._handles import BoundStatement, Opener, Via, handle_on, via_link
+from ._handles import BoundStatement, Opener, Place, TakenIn, Via, handle_on, inside, place_of, via_link
+from ._openers import Openers
 from ._rows import SqlArg, SqlValue, cell_of, check_columns, named_values, reader, row_of, value_reader
 from ._session import ConnectionLostError
-from ._values import to_json, values_of
+from ._threads import awaited
+from ._time import ms
+from ._unawaited import Asked, noted, noting
+from ._values import to_json
 from ._wire.protocol import (
+    Empty,
     Handle,
     SqlBatch,
     SqlBatched,
     SqlColumns,
     SqlDescribed,
     SqlDone,
+    SqlDropFork,
+    SqlDropped,
+    SqlFork,
+    SqlLogDrop,
+    SqlLogOpen,
+    SqlMirror,
     SqlOpen,
     SqlQuery,
     SqlReader,
+    SqlRowChanges,
     SqlRows,
     SqlStatement,
+    SqlTableFollow,
+    SqlTableUnfollow,
+    SqlTrack,
     SqlTxAnswer,
     SqlTxCall,
     SqlTxOpen,
+    SqlUndo,
+    SqlUndoable,
+    SqlUndoId,
+    SqlUndone,
     methods,
 )
-from .blobs import S3, Files, FilesOptions, Size, Slot, TxSlot, WhenFull, files_open
-from .channels import Channel, TxChannel
-from .errors import InvalidError, OutcomeUnknownError, error_of
-from .jobs import Adding, Backoff, Concurrency, Dedupe, Gathered, Job, Queue, QueueOptions, Quiet, adding_in, open_queue
-from .kv import Bucket, Parts, bucket_open
+from .channels import Channel, TxChannel, sent_through
+from .errors import InvalidError, error_of, mistake
+from .jobs import Adding, Queue, adding_in
+from .logs import Log, LogLink, TableChanges, TxLog, keep_of
 from .records import Appending, Events, TxEvents, appending_in, events_open
 from .search import Fields, Hybrid, KeyboardLayout, TableIndex, Vectors, drop_index, index_open
+from .undo import Preview, RowChange, Undone, row_change_of, undone_of
 
 if TYPE_CHECKING:
     import os
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
     from ._connection import Connection, Idempotence, Link
+    from ._handles import Home
+    from ._live import Live, LiveLink
     from ._session import Stream
     from ._time import Duration
-    from .jobs import Worker
-    from .mirror import Mirror
-    from .query import Table
+    from .blobs import Files, Slot, TxSlot
+    from .jobs import TxQueue, Worker
+    from .kv import Bucket
+    from .mirror import Mirror, TxMirror
+    from .once import Once, TxOnce
+    from .query import Table, VisibleTable
+    from .sync.sql import SqlTx as SyncSqlTx
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +210,7 @@ type Statement = str | Sql | Template
 class Embeddable(Protocol):
     """Something that writes itself as SQL inside another piece: a table's query."""
 
-    def embedded(self) -> Sql: ...
+    def _embedded(self) -> Sql: ...
 
 
 def _is_template(value: object) -> bool:
@@ -387,14 +413,16 @@ def _piece(text: str, values: Sequence[Any]) -> Sql:
     if counted.named or counted.numbered:
         raise InvalidError(f"a piece of SQL takes its values at ? alone: {text}")
     if counted.positional != len(values):
-        raise InvalidError(f"{counted.positional} placeholders and {len(values)} values: each ? takes one value")
+        raise mistake(
+            "sql/placeholders", f"{counted.positional} placeholders and {len(values)} values: each ? takes one value"
+        )
     if not any(isinstance(value, Sql) or _embeddable(value) for value in values):
         return Sql(text, tuple(cell_of(value, f"value {at + 1}") for at, value in enumerate(values)))
     written = _split_at_placeholders(text, counted.positional)
     result = written[0]
     out: list[SqlArg] = []
     for at, value in enumerate(values):
-        inner = value if isinstance(value, Sql) else value.embedded() if _embeddable(value) else None
+        inner = value if isinstance(value, Sql) else value._embedded() if _embeddable(value) else None
         if inner is None:
             result += "?"
             out.append(cell_of(value, f"value {at + 1}"))
@@ -433,7 +461,7 @@ def _split_at_placeholders(text: str, count: int) -> list[str]:
 
 
 def _embeddable(value: object) -> bool:
-    return callable(getattr(value, "embedded", None))
+    return callable(getattr(value, "_embedded", None))
 
 
 def _template_piece(template: Any) -> Sql:
@@ -448,7 +476,7 @@ def _template_piece(template: Any) -> Sql:
             text += _ended(value.text)
             out.extend(value.values)
         elif _embeddable(value):
-            inner = value.embedded()
+            inner = value._embedded()
             text += inner.text
             out.extend(inner.values)
         else:
@@ -592,14 +620,19 @@ class Done:
 
 @dataclass(frozen=True, slots=True)
 class Column:
-    """A column a statement answers: its name, and the type its table declares for it.
-
-    The type is SQLite's, ``INTEGER`` or ``varchar(80)``, where the column is
-    a table's own, and None for an expression.
-    """
+    """A column a statement answers."""
 
     name: str
+    """its name as the statement's rows name it"""
     type: str | None = None
+    """the type its table declares for it, as SQLite keeps it, ``INTEGER`` or ``varchar(80)``; None for an expression"""
+    nullable: bool | None = None
+    """whether a row may hold None there: False where none can, True where the table's column takes it or the
+    statement may make it, as a left join that finds no row does, and None where the statement does not tell"""
+    table: str | None = None
+    """the table whose own column it is, through any view or subquery; None for an expression"""
+    column: str | None = None
+    """the column of that table, whatever the statement calls it"""
 
 
 def _done_of(done: Mapping[str, Any]) -> Done:
@@ -670,6 +703,11 @@ class Runner(Protocol):
     @property
     def label(self) -> str: ...
 
+    @property
+    def asked(self) -> Asked | None:
+        """The calls a transaction's function made; None for a database itself."""
+        ...
+
     async def rows(self, statement: Sql, want: Want) -> Answered: ...
 
     async def exec_piece(self, statement: Sql) -> Done: ...
@@ -677,6 +715,20 @@ class Runner(Protocol):
     def each_piece(
         self, statement: Sql, order: list[Ordered] | None = None
     ) -> AsyncIterator[dict[str, SqlValue]] | None: ...
+
+    def track(self, table: str, version: str, history: Keeping | None) -> None: ...
+
+    def ruled(self) -> set[str]:
+        """The tables a handle gave a rule of who sees their rows: a join that names one alone is refused."""
+        ...
+
+    async def in_tx[R](self, fn: Callable[[Runner], Awaitable[R]]) -> R:
+        """Runs fn in a transaction: one of its own, or the one this is."""
+        ...
+
+    def live_link(self) -> LiveLink | None:
+        """What a live query asks through; None in a transaction, which it would outlive."""
+        ...
 
 
 class Ordered(TypedDict):
@@ -720,7 +772,7 @@ def _split(first: Any, rest: tuple[Any, ...]) -> tuple[Any, Any, tuple[Any, ...]
 class _Running:
     """A transaction whose function is running."""
 
-    database: Database
+    database: _DatabaseFile
     ended: bool = False
     """set once the function returned or raised: what it left running is outside the transaction"""
 
@@ -756,18 +808,426 @@ async def open_database(
     migrations: Migrations | None,
     durability: Durability | None,
     backup: bool = True,
+    migration_copies: int = 0,
 ) -> Database:
     """Opens a database by its name, its migrations applied and checked before it returns."""
     check_name(name, "database")
     check_durability(durability, f"sql {name}")
     files = None if migrations is None else await _migration_files(migrations)
-    opener = SqlOpen.encode(name=name, migrations=files, durability=durability, backup=None if backup else False)
+    if migration_copies < 0:
+        raise InvalidError(f"sql {name}: migration_copies {migration_copies}: a count, 0 or more")
+    opener = SqlOpen.encode(
+        name=name,
+        migrations=files,
+        durability=durability,
+        backup=None if backup else False,
+        # left out for none, which an older server takes too
+        migration_copies=migration_copies or None,
+    )
     db = Database(link, workers, name, opener)
-    await link.run("read", db.handle)
+    await link.run("read", db._file.handle)  # pyright: ignore[reportPrivateUsage]
     return db
 
 
-class Database:
+@noted
+class Statements:
+    """What reads a statement's rows: a database, several read together, or a transaction."""
+
+    def __init__(self, runner: Runner) -> None:
+        self._runner = runner
+
+    @overload
+    async def all[T](self, of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
+    @overload
+    async def all(self, statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
+    async def all(self, first: Any, /, *rest: Any) -> list[Any]:
+        """Every row a statement gives: ``await db.all(Note, "select * from notes where author_id = ?", user_id)``."""
+        of, statement, values = _split(first, rest)
+        return await _all(self._runner, of, statement_of(statement, values))
+
+    @overload
+    async def one[T](self, of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
+    @overload
+    async def one(self, statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
+    async def one(self, first: Any, /, *rest: Any) -> Any:
+        """The one row a statement gives, or None; two are InvalidError, and a write that gave them rolls back."""
+        of, statement, values = _split(first, rest)
+        return await _one(self._runner, of, statement_of(statement, values))
+
+    @overload
+    async def scalar[T](self, of: type[T], statement: Statement, /, *values: Any) -> T: ...
+    @overload
+    async def scalar(self, statement: Statement, /, *values: Any) -> Any: ...
+    async def scalar(self, first: Any, /, *rest: Any) -> Any:
+        """The one value of the one row a statement gives, as count(*) does; None as SQL answers it."""
+        of, statement, values = _split(first, rest)
+        return await _scalar(self._runner, of, statement_of(statement, values))
+
+
+class Reading(Statements):
+    """What a database and several read together read outside a transaction alone."""
+
+    def __init__(self, file: _DatabaseFile) -> None:
+        Statements.__init__(self, file)
+        self._file = file
+
+    async def describe(self, statement: Statement, /, *values: Any) -> list[Column]:
+        """The columns a statement answers, in its order, whether or not it answers a row.
+
+        The server compiles it and runs nothing: the values of its ``?``s are
+        not read and may be left out. A statement that writes is InvalidError.
+
+            columns = await db.describe("select id, title from notes where author_id = ?")
+            # [Column(name='id', type='TEXT', nullable=False, table='notes', column='id'), …]
+        """
+        # text alone is described as it is, its ?s without values
+        is_text = isinstance(statement, str) and not values and not _is_template(statement)
+        piece = Sql(cast("str", statement), ()) if is_text else statement_of(statement, values)
+
+        def body(handle: int) -> bytes:
+            return SqlStatement.encode(handle=handle, text=piece.text, values=list(piece.values))
+
+        described = SqlDescribed.decode(await self._file.ask("a read", "sql.describe", body, "read"))
+        return [
+            Column(
+                column.get("name", ""),
+                column.get("declared"),
+                column.get("nullable"),
+                column.get("table"),
+                column.get("column"),
+            )
+            for column in described.get("columns", [])
+        ]
+
+    async def columns(self, statement: Statement, /, *values: Any) -> dict[str, list[Any]]:
+        """What ``all`` gives, by its columns: a list a column, by the column's name.
+
+        For rows by the thousand, a chart's points: they come faster, and
+        nobody turns rows into columns after.
+        """
+        piece = statement_of(statement, values)
+
+        def body(handle: int) -> bytes:
+            return SqlStatement.encode(handle=handle, text=piece.text, values=list(piece.values))
+
+        return _columns_of(await self._file.answered(piece, methods["sql.columns"], body))
+
+    @overload
+    def each[T](self, of: type[T], statement: Statement, /, *values: Any) -> AsyncIterator[T]: ...
+    @overload
+    def each(self, statement: Statement, /, *values: Any) -> AsyncIterator[dict[str, Any]]: ...
+    def each(self, first: Any, /, *rest: Any) -> AsyncIterator[Any]:
+        """The rows a statement gives, one at a time as their parts arrive.
+
+        An export holds a part, not every row, however many there are. The
+        server reads them a part at a time from one snapshot, which lasts five
+        seconds at most: a walk that takes longer fails ``limit``, and is read
+        a page at a time with a table's ``list``, or ordered by its key with a
+        table's ``each``, which reads on past it.
+        """
+        of, statement, values = _split(first, rest)
+        piece = statement_of(statement, values)
+        read = reader(of)
+
+        async def rows() -> AsyncIterator[Any]:
+            async for row in self._file.each_piece(piece):
+                yield read(row)
+
+        return rows()
+
+
+@noted
+class Writing(Statements):
+    """What a database and its transaction both write by: a statement, or a table's calls."""
+
+    @overload
+    def table[T](
+        self,
+        name: str,
+        of: type[T],
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
+    ) -> Table[T]: ...
+    @overload
+    def table[T, W](
+        self,
+        name: str,
+        of: type[T],
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
+        visible: Callable[[W], Condition],
+    ) -> VisibleTable[T, W]: ...
+    @overload
+    def table(
+        self,
+        name: str,
+        of: None = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
+    ) -> Table[dict[str, Any]]: ...
+    @overload
+    def table[W](
+        self,
+        name: str,
+        of: None = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
+        visible: Callable[[W], Condition],
+    ) -> VisibleTable[dict[str, Any], W]: ...
+    def table(
+        self,
+        name: str,
+        of: Any = None,
+        *,
+        deleted: str | Mark | None = None,
+        version: str | None = None,
+        history: History | None = None,
+        visible: Callable[[Any], Condition] | None = None,
+    ) -> Table[Any] | VisibleTable[Any, Any]:
+        """A table of the database, typed where it opens: its rows' inserts and upserts, and queries.
+
+        It costs nothing until its first call; open each once, in the module
+        that owns it: ``notes = db.table("notes", Note)``. ``deleted`` and
+        ``version`` name the columns that mark a deleted row and count a row's
+        versions: ``db.table("tasks", Task, deleted="deleted_at", version="version")``.
+        A delete marks with the store's clock, in milliseconds, or seconds
+        with ``deleted=sql.Mark("deleted_at", unit="s")``. ``history`` keeps
+        each row as it was before an edit of the handle changed it, in a table
+        beside this one: ``history=sql.History("tasks_history", keep=50)``.
+
+        ``visible`` is a rule of who sees which rows, a condition written for
+        who asks. The table then reads and writes nothing until it is told who
+        does, ``pages.for_(viewer)``, or that nobody in particular does,
+        ``pages.unscoped()``: see ``VisibleTable``.
+        """
+        from .query import Table, VisibleTable
+
+        table = Table[Any](self._runner, name, of, deleted=deleted, version=version, history=history)
+        return table if visible is None else VisibleTable(table, visible)
+
+    async def exec(self, statement: Statement, /, *values: Any) -> Done:
+        """Runs a write once it is durable; writes from many callers share a commit, each failing alone."""
+        return await self._runner.exec_piece(statement_of(statement, values))
+
+
+class _DatabaseFile:
+    """A database's file as the SDK's modules reach it: what ``Database`` and every handle kept in the file stand on."""
+
+    asked = None
+
+    def __init__(self, link: Link, name: str, opener: Opener, open_method: int | None = None) -> None:
+        self.name = name
+        self._open_method = methods["sql.open"] if open_method is None else open_method
+        self.label = f"sql {name}"
+        self.link = link
+        self._opener = opener
+        self._guests: dict[tuple[int, bytes], tuple[int, Opener]] = {}
+        """the buckets and queues kept in the file, by their open: a transaction opens them first"""
+        self._tracked: dict[str, dict[str, Any]] = {}
+        """what the database's tables declared, each once"""
+        self._ruled: set[str] = set()
+        """the tables a handle gave a rule of who sees their rows"""
+        self._told: weakref.WeakKeyDictionary[Connection, int] = weakref.WeakKeyDictionary()
+        """how many of them each connection was told of"""
+
+    async def handle(self, connection: Connection) -> int:
+        handle = await handle_on(connection, self._open_method, self._opener)
+        count = len(self._tracked)
+        if self._told.get(connection, 0) < count and server_knows(connection, "track"):
+            tables = list(self._tracked.values())
+            await connection.session.call(methods["sql.track"], SqlTrack.encode(handle=handle, tables=tables))
+            self._told[connection] = count
+        return handle
+
+    def track(self, table: str, version: str, history: Keeping | None) -> None:
+        """Keeps what a table's handle declares, which the next call tells the store.
+
+        It then stands for every write of the table, whoever makes it.
+        """
+        self._tracked[repr((table, version, history))] = {"table": table, "version": version, "history": history}
+
+    def ruled(self) -> set[str]:
+        return self._ruled
+
+    def keep(self, method: int, body: bytes, make: Callable[[Connection], Awaitable[bytes]]) -> Opener:
+        kept = self._guests.get((method, body))
+        if kept is not None:
+            return kept[1]
+        self._guests[(method, body)] = (method, make)
+        return make
+
+    def via(self, what: str) -> Via:
+        return _GuardedVia(self, what, via_link(self.link))
+
+    def refuse_around(self, what: str) -> None:
+        """Refuses a call made around the database's transaction from inside its function.
+
+        It would wait for the writer the transaction holds until the store
+        rolled the transaction back, and then commit alone.
+        """
+        if any(each.database is self and not each.ended for each in _running.get()):
+            raise mistake(
+                "tx/bypassed",
+                f"{self.label}: {what}: made around the database's transaction from inside it, where it would "
+                "wait for the writer the transaction holds",
+            )
+
+    def live_link(self) -> LiveLink:
+        from ._live import LiveLink
+
+        return LiveLink(self, self.link)
+
+    async def ask(
+        self, what: str, method: str, body: Callable[[int], bytes], idempotence: Idempotence = "write"
+    ) -> bytes:
+        """Makes a call on the database, refused as ``what`` from inside its own transaction."""
+        self.refuse_around(what)
+
+        async def attempt(connection: Connection) -> bytes:
+            return await connection.session.call(methods[method], body(await self.handle(connection)))
+
+        return await self.link.run(idempotence, attempt)
+
+    async def in_tx[R](self, fn: Callable[[Runner], Awaitable[R]]) -> R:
+        async with self.transaction() as tx:
+            return await fn(tx)
+
+    @contextlib.asynccontextmanager
+    async def transaction(self, *, preview: bool = False) -> AsyncGenerator[_TxCalls]:
+        """A transaction for a block: its end commits, unless it is a preview, and an exception rolls back."""
+        self.refuse_around("a preview" if preview else "a transaction")
+        connection = await self.link.connection()
+        handle = await self.handle(connection)
+        guests = await self._open_guests(connection)
+        # left out of a transaction, which a server before 0.16 runs still
+        opened = SqlTxOpen.encode(handle=handle, preview=preview or None)
+        stream = await connection.session.open(methods["sql.tx"], opened, False)
+        await stream.next()
+        tx = _TxCalls(stream, self, connection, guests)
+        inside = _Running(self)
+        token = _running.set((*_running.get(), inside))
+        try:
+            yield tx
+            tx.asked.refuse_unawaited(self.label)
+        except BaseException:
+            inside.ended = tx.ended = True
+            with contextlib.suppress(Exception):
+                await tx.end(False)
+            raise
+        finally:
+            inside.ended = tx.ended = True
+            _running.reset(token)
+        await tx.end(not preview)
+
+    async def _open_guests(self, connection: Connection) -> dict[int, BaseException | None]:
+        """Opens on connection the buckets and queues kept in the file, before a transaction holds its writer.
+
+        A first open writes the file, and would wait for the writer the
+        transaction holds. One that fails is told when the transaction takes
+        it in.
+        """
+        kept = list(self._guests.values())
+        settled = await asyncio.gather(
+            *(handle_on(connection, method, opener) for method, opener in kept), return_exceptions=True
+        )
+        return {
+            id(opener): outcome if isinstance(outcome, BaseException) else None
+            for (_, opener), outcome in zip(kept, settled, strict=True)
+        }
+
+    async def rows(self, statement: Sql, want: Want) -> Answered:
+        def body(handle: int) -> bytes:
+            values = list(statement.values)
+            return SqlQuery.encode(
+                handle=handle, text=statement.text, values=values, want=want, history=statement.history
+            )
+
+        return _joined(await self.answered(statement, methods["sql.query"], body))
+
+    async def exec_piece(self, statement: Sql) -> Done:
+        self.refuse_around("a write")
+
+        async def attempt(connection: Connection) -> bytes:
+            handle = await self.handle(connection)
+            body = SqlStatement.encode(handle=handle, **_stamped(statement, server_knows(connection, "now")))
+            return await connection.session.call(methods["sql.exec"], body)
+
+        return _done_of(SqlDone.decode(await self.link.run("write", attempt)))
+
+    def each_piece(self, statement: Sql, order: list[Ordered] | None = None) -> AsyncIterator[dict[str, SqlValue]]:
+        return self._each(statement, order)
+
+    async def _each(self, statement: Sql, order: list[Ordered] | None = None) -> AsyncIterator[dict[str, SqlValue]]:
+        """A statement's rows as the server reads them, a part at a time from one snapshot.
+
+        Ordered by ``order``, a unique column last, the server reads on past
+        the snapshot's five seconds after the last row it sent.
+        """
+        self.refuse_around("a read")
+        connection = await self.link.connection()
+        handle = await self.handle(connection)
+        values = list(statement.values)
+        body = SqlQuery.encode(handle=handle, text=statement.text, values=values, want="each", order=order)
+        stream = await connection.session.open(methods["sql.query"], body, True)
+        unfollow = self.link.follow(stream)
+        try:
+            head = await stream.next()
+            if head.end:
+                whole = _joined([head.body])
+                check_columns(whole.columns)
+                for values in whole.rows:
+                    yield row_of(whole.columns, values)
+                return
+            columns: list[str] = []
+            while True:
+                event = await stream.next()
+                stream.consumed(len(event.body))
+                part = _joined([event.body])
+                if not columns:
+                    columns = part.columns
+                    check_columns(columns)
+                for values in part.rows:
+                    yield row_of(columns, values)
+                if event.end:
+                    return
+        finally:
+            stream.cancel()
+            unfollow()
+
+    async def answered(self, statement: Sql, method: int, asked: Callable[[int], bytes]) -> list[bytes]:
+        """The parts of a statement's answer: a read may be asked again of another connection, a write not."""
+        self.refuse_around("a statement")
+        idempotence: Idempotence = "write" if _may_write(statement.text) else "read"
+
+        async def attempt(connection: Connection) -> list[bytes]:
+            downloaded = await download(connection, method, asked(await self.handle(connection)))
+            return [*downloaded.items, downloaded.trailer]
+
+        return await self.link.run(idempotence, attempt)
+
+
+class _ReadTogether(_DatabaseFile):
+    """Several databases as one connection reads them."""
+
+    def __init__(self, link: Link, name: str, opener: Opener, files: list[_DatabaseFile]) -> None:
+        super().__init__(link, name, opener, methods["sql.reader"])
+        self._files = files
+
+    def refuse_around(self, what: str) -> None:
+        """Refuses a read inside a transaction of one of them, whose writes it would not see."""
+        for file in self._files:
+            file.refuse_around("a read of several databases")
+
+
+class Database(Reading, Writing, Openers):
     """An application's database: ``await store.database("app", migrations=...)``.
 
     The verb says what comes back: all the rows, one or none, one value, or
@@ -775,28 +1235,11 @@ class Database:
     verb and runs on the writer, its rows given once it is durable.
     """
 
-    def __init__(
-        self, link: Link, workers: set[Worker], name: str, opener: Opener, open_method: int | None = None
-    ) -> None:
+    def __init__(self, link: Link, workers: set[Worker], name: str, opener: Opener) -> None:
         self.name = name
-        self._open_method = methods["sql.open"] if open_method is None else open_method
-        self._label = f"sql {name}"
-        self._link = link
-        self._workers = workers
-        self._opener = opener
-        self._guests: dict[tuple[int, bytes], tuple[int, Opener]] = {}
-        """the buckets and queues kept in the file, by their open: a transaction opens them first"""
-
-    @property
-    def label(self) -> str:
-        return self._label
-
-    async def handle(self, connection: Connection) -> int:
-        return await handle_on(connection, self._open_method, self._opener)
-
-    def reached_by(self, link: Link) -> bool:
-        """Whether the database is one of the store the link reaches."""
-        return self._link is link
+        file = _DatabaseFile(link, name, opener)
+        Reading.__init__(self, file)
+        Openers.__init__(self, link, workers, file)
 
     def statement(self, statement: Statement, /, *values: Any) -> BoundStatement:
         """A statement bound to this database, for a stream's where: it keeps a key to its one column's values.
@@ -807,110 +1250,7 @@ class Database:
             await events.count(since="1d", where={"userId": teachers})
         """
         piece = statement_of(statement, values)
-        return BoundStatement(self, piece.text, piece.values)
-
-    def keep(self, method: int, body: bytes, make: Callable[[Connection], Awaitable[bytes]]) -> Opener:
-        kept = self._guests.get((method, body))
-        if kept is not None:
-            return kept[1]
-        self._guests[(method, body)] = (method, make)
-        return make
-
-    def via(self, what: str) -> Via:
-        return _GuardedVia(self, what, via_link(self._link))
-
-    def refuse_around(self, what: str) -> None:
-        """Refuses a call made around the database's transaction from inside its function.
-
-        It would wait for the writer the transaction holds until the store
-        rolled the transaction back, and then commit alone.
-        """
-        if any(each.database is self and not each.ended for each in _running.get()):
-            raise InvalidError(
-                f"{self._label}: {what}: made around the database's transaction from inside it, where it would "
-                "wait for the writer the transaction holds: make it through the transaction, as tx.exec or "
-                "tx.with_(queue).add"
-            )
-
-    @overload
-    def bucket[T](
-        self,
-        name: str,
-        of: type[T],
-        *,
-        ttl: Duration | None = None,
-        idle: Duration | None = None,
-        encrypted: bool = False,
-    ) -> Bucket[T]: ...
-    @overload
-    def bucket(
-        self,
-        name: str,
-        of: None = None,
-        *,
-        ttl: Duration | None = None,
-        idle: Duration | None = None,
-        encrypted: bool = False,
-    ) -> Bucket[Any]: ...
-    def bucket(
-        self,
-        name: str,
-        of: Any = None,
-        *,
-        ttl: Duration | None = None,
-        idle: Duration | None = None,
-        encrypted: bool = False,
-    ) -> Bucket[Any]:
-        """A bucket of values by key kept in this database's file, beside its tables.
-
-        The same calls as ``store.bucket``'s, and its writes commit with the
-        rows in ``db.tx``, through ``tx.with_(bucket)``::
-
-            sessions = db.bucket("sessions", Session, idle="30d")
-        """
-        body = bucket_open(name, ttl, idle, encrypted, None)
-
-        async def make(connection: Connection) -> bytes:
-            return bucket_open(name, ttl, idle, encrypted, await self.handle(connection))
-
-        opener = self.keep(methods["kv.bucket.open"], body, make)
-        parts = Parts(self._link, name, opener, "kv.bucket.open", (), values_of(of), self)
-        return Bucket(parts, self.via(f"kv bucket {name}"))
-
-    def files(
-        self,
-        name: str,
-        *,
-        ttl: Duration | None = None,
-        idle: Duration | None = None,
-        max_file_size: Size | None = None,
-        max_size: Size | None = None,
-        when_full: WhenFull | None = None,
-        max_folder_size: Size | None = None,
-        s3: S3 | None = None,
-    ) -> Files:
-        """A set of files kept in this database's file, as ``store.files`` keeps one in blobs.db.
-
-        The same calls, and its writes commit with the rows in ``db.tx``,
-        through ``tx.with_(files)``. A file's bytes past 16 KiB lie in the
-        folder beside the database's file::
-
-            packages = db.files("packages", max_file_size="10MiB")
-            pages = cache.files("pages", idle="30d", max_size="512MiB")
-
-        ``max_folder_size`` is the most each folder directly in the set may
-        hold, its files and its slots together, for writes through this
-        handle: past it a write is LimitError and removes nothing. ``s3``
-        keeps the files' bytes in a bucket, their rows here as ever.
-        """
-        options = FilesOptions(ttl, idle, max_file_size, max_size, when_full, max_folder_size, s3)
-        body = files_open(name, options)
-
-        async def make(connection: Connection) -> bytes:
-            return files_open(name, options, await self.handle(connection))
-
-        opener = self.keep(methods["blobs.open"], body, make)
-        return Files(self._link, name, opener, (), self)
+        return BoundStatement(self._file, piece.text, piece.values)
 
     def events(self, stream: str, *, keep: Duration | None = None) -> Events:
         """The store's stream of events, opened through this database.
@@ -924,12 +1264,8 @@ class Database:
 
             audit = db.events("audit")
         """
-        body = events_open(stream, keep)
-
-        async def make(connection: Connection) -> bytes:
-            return events_open(stream, keep, await self.handle(connection))
-
-        return Events(self._link, stream, self.keep(methods["records.open"], body, make), self)
+        opener = self._opener("records.open", lambda database: events_open(stream, keep, database))
+        return Events(self._link, stream, opener, self._file)
 
     @overload
     def search_index[T](
@@ -1002,163 +1338,87 @@ class Database:
             "table": table,
             "key": key,
         }
-        body = index_open(name, **settings)
-
-        async def make(connection: Connection) -> bytes:
-            return index_open(name, **settings, database=await self.handle(connection))
-
-        opener = self.keep(methods["search.open"], body, make)
-        return TableIndex(self._link, self.via(f"index {name}"), name, opener, of)
+        opener = self._opener("search.open", lambda database: index_open(name, **settings, database=database))
+        return TableIndex(self._link, self._file.via(f"index {name}"), name, opener, of)
 
     async def drop_search_index(self, name: str) -> bool:
         """Drops a table's index this database keeps, its triggers off the table; says whether there was one."""
-        return await drop_index(self._link, name, self.handle)
+        return await drop_index(self._link, name, self._file.handle)
 
     @overload
-    def queue[T](
-        self,
-        name: str,
-        of: type[T],
-        *,
-        attempts: int | None = None,
-        backoff: Backoff | None = None,
-        timeout: Duration | None = None,
-        concurrency: int | Concurrency | None = None,
-        rate: str | None = None,
-        dedupe: Duration | Dedupe | None = None,
-        keep: Duration | None = None,
-        max_waiting: int | None = None,
-        group_rate: str | None = None,
-        quiet: Quiet | None = None,
-    ) -> Queue[T]: ...
+    def live[T](self, of: type[T], statement: Statement, /, *values: Any) -> Live[T]: ...
     @overload
-    def queue(
-        self,
-        name: str,
-        of: None = None,
-        *,
-        attempts: int | None = None,
-        backoff: Backoff | None = None,
-        timeout: Duration | None = None,
-        concurrency: int | Concurrency | None = None,
-        rate: str | None = None,
-        dedupe: Duration | Dedupe | None = None,
-        keep: Duration | None = None,
-        max_waiting: int | None = None,
-        group_rate: str | None = None,
-        quiet: Quiet | None = None,
-    ) -> Queue[Any]: ...
-    def queue(
-        self,
-        name: str,
-        of: Any = None,
-        *,
-        attempts: int | None = None,
-        backoff: Backoff | None = None,
-        timeout: Duration | None = None,
-        concurrency: int | Concurrency | None = None,
-        rate: str | None = None,
-        dedupe: Duration | Dedupe | None = None,
-        keep: Duration | None = None,
-        max_waiting: int | None = None,
-        group_rate: str | None = None,
-        quiet: Quiet | None = None,
-    ) -> Queue[Any]:
-        """A queue of jobs kept in this database's file, as ``store.queue`` keeps one in jobs.db.
+    def live(self, statement: Statement, /, *values: Any) -> Live[dict[str, Any]]: ...
+    def live(self, first: Any, /, *rest: Any) -> Live[Any]:
+        """A query whose answer can be asked about later: its ``read`` gives the rows with a tag.
 
-        The same calls and workers, and its jobs commit with the rows in
-        ``db.tx``, through ``tx.with_(queue)``. It shares the database's
-        writer, which is the point and its cost.
+        ``is_current`` says whether a tag's answer stands, and ``changes``
+        waits for what changes of it, whoever wrote.
+
+            tree = db.live(Page, "select id, title from pages where space = ? order by id", space)
+            seen = await tree.read()
         """
-        options = QueueOptions(
-            attempts, backoff, timeout, concurrency, rate, dedupe, keep, max_waiting, group_rate, quiet
+        from ._live import Live, rows_as
+
+        of, statement, values = _split(first, rest)
+        return Live(self._file.live_link(), statement_of(statement, values), rows_as(of))
+
+    @overload
+    def log[T](self, name: str, of: type[T], *, keep: Duration | None = None) -> Log[T]: ...
+    @overload
+    def log(self, name: str, of: None = None, *, keep: Duration | None = None) -> Log[Any]: ...
+    def log(self, name: str, of: Any = None, *, keep: Duration | None = None) -> Log[Any]:
+        """A log of values by key kept in this database's file.
+
+        Entries are appended and never changed, each key numbers its own 1, 2,
+        3 … with no hole, and a reader follows one from any number on. Inside
+        ``db.tx`` an append commits with the rows, through
+        ``tx.with_(edits)``. A value is kept as JSON, and bytes as they are.
+        ``keep`` is how long the log keeps an entry, for ever until an open
+        says::
+
+            edits = db.log("edits", Edit, keep="30d")
+            seq = await edits.append(page_id, edit)
+            async for e in edits.tail(page_id, after=seq):
+                show(e)
+        """
+        kept = keep_of(keep)
+
+        opener = self._opener(
+            "sql.log.open", lambda database: SqlLogOpen.encode(handle=database or 0, log=name, keep=kept)
         )
-        return open_queue(self._link, self._workers, name, of, options, self)
+        return Log(LogLink(self._file, self._link, "a log"), name, opener, of)
 
-    @overload
-    async def all[T](self, of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
-    @overload
-    async def all(self, statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
-    async def all(self, first: Any, /, *rest: Any) -> list[Any]:
-        """Every row a statement gives: ``await db.all(Note, "select * from notes where author_id = ?", user_id)``."""
-        of, statement, values = _split(first, rest)
-        return await _all(self, of, statement_of(statement, values))
+    async def drop_log(self, name: str) -> bool:
+        """Drops the log ``name`` with every entry of it; says whether there was one."""
+        return await self._dropped("sql.log.drop", lambda handle: SqlLogDrop.encode(handle=handle, log=name))
 
-    @overload
-    async def one[T](self, of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
-    @overload
-    async def one(self, statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
-    async def one(self, first: Any, /, *rest: Any) -> Any:
-        """The one row a statement gives, or None; two are InvalidError, and a write that gave them rolls back."""
-        of, statement, values = _split(first, rest)
-        return await _one(self, of, statement_of(statement, values))
+    def changes(self, table: str, *, keep: Duration | None = None) -> TableChanges:
+        """Every row written of a table from the first read of this on, kept.
 
-    @overload
-    async def scalar[T](self, of: type[T], statement: Statement, /, *values: Any) -> T: ...
-    @overload
-    async def scalar(self, statement: Statement, /, *values: Any) -> Any: ...
-    async def scalar(self, first: Any, /, *rest: Any) -> Any:
-        """The one value of the one row a statement gives, as count(*) does; None as SQL answers it."""
-        of, statement, values = _split(first, rest)
-        return await _scalar(self, of, statement_of(statement, values))
+        What happened to it and its primary key, in the order of the commits,
+        by any statement, batch, trigger, cascade or process. It puts three
+        triggers on the table, which stay until ``drop_changes``::
 
-    async def describe(self, statement: Statement, /, *values: Any) -> list[Column]:
-        """The columns a statement answers, in its order, whether or not it answers a row.
-
-        The server compiles it and runs nothing: the values of its ``?``s are
-        not read and may be left out. A statement that writes is InvalidError.
-
-            columns = await db.describe("select id, title from notes where author_id = ?")
-            # [Column(name='id', type='TEXT'), Column(name='title', type='TEXT')]
+            orders = db.changes("orders", keep="7d")
+            async for change in orders.tail(after=cursor):
+                ...  # change.seq, change.op, change.key
         """
-        self.refuse_around("a read")
-        # text alone is described as it is, its ?s without values
-        is_text = isinstance(statement, str) and not values and not _is_template(statement)
-        piece = Sql(cast("str", statement), ()) if is_text else statement_of(statement, values)
+        kept = keep_of(keep)
 
-        async def attempt(connection: Connection) -> bytes:
-            handle = await self.handle(connection)
-            body = SqlStatement.encode(handle=handle, text=piece.text, values=list(piece.values))
-            return await connection.session.call(methods["sql.describe"], body)
+        async def make(connection: Connection) -> bytes:
+            return SqlTableFollow.encode(handle=await self._file.handle(connection), table=table, keep=kept)
 
-        described = SqlDescribed.decode(await self._link.run("read", attempt))
-        return [Column(column.get("name", ""), column.get("declared")) for column in described.get("columns", [])]
+        return TableChanges(LogLink(self._file, self._link, "a table's changes"), table, make)
 
-    async def columns(self, statement: Statement, /, *values: Any) -> dict[str, list[Any]]:
-        """What ``all`` gives, by its columns: a list a column, by the column's name.
+    async def drop_changes(self, table: str) -> bool:
+        """Takes the triggers of ``changes`` off a table and forgets its changes; says whether there were any."""
+        return await self._dropped(
+            "sql.table.unfollow", lambda handle: SqlTableUnfollow.encode(handle=handle, table=table)
+        )
 
-        For rows by the thousand, a chart's points: they come faster, and
-        nobody turns rows into columns after.
-        """
-        piece = statement_of(statement, values)
-
-        def body(handle: int) -> bytes:
-            return SqlStatement.encode(handle=handle, text=piece.text, values=list(piece.values))
-
-        return _columns_of(await self._answered(piece, methods["sql.columns"], body))
-
-    @overload
-    def each[T](self, of: type[T], statement: Statement, /, *values: Any) -> AsyncIterator[T]: ...
-    @overload
-    def each(self, statement: Statement, /, *values: Any) -> AsyncIterator[dict[str, Any]]: ...
-    def each(self, first: Any, /, *rest: Any) -> AsyncIterator[Any]:
-        """The rows a statement gives, one at a time as their parts arrive.
-
-        An export holds a part, not every row, however many there are. The
-        server reads them a part at a time from one snapshot, which lasts five
-        seconds at most: a walk that takes longer fails ``limit``, and is read
-        a page at a time with a table's ``list``, or ordered by its key with a
-        table's ``each``, which reads on past it.
-        """
-        of, statement, values = _split(first, rest)
-        piece = statement_of(statement, values)
-        read = reader(of)
-
-        async def rows() -> AsyncIterator[Any]:
-            async for row in self._each(piece):
-                yield read(row)
-
-        return rows()
+    async def _dropped(self, method: str, body: Callable[[int], bytes]) -> bool:
+        return SqlDropped.decode(await self._file.ask("a drop", method, body)).get("dropped", False)
 
     @overload
     def mirror[T](
@@ -1204,71 +1464,25 @@ class Database:
 
         mark = mark_of(gone, "a mirror's gone option")
 
-        async def call(body: Callable[[int], bytes]) -> bytes:
-            self.refuse_around(f"mirror {table}")
+        async def call(method: str, asked: dict[str, Any]) -> list[bytes]:
+            self._file.refuse_around(f"mirror {table}")
 
-            async def attempt(connection: Connection) -> bytes:
-                return await connection.session.call(methods["sql.mirror"], body(await self.handle(connection)))
+            async def attempt(connection: Connection) -> list[bytes]:
+                body = SqlMirror.encode(handle=await self._file.handle(connection), **asked)
+                downloaded = await download(connection, methods[method], body)
+                return [*downloaded.items, downloaded.trailer]
 
-            return await self._link.run("write", attempt)
+            return await self._link.run("write" if method == "sql.mirror" else "read", attempt)
 
         # a run is its connection's: every call of it goes on the one it began on, never again on another
         async def begin(body: Callable[[int], bytes]) -> tuple[int, Connection]:
-            self.refuse_around(f"mirror {table}")
+            self._file.refuse_around(f"mirror {table}")
             connection = await self._link.connection()
-            begun = await connection.session.call(methods["sql.begin"], body(await self.handle(connection)))
+            begun = await connection.session.call(methods["sql.begin"], body(await self._file.handle(connection)))
             return Handle.decode(begun).get("handle", 0), connection
 
         options = (list(key), mark, None if change_on is None else list(change_on))
-        return Mirror(table, of, options, call, begin)
-
-    @overload
-    def table[T](
-        self,
-        name: str,
-        of: type[T],
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[T]: ...
-    @overload
-    def table(
-        self,
-        name: str,
-        of: None = None,
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[dict[str, Any]]: ...
-    def table(
-        self,
-        name: str,
-        of: Any = None,
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[Any]:
-        """A table of the database, typed where it opens: its rows' inserts and upserts, and queries.
-
-        It costs nothing until its first call; open each once, in the module
-        that owns it: ``notes = db.table("notes", Note)``. ``deleted`` and
-        ``version`` name the columns that mark a deleted row and count a row's
-        versions: ``db.table("tasks", Task, deleted="deleted_at", version="version")``.
-        A delete marks with the store's clock, in milliseconds, or seconds
-        with ``deleted=sql.Mark("deleted_at", unit="s")``. ``history`` keeps
-        each row as it was before an edit of the handle changed it, in a table
-        beside this one: ``history=sql.History("tasks_history", keep=50)``.
-        """
-        from .query import Table
-
-        return Table(self, name, of, deleted=deleted, version=version, history=history)
-
-    async def exec(self, statement: Statement, /, *values: Any) -> Done:
-        """Runs a write once it is durable; writes from many callers share a commit, each failing alone."""
-        return await self.exec_piece(statement_of(statement, values))
+        return Mirror(self._file, table, of, options, (call, begin))
 
     async def batch(self, writes: Sequence[Sql | Adding | Appending]) -> list[Done]:
         """Writes known before they run, written as one: all of them or none, in a shared commit.
@@ -1286,141 +1500,135 @@ class Database:
             if isinstance(each, Sql):
                 parts.append({"text": each.text, "values": list(each.values)})
             elif isinstance(each, Adding):
-                parts.append(adding_in(each, self))
+                parts.append(adding_in(each, self._file))
             elif isinstance(each, Appending):  # pyright: ignore[reportUnnecessaryIsInstance]
-                parts.append(appending_in(each, self))
+                parts.append(appending_in(each, self._file))
             else:
                 raise InvalidError("a batch takes pieces of SQL, sql(...), a queue's adding and a stream's appending")
-        self.refuse_around("a batch")
+        self._file.refuse_around("a batch")
 
         async def attempt(connection: Connection) -> bytes:
             statements = [await part(connection) if callable(part) else part for part in parts]
-            body = SqlBatch.encode(handle=await self.handle(connection), statements=statements)
+            body = SqlBatch.encode(handle=await self._file.handle(connection), statements=statements)
             return await connection.session.call(methods["sql.batch"], body)
 
         answered = await self._link.run("write", attempt)
         return [_done_of(done) for done in SqlBatched.decode(answered).get("done", [])]
 
-    async def tx[R](self, fn: Callable[[SqlTx], Awaitable[R]]) -> R:
+    @overload
+    async def tx[R](self, fn: Callable[[SqlTx], Awaitable[R]]) -> R: ...
+    @overload
+    async def tx[R](self, fn: Callable[[SyncSqlTx], R]) -> R: ...
+    async def tx(self, fn: Callable[[Any], Any]) -> Any:
         """Runs fn in a transaction that holds the writer, for writes that depend on what its reads found.
 
         Returning commits, an exception rolls back. It runs once, five seconds
         at most, past which the store rolls it back; inside it, call nothing
-        that waits on the world.
+        that waits on the world. A plain function runs in a thread, its tx
+        that of ``tinystore.sync``, whose calls it makes without await.
         """
-        self.refuse_around("a transaction")
-        connection = await self._link.connection()
-        handle = await self.handle(connection)
-        guests = await self._open_guests(connection)
-        stream = await connection.session.open(methods["sql.tx"], SqlTxOpen.encode(handle=handle), False)
-        await stream.next()
-        tx = SqlTx(stream, self, connection, guests)
-        inside = _Running(self)
-        token = _running.set((*_running.get(), inside))
-        try:
-            value = await fn(tx)
-        except BaseException:
-            inside.ended = True
-            with contextlib.suppress(Exception):
-                await tx.end(False)
-            raise
-        finally:
-            inside.ended = True
-            _running.reset(token)
-        await tx.end(True)
-        return value
+        run = awaited(fn, f"{self._file.label}: a transaction's function")
+        async with self._transaction() as tx:
+            return await run(tx)
 
-    async def _open_guests(self, connection: Connection) -> dict[int, BaseException | None]:
-        """Opens on connection the buckets and queues kept in the file, before a transaction holds its writer.
+    @overload
+    async def preview[R](self, fn: Callable[[SqlTx], Awaitable[R]]) -> Preview[R]: ...
+    @overload
+    async def preview[R](self, fn: Callable[[SyncSqlTx], R]) -> Preview[R]: ...
+    async def preview(self, fn: Callable[[Any], Any]) -> Preview[Any]:
+        """Runs fn as a transaction, says every row it changed, by whatever statement, and rolls it back.
 
-        A first open writes the file, and would wait for the writer the
-        transaction holds. One that fails is told when the transaction takes
-        it in.
+        What a large update or an import would do, before anybody lets it.
+        Messages, jobs and events of handles in it never leave. What a virtual
+        table keeps, and a change of the schema, run and are not among the
+        changes::
+
+            preview = await db.preview(lambda tx: tx.exec("update tasks set status = 'done' where list = ?", 4))
+            # preview.changes[0]: RowChange("tasks", 3, "update", {"status": "open"}, {"status": "done"})
         """
-        kept = list(self._guests.values())
-        settled = await asyncio.gather(
-            *(handle_on(connection, method, opener) for method, opener in kept), return_exceptions=True
+        run = awaited(fn, f"{self._file.label}: a preview's function")
+        async with self._file.transaction(preview=True) as tx:
+            value = await run(SqlTx(tx))
+            tx.asked.refuse_unawaited(self._file.label)
+            return Preview(value, await tx.changed())
+
+    async def undo(self, undo: str, *, if_unchanged: bool = False) -> Undone:
+        """Takes back what the transaction that gave ``undo`` changed, and only that, in a transaction of its own.
+
+        A column goes back if it still holds what the transaction left there, a
+        row it inserted goes if nobody touched it, and one it deleted comes
+        back. What others changed since stays, and ``skipped`` says which::
+
+            back = await db.undo(undo)
+            # Undone(undone=11, skipped=[Skipped("tasks", 3, ["status"])], redo="9f86…")
+
+        ``if_unchanged`` takes back all of it or none: ConflictError, and
+        nothing changed, when anything was changed since. A second undo of one
+        id changes nothing and has no ``redo``; an id whose time ran out is
+        NotFoundError.
+        """
+        answer = await self._file.ask(
+            "an undo", "sql.undo", lambda handle: SqlUndo.encode(handle=handle, undo=undo, if_unchanged=if_unchanged)
         )
-        return {
-            id(opener): outcome if isinstance(outcome, BaseException) else None
-            for (_, opener), outcome in zip(kept, settled, strict=True)
-        }
+        return undone_of(SqlUndone.decode(answer))
 
-    async def rows(self, statement: Sql, want: Want) -> Answered:
-        def body(handle: int) -> bytes:
-            values = list(statement.values)
-            return SqlQuery.encode(
-                handle=handle, text=statement.text, values=values, want=want, history=statement.history
-            )
+    async def fork(
+        self, name: str, *, ttl: Duration | None = None, backup: bool = False, run_jobs: bool = False
+    ) -> Database:
+        """Copies this database whole, as it stands at one moment, and opens the copy under ``name``.
 
-        return _joined(await self._answered(statement, methods["sql.query"], body))
+        A name the store holds is ConflictError. It is for trying something on
+        real data and throwing it away: what is written to either after that,
+        the other does not see::
 
-    async def exec_piece(self, statement: Sql) -> Done:
-        self.refuse_around("a write")
+            trial = await db.fork("app-trial", ttl="2h")
+            await trial.exec("delete from orders where paid = 0")
+            await trial.drop()
 
-        async def attempt(connection: Connection) -> bytes:
-            handle = await self.handle(connection)
-            body = SqlStatement.encode(handle=handle, **_stamped(statement, server_knows(connection, "now")))
-            return await connection.session.call(methods["sql.exec"], body)
+        It is a full copy, made while the database is read and written as
+        before: at once on a disk that shares blocks between files, and else
+        as long as writing the database once takes. All that lives in the file comes along, its buckets, answers
+        of ``once``, files, logs and tables' indexes. There is no merge: to
+        keep what was tried, run the same statements on the database.
 
-        return _done_of(SqlDone.decode(await self._link.run("write", attempt)))
-
-    def each_piece(
-        self, statement: Sql, order: list[Ordered] | None = None
-    ) -> AsyncIterator[dict[str, SqlValue]] | None:
-        return self._each(statement, order)
-
-    async def _each(self, statement: Sql, order: list[Ordered] | None = None) -> AsyncIterator[dict[str, SqlValue]]:
-        """A statement's rows as the server reads them, a part at a time from one snapshot.
-
-        Ordered by ``order``, a unique column last, the server reads on past
-        the snapshot's five seconds after the last row it sent.
+        ``ttl`` is how long the fork is kept: once it is over the store
+        removes it within a minute, in use or not; without it the fork stays
+        until ``drop``. Backups take it only with ``backup=True``. Its queues'
+        workers take no job unless ``run_jobs=True``: the jobs were copied,
+        and run in the database they were added to as well. After a restart
+        it is ``store.database(name, backup=False)``.
         """
-        self.refuse_around("a read")
-        connection = await self._link.connection()
-        handle = await self.handle(connection)
-        values = list(statement.values)
-        body = SqlQuery.encode(handle=handle, text=statement.text, values=values, want="each", order=order)
-        stream = await connection.session.open(methods["sql.query"], body, True)
-        try:
-            head = await stream.next()
-            if head.end:
-                whole = _joined([head.body])
-                check_columns(whole.columns)
-                for values in whole.rows:
-                    yield row_of(whole.columns, values)
-                return
-            columns: list[str] = []
-            while True:
-                event = await stream.next()
-                stream.consumed(len(event.body))
-                part = _joined([event.body])
-                if not columns:
-                    columns = part.columns
-                    check_columns(columns)
-                for values in part.rows:
-                    yield row_of(columns, values)
-                if event.end:
-                    return
-        finally:
-            stream.cancel()
+        check_name(name, "database")
+        kept = None if ttl is None else ms(ttl)
 
-    async def _answered(self, statement: Sql, method: int, asked: Callable[[int], bytes]) -> list[bytes]:
-        """The parts of a statement's answer: a read may be asked again of another connection, a write not."""
-        self.refuse_around("a statement")
-        idempotence: Idempotence = "write" if _may_write(statement.text) else "read"
+        def body(handle: int) -> bytes:
+            return SqlFork.encode(handle=handle, name=name, ttl=kept, backup=backup, run_jobs=run_jobs)
 
-        async def attempt(connection: Connection) -> list[bytes]:
-            downloaded = await download(connection, method, asked(await self.handle(connection)))
-            return [*downloaded.items, downloaded.trailer]
+        await self._file.ask("a fork", "sql.fork", body)
+        # on another connection it is opened again, and not made
+        opener = SqlOpen.encode(name=name, backup=None if backup else False, fork=True)
+        return Database(self._link, self._workers, name, opener)
 
-        return await self._link.run(idempotence, attempt)
+    async def drop(self) -> None:
+        """Removes this fork at once, its files with it.
+
+        Every handle of it is ClosedError from then on, and the database it
+        was made of is as it was. A database that is no fork is InvalidError,
+        and stays.
+        """
+        await self._file.ask("a drop", "sql.fork.drop", lambda handle: SqlDropFork.encode(handle=handle))
+
+    @contextlib.asynccontextmanager
+    async def _transaction(self) -> AsyncGenerator[SqlTx]:
+        """A transaction for a block, as ``tinystore.sync`` has them: its end commits, and an exception rolls back."""
+        async with self._file.transaction() as tx:
+            yield SqlTx(tx)
 
 
 class _GuardedVia:
     """The link's calls of a handle kept in a database's file, refused from inside its own transaction."""
 
-    def __init__(self, database: Database, what: str, link: Via) -> None:
+    def __init__(self, database: _DatabaseFile, what: str, link: Via) -> None:
         self._database = database
         self._what = what
         self._link = link
@@ -1440,7 +1648,7 @@ class _GuardedVia:
 class _TxVia:
     """A handle's calls inside a database's transaction, on its stream."""
 
-    def __init__(self, tx: SqlTx, connection: Connection) -> None:
+    def __init__(self, tx: _TxCalls, connection: Connection) -> None:
         self._tx = tx
         self._connection = connection
 
@@ -1456,170 +1664,33 @@ class _TxVia:
         return await self._tx.nested(method, body(handle))
 
 
-class TxQueue[T]:
-    """A queue's calls inside a database's transaction, from ``tx.with_(queue)``.
-
-    A job it adds is there only if the transaction commits, and the queue's
-    workers find it once it has. A worker, a watch and a page work outside.
-    """
-
-    def __init__(self, queue: Queue[T]) -> None:
-        self.name = queue.name
-        self._queue = queue
-
-    async def add(self, value: T, **options: Any) -> bool:
-        """Adds a job unless its id is taken, as queue.add does, with the transaction."""
-        return await self._queue.add(value, **options)
-
-    async def set(self, id: str, value: T, **options: Any) -> None:
-        await self._queue.set(id, value, **options)
-
-    async def update(self, id: str, value: T, **options: Any) -> bool:
-        return await self._queue.update(id, value, **options)
-
-    async def gather(self, id: str, items: T, **options: Any) -> Gathered:
-        """Gathers items into the job under id, as queue.gather does, with the transaction."""
-        return await self._queue.gather(id, items, **options)
-
-    async def cancel(self, job: Job[T] | str) -> bool:
-        return await self._queue.cancel(job)
-
-    async def get(self, id: str) -> Job[T] | None:
-        """The job under id as the transaction sees it, its own writes among it."""
-        return await self._queue.get(id)
-
-
-class SqlTx:
-    """A database's transaction, from ``db.tx``.
-
-    Its reads see its writes, and a call that fails leaves it as it was
-    before the call. Its calls go one at a time, in order.
-    """
+class _TxCalls:
+    """A transaction under way: its calls, one at a time on its stream, which every handle taken into it stands on."""
 
     def __init__(
-        self, stream: Stream, database: Database, connection: Connection, guests: dict[int, BaseException | None]
+        self, stream: Stream, database: _DatabaseFile, connection: Connection, guests: dict[int, BaseException | None]
     ) -> None:
         self._stream = stream
-        self._database = database
+        self.database = database
         self._guests = guests
-        self._via = _TxVia(self, connection)
+        self.via = _TxVia(self, connection)
         self._turn = asyncio.Lock()
         self._knows_parts = server_knows(connection, "parts")
         self._knows_now = server_knows(connection, "now")
+        agreed = connection.session.agreed
+        # the server may hold back half a stream's credit before it grants it again
+        self._most_sent = 0 if agreed is None else min(agreed.max_body, agreed.stream_credit) // 2 - 64
+        self.label = database.label
+        self.asked = Asked()
+        """the calls the transaction's function made"""
+        self.ended = False
+        """set once the function returned or raised: no call goes after it"""
 
-    @property
-    def label(self) -> str:
-        return self._database.label
+    def track(self, table: str, version: str, history: Keeping | None) -> None:
+        self.database.track(table, version, history)
 
-    @overload
-    def with_[T](self, handle: Bucket[T]) -> Bucket[T]: ...
-    @overload
-    def with_[T](self, handle: Queue[T]) -> TxQueue[T]: ...
-    @overload
-    def with_[T](self, handle: Channel[T]) -> TxChannel[T]: ...
-    @overload
-    def with_(self, handle: Files) -> Files: ...
-    @overload
-    def with_(self, handle: Slot) -> TxSlot: ...
-    @overload
-    def with_(self, handle: Events) -> TxEvents: ...
-    def with_(
-        self, handle: Bucket[Any] | Queue[Any] | Channel[Any] | Files | Slot | Events
-    ) -> Bucket[Any] | TxQueue[Any] | TxChannel[Any] | Files | TxSlot | TxEvents:
-        """A bucket, a queue, files, a slot or events opened from this database, or a channel, inside the transaction.
-
-        What it writes commits with the rows or not at all, and what it reads
-        sees what the transaction wrote; a message is handed over at the
-        commit, and an event reaches its stream then.
-        """
-        if isinstance(handle, Events):
-            self._takes(handle.home, handle.opener, f"events {handle.stream}")
-            return TxEvents(handle, self._via)
-        if isinstance(handle, Channel):
-
-            async def publish(body: bytes) -> None:
-                await self.nested(methods["channels.publish"], body)
-
-            return TxChannel(handle.name, handle.branch, publish)
-        if isinstance(handle, Bucket):
-            parts = handle.parts
-            self._takes(parts.home, parts.opener, f"kv bucket {parts.name}")
-            return Bucket(parts, self._via)
-        if isinstance(handle, Queue):
-            source = handle.source
-            self._takes(source.home, source.opener, f"jobs queue {handle.name}")
-            return TxQueue(Queue(replace(source, via=self._via), handle.name))
-        if isinstance(handle, Slot):
-            parts = handle.parts
-            self._takes(parts.home, parts.opener, f"files {parts.name}")
-            return parts.inside(self._via)
-        if isinstance(handle, Files):  # pyright: ignore[reportUnnecessaryIsInstance]
-            self._takes(handle.home, handle.opener, f"files {handle.name}")
-            return handle.through(self._via)
-        raise InvalidError(
-            f"{self.label}: a transaction takes in a bucket, a queue, files, a slot or events opened from its database"
-        )
-
-    @overload
-    async def all[T](self, of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
-    @overload
-    async def all(self, statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
-    async def all(self, first: Any, /, *rest: Any) -> list[Any]:
-        of, statement, values = _split(first, rest)
-        return await _all(self, of, statement_of(statement, values))
-
-    @overload
-    async def one[T](self, of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
-    @overload
-    async def one(self, statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
-    async def one(self, first: Any, /, *rest: Any) -> Any:
-        of, statement, values = _split(first, rest)
-        return await _one(self, of, statement_of(statement, values))
-
-    @overload
-    async def scalar[T](self, of: type[T], statement: Statement, /, *values: Any) -> T: ...
-    @overload
-    async def scalar(self, statement: Statement, /, *values: Any) -> Any: ...
-    async def scalar(self, first: Any, /, *rest: Any) -> Any:
-        of, statement, values = _split(first, rest)
-        return await _scalar(self, of, statement_of(statement, values))
-
-    async def exec(self, statement: Statement, /, *values: Any) -> Done:
-        return await self.exec_piece(statement_of(statement, values))
-
-    @overload
-    def table[T](
-        self,
-        name: str,
-        of: type[T],
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[T]: ...
-    @overload
-    def table(
-        self,
-        name: str,
-        of: None = None,
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[dict[str, Any]]: ...
-    def table(
-        self,
-        name: str,
-        of: Any = None,
-        *,
-        deleted: str | Mark | None = None,
-        version: str | None = None,
-        history: History | None = None,
-    ) -> Table[Any]:
-        """A table inside the transaction: its calls are the transaction's."""
-        from .query import Table
-
-        return Table(self, name, of, deleted=deleted, version=version, history=history)
+    def ruled(self) -> set[str]:
+        return self.database.ruled()
 
     async def rows(self, statement: Sql, want: Want) -> Answered:
         answer = await self._call(statement, want)
@@ -1629,9 +1700,13 @@ class SqlTx:
     async def exec_piece(self, statement: Sql) -> Done:
         return _done_of((await self._call(statement, "exec")).get("done", {}))
 
-    def each_piece(
-        self, statement: Sql, order: list[Ordered] | None = None
-    ) -> AsyncIterator[dict[str, SqlValue]] | None:
+    def each_piece(self, statement: Sql, order: list[Ordered] | None = None) -> None:
+        return None
+
+    async def in_tx[R](self, fn: Callable[[Runner], Awaitable[R]]) -> R:
+        return await fn(self)
+
+    def live_link(self) -> None:
         return None
 
     async def end(self, commit: bool) -> None:
@@ -1648,27 +1723,37 @@ class SqlTx:
             except ConnectionLostError as err:
                 if not commit:
                     raise
-                raise OutcomeUnknownError(
-                    f"{self.label}: the transaction's commit left with no answer; "
-                    f"read what it wrote before running it again: {err}"
+                raise mistake(
+                    "store/outcome-unknown", f"{self.label}: the transaction's commit left with no answer: {err}"
                 ) from err
 
-    def _takes(self, home: Any, opener: Opener, what: str) -> None:
+    def take_in(self, place: Place) -> None:
         """Refuses a handle kept elsewhere, and one made after the transaction began.
 
         The first's writes would not commit with the rows, and the second's
         first open would wait for the writer the transaction holds.
         """
-        if home is not self._database:
-            kept = "the store" if home is None else home.label
-            raise InvalidError(f"{what}: kept in {kept}, outside this transaction of {self.label}")
-        if id(opener) not in self._guests:
-            raise InvalidError(
-                f"{self.label}: {what}: made after the transaction began; make it before db.tx, which opens it first"
-            )
-        failed = self._guests[id(opener)]
+        self.belongs(place.home, place.what)
+        if id(place.opener) not in self._guests:
+            raise mistake("tx/new-handle", f"{self.label}: {place.what}: made after the transaction began")
+        failed = self._guests[id(place.opener)]
         if failed is not None:
             raise failed
+
+    def belongs(self, home: Home | Runner | None, what: str) -> None:
+        if home is not self.database:
+            kept = "the store" if home is None else home.label
+            raise mistake("tx/other-file", f"{what}: kept in {kept}, outside this transaction of {self.label}")
+
+    async def mirrored(self, method: str, asked: dict[str, Any]) -> list[bytes]:
+        """A mirror's call in the transaction, a list past one DATA in parts, and the parts of its answer."""
+        from .mirror import mirror_in_tx
+
+        async def send(called: int, body: bytes) -> list[bytes]:
+            answers = await self._answers(SqlTxCall.encode(want="call", method=called, body=body))
+            return [answer.get("body", b"") for answer in answers]
+
+        return await mirror_in_tx(send, self._most_sent, method, asked)
 
     async def nested(self, method: int, body: bytes) -> bytes:
         """A call of kv or jobs in the transaction: its method and its request, and the method's answer."""
@@ -1683,15 +1768,21 @@ class SqlTx:
 
     async def _send(self, body: bytes) -> dict[str, Any]:
         """Sends a call and reads its answer, the rows of every part joined into one."""
-        async with self._turn:
-            await self._stream.send(body, False)
-            answer = await self._answer()
-            more = answer.get("more", False)
-            while more:
-                part = await self._answer()
-                answer["rows"]["rows"].extend(part.get("rows", {}).get("rows", []))
-                more = part.get("more", False)
+        answer, *parts = await self._answers(body)
+        for part in parts:
+            answer["rows"]["rows"].extend(part.get("rows", {}).get("rows", []))
         return answer
+
+    async def _answers(self, body: bytes) -> list[dict[str, Any]]:
+        """Sends a call and reads its answers: one, or as many as it says follow."""
+        async with self._turn:
+            if self.ended:
+                raise mistake("tx/ended", f"{self.label}: a call of a transaction after its function ended")
+            await self._stream.send(body, False)
+            answers = [await self._answer()]
+            while answers[-1].get("more", False):
+                answers.append(await self._answer())
+        return answers
 
     async def _answer(self) -> dict[str, Any]:
         event = await self._stream.next()
@@ -1702,75 +1793,164 @@ class SqlTx:
             raise error_of(failure.get("code", "internal"), failure.get("message", ""), failure.get("what"))
         return answer
 
+    async def changed(self) -> list[RowChange]:
+        """Every row a preview's transaction changed so far, which ``db.preview`` reads."""
+        asked = SqlTxCall.encode(want="call", method=methods["sql.preview"], body=Empty.encode())
+        answers = await self._answers(asked)
+        parts = [SqlRowChanges.decode(answer.get("body", b"")).get("changes", []) for answer in answers]
+        return [row_change_of(change) for part in parts for change in part]
 
-def open_reader(link: Link, workers: set[Worker], databases: Sequence[Database]) -> DatabaseReader:
+
+@noted
+class SqlTx(Writing):
+    """A database's transaction, from ``db.tx``.
+
+    Its reads see its writes, and a call that fails leaves it as it was
+    before the call. Its calls go one at a time, in order.
+    """
+
+    def __init__(self, calls: _TxCalls) -> None:
+        super().__init__(calls)
+        self._calls = calls
+        noting(self, calls.asked, None)
+
+    @overload
+    def with_[T](self, handle: Bucket[T]) -> Bucket[T]: ...
+    @overload
+    def with_[T](self, handle: Once[T]) -> TxOnce[T]: ...
+    @overload
+    def with_[T](self, handle: Queue[T]) -> TxQueue[T]: ...
+    @overload
+    def with_[T](self, handle: Channel[T]) -> TxChannel[T]: ...
+    @overload
+    def with_(self, handle: Files) -> Files: ...
+    @overload
+    def with_(self, handle: Slot) -> TxSlot: ...
+    @overload
+    def with_(self, handle: Events) -> TxEvents: ...
+    @overload
+    def with_[T](self, handle: Log[T]) -> TxLog[T]: ...
+    @overload
+    def with_[T](self, handle: Mirror[T]) -> TxMirror[T]: ...
+    @overload
+    def with_[T](self, handle: Table[T]) -> Table[T]: ...
+    @overload
+    def with_[T, W](self, handle: VisibleTable[T, W]) -> VisibleTable[T, W]: ...
+    def with_(
+        self,
+        handle: Bucket[Any]
+        | Once[Any]
+        | Queue[Any]
+        | Channel[Any]
+        | Files
+        | Slot
+        | Events
+        | Log[Any]
+        | Mirror[Any]
+        | Table[Any]
+        | VisibleTable[Any, Any],
+    ) -> (
+        Bucket[Any]
+        | TxOnce[Any]
+        | TxQueue[Any]
+        | TxChannel[Any]
+        | Files
+        | TxSlot
+        | TxEvents
+        | TxLog[Any]
+        | TxMirror[Any]
+        | Table[Any]
+        | VisibleTable[Any, Any]
+    ):
+        """A handle opened from this database, or a channel, inside the transaction.
+
+        It takes a bucket, once's answers, a queue, files, a slot, events, a
+        log, a mirror or a table. A table comes with all it was opened with, its
+        deleted column and its rule among them, which ``tx.table`` would have
+        to be told again.
+
+        What it writes commits with the rows or not at all, and what it reads
+        sees what the transaction wrote; a message is handed over at the
+        commit, and an event reaches its stream then.
+        """
+        calls = self._calls
+        if isinstance(handle, TakenIn):
+            place = place_of(handle)
+            calls.take_in(place)
+            return noting(inside(handle, calls.via), calls.asked, place.what)
+        if isinstance(handle, Channel):
+
+            async def publish(body: bytes) -> None:
+                await calls.nested(methods["channels.publish"], body)
+
+            return noting(sent_through(handle, publish), calls.asked, f"channel {handle.name}")
+        from .mirror import Mirror, home_of, mirror_inside
+        from .query import Table, VisibleTable, runner_of, table_on
+
+        if isinstance(handle, Mirror):
+            calls.belongs(home_of(handle), f"mirror {handle.table}")
+            return noting(mirror_inside(handle, calls.mirrored), calls.asked, f"mirror {handle.table}")
+        if isinstance(handle, Table | VisibleTable):  # pyright: ignore[reportUnnecessaryIsInstance]
+            if runner_of(handle) is not calls:
+                calls.belongs(runner_of(handle), f"table {handle.name}")
+            return table_on(handle, calls)
+        raise InvalidError(
+            f"{calls.label}: a transaction takes in a bucket, once's answers, a queue, files, a slot, events, "
+            "a log, a mirror or a table opened from its database"
+        )
+
+    async def undoable(self, keep: Duration) -> str:
+        """Has everything the transaction changes from here on be taken back for as long as ``keep`` says.
+
+        The id it gives is what ``db.undo`` takes. Every statement is seen, a
+        batch's, a trigger's and a cascade's among them, in every table of
+        rows. Asked twice in a transaction, it gives the same id, kept for the
+        longer of the two::
+
+            async def finish(tx: tinystore.SqlTx) -> str:
+                undo = await tx.undoable("1h")
+                await tx.exec("update tasks set status = 'done' where list = ?", 4)
+                return undo
+        """
+        answer = await self._calls.nested(methods["sql.undoable"], SqlUndoable.encode(keep=ms(keep)))
+        return SqlUndoId.decode(answer).get("undo", "")
+
+    async def expect_same(self, tree: Live[Any], tag: str) -> None:
+        """Fails ConflictError when a live query's answer is another now than the one ``tag`` is of.
+
+        The tag is one a read or a change of it gave, or one a browser sent
+        back. The query runs again here, where nothing can change it before
+        the commit, and sees what the transaction wrote so far. Raised out of
+        the function, it rolls the transaction back::
+
+            async def remove(tx: tinystore.SqlTx) -> None:
+                await tx.expect_same(tree, tag)
+                await tx.exec("delete from pages where id = ?", id)
+        """
+        from ._live import expect_body
+
+        await self._calls.nested(methods["sql.live.expect"], expect_body(tree, tag, self._calls.database))
+
+
+def open_reader(link: Link, databases: Sequence[Database]) -> DatabaseReader:
     """Opens a reader of databases, each a database of the store the link reaches."""
     joined_name = ", ".join(database.name for database in databases)
     for database in databases:
-        if not database.reached_by(link):
+        if database._link is not link:  # pyright: ignore[reportPrivateUsage]
             raise InvalidError(
                 f"sql {joined_name}: a reader reads its own store's databases, and {database.name} is another's"
             )
 
+    files = [database._file for database in databases]  # pyright: ignore[reportPrivateUsage]
+
     async def opener(connection: Connection) -> bytes:
-        return SqlReader.encode(databases=[await database.handle(connection) for database in databases])
+        return SqlReader.encode(databases=[await file.handle(connection) for file in files])
 
-    joined = Database(link, workers, joined_name, opener, methods["sql.reader"])
-    return DatabaseReader(joined, tuple(databases))
+    return DatabaseReader(_ReadTogether(link, joined_name, opener, files))
 
 
-class DatabaseReader:
+class DatabaseReader(Reading):
     """Several databases read by one statement, from ``store.reader``: each by its name as SQL's schema.
 
     It only reads: a write goes through a database of its own.
     """
-
-    def __init__(self, joined: Database, databases: tuple[Database, ...]) -> None:
-        self._joined = joined
-        self._databases = databases
-
-    def _reads(self) -> Database:
-        """What reads them, refused inside a transaction of one of them, whose writes it would not see."""
-        for database in self._databases:
-            database.refuse_around("a read of several databases")
-        return self._joined
-
-    @overload
-    async def all[T](self, of: type[T], statement: Statement, /, *values: Any) -> list[T]: ...
-    @overload
-    async def all(self, statement: Statement, /, *values: Any) -> list[dict[str, Any]]: ...
-    async def all(self, first: Any, /, *rest: Any) -> list[Any]:
-        """Every row a statement gives, as a database's ``all`` reads them."""
-        return await self._reads().all(first, *rest)
-
-    @overload
-    async def one[T](self, of: type[T], statement: Statement, /, *values: Any) -> T | None: ...
-    @overload
-    async def one(self, statement: Statement, /, *values: Any) -> dict[str, Any] | None: ...
-    async def one(self, first: Any, /, *rest: Any) -> Any:
-        """The one row a statement gives, or None, as a database's ``one`` reads it."""
-        return await self._reads().one(first, *rest)
-
-    @overload
-    async def scalar[T](self, of: type[T], statement: Statement, /, *values: Any) -> T: ...
-    @overload
-    async def scalar(self, statement: Statement, /, *values: Any) -> Any: ...
-    async def scalar(self, first: Any, /, *rest: Any) -> Any:
-        """The one value of the one row a statement gives, as a database's ``scalar`` reads it."""
-        return await self._reads().scalar(first, *rest)
-
-    async def columns(self, statement: Statement, /, *values: Any) -> dict[str, list[Any]]:
-        """What ``all`` gives, by its columns, as a database's ``columns`` reads them."""
-        return await self._reads().columns(statement, *values)
-
-    async def describe(self, statement: Statement, /, *values: Any) -> list[Column]:
-        """The columns a statement answers, its rows unread, as a database's ``describe`` says them."""
-        return await self._reads().describe(statement, *values)
-
-    @overload
-    def each[T](self, of: type[T], statement: Statement, /, *values: Any) -> AsyncIterator[T]: ...
-    @overload
-    def each(self, statement: Statement, /, *values: Any) -> AsyncIterator[dict[str, Any]]: ...
-    def each(self, first: Any, /, *rest: Any) -> AsyncIterator[Any]:
-        """The rows a statement gives, one at a time, as a database's ``each`` walks them: five seconds at most."""
-        return self._reads().each(first, *rest)

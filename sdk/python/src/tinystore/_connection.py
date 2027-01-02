@@ -22,10 +22,10 @@ from typing import TYPE_CHECKING, Literal
 
 from . import _runtime
 from ._pipe import open_pipe
-from ._session import PROTOCOL, ConnectionLostError, Session, Stream
+from ._session import PROTOCOL, ConnectionLostError, Gate, Session, Stream, Watcher
 from ._time import unix_ms
 from ._wire.protocol import Empty, StoreOptions, methods
-from .errors import ClosedError, InUseError, InvalidError, OutcomeUnknownError, UnavailableError
+from .errors import ClosedError, InvalidError, TinystoreError, UnavailableError, mistake
 
 if TYPE_CHECKING:
     import os
@@ -158,9 +158,10 @@ def asking(
                 if opened is None
                 else f"with durability {opened!r}"
             )
-            raise InvalidError(
+            raise mistake(
+                "store/opened-otherwise",
                 f"the store in {directory} is open {said}, and this program asked for {durability!r}: "
-                f"open it without durability, or start its server with --durability {durability}"
+                f"open it without durability, or start its server with --durability {durability}",
             )
         return connection
 
@@ -356,11 +357,10 @@ async def _start_sidecar(serve: Path, log: Path, command: list[str], stopped_ins
         pause = min(pause * 2, 1.0)
 
 
-def _held_elsewhere(directory: Path, said: str) -> InUseError:
+def _held_elsewhere(directory: Path, said: str) -> TinystoreError:
     """Why a directory another process kept through the whole wait does not open, and the way to share it."""
-    return InUseError(
-        f"another process holds {directory}, and no sidecar answered in {START_TIME:.0f} s: "
-        f"to share a directory between processes, open it without `embedded` in each: {said}"
+    return mistake(
+        "store/in-use", f"another process holds {directory}, and no sidecar answered in {START_TIME:.0f} s: {said}"
     )
 
 
@@ -387,11 +387,12 @@ def older_release(server: str, own: str) -> bool:
     return theirs is not None and ours is not None and _compare_releases(theirs, ours) < 0
 
 
-type Field = Literal["parts", "now"]
-"""A field a server may be too old for: rows past one answer of a transaction's
-read in several, and the store's time as a statement's first ?."""
+type Field = Literal["parts", "now", "track"]
+"""What a server may be too old for: rows past one answer of a transaction's
+read in several, the store's time as a statement's first ?, and what a client's
+tables declare."""
 
-_ADDED_IN: dict[Field, str] = {"parts": "0.11.0", "now": "0.13.1"}
+_ADDED_IN: dict[Field, str] = {"parts": "0.11.0", "now": "0.13.1", "track": "0.16.0"}
 """The release that added each field: a server before it refuses the field as unimplemented."""
 
 
@@ -468,9 +469,10 @@ async def _refuse_embedded(reached: tuple[Connection, bool, str, int | None] | N
     if reached is None or reached[3] is None:
         return
     await reached[0].close()
-    raise InUseError(
+    raise mistake(
+        "store/in-use",
         f"a program holds {serve.parent.parent} inside its own process, pid {reached[3]}, "
-        "and lets the command line alone in: use the store in that program, or close it there first"
+        "and lets the command line alone in",
     )
 
 
@@ -603,6 +605,10 @@ class Link:
         self._current: asyncio.Future[Connection] | None = None
         self._followers: set[Stream] = set()
         self._closed = False
+        self._watching: dict[Callable[[Connection], Watcher], Callable[[], None]] = {}
+        """what each connection's calls are told to, and what stops telling it on the one there now"""
+        self.gated: Callable[[Connection], Gate] | None = None
+        """makes the gate each connection's frames go through: set before the first is dialled"""
         self.waiting = "the store has not answered"
         """what the dial under way waits for, which a caller who gives up on it is told"""
 
@@ -610,10 +616,31 @@ class Link:
     def closed(self) -> bool:
         return self._closed
 
+    def ready(self) -> Connection | None:
+        """The connection a call goes on, when one is there to take it without waiting."""
+        current = self._current
+        if current is None or not current.done() or current.cancelled() or current.exception() is not None:
+            return None
+        found = current.result()
+        return found if found.session.ended is None and not found.session.going_away else None
+
+    def watch(self, make: Callable[[Connection], Watcher]) -> Callable[[], None]:
+        """Tells a watcher make makes for each connection of its calls, until what it returns is called.
+
+        This one's from now on, and those of every one dialled later.
+        """
+        current = self.ready()
+        self._watching[make] = (lambda: None) if current is None else current.session.watch(make(current))
+
+        def stop() -> None:
+            self._watching.pop(make, lambda: None)()
+
+        return stop
+
     async def connection(self) -> Connection:
         """The connection a call goes on."""
         if self._closed:
-            raise ClosedError("the store is closed")
+            raise mistake("store/closed", "the store is closed")
         current = self._current
         if current is not None:
             try:
@@ -636,7 +663,13 @@ class Link:
         return await self._dialled(dialled)
 
     async def _dial(self) -> Connection:
-        return await self._dialer()
+        connection = await self._dialer()
+        # before any caller has the connection, so that its first call is seen
+        if self.gated is not None:
+            connection.session.gate = self.gated(connection)
+        for make in self._watching:
+            self._watching[make] = connection.session.watch(make(connection))
+        return connection
 
     def _said(self, what: str) -> None:
         self.waiting = what
@@ -652,7 +685,7 @@ class Link:
         if not dialled.done():
             await asyncio.wait((dialled,))
         if dialled.cancelled():
-            raise ClosedError("the store is closed")
+            raise mistake("store/closed", "the store is closed")
         return dialled.result()
 
     def _forget_failed(self, dialled: asyncio.Future[Connection]) -> None:
@@ -684,7 +717,7 @@ class Link:
         once.
         """
         if self._closed:
-            stream.cancel(ClosedError("the store is closed"))
+            stream.cancel(mistake("store/closed", "the store is closed"))
             return lambda: None
         self._followers.add(stream)
         return lambda: self._followers.discard(stream)
@@ -706,7 +739,7 @@ class Link:
             current.cancel()
         followers, self._followers = self._followers, set()
         for stream in followers:
-            stream.cancel(ClosedError("the store is closed"))
+            stream.cancel(mistake("store/closed", "the store is closed"))
         if followers:
             ending = [asyncio.ensure_future(stream.finishing()) for stream in followers]
             _, late = await asyncio.wait(ending, timeout=FOLLOWER_WAIT)
@@ -729,9 +762,7 @@ def goes_again(err: BaseException, idempotence: Idempotence) -> bool:
     sent = isinstance(err, ConnectionLostError) and err.sent
     if not sent or idempotence == "read":
         return True
-    raise OutcomeUnknownError(
-        f"the connection was lost with the write in flight; read what it wrote before writing again: {err}"
-    ) from err
+    raise mistake("store/outcome-unknown", f"the connection was lost with the write in flight: {err}") from err
 
 
 @dataclass
@@ -775,8 +806,8 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 def check_name(name: str, of: str) -> None:
     """Refuses a name the store would, before anything leaves, with the nearest name that is when there is one."""
     if not isinstance(name, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise InvalidError(f"the {of} name {name!r}: a name is [a-z0-9][a-z0-9_-]{{0,63}}")
+        raise mistake("name/invalid", f"the {of} name {name!r}: a name is [a-z0-9][a-z0-9_-]{{0,63}}")
     if not _NAME.fullmatch(name):
         nearest = re.sub(r"[^a-z0-9_-]", "_", name.lower()).lstrip("_-")[:64]
         offered = f", as {nearest!r}" if _NAME.fullmatch(nearest) else ""
-        raise InvalidError(f"the {of} name {name!r}: a name is [a-z0-9][a-z0-9_-]{{0,63}}{offered}")
+        raise mistake("name/invalid", f"the {of} name {name!r}: a name is [a-z0-9][a-z0-9_-]{{0,63}}{offered}")

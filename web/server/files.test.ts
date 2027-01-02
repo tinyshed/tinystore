@@ -53,6 +53,7 @@ describe('the build', () => {
 			'llms-go.txt',
 			'.well-known/llms.txt',
 			'skill.md',
+			'skill-go.md',
 			'.well-known/agent-skills/tinystore/SKILL.md',
 		]) {
 			expect(routeOf(file)).toEqual({ path: `/${file}`, kind: 'markdown', page: `/${file}` })

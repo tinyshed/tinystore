@@ -57,6 +57,11 @@ the flags above nor a C compiler:
 tinystore = { version = "0.15", default-features = false, features = ["config-load"] }
 ```
 
+The crate carries a skill, `skills/tinystore/SKILL.md`, a short page that tells
+an AI agent how to write code with this version. The `tinystore` command writes
+where it is into your project's `AGENTS.md`, with
+[`tinystore agents`](https://tinyshed.org/tinystore/docs/guides/cli/agents).
+
 - [Your first store](https://tinyshed.org/tinystore/docs/handbook/start/first-store): a first program, step by step
 - [The guides](https://tinyshed.org/tinystore/docs): every engine, page by page, in Rust, TypeScript, Python and Go
 - [The `tinystore` command](https://crates.io/crates/tinystore-cli): a store's directory served to other processes, and read while it runs

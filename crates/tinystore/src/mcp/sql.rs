@@ -1,6 +1,7 @@
 //! The tool `sql_query`, and a row as `tinystore sql` reads it too: its
 //! columns in their order, each value of the kind SQLite keeps.
 
+use crate::reason::told;
 use std::fmt;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use super::given::database_held;
 use super::store::{Arguments, MOST, Opener, opened as store_opened, schema, text};
 use super::tool::Tool;
-use crate::sql::Database;
+use crate::sql::{Database, RowChange, RowValues};
 use crate::text::hex;
 use crate::{ErrorKind, Store};
 
@@ -34,7 +35,7 @@ pub(super) fn tools(open: &Opener) -> Vec<Tool> {
 pub fn opened(store: &Store, database: &str) -> Result<Database, String> {
     database_held(store.dir(), database)?;
     let backup = super::given::backed_up(store.dir(), database);
-    store.database(database).backup(backup).open().map_err(|error| error.to_string())
+    store.database(database).backup(backup).open().map_err(|error| told(&error))
 }
 
 /// A query's rows as JSON, each an object of its columns, `most` at most: a
@@ -52,7 +53,7 @@ pub fn rows(store: &Store, database: &str, statement: &str, most: usize) -> Resu
         }),
         None => whole(),
     };
-    let rows = read.map_err(|error| error.to_string())?;
+    let rows = read.map_err(|error| told(&error))?;
     if rows.len() > most {
         return Err(format!("the query gives more than the {most} rows a call answers: add limit and offset"));
     }
@@ -116,7 +117,60 @@ pub enum Cell {
     Blob(Vec<u8>),
 }
 
+/// What a preview says a transaction would do to a row, as JSON: `key` its
+/// one value, or a list of them, and the columns as a row's are.
+pub fn change_json(change: &RowChange) -> Value {
+    let key: Vec<Value> = change.key.0.iter().map(|value| Cell::of(value).json()).collect();
+    let key = if let [one] = key.as_slice() { one.clone() } else { Value::Array(key) };
+    let cells = |values: &RowValues| row_of(values).json();
+    json!({
+        "table": change.table,
+        "key": key,
+        "op": change.op.name(),
+        "before": change.before.as_ref().map(cells),
+        "after": change.after.as_ref().map(cells),
+    })
+}
+
+/// A changed row on one line, as a person reads it:
+///
+/// ```text
+/// update tasks 3: status open → done
+/// delete tasks 7: id 7, title Rest
+/// ```
+pub fn change_line(change: &RowChange) -> String {
+    let key: Vec<String> = change.key.0.iter().map(|value| Cell::of(value).to_string()).collect();
+    let after = change.after.as_ref().map(row_of);
+    let before = change.before.as_ref().map(row_of);
+    let cells = match (before, after) {
+        (Some(before), Some(after)) => {
+            let changed = before.0.iter().zip(&after.0);
+            changed.map(|((column, was), (_, is))| format!("{column} {was} → {is}")).collect::<Vec<_>>()
+        }
+        (before, after) => {
+            let row = after.or(before).unwrap_or(Row(Vec::new()));
+            row.0.iter().map(|(column, cell)| format!("{column} {cell}")).collect()
+        }
+    };
+    format!("{} {} {}: {}", change.op.name(), change.table, key.join(" "), cells.join(", "))
+}
+
+fn row_of(values: &RowValues) -> Row {
+    Row(values.columns().iter().cloned().zip(values.values().iter().map(Cell::of)).collect())
+}
+
 impl Cell {
+    fn of(value: &crate::sql::Value) -> Cell {
+        use crate::sql::Value;
+        match value {
+            Value::Null => Cell::Null,
+            Value::Integer(integer) => Cell::Integer(*integer),
+            Value::Real(real) => Cell::Real(*real),
+            Value::Text(text) => Cell::Text(text.clone()),
+            Value::Blob(bytes) => Cell::Blob(bytes.clone()),
+        }
+    }
+
     /// The value as JSON: a blob as its hex.
     pub fn json(&self) -> Value {
         match self {

@@ -90,7 +90,7 @@ fn an_aggregate_of_held_series_answers_what_a_query_of_the_same_samples_answers(
                     };
                     let (queried, held) = (queried.aggregate(op), held.aggregate(op));
                     let case = format!("{name}, {op}, buckets {buckets}, from {from:?}");
-                    let queried = queried.unwrap_or_else(|error| panic!("{case}: {error}")).groups;
+                    let queried = queried.unwrap_or_else(|error| panic!("{case}: {error}")).items;
                     let held = held.unwrap_or_else(|error| panic!("{case}: {error}"));
                     assert_eq!(queried.len(), 1, "{case}");
                     assert!(!held.buckets.is_empty(), "{case}");

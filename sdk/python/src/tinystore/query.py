@@ -16,15 +16,20 @@ text and the values, as it would a statement written by hand::
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
+from ._page import Page, page_of
 from ._rows import SqlArg, SqlValue, cell_of, check_columns, field_of, fields_of, reader, row_of, value_reader
 from ._time import moment, ms
-from .errors import ConflictError, CorruptError, InvalidError
+from ._unawaited import Noting, noted
+from .errors import ConflictError, CorruptError, InvalidError, mistake
 from .sql import (
+    Answered,
     Condition,
     Done,
     History,
@@ -43,21 +48,14 @@ from .sql import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Container, Mapping, Sequence
+    from collections.abc import AsyncIterator, Callable, Container, Sequence
     from datetime import datetime
 
-    from .sql import Answered, Ordered, Runner
+    from ._live import Live
+    from .sql import Ordered, Runner
 
 Direction = Literal["asc", "desc"]
 _Sees = Literal["live", "all", "deleted"]
-
-
-@dataclass(frozen=True, slots=True)
-class RowPage[T]:
-    """A page of a query's rows, and the cursor that reads the next; None when no row follows."""
-
-    rows: list[T]
-    next: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +82,15 @@ class _Order:
 
 
 @dataclass(frozen=True, slots=True)
+class _Join:
+    """A table a query joins, with what its handle keeps its rows to, and on what."""
+
+    kind: Literal["join", "left join"]
+    table: _Parts
+    on: Sql
+
+
+@dataclass(frozen=True, slots=True)
 class _Included:
     """A query whose rows each row of another holds as a list under a name."""
 
@@ -100,7 +107,7 @@ class _Parts:
     table: str
     alias: str | None = None
     select: Sql | None = None
-    joins: tuple[Sql, ...] = ()
+    joins: tuple[_Join, ...] = ()
     conditions: tuple[_Kept, ...] = ()
     groups: tuple[str, ...] = ()
     having: tuple[_Kept, ...] = ()
@@ -116,8 +123,11 @@ class _Parts:
     """which rows a table with a deleted column shows"""
     history: Keeping | None = None
     """what the handle's edits keep of the rows they change"""
+    rule: _Kept | None = None
+    """the condition that shows the rows somebody may see, of a table with a rule asked for them"""
 
 
+@noted
 class Query[T]:
     """A query on a table: a value, each call returning a new one, so that the first stays as it was.
 
@@ -130,6 +140,12 @@ class Query[T]:
         self._of = of
         self._parts = parts
         self._version = version
+
+    @property
+    def _noting(self) -> Noting | None:
+        """Where the query's calls are noted: its transaction, when it is one's."""
+        asked = self._runner.asked
+        return None if asked is None else Noting(asked, f"table {self._parts.table}")
 
     def where(self, condition: Condition | str | None = None, /, *values: Any, **equal: Any) -> Query[T]:
         """Adds a condition with and.
@@ -164,7 +180,7 @@ class Query[T]:
         for each row. Every value comes back as it is kept.
         """
         describe = f"the included {name!r}"
-        parts = query.parts
+        parts = query._parts
         if parts.select is None:
             raise InvalidError(f"{describe}: it names its columns with select('p.id, p.title')")
         if parts.limit is None:
@@ -173,14 +189,20 @@ class Query[T]:
             raise InvalidError(f"{describe}: an included query includes nothing itself")
         if not name or any(each.name == name for each in self._parts.includes):
             raise InvalidError(f"{describe}: an included list has a name of its own")
-        included = _Included(name, parts, query.of, names_of(parts.select.text, describe))
+        included = _Included(name, parts, query._of, names_of(parts.select.text, describe))
         return self._with(includes=(*self._parts.includes, included))
 
-    def join(self, table: str, on: str | Sql) -> Query[T]:
-        """Joins a table, "users as u", on a condition as SQL text or a piece of SQL."""
+    def join(self, table: str | Query[Any], on: str | Sql) -> Query[T]:
+        """Joins a table on a condition as SQL text or a piece of SQL.
+
+        By its name, "users as u", it reads every row of it; by its handle,
+        ``pages.for_(viewer)``, the rows the handle shows. A table with a rule
+        of who sees its rows is joined by its handle, and InvalidError by its
+        name.
+        """
         return self._joined("join", table, on)
 
-    def left_join(self, table: str, on: str | Sql) -> Query[T]:
+    def left_join(self, table: str | Query[Any], on: str | Sql) -> Query[T]:
         """Joins a table whose columns may be None where no row of it meets the condition."""
         return self._joined("left join", table, on)
 
@@ -214,18 +236,10 @@ class Query[T]:
         rendered = _render(self._parts)
         return rendered.text, list(rendered.values)
 
-    def embedded(self) -> Sql:
+    def _embedded(self) -> Sql:
         """The query inside another piece of SQL: a subquery, in parentheses."""
         rendered = _render(self._parts)
         return Sql(f"({rendered.text})", rendered.values)
-
-    @property
-    def parts(self) -> _Parts:
-        return self._parts
-
-    @property
-    def of(self) -> Any:
-        return self._of
 
     async def all(self) -> list[T]:
         answered = await self._runner.rows(_render(self._parts), "all")
@@ -240,6 +254,24 @@ class Query[T]:
         answered = await self._runner.rows(_render(self._parts), "scalar")
         value = answered.rows[0][0] if answered.rows and answered.rows[0] else None
         return value_reader(of)(value)
+
+    def live(self) -> Live[T]:
+        """The query as one whose answer can be asked about later, as ``db.live`` makes one.
+
+        Its ``changes`` tell its rows apart by the table's primary key, which
+        the select names::
+
+            async for change in pages.where(space=space).live().changes():
+                await send(change)
+        """
+        from ._live import Live
+
+        link = self._runner.live_link()
+        if link is None:
+            raise self._refusal("a live query of a transaction, which ends with it: make it of the database")
+        return Live(
+            link, _render(self._parts), lambda columns, rows: self._rows(Answered(columns, rows)), self._parts.table
+        )
 
     async def count(self) -> int:
         """Every row the conditions match, without the order and the limit."""
@@ -270,7 +302,7 @@ class Query[T]:
         async for row in rows:
             yield self._read(row)
 
-    async def list(self, *, limit: int = 100, after: str | None = None) -> RowPage[T]:
+    async def list(self, *, limit: int = 100, after: str | None = None) -> Page[T]:
         """A page after the last row of the one before, by the query's order.
 
         An order that ends in a unique column, ``created_at`` then ``id``,
@@ -287,7 +319,7 @@ class Query[T]:
         if self._parts.limit is not None or self._parts.offset is not None:
             raise InvalidError("list after a limit or an offset: list pages the rows itself and takes its own limit")
         limit = _whole(limit, "a page limit")
-        digest = _digest(_render(self._parts))
+        digest = _digest(_render(_without_rules(self._parts)))
         # One row more than the page's: whether it shares the last row's order says where the next page starts.
         parts = replace(self._parts, limit=limit + 1 if limit > 0 else 0)
         cursor = _cursor_of(after, digest) if after is not None else None
@@ -298,7 +330,7 @@ class Query[T]:
         answered = await self._runner.rows(_render(parts), "all")
         following = _next_cursor(answered, order, limit, cursor)
         rows = self._rows(replace(answered, rows=answered.rows[:limit]))
-        return RowPage(rows, None if following is None else _cursor_text(following, digest))
+        return page_of("RowPage", rows, None if following is None else _cursor_text(following, digest))
 
     async def explain(self) -> list[str]:
         """SQLite's plan for the query, a line a step."""
@@ -347,7 +379,7 @@ class Query[T]:
         if deleted is None:
             if if_version is not None:
                 raise self._refusal("if_version on a delete is a mark's: open the table with a deleted column")
-            return await self._delete_for_good(self._parts.conditions)
+            return await self._delete_for_good()
         marks = [f"{ident_of(deleted)} = ?"]
         return await self._edit(marks, [], "live", if_version, now=self._parts.unit, merges=False)
 
@@ -382,11 +414,11 @@ class Query[T]:
             raise self._refusal(
                 "a purge deletes for good, and only what deleted_only() or with_deleted() shows: ask one first"
             )
-        return await self._delete_for_good(_with_mark(self._parts.conditions, _mark(self._parts, self._parts.sees)))
+        return await self._delete_for_good()
 
-    async def _delete_for_good(self, conditions: tuple[_Kept, ...]) -> Done:
-        """Deletes the rows the conditions match from the file, their history with them."""
-        where = _conditions_text(conditions)
+    async def _delete_for_good(self) -> Done:
+        """Deletes from the file the rows the conditions match, of those the handle shows, their history with them."""
+        where = _conditions_text((*self._parts.conditions, *_shown(self._parts, self._parts.sees)))
         statement = Sql(f"delete from {ident_of(self._parts.table)} where {where.text}", where.values)
         return await self._runner.exec_piece(self._keeping(statement, merges=False))
 
@@ -429,7 +461,7 @@ class Query[T]:
         if version is not None:
             sets.append(f"{version} = {version} + 1")
         table = ident_of(self._parts.table)
-        named = _with_mark(self._parts.conditions, _mark(self._parts, sees))
+        named = (*self._parts.conditions, *_shown(self._parts, sees))
 
         def updating(conditions: tuple[_Kept, ...]) -> Sql:
             where = _conditions_text(conditions)
@@ -456,8 +488,7 @@ class Query[T]:
                 return done
             raise ConflictError(f"{label}: table {name}: the row is at version {found.rows[0][0]}, not {at}")
 
-        tx = getattr(self._runner, "tx", None)
-        return await edit(self._runner) if tx is None else await tx(edit)
+        return await self._runner.in_tx(edit)
 
     def _seeing(self, sees: _Sees) -> Query[T]:
         if self._parts.deleted is None:
@@ -485,36 +516,36 @@ class Query[T]:
     def _with(self, **changed: Any) -> Query[T]:
         return Query(self._runner, self._of, replace(self._parts, **changed), self._version)
 
-    def _joined(self, kind: str, table: str, on: str | Sql) -> Query[T]:
+    def _joined(self, kind: Literal["join", "left join"], table: str | Query[Any], on: str | Sql) -> Query[T]:
         condition = checked(Sql(on) if isinstance(on, str) else on)
-        ref = _table_ref(table)
-        return self._with(joins=(*self._parts.joins, Sql(f"{kind} {ref[2]} on {condition.text}", condition.values)))
+        joined = self._named(table) if isinstance(table, str) else table._parts
+        if joined.conditions or joined.joins or _is_shaped(joined):
+            raise InvalidError(f"a join of {joined.table} with a query's steps: say them in the query that joins it")
+        return self._with(joins=(*self._parts.joins, _Join(kind, joined, condition)))
+
+    def _named(self, table: str) -> _Parts:
+        """A table a join names: refused when a handle gave it a rule, which a name alone would read past."""
+        name, alias = _table_ref(table)
+        if _known_as(name) in self._runner.ruled():
+            raise mistake("sql/no-viewer", f"a join of {name} by its name, which would read the rows its rule hides")
+        return _Parts(name, alias)
 
     def _refuse_every_row(self, what: str) -> None:
         """Refuses an update or a delete of every row, which SQL says plainly."""
         if not [each for each in self._parts.conditions if each.piece.text != "1"]:
-            raise InvalidError(f"{what} without a condition: every row is said in SQL, delete from ...")
+            raise mistake("sql/no-condition", f"{what} without a condition")
         if self._parts.joins:
             raise InvalidError(f"{what} of a join: write it in SQL")
         # SQLite's update and delete take none of these: limit(10).delete()
         # would delete every row the conditions match.
-        parts = self._parts
-        shaped = (
-            parts.limit is not None
-            or parts.offset is not None
-            or parts.order
-            or parts.groups
-            or parts.having
-            or parts.select is not None
-            or parts.includes
-        )
-        if shaped:
+        if _is_shaped(self._parts):
             raise InvalidError(
                 f"{what} with a limit, offset, order, group, select or include: "
                 "narrow it by conditions, or write it in SQL"
             )
 
 
+@noted
 class Table[T](Query[T]):
     """A table: its queries, and its rows' inserts and upserts.
 
@@ -532,8 +563,10 @@ class Table[T](Query[T]):
     was before an edit of the handle changed it, which ``history()`` reads: an
     update, a delete that marks, a restore and an upsert's update keep the
     rows they change in the same write, both or neither, and a row deleted for
-    good takes its history with it. It needs ``version``. SQL by hand, a batch
-    and a mirror keep nothing.
+    good takes its history with it. It needs ``version``. Once the table is
+    opened so, SQL by hand, a batch, a mirror and a trigger of this store keep
+    the rows they change too: a write that leaves the version as it was has it
+    raised, and one that does not set ``by`` leaves it None where it may be.
     """
 
     def __init__(
@@ -546,7 +579,7 @@ class Table[T](Query[T]):
         version: str | None = None,
         history: History | None = None,
     ) -> None:
-        table, alias, _ = _table_ref(name)
+        table, alias = _table_ref(name)
         if version is not None and (not isinstance(version, str) or not version):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise InvalidError("a table's version option is a column's name")
         mark = mark_of(deleted, "a table's deleted option")
@@ -555,6 +588,8 @@ class Table[T](Query[T]):
         self.name = table
         if history is not None:
             self._parts = replace(parts, history=self._kept_in(history))
+        if version is not None:
+            runner.track(table, version, self._parts.history)
 
     @overload
     async def insert(self, row: T | Mapping[str, Any], /) -> T: ...
@@ -633,9 +668,12 @@ class Table[T](Query[T]):
         sets = ", ".join(named)
         text = f"{insert.text} on conflict ({', '.join(keys)}) do update set {sets}"
         values = list(insert.values)
-        if where is not None:
-            # in an upsert's update, a column is the row's that holds the key
-            condition = checked(condition_of(where))
+        # in an upsert's update, a column is the row's that holds the key
+        conditions = [] if where is None else [_kept_of(where)]
+        if self._parts.rule is not None:
+            conditions.append(self._parts.rule)
+        if conditions:
+            condition = _conditions_text(conditions)
             text += f" where {condition.text}"
             values.extend(condition.values)
         statement = self._keeping(Sql(f"{text} returning *", tuple(values)), merges=True)
@@ -664,10 +702,8 @@ class Table[T](Query[T]):
             raise self._refusal("a history needs a primary key, and the table has none")
         if len(columns) != len(values):
             raise self._refusal(f"its key is ({', '.join(columns)}), and history was given {len(values)} values")
-        row = " and ".join(f"{_whole_ident(column)} = ?" for column in columns)
-        kept, version = _whole_ident(history["history"]), _whole_ident(history["version"])
-        past = Sql(f"select * from {kept} where {row} order by {version} desc", values)
-        return self._past(await self._runner.rows(past, "all"))
+        row = Sql(" and ".join(f"{_whole_ident(column)} = ?" for column in columns), values, True)
+        return self._past(await self._runner.rows(_past_sql(self._parts, history, row), "all"))
 
     def _past(self, answered: Answered) -> list[Past[T]]:
         """The past versions a history's rows hold, each with when it was replaced."""
@@ -708,6 +744,97 @@ class Table[T](Query[T]):
             "by": given.by,
             "unit": self._parts.unit,
         }
+
+
+def runner_of(table: Table[Any] | VisibleTable[Any, Any]) -> Runner:
+    """What reads and writes a table: its database, or a transaction of it."""
+    return table._runner  # pyright: ignore[reportPrivateUsage]
+
+
+def table_on(table: Table[Any] | VisibleTable[Any, Any], runner: Runner) -> Any:
+    """The table as runner reads and writes it, with everything it was opened with."""
+    if isinstance(table, VisibleTable):
+        return VisibleTable(table_on(table._table, runner), table._visible)  # pyright: ignore[reportPrivateUsage]
+    taken = copy.copy(table)
+    taken._runner = runner  # pyright: ignore[reportPrivateUsage]
+    return taken
+
+
+def _kept_to[T](table: Table[T], rule: Condition) -> Table[T]:
+    """The table with its rows kept to a condition its rule gave for somebody."""
+    seen = copy.copy(table)
+    seen._parts = replace(table._parts, rule=_kept_of(rule))  # pyright: ignore[reportPrivateUsage]
+    return seen
+
+
+class VisibleTable[T, W]:
+    """A table some of whose rows only some may see, from ``db.table`` with ``visible``.
+
+    It reads and writes nothing until it is told who asks: its queries are
+    ``for_(viewer)``'s, or ``unscoped()``'s::
+
+        def open_to(who: Viewer) -> tinystore.Condition:
+            return sql("1") if who.editor else sql("opens_at is null or opens_at <= ?", now())
+
+
+        pages = db.table("pages", Page, deleted="deleted_at", visible=open_to)
+        await pages.for_(viewer).where(book=book).all()
+
+    The rule is a condition written for who asks, a piece of SQL or equal
+    values. Every query and write of ``for_(viewer)`` keeps to it, and so does
+    a join, an include and the history of that handle. It names the table's
+    columns plainly, or by the table's own name, ``pages.book``, where a
+    subquery of its own needs it. One that gives nothing is InvalidError, and
+    never every row: a rule that shows every row is ``sql("1")``. SQL by hand
+    is not rewritten.
+    """
+
+    def __init__(self, table: Table[T], visible: Callable[[W], Condition]) -> None:
+        self._table = table
+        self._visible = visible
+        self._runner = runner_of(table)
+        self.name = table.name
+        if not callable(visible):  # pyright: ignore[reportUnnecessaryComparison]
+            raise InvalidError(f"{self._runner.label}: table {table.name}: visible is a function of who asks")
+        self._runner.ruled().add(_known_as(table.name))
+
+    def for_(self, who: W) -> Table[T]:
+        """The table as who sees it.
+
+        A row they may not see is not there: no query finds or counts it, and
+        an update, a delete, a restore, a purge and an upsert's update leave it
+        as it is. An insert is not asked about: it changes no row that is
+        there, and gives back the row it wrote, one who may not see among them.
+        The rule is asked here, once, a time in it too: make a handle for each
+        request.
+        """
+        given = self._visible(who)
+        if _is_nothing(given):
+            raise InvalidError(
+                f"{self._runner.label}: table {self.name}: its rule of who sees its rows: it gave no SQL: "
+                'a rule that shows every row is sql("1")'
+            )
+        return _kept_to(self._table, given)
+
+    def unscoped(self) -> Table[T]:
+        """The table with every row, whoever may see it: a job's, an export's, an administrator's."""
+        return self._table
+
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any:
+            """Refuses what a table would do, which a program without types may ask of this one."""
+            # _parts and _embedded are what a join and a piece of SQL ask of a table
+            if name != "_parts" and not hasattr(Table, name):
+                raise AttributeError(f"a VisibleTable has no {name}")
+            raise mistake("sql/no-viewer", f"table {self.name}: it is read for somebody, and nobody was named")
+
+
+def _is_nothing(given: object) -> bool:
+    """Whether a rule gave no condition: nothing at all, no column or an empty text."""
+    if isinstance(given, Sql):
+        return not given.text.strip()
+    return not isinstance(given, Mapping) or not given
 
 
 _CHANGED_AT = "changed_at"
@@ -906,14 +1033,66 @@ class _Literals:
 _TABLE = re.compile(r"\s*([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:as\s+)?([A-Za-z_][\w$]*))?\s*", re.IGNORECASE)
 
 
-def _table_ref(text: str) -> tuple[str, str | None, str]:
-    """ "orders" or "orders as o": its name, its alias, and both quoted as names."""
+def _table_ref(text: str) -> tuple[str, str | None]:
+    """ "orders" or "orders as o": its name and its alias."""
     matched = _TABLE.fullmatch(text)
     if matched is None:
         raise InvalidError(f"the table {text!r}: a table is its name, and an alias after as")
-    name, alias = matched[1], matched[2]
-    quoted = ident_of(name) if alias is None else f"{ident_of(name)} as {ident_of(alias)}"
-    return name, alias, quoted
+    return matched[1], matched[2]
+
+
+def _own_name(table: str) -> str:
+    """A table's name without the schema before it."""
+    return table.rsplit(".", 1)[-1]
+
+
+def _known_as(table: str) -> str:
+    """A table's name as SQLite finds it: whatever its case, ``main.`` before it or not."""
+    return _own_name(table).lower()
+
+
+def _is_shaped(parts: _Parts) -> bool:
+    """Whether the query has what an update or a delete of SQLite's takes none of."""
+    return bool(
+        parts.limit is not None
+        or parts.offset is not None
+        or parts.order
+        or parts.groups
+        or parts.having
+        or parts.select is not None
+        or parts.includes
+    )
+
+
+def _without_rules(parts: _Parts) -> _Parts:
+    """The query as it reads without its rules, which whom it is read for and when change and its cursors do not."""
+    joins = tuple(replace(join, table=replace(join.table, rule=None)) for join in parts.joins)
+    includes = tuple(replace(each, parts=_without_rules(each.parts)) for each in parts.includes)
+    return replace(parts, rule=None, joins=joins, includes=includes)
+
+
+def _past_sql(parts: _Parts, history: Keeping, row: Sql) -> Sql:
+    """The past versions of row, the newest first.
+
+    A table's rule is asked twice, of the row as it is now and of each version
+    as it was: a page opened today shows nothing of what it said while it was
+    closed, and one closed today nothing at all.
+    """
+    past, version = _whole_ident(history["history"]), _whole_ident(history["version"])
+    if parts.rule is None:
+        return Sql(f"select * from {past} where {row.text} order by {version} desc", row.values)
+    seen = _conditions_text([_Kept(row, True), parts.rule])
+    return Sql(
+        f"select * from {past} as {ident_of(_own_name(parts.table))} where {seen.text} "
+        f"and exists (select 1 from {ident_of(parts.table)} where {seen.text}) order by {version} desc",
+        (*seen.values, *seen.values),
+    )
+
+
+def _kept_of(condition: Condition) -> _Kept:
+    """A condition as one piece an and joins."""
+    piece = checked(condition_of(condition))
+    return _Kept(piece, piece.bare or grouped(piece.text))
 
 
 def _kept(condition: Condition | str, values: Sequence[Any]) -> list[_Kept]:
@@ -921,19 +1100,24 @@ def _kept(condition: Condition | str, values: Sequence[Any]) -> list[_Kept]:
     if isinstance(condition, str):
         counted = placeholders(condition)
         if counted.positional != len(values) or counted.named or counted.numbered:
-            raise InvalidError(f"{counted.positional} placeholders and {len(values)} values: each ? takes one value")
+            raise mistake(
+                "sql/placeholders",
+                f"{counted.positional} placeholders and {len(values)} values: each ? takes one value",
+            )
         return [_Kept(checked(sql(condition, *values)), False)]
     if values:
         raise InvalidError("a condition that is not text carries its values: pass it alone")
     if isinstance(condition, Sql):
-        piece = checked(condition)
-        return [_Kept(piece, piece.bare or grouped(piece.text))]
+        return [_kept_of(condition)]
     return [_Kept(condition_of({name: condition[name]}), True) for name in sorted(condition)]
 
 
-def _with_mark(conditions: tuple[_Kept, ...], mark: _Kept | None) -> tuple[_Kept, ...]:
-    """The conditions of a query, and the deleted column's condition last."""
-    return conditions if mark is None else (*conditions, mark)
+def _shown(parts: _Parts, sees: _Sees) -> list[_Kept]:
+    """What a handle keeps its table's rows to, beside a query's own conditions, where the table has its own name.
+
+    That is the mark sees asks for, and the rule of who sees them.
+    """
+    return [each for each in (_mark(parts, sees), parts.rule) if each is not None]
 
 
 def _mark(parts: _Parts, sees: _Sees, owner: str | None = None) -> _Kept | None:
@@ -953,27 +1137,56 @@ def _conditions_text(conditions: Sequence[_Kept]) -> Sql:
     )
 
 
+def _read_name(parts: _Parts) -> str:
+    """The name a query's own table goes by in a read."""
+    return parts.alias or (parts.table if parts.rule is None else _own_name(parts.table))
+
+
+def _source_of(parts: _Parts, conditions: Sequence[_Kept]) -> Sql:
+    """A table as a read names it after from or join.
+
+    That is its name, or, when its rows are kept to conditions, a query of
+    those rows under that name. There the conditions read as they do alone,
+    whatever the query around joins, and a left join gives a row it hides as
+    it gives one that is not there. SQLite reads such a query as part of the
+    one around it, by the same indexes::
+
+        (select * from "pages" where "deleted_at" is null and (opens_at is null or opens_at <= ?)) as "p"
+    """
+    name = ident_of(parts.table)
+    if not conditions:
+        return Sql(name if parts.alias is None else f"{name} as {ident_of(parts.alias)}")
+    where = _conditions_text(conditions)
+    return Sql(
+        f"(select * from {name} where {where.text}) as {ident_of(parts.alias or _own_name(parts.table))}", where.values
+    )
+
+
 def _render(parts: _Parts) -> Sql:
     """The query as one statement."""
     values: list[SqlArg] = []
-    source = ident_of(parts.table) if parts.alias is None else f"{ident_of(parts.table)} as {ident_of(parts.alias)}"
     columns = "*"
     if parts.select is not None:
         columns = parts.select.text
         values.extend(parts.select.values)
     elif parts.joins or parts.includes:
-        columns = f"{ident_of(parts.alias or parts.table)}.*"
+        columns = f"{ident_of(_read_name(parts))}.*"
     for included in parts.includes:
         listed = _included_text(included)
         columns += f", {listed.text} as {ident_of(included.name)}"
         values.extend(listed.values)
-    text = f"select {columns} from {source}"
+    # a join's columns of the same name would make the bare column ambiguous
+    owner = _read_name(parts) if parts.alias or parts.joins else None
+    rule = [] if parts.rule is None else [parts.rule]
+    source = _source_of(parts, rule if owner else [])
+    text = f"select {columns} from {source.text}"
+    values.extend(source.values)
     for join in parts.joins:
-        text += f" {join.text}"
-        values.extend(join.values)
-    # a join's columns of the same name would make the bare deleted column ambiguous
-    owner = parts.alias or (parts.table if parts.joins else None)
-    conditions = _with_mark(parts.conditions, _mark(parts, parts.sees, owner))
+        joined = _source_of(join.table, _shown(join.table, join.table.sees))
+        text += f" {join.kind} {joined.text} on {join.on.text}"
+        values.extend((*joined.values, *join.on.values))
+    mark = _mark(parts, parts.sees, owner)
+    conditions = [*parts.conditions, *([] if mark is None else [mark]), *([] if owner else rule)]
     if conditions:
         where = _conditions_text(conditions)
         text += f" where {where.text}"
@@ -1123,17 +1336,17 @@ def _cursor_text(cursor: _Cursor, digest: str) -> str:
 
 
 def _cursor_of(cursor: str, digest: str) -> _Cursor:
-    not_one = "a cursor that is not one: pass the next of a page"
+    not_one = "a cursor that is not one"
     try:
         read = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     except (ValueError, TypeError):
-        raise InvalidError(not_one) from None
+        raise mistake("page/wrong-cursor", not_one) from None
     kept = cast("dict[str, Any]", read) if isinstance(read, dict) else {}
     if kept.get("q") != digest or not isinstance(kept.get("v"), list):
-        raise InvalidError("a cursor of another query: a page's next reads only the query that made it")
+        raise mistake("page/wrong-cursor", "a cursor of another query: a page's next reads only the query that made it")
     given = kept.get("g", 0)
     if "g" in kept and (isinstance(given, bool) or not isinstance(given, int) or given <= 0):
-        raise InvalidError(not_one)
+        raise mistake("page/wrong-cursor", not_one)
     items = cast("list[Any]", kept["v"])
     values = [bytes.fromhex(cast("dict[str, str]", v)["b"]) if isinstance(v, dict) else v for v in items]
     return _Cursor(values, given)

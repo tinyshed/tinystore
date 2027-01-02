@@ -54,15 +54,15 @@ const VERSION: &str = "1";
 /// the rest of it. A read without `limit` is one page, whole, without `next`.
 #[derive(Clone, Debug)]
 pub struct SeriesPage {
-    pub series: Vec<Series>,
+    pub items: Vec<Series>,
     pub next: Option<String>,
     /// The read that gave the page, which a walk reads the next one by.
     query: Query,
 }
 
 impl SeriesPage {
-    pub(super) fn of(series: Vec<Series>, next: Option<String>, query: Query) -> SeriesPage {
-        SeriesPage { series, next, query }
+    pub(super) fn of(items: Vec<Series>, next: Option<String>, query: Query) -> SeriesPage {
+        SeriesPage { items, next, query }
     }
 
     /// The page's series, then those of each page after it, read one page at
@@ -70,8 +70,8 @@ impl SeriesPage {
     /// page cut comes in its parts, since a series is what pages bound.
     pub fn all(self) -> All<Series> {
         let query = self.query;
-        All::of(self.series, self.next, None, move |after| {
-            query.clone().after(after).read().map(|page| (page.series, page.next))
+        All::of(self.items, self.next, None, move |after| {
+            query.clone().after(after).read().map(|page| (page.items, page.next))
         })
     }
 }
@@ -82,7 +82,7 @@ impl SeriesPage {
 /// page, whole, without `next`.
 #[derive(Clone, Debug)]
 pub struct AggregatePage {
-    pub groups: Vec<Aggregate>,
+    pub items: Vec<Aggregate>,
     pub next: Option<String>,
     /// The aggregate that gave the page, which a walk reads the next one by.
     query: Query,
@@ -90,8 +90,8 @@ pub struct AggregatePage {
 }
 
 impl AggregatePage {
-    pub(super) fn of(groups: Vec<Aggregate>, next: Option<String>, query: Query, op: Op) -> AggregatePage {
-        AggregatePage { groups, next, query, op }
+    pub(super) fn of(items: Vec<Aggregate>, next: Option<String>, query: Query, op: Op) -> AggregatePage {
+        AggregatePage { items, next, query, op }
     }
 
     /// The page's groups, then those of each page after it, read one page at
@@ -100,8 +100,8 @@ impl AggregatePage {
     /// until the page that ends it.
     pub fn all(self) -> All<Aggregate> {
         let (query, op) = (self.query, self.op);
-        All::of(self.groups, self.next, group_parts(), move |after| {
-            query.clone().after(after).aggregate(op).map(|page| (page.groups, page.next))
+        All::of(self.items, self.next, group_parts(), move |after| {
+            query.clone().after(after).aggregate(op).map(|page| (page.items, page.next))
         })
     }
 }
@@ -111,23 +111,23 @@ impl AggregatePage {
 /// `next`.
 #[derive(Clone, Debug)]
 pub struct ComparePage {
-    pub groups: Vec<ComparedGroup>,
+    pub items: Vec<ComparedGroup>,
     pub next: Option<String>,
     /// The comparison that gave the page, which a walk reads the next one by.
     compare: Compare,
 }
 
 impl ComparePage {
-    pub(super) fn of(groups: Vec<ComparedGroup>, next: Option<String>, compare: Compare) -> ComparePage {
-        ComparePage { groups, next, compare }
+    pub(super) fn of(items: Vec<ComparedGroup>, next: Option<String>, compare: Compare) -> ComparePage {
+        ComparePage { items, next, compare }
     }
 
     /// The page's groups, then those of each page after it, read one page at
     /// a time as the walk reaches the end of the one it holds.
     pub fn all(self) -> All<ComparedGroup> {
         let compare = self.compare;
-        All::of(self.groups, self.next, None, move |after| {
-            compare.after(after).groups().map(|page| (page.groups, page.next))
+        All::of(self.items, self.next, None, move |after| {
+            compare.after(after).groups().map(|page| (page.items, page.next))
         })
     }
 }

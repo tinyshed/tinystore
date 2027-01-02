@@ -263,8 +263,14 @@ let booked = db.tx(|tx| -> tinystore::Result<bool> {
 - It holds the writer: every other write to this file waits. Past five
   seconds it is rolled back and fails `limit`. Call nothing that waits on the
   world inside it, no model, no HTTP.
-- A transaction's tables are `tx.table(…)`; a bucket, a queue or a channel
-  joins through `tx.with(…)` (`with_` in Python, `.In(tx)` in Go). See
+- In TypeScript and Python, await every call of `tx` before the function
+  returns. If one is not done by then, a forgotten `await` or a task left
+  alone, the transaction fails `invalid`, its error names the call, and
+  nothing is written (contract ERR-10). In `tinystore.sync` the same happens
+  when another thread is still making a call.
+- A transaction's tables are `tx.table(…)`; a bucket, a queue, a
+  [mirror](mirror.md#in-a-transaction) or a channel joins through
+  `tx.with(…)` (`with_` in Python, `.In(tx)` in Go). See
   [Buckets and queues in a database](buckets-and-queues.md).
 - A call on the database itself, not on `tx`, from inside its own
   transaction is `invalid`: it would wait for the writer the transaction

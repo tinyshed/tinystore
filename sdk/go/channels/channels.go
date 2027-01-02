@@ -45,8 +45,9 @@ type Missed struct {
 	Count  int
 }
 
-// Channel is a channel of messages of one type, or one of its branches.
-type Channel[T any] struct {
+// TxChannel is what a channel can do inside a transaction too, from In. Every
+// Channel has its Publish.
+type TxChannel[T any] struct {
 	store  *core.Store
 	name   string
 	branch []string
@@ -54,16 +55,19 @@ type Channel[T any] struct {
 	err    error
 }
 
+// Channel is a channel of messages of one type, or one of its branches.
+type Channel[T any] struct{ TxChannel[T] }
+
 // OpenChannel opens a channel of messages of T, each written as its JSON.
 func OpenChannel[T any](store *tinystore.Store, name string) (*Channel[T], error) {
 	if err := core.CheckName(name, "channel"); err != nil {
 		return nil, err
 	}
-	return &Channel[T]{store: store.CoreHome().Store, name: name}, nil
+	return &Channel[T]{TxChannel[T]{store: core.HomeIn(store).Store, name: name}}, nil
 }
 
 // Under is the branch of owners under this one: whose messages these are.
-func (c *Channel[T]) Under(owners ...any) *Channel[T] {
+func (c *TxChannel[T]) Under(owners ...any) *TxChannel[T] {
 	under := *c
 	under.branch = append(append([]string(nil), c.branch...), make([]string, 0, len(owners))...)
 	for _, owner := range owners {
@@ -76,15 +80,20 @@ func (c *Channel[T]) Under(owners ...any) *Channel[T] {
 	return &under
 }
 
+// Under is the branch of owners under this one: whose messages these are.
+func (c *Channel[T]) Under(owners ...any) *Channel[T] {
+	return &Channel[T]{*c.TxChannel.Under(owners...)}
+}
+
 // In is the channel inside a transaction, the store's or a database's: its
 // messages are handed over once the transaction commits, and never if it
 // rolls back.
-func (c *Channel[T]) In(tx tinystore.InTx) *Channel[T] {
-	in := *c
-	of := tx.CoreTx()
+func (c *Channel[T]) In(tx tinystore.InTx) *TxChannel[T] {
+	in := c.TxChannel
+	of := core.TxIn(tx)
 	in.tx = &of
 	if of.Store != nil && of.Store.Link() != c.store.Link && in.err == nil {
-		in.err = core.Errorf(core.Invalid, "%s: a channel of another store, in this transaction", c.shown())
+		in.err = core.Mistake(core.ReasonTxOtherFile, "%s: a channel of another store, in this transaction", c.shown())
 	}
 	return &in
 }
@@ -113,7 +122,7 @@ func (c *Channel[T]) Subscribers(ctx context.Context) (int, error) {
 // and of those above it that listen recursively. It answers once the store
 // has the message, not once anyone handled it; inside a transaction, once
 // the transaction has it.
-func (c *Channel[T]) Publish(ctx context.Context, value T) error {
+func (c *TxChannel[T]) Publish(ctx context.Context, value T) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -147,7 +156,7 @@ func encoded(value any) (string, error) {
 }
 
 // shown is the branch as an error names it: channel chat: under "room-7".
-func (c *Channel[T]) shown() string {
+func (c *TxChannel[T]) shown() string {
 	if len(c.branch) == 0 {
 		return "channel " + c.name
 	}

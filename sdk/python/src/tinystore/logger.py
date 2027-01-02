@@ -28,6 +28,9 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO, TypedDict
 
 from ._background import FailureLog, say_own
 from ._console import SECRETS, SOURCE_KEY, Console, ConsoleTime, Line, Printer, Redactor, encode_fields, redactor
+from ._fields import keys_of, refuse_unknown
+from ._own_work import own_work
+from ._threads import check_plain
 from ._values import to_json
 from .config import EnvLayer, env, live
 from .errors import InvalidError
@@ -162,9 +165,7 @@ def _parts_of(level: Level | Levels | None) -> tuple[int | None, int | None]:
     """
     if not isinstance(level, dict):
         return None if level is None else level_number(level), None
-    unknown = sorted(set(level) - {"store", "console"})
-    if unknown:
-        raise InvalidError(f"a logger's level of {unknown[0]!r}: its parts are store and console")
+    refuse_unknown("a logger's level", level, keys_of(Levels))
     store, shown = level.get("store"), level.get("console")
     kept = None if store is None else level_number(store)
     return kept, None if shown is None else level_number(shown, "a logger's console level")
@@ -217,6 +218,8 @@ def _shared_of(
         raise InvalidError(f"a time of {options.time!r}, not clock, full or off")
     if isinstance(options.buffer, bool) or not isinstance(options.buffer, int) or options.buffer < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise InvalidError(f"a logger's buffer of {options.buffer!r} lines")
+    if options.replace is not None:
+        check_plain(options.replace, "a logger's replace")
     settings = _settings_of(options)
     try:
         loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
@@ -322,7 +325,7 @@ class Logger:
             shared.timer = None
         await flush(shared)
 
-    def take_record(self, record: logging.LogRecord, formatter: logging.Formatter) -> None:
+    def _take_record(self, record: logging.LogRecord, formatter: logging.Formatter) -> None:
         """Prints and keeps a logging record as the logger's levels say.
 
         Its extra are its fields, and its logger's name is in its context.
@@ -351,9 +354,9 @@ class Logger:
         traced = current_trace()
         if traced is not None:
             line.trace_id, line.span_id = traced
-        self.take(line)
+        self._take(line)
 
-    def take(self, line: Line) -> None:
+    def _take(self, line: Line) -> None:
         """Prints a line made elsewhere and keeps it, from any thread, never waiting.
 
         It is printed from the level printed and kept from the level kept; an
@@ -387,7 +390,7 @@ class Logger:
         traced = current_trace()
         if traced is not None:
             line.trace_id, line.span_id = traced
-        self.take(line)
+        self._take(line)
 
 
 def _once_each(context: list[tuple[str, str]], added: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -479,7 +482,8 @@ async def flush(shared: _Shared) -> None:
                 return
             for piece in _pieces(batch):
                 try:
-                    await append(piece)
+                    with own_work():
+                        await append(piece)
                     if shared.failures is not None:
                         shared.failures.succeeded()
                 except Exception as err:
@@ -642,16 +646,16 @@ class LogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._into.take_record(record, self.formatter or logging.Formatter())
+            self._into._take_record(record, self.formatter or logging.Formatter())  # pyright: ignore[reportPrivateUsage]
         except Exception:
             self.handleError(record)
 
 
 def _source_of_caller() -> str:
-    """Where a line was logged, as slog's handlers spell a source: the first frame outside this file."""
-    here = os.path.normcase(__file__)
+    """Where a line was logged, as slog's handlers spell a source: the first frame outside this package."""
+    here = os.path.join(os.path.normcase(os.path.dirname(__file__)), "")
     frame = inspect.currentframe()
-    while frame is not None and os.path.normcase(frame.f_code.co_filename) == here:
+    while frame is not None and os.path.normcase(frame.f_code.co_filename).startswith(here):
         frame = frame.f_back  # type: ignore[assignment]
     if frame is None:
         return "{}"

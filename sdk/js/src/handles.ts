@@ -1,5 +1,5 @@
 import { type Connection, goesAgain, type Idempotence, type Link } from './connection.ts'
-import { InvalidError } from './errors.ts'
+import { type GonePage, InvalidError, mistake, withGone } from './errors.ts'
 import { ConnectionLostError } from './session.ts'
 import type { Key } from './wire/codec.ts'
 import { Reader, Writer } from './wire/msgpack.ts'
@@ -15,11 +15,13 @@ export type Open = Uint8Array | ((connection: Connection) => Promise<Uint8Array>
 /** A database a bucket or a queue is kept in: its handle on a connection, and its name as errors say it. */
 export interface Home {
 	readonly label: string
+	/** @internal */
 	handle(connection: Connection): Promise<number>
 	/**
 	 * The opener of a handle kept in the database's file: the one made first
 	 * for the same open, so that the database's transaction opens each once,
 	 * before it holds the writer, and knows the handles it opened.
+	 * @internal
 	 */
 	keep(
 		method: number,
@@ -31,6 +33,7 @@ export interface Home {
 	 * transaction: on the link's connection, and refused from inside the
 	 * database's own transaction, where it would wait for the writer the
 	 * transaction holds.
+	 * @internal
 	 */
 	via(what: string): Via
 }
@@ -209,7 +212,8 @@ export function checkName(name: string, of: string): void {
 			.replace(/^[_-]+/, '')
 			.slice(0, 64)
 		const offered = named.test(nearest) ? `, as ${JSON.stringify(nearest)}` : ''
-		throw new InvalidError(
+		throw mistake(
+			'name/invalid',
 			`the ${of} name ${JSON.stringify(name)}: a name is [a-z0-9][a-z0-9_-]{0,63}${offered}`,
 		)
 	}
@@ -232,11 +236,27 @@ export async function settle<T>(returned: T): Promise<Settled<T>> {
 	return (Array.isArray(returned) ? await Promise.all(returned) : await returned) as Settled<T>
 }
 
-/** A page of a scan: its items, and where the next begins when more remain. */
-export interface Page<T, After> {
+/**
+ * One page of a list. Every list of every engine answers one, so a function of
+ * a program's own takes them all:
+ *
+ *     function table<T>({ items, next }: Page<T>, columns: (keyof T)[]) { … }
+ *     table(await sessions.list({ limit: 50 }), ['key', 'expiresAt'])
+ */
+export interface Page<T, After = string> {
 	items: T[]
-	/** the place the next page begins after; undefined once the scan has ended */
-	next: After | undefined
+	/** the next page's `after`; absent on the last page */
+	next?: After | undefined
+}
+
+/**
+ * A page as a call answers it. `had` is its type in the releases that gave
+ * each engine's page one of its own: that type's field, `entries` of a
+ * bucket's, says to read `items`.
+ */
+export function paged<T>(items: T[], next: string | undefined, had?: GonePage): Page<T> {
+	const page: Page<T> = next === undefined ? { items } : { items, next }
+	return had === undefined ? page : withGone(had, page)
 }
 
 /** A key's owners, each its text: an integer is its decimal spelling, as Go's Of takes it. */

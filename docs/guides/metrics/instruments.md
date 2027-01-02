@@ -233,12 +233,12 @@ A read sees what the program's instruments counted before it, with no
 
 ```ts
 calls.inc()
-const { groups } = await store.metrics.aggregate({ name: 'calls', since: '1h', op: 'increase' }) // counts it
+const { items: groups } = await store.metrics.aggregate({ name: 'calls', since: '1h', op: 'increase' }) // counts it
 ```
 
 ```python
 calls.inc()
-groups = (await store.metrics.aggregate(name="calls", since="1h", op="increase")).groups  # counts it
+groups = (await store.metrics.aggregate(name="calls", since="1h", op="increase")).items  # counts it
 ```
 
 ```go
@@ -248,7 +248,7 @@ page, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "calls", Since: t
 
 ```rust
 calls.inc();
-let groups = stats.query().name("calls").since(Duration::from_hours(1)).aggregate(Op::Increase)?.groups;
+let groups = stats.query().name("calls").since(Duration::from_hours(1)).aggregate(Op::Increase)?.items;
 ```
 
 - Before a `read`, an `aggregate` or a `latest`, an SDK sends what its

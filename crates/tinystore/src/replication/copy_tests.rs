@@ -82,8 +82,8 @@ fn a_copy_is_its_home_at_each_commit_and_its_engines_read_it_and_write_nothing()
     assert_eq!(docs.search("replicated page 7").run().unwrap().hits[0].id, "1-7");
     let file = copy.files("docs").open().unwrap().get("1.txt").unwrap().unwrap().read_all().unwrap();
     assert_eq!(file, vec![b'x'; 9000]);
-    assert_eq!(copy.events("audit").open().unwrap().list().page().unwrap().events.len(), 1);
-    assert_eq!(copy.metrics().unwrap().names().page().unwrap().names[0].name, "logins");
+    assert_eq!(copy.events("audit").open().unwrap().list().page().unwrap().items.len(), 1);
+    assert_eq!(copy.metrics().unwrap().names().page().unwrap().items[0].name, "logins");
     let mail = copy.queue::<serde_json::Value>("mail").open().unwrap();
     assert_eq!(mail.add(&serde_json::json!({ "to": "no" })).unwrap_err().kind(), ErrorKind::Unavailable);
 
@@ -112,13 +112,13 @@ fn a_copy_takes_what_its_home_writes_next_its_caches_following() {
     ship_checking_each_commit(home_dir.path(), &copy, &FILES);
     assert_eq!(sessions.get("2/1").unwrap().as_deref(), Some("session 1 of round 2"));
     assert_eq!(copy.bucket::<String>("later").open().unwrap().get("k").unwrap().as_deref(), Some("v"));
-    assert_eq!(copy.events("audit").open().unwrap().list().page().unwrap().events.len(), 2);
+    assert_eq!(copy.events("audit").open().unwrap().list().page().unwrap().items.len(), 2);
     let metrics = copy.metrics().unwrap();
-    assert_eq!(metrics.names().page().unwrap().names.len(), 1);
+    assert_eq!(metrics.names().page().unwrap().items.len(), 1);
     home.metrics().unwrap().counter("signups").open().unwrap().inc();
     home.metrics().unwrap().flush().unwrap();
     ship_checking_each_commit(home_dir.path(), &copy, &["metrics.db"]);
-    assert_eq!(metrics.names().page().unwrap().names.len(), 2, "a name its home made since is read");
+    assert_eq!(metrics.names().page().unwrap().items.len(), 2, "a name its home made since is read");
     copy.close().unwrap();
     home.close().unwrap();
 }

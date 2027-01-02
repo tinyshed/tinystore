@@ -75,6 +75,38 @@ pub fn verify(archive: impl AsRef<Path>) -> Result<Backup> {
     Ok(manifest.summary())
 }
 
+/// The bytes of the file `name` of the backup at `archive`, by its path in
+/// the store; one it does not hold is `NotFound`.
+#[cfg(feature = "sql")]
+pub(crate) fn size_in(archive: &Path, name: &str) -> Result<u64> {
+    one(archive, name, |_, _, file| Ok(file.size))
+}
+
+/// Writes the file `name` of the backup at `archive` to `target`, which is
+/// not there yet, checked as [`restore`] checks it.
+#[cfg(feature = "sql")]
+pub(crate) fn restore_one(archive: &Path, name: &str, target: &Path) -> Result<()> {
+    one(archive, name, |zip, entries, file| {
+        let mut out = owned_file(target).map_err(|error| Error::io(target.display().to_string(), error))?;
+        copy_checked(zip, entries, file, &mut out)
+    })
+}
+
+/// Gives `take` the one file `name` of a backup.
+#[cfg(feature = "sql")]
+fn one<T>(
+    archive: &Path,
+    name: &str,
+    take: impl FnOnce(&mut io::BufReader<fs::File>, &HashMap<String, zip::Entry>, &Listed) -> Result<T>,
+) -> Result<T> {
+    let within = |error: Error| error.within(format!("backup {}", archive.display()));
+    let mut zip = io::BufReader::new(fs::File::open(archive).map_err(|error| within(Error::io("open", error)))?);
+    let (entries, manifest) = read(&mut zip).map_err(|why| within(Error::new(ErrorKind::Corrupt, why)))?;
+    let file = manifest.files.iter().find(|file| file.name == name);
+    let file = file.ok_or_else(|| within(Error::not_found(format!("it holds no {name}"))))?;
+    take(&mut zip, &entries, file).map_err(within)
+}
+
 /// The zip's files by name, and its manifest, checked.
 fn read(zip: &mut (impl Read + io::Seek)) -> std::result::Result<(HashMap<String, zip::Entry>, Manifest), String> {
     let entries: HashMap<String, zip::Entry> =

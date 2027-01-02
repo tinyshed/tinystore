@@ -41,7 +41,7 @@ use super::segment::Schema;
 use super::tail::Tail;
 use crate::limits::EVENTS_AT_ONE_TIME;
 use crate::sqlite::sql_error;
-use crate::{Error, Result, unix_nanos};
+use crate::{Error, Page, Result, unix_nanos};
 use rusqlite::{Connection, OptionalExtension, Rows, ToSql, params};
 
 /// The events of a page unless its `limit` says.
@@ -63,14 +63,6 @@ const BLOOM_VALUES: usize = 100;
 /// What a read reserves for each event its rows hold, beside their bytes.
 pub(super) const EVENT_HELD: u64 = 1 << 10;
 use crate::memory::{Memory, PATIENCE};
-
-/// One page of an answer. `next` is the page after it, for `after`; the last
-/// page has none.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page {
-    pub events: Vec<Event>,
-    pub next: Option<String>,
-}
 
 /// What a read looks for.
 #[derive(Clone, Debug, Default)]
@@ -348,7 +340,7 @@ impl List {
     /// limit would split, or fewer on the last page, which has no `next`.
     /// It reads on past the events that match nothing, several windows at
     /// once as `all` does, each from a moment of the file of its own.
-    pub fn page(&self) -> Result<Page> {
+    pub fn page(&self) -> Result<Page<Event>> {
         let page =
             self.query.started(&self.records.memory).and_then(|query| self.records.page(self.stream.as_ref(), &query));
         page.map_err(|error| self.within(error))
@@ -536,7 +528,7 @@ impl List {
 
     /// The pages from where the read stands as `all` reads them, at `pace`.
     #[cfg(test)]
-    pub(super) fn read_ahead(&self, pace: &mut Pace) -> Result<Page> {
+    pub(super) fn read_ahead(&self, pace: &mut Pace) -> Result<Page<Event>> {
         let read = self.records.read_ahead(self.stream.as_ref(), &self.query, pace, self.query.page_events());
         read.map(Window::into_page)
     }
@@ -603,7 +595,7 @@ impl Iterator for All {
                     let page = window.into_page();
                     self.more = page.next.is_some();
                     self.list.query.after = page.next;
-                    self.page = page.events.into_iter();
+                    self.page = page.items.into_iter();
                 }
                 Err(error) => {
                     self.more = false;
@@ -757,8 +749,8 @@ pub(super) struct Window {
 impl Window {
     pub(super) const EMPTY: Window = Window { found: Vec::new(), next: None };
 
-    fn into_page(self) -> Page {
-        Page { events: self.found.into_iter().map(Found::into_event).collect(), next: self.next }
+    fn into_page(self) -> Page<Event> {
+        Page { items: self.found.into_iter().map(Found::into_event).collect(), next: self.next }
     }
 }
 
@@ -809,8 +801,8 @@ impl Records {
     /// within the one `since` gave as the page began. A window that fails
     /// after others held events ends the page before it, as pages one after
     /// another would end, and the next page fails there.
-    pub(super) fn page(&self, stream: Option<&Stream>, query: &Query) -> Result<Page> {
-        let Some(asked) = self.asked(stream, query)? else { return Ok(Page { events: Vec::new(), next: None }) };
+    pub(super) fn page(&self, stream: Option<&Stream>, query: &Query) -> Result<Page<Event>> {
+        let Some(asked) = self.asked(stream, query)? else { return Ok(Page { items: Vec::new(), next: None }) };
         let (mut events, mut pace) = (Vec::new(), Pace::new());
         let mut from = query.over(written((asked.first, asked.last)));
         loop {

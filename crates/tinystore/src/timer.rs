@@ -48,6 +48,7 @@ struct State {
 }
 
 /// An alarm set, which [`Set::cancel`] takes back unrung.
+#[cfg_attr(not(feature = "async"), allow(dead_code, reason = "a live query takes no alarm back"))]
 #[derive(Debug)]
 pub(crate) struct Set {
     shared: Weak<Shared>,
@@ -140,6 +141,7 @@ impl std::fmt::Debug for Timer {
 
 impl Set {
     /// Takes the alarm back unrung; false once it rang or is ringing.
+    #[cfg_attr(not(feature = "async"), allow(dead_code, reason = "a live query takes no alarm back"))]
     pub(crate) fn cancel(&self) -> bool {
         let Some(shared) = self.shared.upgrade() else { return false };
         let taken = shared.lock().alarms.remove(&self.key);

@@ -1,6 +1,7 @@
 //! The tool `logs`, the application's latest lines and events, and an
 //! event as the line of JSON that `tinystore logs --json` prints too.
 
+use crate::reason::told;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ pub(super) fn tools(open: &Opener) -> Vec<Tool> {
 /// The lines a call asks for, the last `limit` of them, oldest first.
 fn latest(open: &Opener, given: &Arguments) -> Result<Value, String> {
     let store = opened(open)?;
-    let events = store.all_events().map_err(|error| error.to_string())?;
+    let events = store.all_events().map_err(|error| told(&error))?;
     let mut list = events.list().newest().limit(given.limit(50));
     if let Some(since) = given.text("since") {
         list = list.since(span(since)?);
@@ -44,7 +45,7 @@ fn latest(open: &Opener, given: &Arguments) -> Result<Value, String> {
     if let Some(stream) = given.text("stream") {
         list = list.streams([stream]);
     }
-    let mut page = list.page().map_err(|error| error.to_string())?.events;
+    let mut page = list.page().map_err(|error| told(&error))?.items;
     page.reverse();
     let lines: Vec<Value> =
         page.iter().map(|event| serde_json::from_str(&json(event)).unwrap_or(Value::Null)).collect();

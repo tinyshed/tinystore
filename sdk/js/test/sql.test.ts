@@ -16,15 +16,18 @@ import {
 	ConflictError,
 	type Constraint,
 	type Database,
+	type FileInfo,
 	InvalidError,
 	LimitError,
 	OutcomeUnknownError,
 	open,
+	type Page,
 	type Query,
 	type SqlTx,
 	type Store,
 	sql,
 	type TableOptions,
+	type TinystoreError,
 	withSignal,
 } from '../src/index.ts'
 import { Session } from '../src/session.ts'
@@ -453,11 +456,12 @@ for (const way of ways) {
 				work('c', 3),
 			])
 			expect(first).toEqual({
-				added: [work('a', 4), work('b', null), work('c', 3)],
+				added: [{ after: work('a', 4) }, { after: work('b', null) }, { after: work('c', 3) }],
 				changed: [],
 				gone: [],
 				same: 0,
 				suspect: false,
+				tag: first.tag,
 			})
 
 			const diff = await works.replace({ course_id: 1 }, [
@@ -465,7 +469,7 @@ for (const way of ways) {
 				work('b', 5),
 				work('d', null),
 			])
-			expect(diff.added).toEqual([work('d', null)])
+			expect(diff.added).toEqual([{ after: work('d', null) }])
 			expect(diff.changed).toEqual([{ before: work('b', null), after: work('b', 5) }])
 			expect(diff.gone).toEqual([work('c', 3)])
 			expect([diff.same, diff.suspect]).toEqual([1, false])
@@ -478,7 +482,7 @@ for (const way of ways) {
 			expect(await app.scalar<number>`select count(*) from works where gone_at is null`).toBe(3)
 
 			const upserted = await works.upsert([work('e', 1)])
-			expect([upserted.added, upserted.gone]).toEqual([[work('e', 1)], []])
+			expect([upserted.added, upserted.gone]).toEqual([[{ after: work('e', 1) }], []])
 			const outside = await caught(works.replace({ course_id: 2 }, [work('a', 4)]))
 			expect(outside).toBeInstanceOf(InvalidError)
 			expect((outside as Error).message).toContain(
@@ -488,6 +492,102 @@ for (const way of ways) {
 			expect(inside).toBeInstanceOf(InvalidError)
 			await app.exec('drop table works')
 		})
+
+		interface Price {
+			shop: number
+			sku: string
+			price: number
+		}
+		const price = (sku: string, price = 10): Price => ({ shop: 1, sku, price })
+		const prices = async () => {
+			await app.exec`create table prices (shop integer, sku text, price integer, gone_at integer, primary key (shop, sku))`
+			const mirror = app.mirror<Price>('prices', { key: ['shop', 'sku'], gone: 'gone_at' })
+			await mirror.replace({ shop: 1 }, [price('a'), price('b'), price('c')])
+			return mirror
+		}
+
+		// contract: SQL-51
+		test('a diff writes nothing, and ifSame writes the difference it showed or none', async () => {
+			const mirror = await prices()
+			await mirror.replace({ shop: 1 }, [price('a'), price('b')]) // c is marked gone
+			const list = [price('a', 11), price('c', 12), price('d')]
+			const plan = await mirror.diff({ shop: 1 }, list)
+			expect(plan.added).toEqual([
+				{ after: price('d') },
+				{ before: price('c'), after: price('c', 12) },
+			])
+			expect(plan.changed).toEqual([{ before: price('a'), after: price('a', 11) }])
+			expect(plan.gone).toEqual([price('b')])
+			expect(await app.scalar<number>`select max(price) from prices`).toBe(10)
+			expect((await mirror.diff({ shop: 1 }, [], { minKept: 0.5 })).suspect).toBe(true)
+
+			await app.exec`update prices set price = 9 where sku = 'b'`
+			const moved = await caught(mirror.replace({ shop: 1 }, list, { ifSame: plan }))
+			expect(moved).toBeInstanceOf(ConflictError)
+			expect(await app.scalar<number>`select max(price) from prices`).toBe(10)
+			const { tag } = await mirror.diff({ shop: 1 }, list)
+			expect((await mirror.replace({ shop: 1 }, list, { ifSame: tag })).tag).toBe(tag)
+			await app.exec`drop table prices`
+		})
+
+		// contract: SQL-52
+		test('an upsert marks the keys it is given gone in the same write', async () => {
+			const mirror = await prices()
+			const keys = [{ shop: 1, sku: 'b' }, [1, 'c'], { shop: 1, sku: 'never' }] as const
+			const diff = await mirror.upsert([price('a', 11)], { gone: keys })
+			expect([diff.changed.length, diff.gone]).toEqual([1, [price('b'), price('c')]])
+			const both = await caught(mirror.upsert([price('a')], { gone: [price('a')] }))
+			expect(both).toBeInstanceOf(InvalidError)
+			expect((both as Error).message).toContain('given among the rows, and among the gone')
+			const short = await caught(mirror.upsert([], { gone: [{ shop: 1 }] }))
+			expect((short as Error).message).toContain(
+				'gone key 1: it carries no column "sku" of the key',
+			)
+			await app.exec`drop table prices`
+		})
+
+		// contract: SQL-50
+		test(
+			'a mirror in a transaction commits with its rows, whatever its list weighs',
+			async () => {
+				const mirror = await prices()
+				await app.exec`create table syncs (shop integer primary key, cursor text)`
+				const failed = await caught(
+					app.tx(async tx => {
+						await tx.with(mirror).replace({ shop: 1 }, [])
+						await tx.exec`insert into syncs values (1, 'page-1')`
+						throw new InvalidError('stop')
+					}),
+				)
+				expect(failed).toBeInstanceOf(InvalidError)
+				expect(await app.scalar<number>`select count(*) from prices where gone_at is null`).toBe(3)
+
+				const long = 'x'.repeat(160)
+				const many = Array.from({ length: 20_000 }, (_, n) => price(`${n}:${long}`)) // ~4 MB, past one DATA
+				const [diff, gone] = await app.tx(async tx => {
+					const inside = tx.with(mirror)
+					const plan = await inside.diff({ shop: 1 }, many)
+					// two at once: neither takes the other's parts
+					const [diff, other] = await Promise.all([
+						inside.replace({ shop: 1 }, many, { ifSame: plan }),
+						inside.upsert(many.map(row => ({ ...row, shop: 2 }))),
+					])
+					expect(other.added.length).toBe(20_000)
+					const gone = await inside.upsert([], { gone: many })
+					await tx.exec`insert into syncs values (1, 'page-2')`
+					return [diff, gone]
+				})
+				expect([diff?.added.length, diff?.gone.length]).toEqual([20_000, 3])
+				expect(gone?.gone.length).toBe(20_000)
+				expect(await app.scalar<string>`select cursor from syncs`).toBe('page-2')
+				const other = await store.database('other')
+				const outside = await caught(other.tx(async tx => tx.with(mirror).upsert([])))
+				expect((outside as Error).message).toContain('mirror prices: kept in sql app')
+				await app.exec`drop table prices`
+				await app.exec`drop table syncs`
+			},
+			HEAVY_WRITE,
+		)
 
 		test('a mirror reads its answer by the types it opens with, as a table does', async () => {
 			await app.exec`create table chores (id text primary key, done integer, due integer, tags text)`
@@ -507,7 +607,7 @@ for (const way of ways) {
 				due: new Date(1_000),
 				tags: ['home'],
 			})
-			expect((await chores.replace({}, [chore(false)])).added).toEqual([chore(false)])
+			expect((await chores.replace({}, [chore(false)])).added).toEqual([{ after: chore(false) }])
 			const diff = await chores.replace({}, [chore(true)])
 			expect(diff.changed).toEqual([{ before: chore(false), after: chore(true) }])
 			expect((await chores.replace({}, [chore(true)])).same).toBe(1)
@@ -537,7 +637,15 @@ for (const way of ways) {
 			expect(await both.columns<{ title: string }>(of(7))).toEqual({
 				title: ['Algebra', 'Physics'],
 			})
-			expect(await both.describe(of(7))).toEqual([{ name: 'title', type: 'TEXT' }])
+			expect(await both.describe(of(7))).toEqual([
+				{
+					name: 'title',
+					type: 'TEXT',
+					nullable: true,
+					table: 'university.courses',
+					column: 'title',
+				},
+			])
 			expect(await Array.fromAsync(both.each<{ title: string }>(of(7)))).toHaveLength(2)
 
 			const written = await caught(both.all`delete from lms.enrolments returning user_id`)
@@ -552,17 +660,24 @@ for (const way of ways) {
 		test('describe names the columns of a statement that answers no row, in its order', async () => {
 			const columns =
 				await app.describe`select host, ts, cpu * 2 as twice from samples where ts = ${-1}`
+			const ts = { name: 'ts', type: 'INTEGER', nullable: false, table: 'samples', column: 'ts' }
 			expect(columns).toEqual([
-				{ name: 'host', type: 'TEXT' },
-				{ name: 'ts', type: 'INTEGER' },
-				{ name: 'twice' },
+				{ name: 'host', type: 'TEXT', nullable: true, table: 'samples', column: 'host' },
+				ts,
+				{ name: 'twice', nullable: true },
 			])
 			expect(
 				await app.all`select host, ts, cpu * 2 as twice from samples where ts = ${-1}`,
 			).toEqual([])
 			// the ?s' values are not read
-			expect(await app.describe('select ts from samples where ts = ?')).toEqual([
-				{ name: 'ts', type: 'INTEGER' },
+			expect(await app.describe('select ts from samples where ts = ?')).toEqual([ts])
+			// contract: SQL-38
+			const made =
+				await app.describe`select max(ts) as last, count(*) as rows, ${1} as given from samples`
+			expect(made).toEqual([
+				{ name: 'last', nullable: true },
+				{ name: 'rows', nullable: false },
+				{ name: 'given' },
 			])
 			const writes = await caught(app.describe`delete from samples returning ts`)
 			expect(writes).toBeInstanceOf(InvalidError)
@@ -722,7 +837,7 @@ for (const way of ways) {
 				const rows = Array.from({ length: 20_000 }, (_, n) => item(n))
 				const first = await items.replace({ course_id: 1 }, rows) // ~4 MB, past one 2 MiB message
 				expect([first.added.length, first.gone.length]).toEqual([20_000, 0])
-				expect(first.added[19_999]).toEqual(item(19_999))
+				expect(first.added[19_999]).toEqual({ after: item(19_999) })
 				const again = await items.replace({ course_id: 1 }, rows.slice(1))
 				expect([again.same, again.gone]).toEqual([19_999, [item(0)]])
 
@@ -731,7 +846,7 @@ for (const way of ways) {
 				await run.add([item(2, 'renamed')])
 				expect(await app.scalar<number>`select count(*) from items`).toBe(19_999) // no part writes the table
 				const diff = await run.commit()
-				expect(diff.added).toEqual([item(0)])
+				expect(diff.added).toEqual([{ after: item(0) }])
 				expect(diff.changed).toEqual([{ before: item(2), after: item(2, 'renamed') }])
 				expect([diff.same, diff.gone.length]).toEqual([1, 19_997])
 				expect(await caught(run.add([item(3)]))).toBeInstanceOf(InvalidError)
@@ -805,7 +920,7 @@ for (const way of ways) {
 			const byId = tasks.orderBy('id')
 			const titles = (rows: Task[]) => rows.map(row => row.title)
 			expect(titles(await byId.all())).toEqual(['a', 'c'])
-			expect(titles((await byId.list({ limit: 10 })).rows)).toEqual(['a', 'c'])
+			expect(titles((await byId.list({ limit: 10 })).items)).toEqual(['a', 'c'])
 			const walked: Task[] = []
 			for await (const row of byId.each()) walked.push(row)
 			expect(titles(walked)).toEqual(['a', 'c'])
@@ -925,9 +1040,12 @@ for (const way of ways) {
 
 			await db.exec`update tasks set title = 'by hand' where id = 1`
 			await db.batch([sql`update tasks set title = 'in a batch' where id = 1`])
-			expect(await tasks.history(1)).toHaveLength(5)
-			await one.update({ title: 'v6' })
-			expect(versions(await tasks.history(1))[0]).toEqual([5, 'in a batch'])
+			expect(versions(await tasks.history(1))[0]).toEqual([6, 'by hand'])
+			await one.update({ title: 'v8' })
+			expect(versions(await tasks.history(1)).slice(0, 2)).toEqual([
+				[7, 'in a batch'],
+				[6, 'by hand'],
+			])
 		})
 
 		// contract: SQL-29
@@ -1134,7 +1252,7 @@ for (const way of ways) {
 			const first = await query.list({ limit: 2 })
 			const second = await query.list({ limit: 2, after: first.next })
 			const third = await query.list({ limit: 2, after: second.next })
-			expect([first, second, third].flatMap(page => page.rows.map(row => row.id))).toEqual([
+			expect([first, second, third].flatMap(page => page.items.map(row => row.id))).toEqual([
 				'pg4',
 				'pg3',
 				'pg2',
@@ -1163,7 +1281,7 @@ for (const way of ways) {
 				let after: string | undefined
 				do {
 					const page = await query.list({ limit: 2, after })
-					ids.push(...page.rows.map(row => Number(row.id)))
+					ids.push(...page.items.map(row => Number(row.id)))
 					after = page.next
 				} while (after !== undefined)
 				return ids
@@ -1197,7 +1315,7 @@ for (const way of ways) {
 				let after: string | undefined
 				do {
 					const page = await query.list({ limit, after })
-					ids.push(...page.rows.map(row => Number(row.id)))
+					ids.push(...page.items.map(row => Number(row.id)))
 					pages++
 					after = page.next
 				} while (after !== undefined)
@@ -1220,7 +1338,7 @@ for (const way of ways) {
 			const first = await byId.list({ limit: 2 })
 			await parcels.exec`delete from orders where id = 2`
 			const second = await byId.list({ limit: 2, after: first.next })
-			expect(second.rows.map(row => Number(row.id))).toEqual([3, 4])
+			expect(second.items.map(row => Number(row.id))).toEqual([3, 4])
 		})
 
 		test('a join reads its first table, a query in a piece is a subquery, and a plan explains it', async () => {
@@ -1465,7 +1583,7 @@ for (const way of ways) {
 		test('a folder is listed and cleared inside a transaction, as the transaction left it', async () => {
 			const packs = app.files('packs')
 			const svg = new TextEncoder().encode('<svg/>')
-			const paths = (page: { files: { path: string }[] }) => page.files.map(file => file.path)
+			const paths = (page: Page<FileInfo>) => page.items.map(file => file.path)
 			await app.tx(async tx => {
 				const brands = tx.with(packs.folder('brands'))
 				await brands.put('icons/youtube.svg', svg)
@@ -1497,7 +1615,7 @@ for (const way of ways) {
 			)
 			const late = await caught(app.tx(tx => tx.with(app.bucket<number>('late')).set('k', 1)))
 			expect(late).toBeInstanceOf(InvalidError)
-			expect((late as Error).message).toContain('make it before db.tx')
+			expect((late as TinystoreError).reason).toBe('tx/new-handle')
 			const inDatabase = app.bucket<number>('sessions')
 			expect(await caught(store.tx(tx => tx.with(inDatabase).set('k', 1)))).toBeInstanceOf(
 				InvalidError,
@@ -1525,7 +1643,7 @@ for (const way of ways) {
 				for (const call of around) {
 					const refused = await caught(call())
 					expect(refused).toBeInstanceOf(InvalidError)
-					expect((refused as Error).message).toContain('make it through the transaction')
+					expect((refused as TinystoreError).reason).toBe('tx/bypassed')
 				}
 				await tx.with(emails).add({ note: 'inside' }, { id: 'inside' })
 				await gate
@@ -1612,7 +1730,7 @@ for (const way of ways) {
 		test('a stream opened from the database appends with its transaction and its batch, or never', async () => {
 			const audit = app.events('notes-audit')
 			const streamed = async () =>
-				(await store.events('notes-audit').list()).events.map(each => each.id)
+				(await store.events('notes-audit').list()).items.map(each => each.id)
 			const insert = (tx: SqlTx, id: string) =>
 				tx.exec`insert into notes (id, author_id, title) values (${id}, 21, 'a')`
 			const rolledBack = await caught(

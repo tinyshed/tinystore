@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use super::database::{Done, reads};
 use super::engine::Base;
 use super::rows::{Held, Rows};
-use super::run::{self, Wanted};
+use super::run::{self, Wanted, Writer};
 use super::statement::Sql;
 use crate::{Result, Transaction, TxHandle};
 
@@ -17,6 +17,7 @@ pub(crate) use crate::limits::TRANSACTION_MILLIS as HELD;
 /// A database's transaction, from [`Database::tx`](super::Database::tx): its
 /// reads see its writes, and a call that fails leaves it as it was before the
 /// call.
+#[derive(Clone, Copy)]
 pub struct Tx<'t> {
     transaction: &'t Transaction<'t>,
     base: &'t Base,
@@ -31,11 +32,14 @@ impl<'t> Tx<'t> {
 
     pub fn exec(&self, statement: impl Into<Sql>) -> Result<Done> {
         let statement = statement.into();
-        self.transaction.call(|raw| run::exec(raw, &statement)).map_err(|error| self.base.failed(&statement, error))
+        let ran = self.transaction.call(|raw| run::exec(&Writer::new(raw, &self.base.commits), &statement));
+        ran.map_err(|error| self.base.failed(&statement, error))
     }
 
-    /// The calls of a bucket or a queue opened from this database, inside the
-    /// transaction: what they write commits with the rows or not at all.
+    /// The calls of a bucket, a queue or a table opened from this database,
+    /// inside the transaction: what they write commits with the rows or not at
+    /// all. A table comes with all it was opened with, its deleted column and
+    /// its rule among them, which [`Tx::table`] would have to be told again.
     ///
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)]
@@ -56,8 +60,12 @@ impl<'t> Tx<'t> {
         handle.in_tx(self.transaction)
     }
 
+    /// The database it is a transaction of.
+    pub(super) fn base(&self) -> &'t Base {
+        self.base
+    }
+
     /// The transaction itself, for the wire's calls of other engines in it.
-    #[cfg(feature = "wire")]
     pub(crate) fn transaction(&self) -> &'t Transaction<'t> {
         self.transaction
     }
@@ -77,7 +85,8 @@ impl<'t> Tx<'t> {
     }
 
     fn rows(&self, statement: &Sql, wanted: Wanted) -> Result<Rows> {
-        self.transaction.call(|raw| run::write(raw, statement, wanted, Held::of(&self.base.memory)))
+        let held = Held::of(&self.base.memory);
+        self.transaction.call(|raw| run::write(&Writer::new(raw, &self.base.commits), statement, wanted, held))
     }
 }
 

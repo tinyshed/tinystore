@@ -1,6 +1,5 @@
-//! `tinystore sql`, `migrate` and `schema`: a query on one of the
-//! application's databases, its migration files applied, and its tables as
-//! the statements that made them.
+//! `tinystore sql` and `schema`: a query on one of the application's
+//! databases, and its tables as the statements that made them.
 //!
 //! ```text
 //! tinystore sql ./data app "select id, email from users limit 2"
@@ -11,27 +10,25 @@
 //!
 //! A query reads beside the program or server that holds the directory; a
 //! statement that writes needs `--write`, and runs on the store this command
-//! holds when no one else does, or through the server that holds it.
+//! holds when no one else does, or through the server that holds it. With
+//! `--preview` it runs there too, and is rolled back once its rows are told.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use nu_ansi_term::Style;
 use tinystore::mcp::sql::Row;
-use tinystore::sql::Database;
+use tinystore::sql::{Database, KeptLog, RowChange};
 use tinystore::{ErrorKind, Options, Store};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, failed, wrong};
 use crate::help;
 use crate::lines::{Terminal, paint};
 use crate::on_disk;
+use crate::window::span_text;
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     asked::run(&help::SQL, args, query)
-}
-
-pub(crate) fn migrate(args: &[String]) -> ExitCode {
-    asked::run(&help::MIGRATE, args, apply)
 }
 
 pub(crate) fn schema(args: &[String]) -> ExitCode {
@@ -44,6 +41,9 @@ fn query(asked: Asked) -> Done {
         return Err(wrong("a database and a query: sql ./data app \"select count(*) from users\""));
     };
     let json = asked.has("--json");
+    if asked.has("--preview") {
+        return preview(&dir, database, statement, json);
+    }
     if asked.has("--write") {
         asked::existing(&dir)?;
         let store = match Store::open(&dir, Options { background: false, ..Options::default() }) {
@@ -57,16 +57,20 @@ fn query(asked: Asked) -> Done {
         let closed = store.close();
         return written.and_then(|()| Ok(closed?));
     }
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let db = opened(&store, database)?;
     let rows: Vec<Row> = db.all(statement.as_str()).map_err(|error| {
-        if error.to_string().contains("readonly") || store.is_beside() && error.kind() == ErrorKind::Invalid {
+        // beside its holder the store refuses a write by itself: what SQLite
+        // says of a statement, or a reason of its own, is no refused write
+        let statements_own = error.reason().is_some() || std::error::Error::source(&error).is_some();
+        let refused = store.is_beside() && error.kind() == ErrorKind::Invalid && !statements_own;
+        if error.to_string().contains("readonly") || refused {
             failed(format!(
                 "{error}\nthe statement writes: add --write, with no program or server holding {}",
                 dir.display()
             ))
         } else {
-            failed(error)
+            error.into()
         }
     })?;
     print_rows(&rows, json, || head_of(&db, statement))
@@ -104,6 +108,48 @@ fn written_through(dir: &Path, database: &str, statement: &str, json: bool) -> D
     print_done(changes, last, json)
 }
 
+/// Prints every row a statement would change, which keeps none of it.
+fn preview(dir: &Path, database: &str, statement: &str, json: bool) -> Done {
+    let changes = previewed(dir, "sql", database, statement)?;
+    if json {
+        let changes: Vec<serde_json::Value> = changes.iter().map(tinystore::mcp::sql::change_json).collect();
+        outln!("{}", serde_json::json!({ "changes": changes }))?;
+        return Ok(());
+    }
+    for change in &changes {
+        outln!("{}", tinystore::mcp::sql::change_line(change))?;
+    }
+    outln!("{} rows would change, and nothing was written", changes.len())
+}
+
+/// Every row a statement would change: run and rolled back on the store this
+/// process holds when no one else does, or by the server that holds it.
+pub(crate) fn previewed(
+    dir: &Path,
+    command: &'static str,
+    database: &str,
+    statement: &str,
+) -> Result<Vec<RowChange>, asked::Refused> {
+    asked::existing(dir)?;
+    let store = match Store::open(dir, Options { background: false, ..Options::default() }) {
+        Ok(store) => store,
+        Err(error) if error.kind() == ErrorKind::InUse => {
+            database_held(dir, database)?;
+            let (named, backup) = (database.to_owned(), on_disk::backed_up(dir, database));
+            let text = statement.to_owned();
+            return crate::reach::write_once(dir, command, move |client| {
+                let database = client.database(&named, backup)?;
+                client.preview(database, &text)
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let seen =
+        opened(&store, database).and_then(|db| Ok(db.preview(|tx| tx.exec(statement)).map_err(Refused::from)?.changes));
+    store.close()?;
+    seen
+}
+
 /// Whether a statement gives rows back: a read, or a write with `returning`.
 fn gives_rows(statement: &str) -> bool {
     let lower = statement.trim_start().to_lowercase();
@@ -118,102 +164,18 @@ fn print_done(changes: u64, last_insert_rowid: i64, json: bool) -> Done {
     }
 }
 
-/// The store, held by this process alone: a write and a migration need the
-/// directory no program or server holds.
-fn held(dir: &Path) -> Result<Store, asked::Refused> {
-    asked::existing(dir)?;
-    match Store::open(dir, Options { background: false, ..Options::default() }) {
-        Ok(store) => Ok(store),
-        Err(error) if error.kind() == ErrorKind::InUse => {
-            Err(failed(format!("{error}\na program or a server holds {}: stop it, or write through it", dir.display())))
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 /// A database as it is, without migrations: one the store does not hold is
 /// named, rather than made.
 fn opened(store: &Store, database: &str) -> Result<Database, asked::Refused> {
-    tinystore::mcp::sql::opened(store, database).map_err(failed)
+    tinystore::mcp::sql::opened(store, database).map_err(Refused::from)
 }
 
 /// Refuses a database the store does not hold, naming the nearest it does:
 /// opening one makes it, so a typo would otherwise make an empty one.
 pub(crate) fn database_held(dir: &Path, database: &str) -> Result<(), asked::Refused> {
-    tinystore::mcp::given::database_held(dir, database).map_err(failed)
+    tinystore::mcp::given::database_held(dir, database).map_err(Refused::from)
 }
 
-fn apply(asked: Asked) -> Done {
-    let (dir, rest) = asked.dir_needed("migrate")?;
-    let [database, migrations] = &rest[..] else {
-        return Err(wrong("a database and its migrations: migrate ./data app ./migrations"));
-    };
-    if !Path::new(migrations).is_dir() {
-        return Err(failed(format!("{migrations}: no such directory of migrations")));
-    }
-    let store = held(&dir)?;
-    let before = applied(&store, database)?;
-    let redo = asked.has("--redo-drafts");
-    let backup = crate::on_disk::backed_up(store.dir(), database);
-    let builder = store.database(database).backup(backup).migrations(Path::new(migrations));
-    let opened = if redo { builder.redo_drafts() } else { builder }.open();
-    let after = opened.map_err(asked::Refused::from).and_then(|_| applied(&store, database));
-    let closed = store.close();
-    let after = after?;
-    closed?;
-    let changed = Changed::of(&before, &after, redo);
-    if changed.taken.is_empty() && changed.shipped.is_empty() && changed.applied.is_empty() {
-        return outln!("● {database}  up to date: {} migrations applied", after.len());
-    }
-    let said = [("took back", &changed.taken), ("shipped", &changed.shipped), ("applied", &changed.applied)];
-    let said: Vec<String> = said
-        .iter()
-        .filter(|(_, names)| !names.is_empty())
-        .map(|(verb, names)| format!("{verb} {}", names.join(", ")))
-        .collect();
-    outln!("● {database}  {}", said.join(", "))
-}
-
-/// What a migrate did to a database's migrations, by their names before
-/// and after it: the drafts it took back, those that shipped under their
-/// names without `.draft`, and those it applied, a draft taken back too.
-struct Changed<'a> {
-    taken: Vec<&'a str>,
-    shipped: Vec<&'a str>,
-    applied: Vec<&'a str>,
-}
-
-impl<'a> Changed<'a> {
-    fn of(before: &'a [String], after: &'a [String], redo: bool) -> Changed<'a> {
-        let was = |name: &str| before.iter().any(|before| before == name);
-        let taken: Vec<&str> =
-            before.iter().map(String::as_str).filter(|name| redo && name.ends_with(".draft.sql")).collect();
-        let draft_of = |name: &str| name.strip_suffix(".sql").map(|stem| format!("{stem}.draft.sql"));
-        let shipped = after
-            .iter()
-            .map(String::as_str)
-            .filter(|name| !was(name) && draft_of(name).is_some_and(|draft| was(&draft)));
-        let shipped: Vec<&str> = shipped.collect();
-        let applied = after
-            .iter()
-            .map(String::as_str)
-            .filter(|name| taken.contains(name) || !was(name) && !shipped.contains(name));
-        Changed { applied: applied.collect(), shipped, taken }
-    }
-}
-
-/// The migrations a database applied, by their names: its own, not those of
-/// the buckets and queues it keeps; none for a database the store does not
-/// hold yet.
-fn applied(store: &Store, database: &str) -> Result<Vec<String>, asked::Refused> {
-    if tinystore::mcp::given::database_held(store.dir(), database).is_err() {
-        return Ok(Vec::new());
-    }
-    let db = store.database(database).backup(crate::on_disk::backed_up(store.dir(), database)).open()?;
-    Ok(db.all(APPLIED)?)
-}
-
-const APPLIED: &str = "select name from _tinystore_migrations where history = 'migrations' order by version";
 /// A database's own tables, views, indexes and triggers. `glob`, not `like`,
 /// since `like` reads `_` as any character.
 const SCHEMA: &str = "select type, name, sql from sqlite_schema where sql is not null
@@ -222,7 +184,7 @@ const SCHEMA: &str = "select type, name, sql from sqlite_schema where sql is not
 
 fn tables(asked: Asked) -> Done {
     let (dir, rest) = asked.dir_needed("schema")?;
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let json = asked.has("--json");
     match &rest[..] {
         [] => {
@@ -241,22 +203,38 @@ fn tables(asked: Asked) -> Done {
         [database] => {
             let db = opened(&store, database)?;
             let made: Vec<(String, String, String)> = db.all(SCHEMA)?;
+            let logs = db.logs()?;
             if json {
                 let shown: Vec<serde_json::Value> = made
                     .iter()
                     .map(|(kind, name, sql)| serde_json::json!({ "type": kind, "name": name, "sql": sql }))
+                    .chain(logs.iter().map(log_as_json))
                     .collect();
                 outln!("{}", serde_json::Value::Array(shown))?;
-            } else if made.is_empty() {
+            } else if made.is_empty() && logs.is_empty() {
                 outln!("{database} holds no table yet")?;
             } else {
-                let statements: Vec<String> = made.iter().map(|(_, _, sql)| format!("{sql};")).collect();
+                let statements = made.iter().map(|(_, _, sql)| format!("{sql};"));
+                let statements: Vec<String> = statements.chain(logs.iter().map(log_as_text)).collect();
                 outln!("{}", statements.join("\n\n"))?;
             }
             Ok(())
         }
         _ => Err(wrong("a directory and a database at most: schema ./data app")),
     }
+}
+
+/// A log as `schema` tells it beside the statements, so that what it prints
+/// is SQL still: `-- log edits, kept 30d`.
+fn log_as_text(log: &KeptLog) -> String {
+    let of = if log.of_table { "changes of" } else { "log" };
+    let keep = log.keep.map_or_else(|| "every entry kept".to_owned(), |keep| format!("kept {}", span_text(keep)));
+    format!("-- {of} {}, {keep}", log.name)
+}
+
+fn log_as_json(log: &KeptLog) -> serde_json::Value {
+    let kind = if log.of_table { "changes" } else { "log" };
+    serde_json::json!({ "type": kind, "name": log.name, "keep": log.keep.map(span_text) })
 }
 
 /// The names of the columns a statement answers, for the head of a table

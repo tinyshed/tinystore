@@ -81,6 +81,11 @@ from two processes too: `{ rps: 200 }` and `{ burst: 500 }` make
 `{ rps: 200, burst: 500 }`. An update keeps all its settings or none, and the
 value they make is validated whole.
 
+Updates at the same moment are all kept too (contract CFG-18). One that
+another change came before waits a moment and tries again, so `validate`, and
+in Go and Rust your function, can run more than once. It fails with a conflict
+error only after 30 seconds and at least 8 tries.
+
 ## Versions
 
 Every change moves the config's `version`. An admin page that shows a value

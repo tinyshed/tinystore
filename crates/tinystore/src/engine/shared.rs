@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::Engine;
 use crate::sqlite::File;
 use crate::store::WeakStore;
-use crate::{Error, Result, Store};
+use crate::{Result, Store, reasons};
 
 #[cfg(feature = "wire")]
 const COUNT_TABLES: &str = "select count(*) from sqlite_schema where type = 'table' and name = ?1";
@@ -42,22 +42,110 @@ pub(crate) struct SharedFile {
     )]
     store: WeakStore,
     #[cfg_attr(
-        not(any(feature = "kv", feature = "jobs", feature = "blobs", feature = "search", feature = "records")),
+        not(any(
+            feature = "kv",
+            feature = "jobs",
+            feature = "blobs",
+            feature = "search",
+            feature = "records",
+            feature = "sql"
+        )),
         expect(dead_code, reason = "only kv's, jobs', blobs', search's and records' handles are guests")
     )]
     guests: Mutex<crate::store::Engines>,
+    /// The same guests as the store closes them, in the order they opened.
+    #[cfg(feature = "sql")]
+    attached: Mutex<Vec<Guest>>,
+    /// What the engines kept in the file must know where it is a fork.
+    #[cfg(feature = "sql")]
+    forked: std::sync::OnceLock<Forked>,
 }
+
+/// A file copied whole from another, its guests' rows with it.
+#[cfg(feature = "sql")]
+#[cfg_attr(
+    not(all(feature = "kv", feature = "jobs")),
+    allow(dead_code, reason = "kv reads what its values are sealed as, and jobs whether its own run")
+)]
+#[derive(Clone, Debug)]
+pub(crate) struct Forked {
+    /// What the file its values were sealed in was called: `sql app`.
+    pub(crate) sealed_as: String,
+    /// Whether its queues' workers run the jobs copied with it, which run
+    /// where they were added as well.
+    pub(crate) runs_jobs: bool,
+}
+
+/// An engine kept in a file another lends.
+#[cfg(feature = "sql")]
+pub(crate) type Guest = Arc<dyn Engine>;
 
 impl SharedFile {
     #[cfg(feature = "sql")]
     pub(crate) fn new(file: File, owner: String, store: &Store) -> SharedFile {
-        SharedFile { file: Arc::new(file), owner, store: store.downgrade(), guests: Mutex::default() }
+        SharedFile {
+            file: Arc::new(file),
+            owner,
+            store: store.downgrade(),
+            guests: Mutex::default(),
+            attached: Mutex::default(),
+            forked: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Says the file is a fork, before an engine is kept in it.
+    #[cfg(feature = "sql")]
+    pub(crate) fn is_a_fork(&self, forked: Forked) {
+        let _ = self.forked.set(forked);
+    }
+
+    #[cfg(all(feature = "blobs", feature = "sql"))]
+    pub(crate) fn is_forked(&self) -> bool {
+        self.forked.get().is_some()
+    }
+
+    /// What its values are sealed for: the file's owner, or, in a fork, that
+    /// of the file it was copied from.
+    #[cfg(feature = "kv")]
+    pub(crate) fn sealed_as(&self) -> &str {
+        #[cfg(feature = "sql")]
+        if let Some(forked) = self.forked.get() {
+            return &forked.sealed_as;
+        }
+        &self.owner
+    }
+
+    /// Whether its queues' workers take nothing.
+    #[cfg(feature = "jobs")]
+    pub(crate) fn jobs_rest(&self) -> bool {
+        #[cfg(feature = "sql")]
+        return self.forked.get().is_some_and(|forked| !forked.runs_jobs);
+        #[cfg(not(feature = "sql"))]
+        false
+    }
+
+    /// The engines kept in the file now.
+    #[cfg(feature = "sql")]
+    pub(crate) fn guests(&self) -> Vec<Guest> {
+        crate::sync::lock(&self.attached).clone()
+    }
+
+    /// Stops and closes every engine kept in the file, the last opened first,
+    /// and has the store forget them: the file is about to be removed.
+    #[cfg(feature = "sql")]
+    pub(crate) fn close_guests(&self, store: &Store) -> Result<()> {
+        let attached = std::mem::take(&mut *crate::sync::lock(&self.attached));
+        attached.iter().rev().for_each(|guest| guest.stop());
+        let closed = attached.iter().rev().map(|guest| guest.close()).fold(Ok(()), Result::and);
+        attached.iter().for_each(|guest| store.detach(guest));
+        crate::sync::lock(&self.guests).clear();
+        closed
     }
 
     /// The store the file is open in, while it is open.
     #[cfg(feature = "sql")]
     pub(crate) fn store(&self) -> Result<Store> {
-        self.store.upgrade().ok_or_else(|| Error::closed(format!("{}: the store closed", self.owner)))
+        self.store.upgrade().ok_or_else(|| reasons::STORE_CLOSED.error(format!("{}: the store closed", self.owner)))
     }
 
     pub(crate) fn file(&self) -> &Arc<File> {
@@ -106,8 +194,16 @@ impl SharedFile {
         expect(dead_code, reason = "only kv's, jobs', blobs', search's and records' handles are guests")
     )]
     pub(crate) fn engine<E: Engine>(&self, open: impl FnOnce(&Store) -> Result<Arc<E>>) -> Result<Arc<E>> {
-        let store = self.store.upgrade().ok_or_else(|| Error::closed(format!("{}: the store closed", self.owner)))?;
-        store.kept_or_opened(&self.guests, open)
+        let store = self
+            .store
+            .upgrade()
+            .ok_or_else(|| reasons::STORE_CLOSED.error(format!("{}: the store closed", self.owner)))?;
+        store.kept_or_opened(&self.guests, |store| {
+            let engine = open(store)?;
+            #[cfg(feature = "sql")]
+            crate::sync::lock(&self.attached).push(Arc::clone(&engine) as Guest);
+            Ok(engine)
+        })
     }
 }
 

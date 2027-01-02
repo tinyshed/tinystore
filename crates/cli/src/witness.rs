@@ -63,7 +63,7 @@ fn witness(asked: Asked) -> Done {
     let store =
         Store::open(&dir, Options { node: Some(node), ..Options::default() }).map_err(|error| match error.kind() {
             ErrorKind::InUse => failed(format!("{error}\nanother witness or node holds {}", dir.display())),
-            _ => failed(error),
+            _ => error.into(),
         })?;
     if console.person() {
         eprint!("{}", banner(console.colours(), &dir.display().to_string(), listen, shown_tls));

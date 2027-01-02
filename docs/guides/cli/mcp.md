@@ -25,9 +25,10 @@ details.
 | `logs`        | `since`, `level`, `grep`, `stream`, `limit`              | the latest lines and events, newest last; 50, 200 at most                                      |
 | `kv_get`      | `bucket`, `key`, `database`                              | one value                                                                                      |
 | `kv_list`     | `bucket`, `branch`, `database`, `limit`, `after`         | a bucket's keys and values, in key order; 200 a page, then `next`                              |
-| `jobs_list`   | `queue`, `prefix`, `state`, `database`, `limit`, `after` | jobs with their state, attempts and last error; 200 a page, then `next`                        |
+| `jobs_list`   | `queue`, `prefix`, `state`, `database`, `limit`, `after` | jobs with their state, attempts, last error and result; 200 a page, then `next`                |
 | `alerts_list` | none                                                     | each alert of the program: clear, pending or firing, since when, and why its last check failed |
 | `sql_query`   | `database`, `query`                                      | the rows of one statement that reads, 200 at most                                              |
+| `sql_preview` | `database`, `statement`                                  | every row a statement that writes would change, and nothing is written; 200 rows at most       |
 | `search_list` | nothing                                                  | the store's search indexes, with their documents                                               |
 
 - Every tool reads as [every read](README.md#how-it-behaves) of the command
@@ -36,6 +37,13 @@ details.
   refused. A query that gives more than 200 rows is refused too, rather than
   cut, so that an agent never takes the first 200 rows for all of them: it
   pages with `limit` and `offset`.
+- `sql_preview` runs the statement and rolls it back, so an agent can show its
+  person what `sql_exec` would do before anybody allows it. It answers
+  `{ "changes": [{ "table": "tasks", "key": 3, "op": "update", "before": {…}, "after": {…} }] }`,
+  as [`db.preview`](../sql/undo.md#see-what-a-change-would-do) does (contract
+  SQL-66). It needs the writer for a moment, so it runs where a write would:
+  through the server that holds the directory, or on the store that the
+  command opens.
 - `kv_list` and `jobs_list` answer a list. When more follow than one call
   answers, they answer `{ "entries": [...], "next": "..." }` and
   `{ "jobs": [...], "next": "..." }` instead: pass `next` back as `after` to

@@ -176,7 +176,7 @@ fn last_errors(store: &Store) -> Part {
     let page = page.map_err(|error| error.to_string())?;
     let more =
         page.next.is_some().then(|| format!("The last {ERRORS}; tinystore logs --level error reads the others."));
-    Ok(json!({ "items": page.events.iter().map(error_json).collect::<Vec<_>>(), "cut": more }))
+    Ok(json!({ "items": page.items.iter().map(error_json).collect::<Vec<_>>(), "cut": more }))
 }
 
 fn error_json(event: &Event) -> Value {
@@ -198,6 +198,8 @@ fn queue_json(queue: &QueueStanding, database: Option<&String>) -> Value {
         "waiting": counted(queue.waiting),
         "scheduled": counted(queue.scheduled),
         "failed": counted(queue.failed),
+        "blocked": queue.blocked,
+        "unknown": queue.unknown,
         "taken": queue.taken,
         "oldest": queue.oldest_due.map(utc),
         "lastFailed": queue.last_failure.as_ref().map(|(at, _)| utc(*at)),
@@ -217,6 +219,7 @@ fn schedule_json(schedule: &ScheduleStanding, database: Option<&String>) -> Valu
         "taken": schedule.taken,
         "ran": schedule.last_run.map(|run| utc(run.started_at)),
         "tookMs": schedule.last_run.and_then(|run| run.ended_at.duration_since(run.started_at).ok()).map(|took| took.as_millis() as u64),
+        "lastSuccess": schedule.last_success.map(|run| utc(run.started_at)),
         "error": schedule.error.as_deref().map(cut),
     })
 }

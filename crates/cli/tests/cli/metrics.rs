@@ -67,7 +67,7 @@ fn opened(dir: &Path) -> Store {
 fn targets(dir: &Path) -> Vec<String> {
     let store = opened(dir);
     let read =
-        store.metrics().unwrap().query().name("ping_rtt_ms").since(Duration::from_secs(3600)).read().unwrap().series;
+        store.metrics().unwrap().query().name("ping_rtt_ms").since(Duration::from_secs(3600)).read().unwrap().items;
     let mut targets: Vec<String> = read.iter().map(|series| series.labels()["target"].clone()).collect();
     targets.sort();
     targets
@@ -394,7 +394,7 @@ fn replace(dir: &Path, range: [SystemTime; 2], text: &str) -> Output {
 fn sweden(dir: &Path) -> Vec<(SystemTime, f64)> {
     let store = opened(dir);
     let query = store.metrics().unwrap().query().name("ping_rtt_ms").filter("target", "sweden");
-    let read = query.since(Duration::from_secs(3600)).read().unwrap().series;
+    let read = query.since(Duration::from_secs(3600)).read().unwrap().items;
     store.close().unwrap();
     read[0].samples().iter().map(|sample| (sample.at, sample.value)).collect()
 }
@@ -434,7 +434,7 @@ fn a_text_past_one_message_is_written_whole() {
     let written = ingest(&data, &text);
     assert!(written.status.success() && said(&written).contains("wrote 30000 samples"), "{}", said(&written));
     stop(&data);
-    let names = opened(&data).metrics().unwrap().names().prefix("wide").page().unwrap().names;
+    let names = opened(&data).metrics().unwrap().names().prefix("wide").page().unwrap().items;
     assert_eq!(names[0].series_count, 30_000);
 }
 
@@ -446,7 +446,7 @@ fn samples_beside(dir: &Path, name: &str, count: usize) -> usize {
         let store = Store::open_beside(dir).unwrap();
         let read = store.metrics().map(|metrics| metrics.query().name(name).since(Duration::from_secs(3600)).read());
         let seen =
-            read.ok().and_then(Result::ok).map_or(0, |read| read.series.iter().map(|one| one.samples().len()).sum());
+            read.ok().and_then(Result::ok).map_or(0, |read| read.items.iter().map(|one| one.samples().len()).sum());
         if seen >= count || Instant::now() > deadline {
             return seen;
         }
@@ -482,7 +482,7 @@ fn a_stream_is_written_as_it_comes_and_a_line_it_cannot_read_is_skipped() {
     assert!(text.contains("ping_rtt_ms came with no # TYPE, so it is a gauge"), "{text}");
     assert!(String::from_utf8_lossy(&followed.stdout).contains("wrote 3 samples"), "{text}");
     stop(&data);
-    let names = opened(&data).metrics().unwrap().names().page().unwrap().names;
+    let names = opened(&data).metrics().unwrap().names().page().unwrap().items;
     let kinds: Vec<(&str, &str)> = names.iter().map(|info| (info.name.as_str(), info.kind.as_str())).collect();
     assert_eq!(kinds, [("ping_lost_total", "counter"), ("ping_rtt_ms", "gauge")]);
 }

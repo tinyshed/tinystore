@@ -292,7 +292,7 @@ async def test_a_reader_joins_two_databases_by_their_names_and_neither_writes_no
     assert await both.one(statement, 8) == {"title": "Algebra"}
     assert await both.scalar("select count(*) from university.courses") == 2
     assert await both.columns(statement, 7) == {"title": ["Algebra", "Physics"]}
-    assert await both.describe(statement) == [tinystore.Column("title", "TEXT")]
+    assert await both.describe(statement) == [tinystore.Column("title", "TEXT", True, "university.courses", "title")]
     assert [row["title"] async for row in both.each(statement, 7)] == ["Algebra", "Physics"]
 
     with pytest.raises(tinystore.InvalidError, match="only reads"):
@@ -313,9 +313,15 @@ async def test_describe_names_the_columns_of_a_statement_that_answers_no_row_in_
     await app.exec("create table readings (ts integer not null, host text, cpu real) strict")
     statement = "select host, ts, cpu * 2 as twice from readings where ts = ?"
     assert await app.describe(statement) == [
-        tinystore.Column("host", "TEXT"),
-        tinystore.Column("ts", "INTEGER"),
-        tinystore.Column("twice"),
+        tinystore.Column("host", "TEXT", nullable=True, table="readings", column="host"),
+        tinystore.Column("ts", "INTEGER", nullable=False, table="readings", column="ts"),
+        tinystore.Column("twice", nullable=True),
+    ]
+    # contract: SQL-38
+    assert await app.describe("select max(ts) as last, count(*) as rows, ? as given from readings") == [
+        tinystore.Column("last", nullable=True),
+        tinystore.Column("rows", nullable=False),
+        tinystore.Column("given"),
     ]
     assert await app.all(statement, -1) == []
     assert [column.name for column in await app.describe(statement, -1)] == ["host", "ts", "twice"]
@@ -347,9 +353,10 @@ async def test_a_mirror_answers_what_was_added_changed_and_gone_and_its_guard_wr
         return Work(1, id, title, grade)
 
     first = await works.replace({"course_id": 1}, [work("a", 4.0), work("b", None), work("c", 3.0)])
-    assert (first.added, first.same, first.suspect) == ([work("a", 4.0), work("b", None), work("c", 3.0)], 0, False)
+    new = [tinystore.Added(work("a", 4.0)), tinystore.Added(work("b", None)), tinystore.Added(work("c", 3.0))]
+    assert (first.added, first.same, first.suspect) == (new, 0, False)
     diff = await works.replace({"course_id": 1}, [work("a", 4.0, "Essay (v2)"), work("b", 5.0), work("d", None)])
-    assert diff.added == [work("d", None)]
+    assert diff.added == [tinystore.Added(work("d", None))]
     assert diff.changed == [tinystore.Changed(work("b", None), work("b", 5.0))]
     assert (diff.gone, diff.same) == ([work("c", 3.0)], 1)
     assert isinstance(await app.scalar("select gone_at from works where id = 'c'"), int)
@@ -357,7 +364,7 @@ async def test_a_mirror_answers_what_was_added_changed_and_gone_and_its_guard_wr
     assert (len(held.gone), held.suspect) == (3, True)
     assert await app.scalar("select count(*) from works where gone_at is null") == 3
     upserted = await works.upsert([work("e", 1.0)])
-    assert (upserted.added, upserted.gone) == ([work("e", 1.0)], [])
+    assert (upserted.added, upserted.gone) == ([tinystore.Added(work("e", 1.0))], [])
     with pytest.raises(tinystore.InvalidError, match='row \\(course_id 1, id "a"\\)'):
         await works.replace({"course_id": 2}, [work("a", 4.0)])
 
@@ -378,12 +385,95 @@ async def test_a_dataclass_that_carries_the_gone_column_is_mirrored_while_it_is_
     )
     works = app.mirror("marked", MarkedWork, key=["course_id", "id"], gone="gone_at")
     first = await works.replace({"course_id": 1}, [MarkedWork(1, "a", "Essay"), MarkedWork(1, "b", "Quiz")])
-    assert first.added == [MarkedWork(1, "a", "Essay"), MarkedWork(1, "b", "Quiz")]
+    assert [row.after for row in first.added] == [MarkedWork(1, "a", "Essay"), MarkedWork(1, "b", "Quiz")]
     dropped = await works.replace({"course_id": 1}, [MarkedWork(1, "a", "Essay")])
     assert (dropped.same, dropped.gone) == (1, [MarkedWork(1, "b", "Quiz")])
     assert isinstance(await app.scalar("select gone_at from marked where id = 'b'"), int)
     with pytest.raises(tinystore.InvalidError, match='row 1: it marks "gone_at"'):
         await works.replace({"course_id": 1}, [MarkedWork(1, "a", "Essay", 5)])
+
+
+@dataclass
+class Price:
+    shop: int
+    sku: str
+    price: int = 10
+
+
+async def prices_of(app: tinystore.Database) -> tinystore.Mirror[Price]:
+    await app.exec(
+        "create table prices (shop integer, sku text, price integer, gone_at integer, primary key (shop, sku))"
+    )
+    prices = app.mirror("prices", Price, key=["shop", "sku"], gone="gone_at")
+    await prices.replace({"shop": 1}, [Price(1, "a"), Price(1, "b"), Price(1, "c")])
+    return prices
+
+
+# contract: SQL-51
+async def test_a_diff_writes_nothing_and_if_same_writes_the_difference_it_showed_or_none(
+    app: tinystore.Database,
+) -> None:
+    prices = await prices_of(app)
+    await prices.replace({"shop": 1}, [Price(1, "a"), Price(1, "b")])  # c is marked gone
+    listed = [Price(1, "a", 11), Price(1, "c", 12), Price(1, "d")]
+    plan = await prices.diff({"shop": 1}, listed)
+    assert plan.added == [tinystore.Added(Price(1, "d")), tinystore.Added(Price(1, "c", 12), before=Price(1, "c"))]
+    assert plan.changed == [tinystore.Changed(Price(1, "a"), Price(1, "a", 11))]
+    assert plan.gone == [Price(1, "b")]
+    assert await app.scalar(int, "select max(price) from prices") == 10
+    assert (await prices.diff({"shop": 1}, [], min_kept=0.5)).suspect
+
+    await app.exec("update prices set price = 9 where sku = 'b'")
+    with pytest.raises(tinystore.ConflictError, match="its difference is another now"):
+        await prices.replace({"shop": 1}, listed, if_same=plan)
+    assert await app.scalar(int, "select max(price) from prices") == 10
+    tag = (await prices.diff({"shop": 1}, listed)).tag
+    assert (await prices.replace({"shop": 1}, listed, if_same=tag)).tag == tag
+    await app.exec("drop table prices")
+
+
+# contract: SQL-52
+async def test_an_upsert_marks_the_keys_it_is_given_gone_in_the_same_write(app: tinystore.Database) -> None:
+    prices = await prices_of(app)
+    diff = await prices.upsert([Price(1, "a", 11)], gone=[{"shop": 1, "sku": "b"}, (1, "c"), (1, "never")])
+    assert (len(diff.changed), diff.gone) == (1, [Price(1, "b"), Price(1, "c")])
+    with pytest.raises(tinystore.InvalidError, match="given among the rows, and among the gone"):
+        await prices.upsert([Price(1, "a")], gone=[Price(1, "a")])
+    with pytest.raises(tinystore.InvalidError, match='gone key 1: it carries no column "sku" of the key'):
+        await prices.upsert([], gone=[{"shop": 1}])
+    await app.exec("drop table prices")
+
+
+# contract: SQL-50
+async def test_a_mirror_in_a_transaction_commits_with_its_rows_whatever_its_list_weighs(
+    app: tinystore.Database,
+) -> None:
+    prices = await prices_of(app)
+    await app.exec("create table syncs (shop integer primary key, cursor text)")
+
+    async def stopped(tx: tinystore.SqlTx) -> None:
+        await tx.with_(prices).replace({"shop": 1}, [])
+        raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        await app.tx(stopped)
+    assert await app.scalar(int, "select count(*) from prices where gone_at is null") == 3
+    many = [Price(1, f"{n}:{'x' * 160}") for n in range(20_000)]  # ~4 MB, past one DATA
+
+    async def sync(tx: tinystore.SqlTx) -> tuple[tinystore.Diff[Price], int]:
+        inside = tx.with_(prices)
+        plan = await inside.diff({"shop": 1}, many)
+        # two at once: neither takes the other's parts
+        other = [Price(2, price.sku) for price in many]
+        diff, upserted = await asyncio.gather(inside.replace({"shop": 1}, many, if_same=plan.tag), inside.upsert(other))
+        await tx.exec("insert into syncs values (1, 'page-2')")
+        return diff, len(upserted.added)
+
+    diff, upserted = await app.tx(sync)
+    assert (len(diff.added), len(diff.gone), upserted) == (20_000, 3, 20_000)
+    assert await app.scalar(str, "select cursor from syncs") == "page-2"
+    await app.exec("drop table prices")
+    await app.exec("drop table syncs")
 
 
 class Item(TypedDict):
@@ -405,7 +495,7 @@ async def test_a_replace_past_one_message_goes_in_parts_and_a_run_writes_only_at
     rows = [item(n) for n in range(20_000)]
     first = await items.replace({"course_id": 1}, rows)  # ~4 MB, past one 2 MiB message
     assert (len(first.added), len(first.gone)) == (20_000, 0)
-    assert first.added[19_999] == item(19_999)
+    assert first.added[19_999] == tinystore.Added(item(19_999))
     again = await items.replace({"course_id": 1}, rows[1:])
     assert (again.same, again.gone) == (19_999, [item(0)])
 
@@ -414,7 +504,7 @@ async def test_a_replace_past_one_message_goes_in_parts_and_a_run_writes_only_at
     await run.add([item(2, "renamed")])
     assert await app.scalar(int, "select count(*) from items") == 19_999  # no part writes the table
     diff = await run.commit()
-    assert diff.added == [item(0)]
+    assert diff.added == [tinystore.Added(item(0))]
     assert diff.changed == [tinystore.Changed(item(2), item(2, "renamed"))]
     assert (diff.same, len(diff.gone)) == (1, 19_997)
     with pytest.raises(tinystore.InvalidError, match="the run is committed or closed"):
@@ -582,7 +672,7 @@ async def test_a_page_reads_after_the_last_row_of_the_one_before_and_only_its_ow
     first = await newest.list(limit=2)
     second = await newest.list(limit=2, after=first.next)
     third = await newest.list(limit=2, after=second.next)
-    assert [row.id for page in (first, second, third) for row in page.rows] == ["pg4", "pg3", "pg2", "pg1", "pg0"]
+    assert [row.id for page in (first, second, third) for row in page.items] == ["pg4", "pg3", "pg2", "pg1", "pg0"]
     assert third.next is None
     other = notes.where(author_id=9).order_by("created_at", "desc").order_by("id", "desc")
     with pytest.raises(tinystore.InvalidError):
@@ -610,7 +700,7 @@ async def test_pages_by_an_order_rows_share_give_every_row_once_and_a_unique_ord
         after = None
         while True:
             page = await query.list(limit=limit, after=after)
-            ids.extend(row["id"] for row in page.rows)
+            ids.extend(row["id"] for row in page.items)
             pages += 1
             if page.next is None:
                 return ids, pages
@@ -629,7 +719,7 @@ async def test_pages_by_an_order_rows_share_give_every_row_once_and_a_unique_ord
     first = await by_id.list(limit=2)
     await shop.exec("delete from orders where id = 2")
     second = await by_id.list(limit=2, after=first.next)
-    assert [row["id"] for row in second.rows] == [3, 4]
+    assert [row["id"] for row in second.items] == [3, 4]
 
 
 async def test_pages_read_on_past_a_null_and_an_infinity_in_their_order(store: tinystore.Store) -> None:
@@ -647,7 +737,7 @@ async def test_pages_read_on_past_a_null_and_an_infinity_in_their_order(store: t
         after = None
         while True:
             page = await query.list(limit=2, after=after)
-            ids.extend(row["id"] for row in page.rows)
+            ids.extend(row["id"] for row in page.items)
             if page.next is None:
                 return ids
             after = page.next
@@ -753,6 +843,25 @@ async def test_an_included_query_gives_each_row_its_rows_every_value_as_it_is_ke
     for wrong in (posts.limit(1), posts.select("p.id"), posts.select("count(*)").limit(1)):
         with pytest.raises(tinystore.InvalidError):
             authors_table.include("posts", wrong)
+
+
+async def test_a_transaction_takes_every_call_of_a_queue_that_can_commit_with_it(app: tinystore.Database) -> None:
+    polls = app.queue("polls", dict[str, int])
+    await polls.add({"group": 1}, id="group:1")
+
+    async def change(tx: tinystore.SqlTx) -> None:
+        inside = tx.with_(polls)
+        assert not await inside.upsert("group:1", {"group": 1})
+        assert await inside.upsert("group:2", {"group": 2}, every="1h")
+        assert await inside.answer("group:1", "approval", True)
+        assert not await inside.settle("group:1", "not-done")
+        # what works outside is not there to be called by mistake
+        assert not any(hasattr(inside, each) for each in ("work", "run_due", "watch", "list", "all", "counts"))
+
+    await app.tx(change)
+    found = await polls.get("group:2")
+    assert found is not None and found.repeat is not None
+    assert not await polls.answer("group:1", "approval", False)
 
 
 async def test_a_bucket_and_a_queue_opened_from_the_database_commit_with_its_rows(
@@ -916,8 +1025,8 @@ async def test_a_folder_is_listed_and_cleared_inside_a_transaction_as_the_transa
 ) -> None:
     packs = app.files("packs")
 
-    def paths(page: tinystore.FilePage) -> list[str]:
-        return [file.path for file in page.files]
+    def paths(page: tinystore.Page[tinystore.FileInfo]) -> list[str]:
+        return [file.path for file in page.items]
 
     async def first(tx: tinystore.SqlTx) -> None:
         brands = tx.with_(packs.folder("brands"))
@@ -957,15 +1066,33 @@ async def test_a_transaction_refuses_a_handle_kept_elsewhere_or_one_made_after_i
     async def late(tx: tinystore.SqlTx) -> None:
         await tx.with_(app.bucket("late", int)).set("k", 1)
 
-    with pytest.raises(tinystore.InvalidError, match=r"make it before db\.tx"):
+    with pytest.raises(tinystore.InvalidError, match="made after the transaction began") as refused:
         await app.tx(late)
+    assert refused.value.reason == "tx/new-handle"
     in_database = app.bucket("sessions", int)
 
     async def in_store(tx: tinystore.Tx) -> None:
         await tx.with_(in_database).set("k", 1)
 
-    with pytest.raises(tinystore.InvalidError):
+    with pytest.raises(tinystore.InvalidError, match="outside this transaction of the store") as refused:
         await store.tx(in_store)
+    assert refused.value.reason == "tx/other-file"
+
+
+async def test_a_file_streamed_inside_a_transaction_says_to_put_it_whole(app: tinystore.Database) -> None:
+    packs = app.files("packs")
+
+    async def streamed(tx: tinystore.SqlTx) -> None:
+        async with tx.with_(packs).upload("a.zip"):
+            pass
+
+    async def made(tx: tinystore.SqlTx) -> None:
+        await tx.with_(packs).get_or_create("a.zip", lambda: tinystore.Fill(b"zip"))
+
+    for call in (streamed, made):
+        with pytest.raises(tinystore.InvalidError, match="inside a transaction") as refused:
+            await app.tx(call)
+        assert refused.value.reason == "tx/streams-inside"
 
 
 async def test_a_call_around_a_transaction_from_inside_it_is_refused_and_one_beside_it_waits_its_turn(
@@ -987,8 +1114,9 @@ async def test_a_call_around_a_transaction_from_inside_it_is_refused_and_one_bes
 
     async def held(tx: tinystore.SqlTx) -> None:
         for call in around:
-            with pytest.raises(tinystore.InvalidError, match="make it through the transaction"):
+            with pytest.raises(tinystore.InvalidError, match="made around the database's transaction") as refused:
                 await call()
+            assert refused.value.reason == "tx/bypassed"
         await tx.with_(emails).add({"note": "inside"}, id="inside")
         await gate.wait()
 
@@ -1110,7 +1238,7 @@ async def test_a_stream_opened_from_the_database_appends_with_its_transaction_an
     audit = app.events("notes-audit")
 
     async def streamed() -> list[str | None]:
-        return [each.id for each in (await store.events("notes-audit").list()).events]
+        return [each.id for each in (await store.events("notes-audit").list()).items]
 
     async def insert(tx: tinystore.SqlTx, note_id: str) -> None:
         await tx.exec("insert into notes (id, author_id, title) values (?, 21, 'a')", note_id)
@@ -1228,7 +1356,7 @@ async def test_every_call_of_a_handle_with_a_deleted_column_passes_the_marked_ro
     assert (await tasks.where(id=2).delete()).changes == 0
     by_id = tasks.order_by("id")
     assert [row.title for row in await by_id.all()] == ["a", "c"]
-    assert [row.title for row in (await by_id.list(limit=10)).rows] == ["a", "c"]
+    assert [row.title for row in (await by_id.list(limit=10)).items] == ["a", "c"]
     assert [row.title async for row in by_id.each()] == ["a", "c"]
     assert (await tasks.where("id > ?", 0).update(title="x")).changes == 2
     assert (await tasks.where(id=2).update(title="x")).changes == 0
@@ -1426,9 +1554,8 @@ async def test_every_edit_of_a_handle_keeps_the_row_as_it_was_as_the_table_reads
 
     await db.exec("update tasks set title = 'by hand' where id = 1")
     await db.batch([sql("update tasks set title = 'in a batch' where id = 1")])
-    assert len(await tasks.history(1)) == 5
-    await one.update(title="v6")
-    assert versions(await tasks.history(1))[0] == (5, "in a batch")
+    await one.update(title="v8")
+    assert versions(await tasks.history(1))[:2] == [(7, "in a batch"), (6, "by hand")]
 
 
 # contract: SQL-29

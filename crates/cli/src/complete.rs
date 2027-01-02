@@ -115,7 +115,7 @@ fn candidates(before: &[String], current: &str) -> Vec<String> {
     match first.as_str() {
         "help" => help::first_words().into_iter().map(str::to_owned).collect(),
         "completion" => SHELLS.iter().map(|shell| (*shell).to_owned()).collect(),
-        "sql" | "schema" if positional(&before[1..]).len() == 1 => {
+        "sql" | "schema" | "migrate" | "rehearse" if positional(&before[1..]).len() == 1 => {
             on_disk_databases(Path::new(&positional(&before[1..])[0]))
         }
         _ => vec!["@dirs".to_owned()],
@@ -226,13 +226,13 @@ fn labels_of(dir: &Path, name: &str) -> Vec<String> {
     // the store stays open while its metrics read: they hold it weakly
     let Some(store) = beside(dir) else { return Vec::new() };
     let Ok(metrics) = store.metrics() else { return Vec::new() };
-    metrics.label_names(name).page().map(|page| page.labels).unwrap_or_default()
+    metrics.label_names(name).page().map(|page| page.items).unwrap_or_default()
 }
 
 fn values_of(dir: &Path, name: &str, label: &str) -> Vec<String> {
     let Some(store) = beside(dir) else { return Vec::new() };
     let Ok(metrics) = store.metrics() else { return Vec::new() };
-    metrics.label_values(name, label).page().map(|page| page.values).unwrap_or_default()
+    metrics.label_values(name, label).page().map(|page| page.items).unwrap_or_default()
 }
 
 fn beside(dir: &Path) -> Option<tinystore::Store> {

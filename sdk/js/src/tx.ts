@@ -6,30 +6,35 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { type Channel, channelParts, type TxChannel, txChannel } from './channels.ts'
+import { type Channel, channelParts, TxChannel } from './channels.ts'
 import type { Link } from './connection.ts'
-import { ConflictError, InvalidError } from './errors.ts'
+import { ConflictError, InvalidError, mistake } from './errors.ts'
 import { handleOn } from './handles.ts'
 import { commitJobs, type JobOp, type Queue, queueParts, StoreTxQueue } from './jobs.ts'
 import {
 	type Bucket,
+	type BucketParts,
 	type Counters,
+	type CountersParts,
+	createNames,
 	type Entry,
 	entryOf,
 	keyText,
 	type Parts,
 	partsOf,
+	TxBucket,
 	underField,
-	type Values,
+	versionNames,
 	type WriteOptions,
 	writeFields,
+	writeNames,
 } from './kv.ts'
+import { checkOptions } from './options.ts'
+import { Race } from './race.ts'
 import { type Duration, ms, unixMs } from './time.ts'
+import { TxCalls, unguarded } from './tx-calls.ts'
 import type { Key, Written } from './wire/codec.ts'
 import { KvCall, KvEntry, KvTx, type Method, methods } from './wire/protocol.ts'
-
-/** How many times tx runs its function before a key it read that keeps changing is ConflictError. */
-const runs = 5
 
 // Whether the caller runs inside a transaction's function, as its async
 // context carries it: a lock's hold refuses to wait there.
@@ -43,19 +48,37 @@ export function insideStoreTx(): boolean {
 /**
  * Runs fn as one transaction and gives back what it returns: its writes all
  * commit or none do. When a key fn read changed before the commit, fn runs
- * again, five times at most, so it does nothing else that must happen once.
+ * again a moment later, so it does nothing else that must happen once.
  */
 export async function runTx<T>(link: Link, fn: (tx: Tx) => T | Promise<T>): Promise<T> {
-	for (let run = 1; ; run++) {
+	const race = new Race()
+	for (;;) {
 		const tx = new Tx(link)
-		const returned = await inside.run(true, () => fn(tx))
+		const calls = new TxCalls('a transaction of the store', [
+			TxBucket,
+			TxCounters,
+			StoreTxQueue,
+			TxChannel,
+		])
+		let returned: T
+		try {
+			returned = await inside.run(true, () => fn(calls.guard(tx, 'tx')))
+			calls.check()
+		} finally {
+			tx.end()
+		}
 		try {
 			await tx.commit()
 			return returned
 		} catch (err) {
-			const changed = err instanceof ConflictError && err.what.check !== undefined
-			if (run >= runs || !changed) {
+			if (!(err instanceof ConflictError) || err.what.check === undefined) {
 				throw err
+			}
+			if (!(await race.nextTry())) {
+				throw new ConflictError(
+					`store.tx: other writes came first each time it was tried, for 30 seconds: ${err.message}`,
+					err.what,
+				)
 			}
 		}
 	}
@@ -104,13 +127,14 @@ export class Tx {
 	with<T>(queue: Queue<T>): StoreTxQueue<T>
 	with<T>(channel: Channel<T>): TxChannel<T>
 	with(
-		handle: Bucket<unknown> | Counters | Queue<unknown> | Channel<unknown>,
+		given: Bucket<unknown> | Counters | Queue<unknown> | Channel<unknown>,
 	): TxBucket<unknown> | TxCounters | StoreTxQueue<unknown> | TxChannel<unknown> {
+		const handle = unguarded(given)
 		const channel = channelParts(handle)
 		if (channel !== undefined) {
 			// a store's transaction commits in one kv.tx, which carries no message:
 			// its messages leave once its commit answered
-			return txChannel(channel.name, channel.branch, async body => {
+			return new TxChannel(channel.name, channel.branch, async body => {
 				this.#published.push(body)
 			})
 		}
@@ -128,13 +152,15 @@ export class Tx {
 			throw new InvalidError('tx.with takes a bucket, counters or a queue')
 		}
 		this.#takes(parts.link, parts.home?.label, 'kv.db', `kv ${parts.name}`)
-		if (parts.values === undefined) {
-			return new TxCounters(this, parts)
-		}
-		return new TxBucket(this, parts, parts.values)
+		return parts.openMethod === 'kv.bucket.open'
+			? new StagedBucket(this, parts)
+			: new TxCounters(this, parts)
 	}
 
-	/** What the key holds as this transaction sees it: its own writes over what the store held. */
+	/**
+	 * What the key holds as this transaction sees it: its own writes over what the store held.
+	 * @internal
+	 */
 	async read(parts: Parts, key: Key): Promise<Found> {
 		this.#open()
 		const text = keyText(key)
@@ -153,7 +179,10 @@ export class Tx {
 		return (await reading).found
 	}
 
-	/** Keeps a write for the commit; found is what a read of its key answers after it. */
+	/**
+	 * Keeps a write for the commit; found is what a read of its key answers after it.
+	 * @internal
+	 */
 	write(method: Method, parts: Parts, fields: CallFields, found?: Found): void {
 		this.#open()
 		this.#ops.push({ method, parts, fields })
@@ -162,6 +191,7 @@ export class Tx {
 		}
 	}
 
+	/** @internal */
 	clear(parts: Parts): void {
 		this.write('kv.clear', parts, {})
 		this.#cleared.push({ handle: handleOf(parts), under: parts.under, at: this.#ops.length })
@@ -177,22 +207,33 @@ export class Tx {
 			throw new InvalidError(`${what}: a handle of another store, in a transaction of this one`)
 		}
 		if (home !== undefined) {
-			throw new InvalidError(
+			throw mistake(
+				'tx/other-file',
 				`${home}: ${what}: kept in the database's file, outside this transaction of the store: take it in with db.tx`,
 			)
 		}
 		if (this.#file !== undefined && this.#file !== file) {
-			throw new InvalidError(
-				`${what}: kept in ${file}, outside this transaction of ${this.#file}: open both from a database to commit them together`,
+			throw mistake(
+				'tx/other-file',
+				`${what}: kept in ${file}, outside this transaction of ${this.#file}`,
 			)
 		}
 		this.#file = file
 	}
 
-	/** Sends the writes in one kv.tx, after a check of each key read: still at its version, or still absent. */
-	/** Commits the writes, then hands over the messages published inside. */
-	async commit(): Promise<void> {
+	/**
+	 * Takes no call from here on: its function has ended.
+	 * @internal
+	 */
+	end(): void {
 		this.#done = true
+	}
+
+	/**
+	 * Commits the writes, then hands over the messages published inside.
+	 * @internal
+	 */
+	async commit(): Promise<void> {
 		await this.#commitWrites()
 		for (const body of this.#published) {
 			await this.#link.run('write', connection =>
@@ -201,6 +242,7 @@ export class Tx {
 		}
 	}
 
+	/** Sends the writes in one kv.tx, after a check of each key read: still at its version, or still absent. */
 	async #commitWrites(): Promise<void> {
 		if (this.#jobs.length > 0) {
 			return commitJobs(this.#link, this.#jobs)
@@ -236,8 +278,9 @@ export class Tx {
 
 	#open(): void {
 		if (this.#done) {
-			throw new InvalidError(
-				'a transaction takes its calls while its function runs, before it commits',
+			throw mistake(
+				'tx/ended',
+				'a transaction of the store: a call of a transaction after its function ended',
 			)
 		}
 	}
@@ -267,38 +310,40 @@ export class Tx {
 	}
 }
 
-/** A bucket's calls inside a transaction: reads answer at once, writes wait for its commit. */
-export class TxBucket<T> {
+/** A bucket's calls inside a store's transaction: reads answer at once, writes wait for its commit. */
+class StagedBucket<T> extends TxBucket<T> {
 	readonly #tx: Tx
-	readonly #parts: Parts
-	readonly #values: Values<T>
+	readonly #parts: BucketParts<T>
 
-	constructor(tx: Tx, parts: Parts, values: Values<unknown>) {
+	constructor(tx: Tx, parts: BucketParts<T>) {
+		super(parts)
 		this.#tx = tx
 		this.#parts = parts
-		this.#values = values as Values<T>
 	}
 
-	under(...owners: Key[]): TxBucket<T> {
-		const parts = { ...this.#parts, under: [...this.#parts.under, ...owners.map(keyText)] }
-		return new TxBucket(this.#tx, parts, this.#values as Values<unknown>)
+	/** @internal */
+	protected override branch(under: readonly string[]): StagedBucket<T> {
+		return new StagedBucket(this.#tx, { ...this.#parts, under })
 	}
 
-	async get(key: Key): Promise<T | undefined> {
+	override async get(key: Key): Promise<T | undefined> {
 		return (await this.entry(key))?.value
 	}
 
-	async entry(key: Key): Promise<Entry<T> | undefined> {
+	override async entry(key: Key): Promise<Entry<T> | undefined> {
 		const found = await this.#tx.read(this.#parts, key)
-		return found.found === true ? entryOf(key, found, this.#values) : undefined
+		return found.found === true ? entryOf(key, found, this.#parts.values) : undefined
 	}
 
-	async has(key: Key): Promise<boolean> {
+	override async has(key: Key): Promise<boolean> {
 		return (await this.#tx.read(this.#parts, key)).found === true
 	}
 
-	async set(key: Key, value: T, options?: WriteOptions): Promise<void> {
-		const raw = this.#values.encode(value)
+	override async set(key: Key, value: T, options?: WriteOptions): Promise<void> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: set`, options, writeNames)
+		}
+		const raw = this.#parts.values.encode(value)
 		this.#tx.write(
 			'kv.set',
 			this.#parts,
@@ -307,12 +352,18 @@ export class TxBucket<T> {
 		)
 	}
 
-	/** Writes the value only where no live key is, and says whether it will. */
-	async create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
+	override async create(
+		key: Key,
+		value: T,
+		options?: Omit<WriteOptions, 'ifVersion'>,
+	): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: create`, options, createNames)
+		}
 		if ((await this.#tx.read(this.#parts, key)).found === true) {
 			return false
 		}
-		const raw = this.#values.encode(value)
+		const raw = this.#parts.values.encode(value)
 		this.#tx.write(
 			'kv.create',
 			this.#parts,
@@ -322,7 +373,10 @@ export class TxBucket<T> {
 		return true
 	}
 
-	async add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
+	override async add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: add`, options, createNames)
+		}
 		if ((await this.#tx.read(this.#parts, key)).found === true) {
 			return false
 		}
@@ -335,20 +389,29 @@ export class TxBucket<T> {
 		return true
 	}
 
-	async take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined> {
+	override async take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: take`, options, versionNames)
+		}
 		const found = await this.#remove('kv.take', key, options)
-		return found.found === true ? this.#values.decode(found.value ?? null) : undefined
+		return found.found === true ? this.#parts.values.decode(found.value ?? null) : undefined
 	}
 
-	async delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean> {
+	override async delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: delete`, options, versionNames)
+		}
 		return (await this.#remove('kv.delete', key, options)).found === true
 	}
 
-	async expire(
+	override async expire(
 		key: Key,
 		when: Duration | Date,
 		options?: Pick<WriteOptions, 'ifVersion'>,
 	): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: expire`, options, versionNames)
+		}
 		const found = await this.#tx.read(this.#parts, key)
 		if (found.found !== true && options?.ifVersion === undefined) {
 			return false
@@ -365,8 +428,7 @@ export class TxBucket<T> {
 		return found.found === true
 	}
 
-	/** Removes this branch's keys and every branch's under it, with the commit. */
-	async clear(): Promise<void> {
+	override async clear(): Promise<void> {
 		this.#tx.clear(this.#parts)
 	}
 
@@ -388,9 +450,9 @@ export class TxBucket<T> {
 /** Counters inside a transaction: an add commits with its writes. */
 export class TxCounters {
 	readonly #tx: Tx
-	readonly #parts: Parts
+	readonly #parts: CountersParts
 
-	constructor(tx: Tx, parts: Parts) {
+	constructor(tx: Tx, parts: CountersParts) {
 		this.#tx = tx
 		this.#parts = parts
 	}
@@ -416,7 +478,10 @@ function placeOf(parts: Parts, key: string): string {
 /** A handle's place as text: its open's bytes, which a store's own handle has. */
 function handleOf(parts: Parts): string {
 	if (typeof parts.open === 'function') {
-		throw new InvalidError(`kv ${parts.name}: a handle of a database, in a transaction of kv.db`)
+		throw mistake(
+			'tx/other-file',
+			`kv ${parts.name}: a handle of a database, in a transaction of kv.db`,
+		)
 	}
 	return `${parts.openMethod} ${Buffer.from(parts.open).toString('base64')}`
 }

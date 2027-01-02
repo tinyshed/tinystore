@@ -18,7 +18,7 @@
 //!
 //! The handles are new types with the blocking names; everything else is
 //! [`crate::sql`](mod@crate::sql)'s, used as it is: [`sql!`](crate::sql!)
-//! and [`Sql`], the pieces such as [`sql::eq`], [`Done`], [`Page`],
+//! and [`Sql`], the pieces such as [`sql::eq`], [`Done`],
 //! [`Upsert`], [`Direction`], a batch's [`Write`] and a transaction's [`Tx`].
 //!
 //! # Where the work runs
@@ -62,10 +62,8 @@ use super::oneshot::{Answer, Pending, pending};
 use super::run;
 use crate::polled;
 use crate::pool::Pool;
-use crate::sql::{
-    self, Direction, Done, Edit, Migrations, Page, Paging, Parts, Rows, Sees, Sql, Tx, Upsert, Wanted, Write,
-};
-use crate::{Durability, Error, Result};
+use crate::sql::{self, Direction, Done, Edit, Migrations, Paging, Parts, Rows, Sees, Sql, Tx, Upsert, Wanted, Write};
+use crate::{Durability, Error, Page, Result};
 pub use each::Each;
 
 impl super::Store {
@@ -124,6 +122,19 @@ impl DatabaseBuilder {
     /// [`sql::DatabaseBuilder::durability`] says.
     pub fn durability(self, durability: Durability) -> Self {
         DatabaseBuilder { builder: self.builder.durability(durability), pool: self.pool }
+    }
+
+    /// Whether backups take the database, as
+    /// [`sql::DatabaseBuilder::backup`] says: a fork opens again with `false`.
+    pub fn backup(self, backup: bool) -> Self {
+        DatabaseBuilder { builder: self.builder.backup(backup), pool: self.pool }
+    }
+
+    /// Keeps a copy of the database from before each migration an open
+    /// applies, the newest so many, as
+    /// [`sql::DatabaseBuilder::migration_copies`] does.
+    pub fn migration_copies(self, copies: u32) -> Self {
+        DatabaseBuilder { builder: self.builder.migration_copies(copies), pool: self.pool }
     }
 
     /// Opens the database as [`sql::DatabaseBuilder::open`] does: a plain
@@ -337,6 +348,54 @@ impl Database {
             let ran = database.run_in_line("a transaction", move |db| Ok(db.tx_since(started, work)));
             ran.await.unwrap_or_else(|error| Err(E::from(error)))
         }
+    }
+
+    /// Runs `work` as a transaction, says every row it changed and rolls it
+    /// back, as [`sql::Database::preview`] does: on the store's pool and in
+    /// the line [`Database::tx`] waits in.
+    ///
+    /// ```no_run
+    /// # async fn example(db: tinystore::aio::sql::Database) -> tinystore::Result<()> {
+    /// let preview = db.preview(|tx| tx.exec("update tasks set status = 'done' where list = 4")).await?;
+    /// println!("{} rows would change", preview.changes.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn preview<T, E, F>(&self, work: F) -> impl Future<Output = Result<sql::Preview<T>, E>> + Send + 'static
+    where
+        F: FnOnce(&Tx<'_>) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Error> + Send + 'static,
+    {
+        let database = self.clone();
+        async move {
+            let started = database.db.now();
+            let ran = database.run_in_line("a preview", move |db| Ok(db.preview_since(started, work)));
+            ran.await.unwrap_or_else(|error| Err(E::from(error)))
+        }
+    }
+
+    /// Takes back what the transaction that gave `undo` changed, as
+    /// [`sql::Database::undo`] does, in the line [`Database::tx`] waits in;
+    /// once polled it runs to its end.
+    ///
+    /// ```no_run
+    /// # async fn example(db: tinystore::aio::sql::Database, undo: String) -> tinystore::Result<()> {
+    /// let back = db.undo(&undo).await?;
+    /// println!("{} rows went back, {} were changed since", back.undone, back.skipped.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn undo(&self, undo: &str) -> impl Future<Output = Result<sql::Undone>> + Send + 'static + use<> {
+        let undo = undo.to_owned();
+        self.run_in_line("an undo", move |db| db.undo(&undo))
+    }
+
+    /// [`Database::undo`] of all of it or none, as
+    /// [`sql::Database::undo_if_unchanged`] does.
+    pub fn undo_if_unchanged(&self, undo: &str) -> impl Future<Output = Result<sql::Undone>> + Send + 'static + use<> {
+        let undo = undo.to_owned();
+        self.run_in_line("an undo", move |db| db.undo_if_unchanged(&undo))
     }
 
     /// Runs `work` on the store's pool in the database's line, after what
@@ -585,6 +644,7 @@ impl<T> Table<T> {
     #[must_use]
     pub fn deleted(mut self, mark: impl Into<sql::Mark>) -> Self {
         self.query.parts.track_deleted(mark.into());
+        self.declare();
         self
     }
 
@@ -592,6 +652,7 @@ impl<T> Table<T> {
     #[must_use]
     pub fn version(mut self, column: &str) -> Self {
         self.query.parts.track_version(column);
+        self.declare();
         self
     }
 
@@ -601,7 +662,12 @@ impl<T> Table<T> {
     pub fn keep_history(mut self, history: sql::History) -> Self {
         let clock = self.query.database.db.clock();
         self.query.parts.track_history(sql::Keeper { history, clock });
+        self.declare();
         self
+    }
+
+    fn declare(&self) {
+        self.query.parts.declare(self.query.database.db.row_changes());
     }
 }
 
@@ -699,16 +765,17 @@ impl<T> Query<T> {
         self.with(|parts| parts.include(name, &query.parts))
     }
 
-    /// Joins a table, `"users as u"`, on a condition.
+    /// Joins a table, by its name or by its handle, on a condition, as
+    /// [`sql::Query::join`] does.
     #[must_use]
-    pub fn join(&self, table: &str, on: impl Into<Sql>) -> Self {
-        self.with(|parts| parts.join(table, on.into()))
+    pub fn join(&self, table: impl Into<sql::Joined>, on: impl Into<Sql>) -> Self {
+        self.with(|parts| parts.join(table.into(), on.into(), Some(self.database.db.ruled())))
     }
 
     /// Joins a table whose columns may be null where no row of it meets the condition.
     #[must_use]
-    pub fn left_join(&self, table: &str, on: impl Into<Sql>) -> Self {
-        self.with(|parts| parts.left_join(table, on.into()))
+    pub fn left_join(&self, table: impl Into<sql::Joined>, on: impl Into<Sql>) -> Self {
+        self.with(|parts| parts.left_join(table.into(), on.into(), Some(self.database.db.ruled())))
     }
 
     /// Groups the rows by columns, quoted as names.
@@ -948,9 +1015,21 @@ impl<T> fmt::Debug for Table<T> {
 
 #[path = "sql_each.rs"]
 mod each;
+#[path = "sql_fork.rs"]
+mod fork;
+#[path = "sql_live.rs"]
+mod live;
+#[path = "sql_log.rs"]
+mod log;
 #[path = "sql_mirror.rs"]
 mod mirror;
-pub use mirror::{Guarded, Mirror, MirrorBuilder, Run};
+#[path = "sql_visible.rs"]
+mod visible;
+pub use fork::ForkBuilder;
+pub use live::{Changes, ChangesBuilder, Live};
+pub use log::{Log, LogBuilder, TableChanges, TableChangesBuilder, TableTail, Tail};
+pub use mirror::{Delta, Guarded, Mirror, MirrorBuilder, Run};
+pub use visible::VisibleTable;
 
 #[cfg(test)]
 #[path = "sql_tests.rs"]

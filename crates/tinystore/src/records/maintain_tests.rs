@@ -19,9 +19,9 @@ fn an_event_older_than_its_stream_keeps_is_never_read_and_maintenance_removes_it
     api.append("fresh", &()).unwrap();
 
     // gone from every read at once, though its row is still in the file
-    assert_eq!(names(&api.list().page().unwrap().events), ["fresh"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["fresh"]);
     let all = fixture.store.all_events().unwrap();
-    assert_eq!(names(&all.list().page().unwrap().events), ["role.changed", "fresh"]);
+    assert_eq!(names(&all.list().page().unwrap().items), ["role.changed", "fresh"]);
     assert_eq!(fixture.rows("heads"), 3);
 
     // the same pass packs audit's event, which has waited its hour
@@ -30,7 +30,7 @@ fn an_event_older_than_its_stream_keeps_is_never_read_and_maintenance_removes_it
         Maintenance { expired: 1, packed: 1, segments: 1, ..Maintenance::default() }
     );
     assert_eq!((fixture.rows("heads"), fixture.rows("segments")), (1, 1));
-    assert_eq!(names(&all.list().page().unwrap().events), ["role.changed", "fresh"]);
+    assert_eq!(names(&all.list().page().unwrap().items), ["role.changed", "fresh"]);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance::default());
 }
 
@@ -42,7 +42,7 @@ fn a_row_goes_once_its_newest_event_is_past_what_its_stream_keeps() {
     api.append_all([NewEvent::new("early").at(early), NewEvent::new("late")]).unwrap();
     fixture.pass(SECOND * 2);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance::default());
-    assert_eq!(names(&api.list().page().unwrap().events), ["late"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["late"]);
     fixture.pass(DAY);
     assert_eq!(maintain(&fixture.store).unwrap(), Maintenance { expired: 2, ..Maintenance::default() });
     assert_eq!(fixture.rows("heads"), 0);
@@ -73,7 +73,7 @@ fn crash_image(fixture: &super::super::fixture::Fixture) -> tempfile::TempDir {
 fn names_after_crash(fixture: &super::super::fixture::Fixture, image: &tempfile::TempDir) -> Vec<String> {
     let options = crate::Options { clock: Some(fixture.clock.clone()), background: false, ..crate::Options::default() };
     let store = Store::open(image.path(), options).unwrap();
-    let events = store.all_events().unwrap().list().page().unwrap().events;
+    let events = store.all_events().unwrap().list().page().unwrap().items;
     events.into_iter().map(|event| event.name).collect()
 }
 
@@ -105,7 +105,7 @@ fn a_reader_finds_each_event_once_while_heads_pack_and_segments_merge() {
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             while !done.load(Ordering::Acquire) {
-                let events = all.list().limit(1000).page().unwrap().events;
+                let events = all.list().limit(1000).page().unwrap().items;
                 let names: BTreeSet<&str> = events.iter().map(|event| event.name.as_str()).collect();
                 assert_eq!(names.len(), events.len(), "an event read twice");
                 assert_eq!(events.len() % 50, 0, "a round of 50 read in part: {}", events.len());

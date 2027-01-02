@@ -1,14 +1,16 @@
 //! A statement run on a connection: a read's rows, a write's rows, a write's
 //! counts.
 
-#[cfg(feature = "search")]
+use std::ops::Deref;
 use std::sync::Arc;
 
 #[cfg(any(feature = "search", feature = "records"))]
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, Statement, params_from_iter};
+use rusqlite::{Connection, Statement, ToSql, params_from_iter};
 
+use super::changes::Changes;
 use super::database::Done;
+use super::facts::{Commits, Facts, compiling, prepared};
 use super::history;
 #[cfg(feature = "search")]
 use super::rows::Rows;
@@ -20,7 +22,7 @@ use super::values::Value;
 use crate::Memory;
 #[cfg(any(feature = "search", feature = "records"))]
 use crate::Reservation;
-use crate::sqlite::{given, watching_inserts};
+use crate::sqlite::{Tx, given, watching_inserts};
 use crate::{Error, Result};
 
 /// What a call wants of a statement's rows.
@@ -72,6 +74,66 @@ impl Wanted {
     }
 }
 
+/// The writer inside a transaction of a database, and what its file keeps of
+/// the statements run there: each tells which tables its commit wrote.
+#[derive(Clone, Copy)]
+pub(crate) struct Writer<'w> {
+    tx: &'w Tx<'w>,
+    commits: &'w Commits,
+}
+
+impl<'w> Writer<'w> {
+    pub(crate) fn new(tx: &'w Tx<'w>, commits: &'w Commits) -> Writer<'w> {
+        Writer { tx, commits }
+    }
+
+    /// Runs `work`, which runs `statement` as one the store was given, and
+    /// keeps what its tables' histories ask of the rows it changes.
+    fn given<T>(&self, statement: &Sql, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let asked = self.changes().asked() || statement.keeping().is_some();
+        let watched = if asked { history::before(self, statement)? } else { None };
+        let (done, learned) = compiling(statement.text(), work);
+        self.commits.ran(self, statement.text(), learned);
+        let done = done?;
+        if let Some(watched) = &watched {
+            history::after(self, statement, watched)?;
+        }
+        Ok(done)
+    }
+
+    /// Runs a statement the store wrote, for a table of the program's, and
+    /// says how many rows it changed.
+    pub(crate) fn own(&self, text: &str, values: &[&dyn ToSql]) -> rusqlite::Result<usize> {
+        let mut ran = Ok(0);
+        let (told, learned) = compiling(text, || {
+            ran = prepared(self, text).and_then(|mut statement| statement.execute(values));
+            Ok(())
+        });
+        self.commits.ran(self, text, learned);
+        // the store's own text is never one a given statement may not be
+        debug_assert!(told.is_ok(), "{told:?}");
+        ran
+    }
+
+    /// Who asks what the file's transactions change.
+    pub(crate) fn changes(&self) -> &'w Changes {
+        self.commits.changes()
+    }
+
+    /// What is known of `text`, compiled now where nothing is.
+    pub(crate) fn facts_of(&self, text: &str) -> Option<Arc<Facts>> {
+        self.commits.facts_of(self, text)
+    }
+}
+
+impl Deref for Writer<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.tx
+    }
+}
+
 /// A read's rows, or that its statement writes, which then goes to the writer.
 pub(crate) enum Read<A> {
     Rows(A),
@@ -91,13 +153,12 @@ pub(crate) fn read<A: Answer>(connection: &Connection, statement: &Sql, wanted: 
 
 /// Runs `statement` on the writer and keeps its rows. Called in a savepoint,
 /// so a write whose rows break the call's shape, two for `one`, rolls back.
-pub(crate) fn write<A: Answer>(connection: &Connection, statement: &Sql, wanted: Wanted, held: Held) -> Result<A> {
-    let answer = || {
-        let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
+pub(crate) fn write<A: Answer>(writer: &Writer<'_>, statement: &Sql, wanted: Wanted, held: Held) -> Result<A> {
+    writer.given(statement, || {
+        let mut prepared = prepared(writer, statement.text()).map_err(|error| failure("its text", error))?;
         let writes = !prepared.readonly();
         answered(&mut prepared, statement, (wanted, writes), held)
-    };
-    history::kept(connection, statement, || given(statement.text(), answer))
+    })
 }
 
 /// The rows a compiled statement gives with its values, as `wanted` shapes
@@ -125,7 +186,7 @@ pub(crate) fn column_on(connection: &Connection, statement: &Sql, held: &mut Res
     given(statement.text(), || {
         let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
         if !prepared.readonly() {
-            return Err(Error::invalid("a where's statement reads, and this one writes"));
+            return Err(crate::reasons::SQL_WRITE_IN_READ.error("a where's statement reads, and this one writes"));
         }
         let columns = prepared.column_count();
         if columns != 1 {
@@ -199,8 +260,10 @@ fn hit_rows<R>(
             SqlValue::Text(text) => Value::Text(text.clone()),
             _ => return Err(Error::internal("a row's key of neither an integer nor text")),
         };
-        let rows: Rows =
-            write(connection, &Sql::piece(select.to_owned(), vec![key], false), Wanted::One, Held::default())?;
+        let one = Sql::piece(select.to_owned(), vec![key], false);
+        let Read::Rows(rows) = self::read::<Rows>(connection, &one, Wanted::One, Held::default())? else {
+            return Err(Error::internal("a hit's row read by a statement that writes"));
+        };
         bytes += rows.bytes();
         held.reach(bytes as u64)?;
         found.push(read(rows)?);
@@ -209,12 +272,12 @@ fn hit_rows<R>(
 }
 
 /// Runs `statement` on the writer to its end and says what it changed.
-pub(crate) fn exec(connection: &Connection, statement: &Sql) -> Result<Done> {
-    history::kept(connection, statement, || given(statement.text(), || exec_given(connection, statement)))
+pub(crate) fn exec(writer: &Writer<'_>, statement: &Sql) -> Result<Done> {
+    writer.given(statement, || exec_given(writer, statement))
 }
 
 fn exec_given(connection: &Connection, statement: &Sql) -> Result<Done> {
-    let mut prepared = connection.prepare_cached(statement.text()).map_err(|error| failure("its text", error))?;
+    let mut prepared = prepared(connection, statement.text()).map_err(|error| failure("its text", error))?;
     statement.check(prepared.parameter_count())?;
     let writes = !prepared.readonly();
     // The writer is shared by every write of a commit: a rowid left by
@@ -223,8 +286,7 @@ fn exec_given(connection: &Connection, statement: &Sql) -> Result<Done> {
     // SQLite counts `changes` only for an insert, update or delete: a schema
     // change or a pragma would report another write's count otherwise.
     let total = connection.total_changes();
-    let kept_in = statement.keeping().map(|keeping| keeping.history.clone());
-    let (ran, again) = watching_inserts(before, kept_in, || run_to_end(&mut prepared, statement));
+    let (ran, again) = watching_inserts(before, || run_to_end(&mut prepared, statement));
     ran?;
     if !writes {
         return Ok(Done::default());

@@ -27,7 +27,7 @@ fn held(stats: &Metrics) -> Held {
             .map(|latest| (latest.labels, (unix_millis(latest.at), latest.value.to_bits())))
             .collect()
     };
-    names.names.into_iter().map(|info| (info.name.clone(), (info.kind, info.help, info.unit, of(&info.name)))).collect()
+    names.items.into_iter().map(|info| (info.name.clone(), (info.kind, info.help, info.unit, of(&info.name)))).collect()
 }
 
 /// `latest` of every series of a name, a part at a time.

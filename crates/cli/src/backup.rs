@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use tinystore::{ErrorKind, Options, Store};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, failed, wrong};
 use crate::help;
 
 pub(crate) fn backup(args: &[String]) -> ExitCode {
@@ -65,7 +65,7 @@ fn back_up(asked: Asked) -> Done {
     if asked.has("--include-encryption-key") {
         backup = backup.include_encryption_key();
     }
-    let written = backup.write(&zip).and_then(|backup| store.close().map(|()| backup)).map_err(failed)?;
+    let written = backup.write(&zip).and_then(|backup| store.close().map(|()| backup)).map_err(Refused::from)?;
     outln!(
         "● {}  backed up to {} · {} files, {}",
         dir.display(),
@@ -104,7 +104,7 @@ fn check(asked: Asked) -> Done {
         return check_store(std::path::Path::new(zip));
     }
     let began = Instant::now();
-    let checked = tinystore::backup::verify(zip).map_err(failed)?;
+    let checked = tinystore::backup::verify(zip).map_err(Refused::from)?;
     outln!(
         "● {zip}  ok · {} files · {} · checked in {:.1}s",
         checked.files,
@@ -122,7 +122,7 @@ fn check(asked: Asked) -> Done {
 /// count and size, which its writes keep, against what its rows sum to.
 fn check_store(dir: &std::path::Path) -> Done {
     asked::existing(dir)?;
-    let differing = tinystore::client::file_counters_differing(dir).map_err(failed)?;
+    let differing = tinystore::client::file_counters_differing(dir).map_err(Refused::from)?;
     if differing.is_empty() {
         return outln!("● {}  ok · every set of files counts what its rows hold", dir.display());
     }

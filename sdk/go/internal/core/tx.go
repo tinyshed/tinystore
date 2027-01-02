@@ -13,11 +13,7 @@ import (
 // program runs: a read goes at once and is kept with what it found; a write
 // waits, and when the function returns the writes commit in one call, after a
 // check that every key it read is still as it read it. A check that fails
-// runs the function again, TxRuns times at most.
-
-// TxRuns is how many times a transaction runs its function before a key it
-// read that keeps changing is a conflict.
-const TxRuns = 5
+// runs the function again, a moment later.
 
 // KvPart is what a transaction needs of a kv handle it takes in.
 type KvPart struct {
@@ -111,25 +107,36 @@ type txOp struct {
 // RunTx runs fn as one transaction and gives back its error: its writes all
 // commit or none do.
 func RunTx(ctx context.Context, store *Store, fn func(tx *StoreTx) error) error {
-	for run := 1; ; run++ {
+	var race Race
+	for {
 		tx := &StoreTx{store: store, reads: map[string]*txRead{}, written: map[string]txWritten{}}
 		if err := fn(tx); err != nil {
 			return err
 		}
 		err := tx.commit(ctx)
 		var e *Error
-		if err == nil || run >= TxRuns || !errors.As(err, &e) || e.Kind != Conflict {
+		if err == nil || !errors.As(err, &e) || e.Kind != Conflict {
 			return err
 		}
 		if _, read := e.What["check"]; !read {
 			return err
+		}
+		again, ended := race.NextTry(ctx)
+		if ended != nil {
+			return ended
+		}
+		if !again {
+			gaveUp := Wrap(Conflict, err,
+				"store.tx: other writes came first each time it was tried, for 30 seconds")
+			gaveUp.What = e.What
+			return gaveUp
 		}
 	}
 }
 
 func (tx *StoreTx) open() error {
 	if tx.done {
-		return Errorf(Invalid, "a transaction takes its calls while its function runs, before it commits")
+		return Mistake(ReasonTxEnded, "a transaction takes its calls while its function runs, before it commits")
 	}
 	return nil
 }
@@ -140,14 +147,14 @@ func (tx *StoreTx) Takes(link *Link, home Database, file, what string) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
 	if link != tx.store.Link {
-		return Errorf(Invalid, "%s: a handle of another store, in a transaction of this one", what)
+		return Mistake(ReasonTxOtherFile, "%s: a handle of another store, in a transaction of this one", what)
 	}
 	if home != nil {
-		return Errorf(Invalid, "%s: %s: kept in the database's file, outside this transaction of the store: take it in with the database's Tx",
+		return Mistake(ReasonTxOtherFile, "%s: %s: kept in the database's file, outside this transaction of the store",
 			home.Describe(), what)
 	}
 	if tx.file != "" && tx.file != file {
-		return Errorf(Invalid, "%s: kept in %s, outside this transaction of %s: open both from a database to commit them together",
+		return Mistake(ReasonTxOtherFile, "%s: kept in %s, outside this transaction of %s",
 			what, file, tx.file)
 	}
 	tx.file = file
@@ -175,7 +182,7 @@ func (tx *StoreTx) Read(ctx context.Context, part KvPart, key string) (wire.KvEn
 		tx.reads[place] = read
 		tx.order = append(tx.order, place)
 		go func() {
-			read.entry, read.err = fetch(context.WithoutCancel(ctx), part, key)
+			read.entry, read.err = fetch(insideTx(context.WithoutCancel(ctx)), part, key)
 			close(read.done)
 		}()
 	}

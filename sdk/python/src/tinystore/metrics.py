@@ -23,7 +23,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, cast
 
 from ._connection import download, piece_of
-from ._fields import refuse_unknown
+from ._fields import keys_of, refuse_unknown
+from ._page import Page, page_of
 from ._session import ConnectionLostError
 from ._time import moment as _moment
 from ._time import ms, spelled_keep, unix_ms
@@ -54,7 +55,7 @@ from ._wire.protocol import (
     MetricsUpload,
     methods,
 )
-from .errors import InvalidError, OutcomeUnknownError
+from .errors import InvalidError, mistake
 from .instruments import (
     Counter,
     Gauge,
@@ -85,11 +86,9 @@ __all__ = [
     "Exceeds",
     "Gauge",
     "Histogram",
-    "LabelPage",
     "Metrics",
     "MetricsDamage",
     "NameInfo",
-    "NamePage",
     "Plan",
     "Point",
     "Series",
@@ -97,7 +96,6 @@ __all__ = [
     "SeriesQuery",
     "Timer",
     "Timing",
-    "ValuePage",
     "exponential_buckets",
 ]
 
@@ -243,7 +241,7 @@ class SeriesPage:
     one page held at a time. Without limit it is the whole answer.
     """
 
-    series: list[Series]
+    items: list[Series]
     next: str | None
     """where the page after it begins; none on the last"""
     _read_on: Callable[[str], Awaitable[SeriesPage]] = field(repr=False, compare=False)
@@ -251,7 +249,7 @@ class SeriesPage:
     async def __aiter__(self) -> AsyncIterator[Series]:
         page = self
         while True:
-            for series in page.series:
+            for series in page.items:
                 yield series
             if page.next is None:
                 return
@@ -267,7 +265,7 @@ class AggregatePage:
     ends it.
     """
 
-    groups: list[Aggregate]
+    items: list[Aggregate]
     next: str | None
     """where the page after it begins; none on the last"""
     _read_on: Callable[[str], Awaitable[AggregatePage]] = field(repr=False, compare=False)
@@ -276,7 +274,7 @@ class AggregatePage:
         page = self
         held: Aggregate | None = None
         while True:
-            for part in page.groups:
+            for part in page.items:
                 group = (
                     part if held is None else Aggregate(held.name, held.labels, held.buckets + part.buckets, part.more)
                 )
@@ -347,7 +345,7 @@ class ComparedGroup:
 class ComparePage:
     """One page of compare_groups: its groups, and next while there is more, walked as a SeriesPage is."""
 
-    groups: list[ComparedGroup]
+    items: list[ComparedGroup]
     next: str | None
     """where the page after it begins; none on the last"""
     _read_on: Callable[[str], Awaitable[ComparePage]] = field(repr=False, compare=False)
@@ -355,7 +353,7 @@ class ComparePage:
     async def __aiter__(self) -> AsyncIterator[ComparedGroup]:
         page = self
         while True:
-            for group in page.groups:
+            for group in page.items:
                 yield group
             if page.next is None:
                 return
@@ -385,25 +383,6 @@ class NameInfo:
     retained_from: datetime
     """its oldest sample, or where its keep begins while it holds samples from before"""
     newest: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class NamePage:
-    names: list[NameInfo]
-    next: str | None
-    """where the next page starts; none on the last"""
-
-
-@dataclass(frozen=True, slots=True)
-class LabelPage:
-    labels: list[str]
-    next: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class ValuePage:
-    values: list[str]
-    next: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,7 +682,9 @@ class Metrics:
 
         return ComparePage(groups, parts[-1].get("next") if parts else None, read_on)
 
-    async def names(self, *, prefix: str | None = None, limit: int | None = None, after: str | None = None) -> NamePage:
+    async def names(
+        self, *, prefix: str | None = None, limit: int | None = None, after: str | None = None
+    ) -> Page[NameInfo]:
         """A page of the names the store holds samples of, in the byte order of their text."""
         asked = MetricsPageAsked.encode(prefix=prefix, limit=limit, after=after)
         page = MetricsNamePage.decode(await self._read("metrics.names", asked))
@@ -720,23 +701,23 @@ class Metrics:
             )
             for each in page.get("names", [])
         ]
-        return NamePage(names, page.get("next"))
+        return page_of("NamePage", names, page.get("next"))
 
     async def label_names(
         self, name: str, *, prefix: str | None = None, limit: int | None = None, after: str | None = None
-    ) -> LabelPage:
+    ) -> Page[str]:
         """A page of a name's label names, but the store's own."""
         asked = MetricsPageAsked.encode(name=name, prefix=prefix, limit=limit, after=after)
         page = MetricsTextPage.decode(await self._read("metrics.labelNames", asked))
-        return LabelPage(list(page.get("texts", [])), page.get("next"))
+        return page_of("LabelPage", list(page.get("texts", [])), page.get("next"))
 
     async def label_values(
         self, name: str, label: str, *, prefix: str | None = None, limit: int | None = None, after: str | None = None
-    ) -> ValuePage:
+    ) -> Page[str]:
         """A page of the values a label of a name's series holds."""
         asked = MetricsPageAsked.encode(name=name, label=label, prefix=prefix, limit=limit, after=after)
         page = MetricsTextPage.decode(await self._read("metrics.labelValues", asked))
-        return ValuePage(list(page.get("texts", [])), page.get("next"))
+        return page_of("ValuePage", list(page.get("texts", [])), page.get("next"))
 
     async def describe(self, name: str, *, unit: str = "", help: str = "") -> None:
         """Sets a name's unit and help in place of what it had: what is not given is removed.
@@ -873,8 +854,10 @@ class Metrics:
         return [got.trailer] if not got.items else [*got.items, got.trailer]
 
 
-_QUERY_FIELDS = SeriesQuery.__required_keys__ | SeriesQuery.__optional_keys__
-_AGGREGATE_FIELDS = AggregateQuery.__required_keys__ | AggregateQuery.__optional_keys__
+_QUERY_FIELDS = keys_of(SeriesQuery)
+_AGGREGATE_FIELDS = keys_of(AggregateQuery)
+_CONDITIONS = ("not", "prefix")
+"""What a condition of a where says by name."""
 
 
 def _checked(call: str, query: Mapping[str, object], known: frozenset[str]) -> None:
@@ -882,7 +865,7 @@ def _checked(call: str, query: Mapping[str, object], known: frozenset[str]) -> N
     for key, value in query.items():
         if value is not None and key not in known and key in _AGGREGATE_FIELDS:
             raise InvalidError(f"metrics {call}: `{key}` is an aggregate's, which {call} is not")
-    refuse_unknown(f"metrics {call}", query, known)
+    refuse_unknown(f"metrics {call}", query, known, "field")
 
 
 def _query_of(query: Mapping[str, Any]) -> dict[str, Any]:
@@ -908,6 +891,7 @@ def _condition_of(label: str, condition: Condition | None) -> dict[str, Any]:
     if isinstance(condition, str | int | float | bool):
         return {"values": [label_text(label, condition)]}
     if isinstance(condition, Mapping):
+        refuse_unknown(f"where {label}", condition, _CONDITIONS)
         if "not" in condition:
             refused = condition["not"]
             values = cast("Sequence[LabelValue]", refused if isinstance(refused, list | tuple) else [refused])
@@ -1009,7 +993,7 @@ async def _uploaded(stream: Stream, text: bytes, piece: int) -> None:
             # the store let go of what came and wrote nothing, so the whole text goes again
             raise ConnectionLostError(str(err), sent=False) from err
         stream.cancel()
-        raise OutcomeUnknownError(f"the connection was lost as the upload was written: {err}") from err
+        raise mistake("store/outcome-unknown", f"the connection was lost as the upload was written: {err}") from err
     except BaseException:
         stream.cancel()
         raise

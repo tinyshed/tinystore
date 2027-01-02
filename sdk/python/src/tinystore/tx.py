@@ -3,7 +3,7 @@
 A read goes at once and is kept with what it found; a write waits, and when
 the function returns the writes commit in one call, after a check that every
 key it read is still as it read it. A check that fails runs the function
-again, five times at most::
+again a moment later::
 
     async def sell(tx: tinystore.Tx) -> None:
         left = await tx.with_(stock).get(sku) or 0
@@ -19,26 +19,25 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Unpack, overload
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, overload
 
-from ._handles import Home, handle_on, key_text
-from ._time import Duration, ms
+from ._handles import Place, handle_on, key_text, place_of
+from ._race import Race
+from ._threads import awaited
+from ._time import unix_ms
+from ._unawaited import Asked, noted, noting
 from ._wire.protocol import KvCall, KvEntry, KvTx, methods
-from .channels import Channel, TxChannel
-from .errors import ConflictError, InvalidError
+from .channels import Channel, TxChannel, sent_through
+from .errors import ConflictError, InvalidError, mistake
 from .jobs import JobOp, Queue, StoreTxQueue, commit_jobs
-from .kv import Bucket, Counters, Entry, IfVersion, Parts, below, entry_of, under_field, write_fields
+from .kv import Branch, Bucket, Counters, Parts, TxBucket, parts_of, under_field
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ._connection import Connection, Link
-    from ._values import Values
     from ._wire.codec import Key
-
-RUNS = 5
-"""How many times tx runs its function before a key it read that keeps changing is ConflictError."""
 
 _inside: contextvars.ContextVar[bool] = contextvars.ContextVar("tinystore store tx", default=False)
 
@@ -48,22 +47,27 @@ def inside_store_tx() -> bool:
     return _inside.get()
 
 
-async def run_tx[R](link: Link, fn: Callable[[Tx], Awaitable[R]]) -> R:
+async def run_tx(link: Link, fn: Callable[[Any], Any]) -> Any:
     """Runs fn as one transaction and gives back what it returns: its writes all commit or none do."""
-    run = 1
+    run_once = awaited(fn, "store.tx: a transaction's function")
+    race = Race()
     while True:
-        tx = Tx(link)
+        calls = _KeptCalls(link)
         token = _inside.set(True)
         try:
-            returned = await fn(tx)
+            returned = await run_once(Tx(calls))
+            calls.asked.refuse_unawaited("store.tx")
         finally:
+            calls.ended = True
             _inside.reset(token)
         try:
-            await tx.commit()
+            await calls.commit()
         except ConflictError as err:
-            if run >= RUNS or "check" not in err.what:
+            if "check" not in err.what:
                 raise
-            run += 1
+            if not await race.next_try():
+                gave_up = "other writes came first each time it was tried, for 30 seconds"
+                raise ConflictError(f"store.tx: {gave_up}: {err}", err.what) from err
             continue
         return returned
 
@@ -81,16 +85,8 @@ class _Op:
 class Tx:
     """The calls of a transaction, each through ``tx.with_(handle)``."""
 
-    def __init__(self, link: Link) -> None:
-        self._link = link
-        self._reads: dict[tuple[Any, ...], asyncio.Future[tuple[Parts, str, dict[str, Any]]]] = {}
-        self._written: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
-        self._cleared: list[tuple[tuple[str, bytes], tuple[str, ...], int]] = []
-        self._ops: list[_Op] = []
-        self._extra: list[Callable[[], Awaitable[None]]] = []
-        self._jobs: list[JobOp] = []
-        self._file: Literal["kv.db", "jobs.db"] | None = None
-        self._done = False
+    def __init__(self, calls: _KeptCalls) -> None:
+        self._calls = calls
 
     @overload
     def with_[T](self, handle: Bucket[T]) -> TxBucket[T]: ...
@@ -107,49 +103,95 @@ class Tx:
         if isinstance(handle, Channel):
             # a store's transaction commits in one kv.tx, which carries no
             # message: its messages leave once its commit answered
-            return TxChannel(handle.name, handle.branch, self._publish_after)
+            return self._taken(sent_through(handle, self._calls.publish), f"channel {handle.name}")
         if isinstance(handle, Queue):
-            source = handle.source
-            self._takes(source.link, source.home, "jobs.db", source.describe)
-            return StoreTxQueue(handle, self._keep_job)
+            place = place_of(handle)
+            self._calls.take_in(place, "jobs.db")
+            return self._taken(StoreTxQueue(handle, self._calls.keep_job), place.what)
         if isinstance(handle, Bucket):
-            self.takes(handle.parts, "kv.db", f"kv bucket {handle.name}")
-            return TxBucket(self, handle.parts)
+            place = place_of(handle)
+            self._calls.take_in(place, "kv.db")
+            return self._taken(TxBucket(parts_of(handle), self._calls), place.what)
         if isinstance(handle, Counters):  # pyright: ignore[reportUnnecessaryIsInstance]
-            self.takes(handle.parts, "kv.db", f"kv counters {handle.name}")
-            return TxCounters(self, handle.parts)
+            parts = parts_of(handle)
+            place = Place(parts.link, parts.home, parts.opener, f"kv counters {handle.name}")
+            self._calls.take_in(place, "kv.db")
+            return self._taken(TxCounters(parts, self._calls), place.what)
         raise InvalidError(f"tx.with_ takes a bucket, counters or a queue, not a {type(handle).__name__}")
 
-    async def _publish_after(self, body: bytes) -> None:
+    def _taken[H](self, handle: H, what: str) -> H:
+        return noting(handle, self._calls.asked, what)
+
+
+class _KeptCalls:
+    """What a transaction's function asked for: reads with what they found, and writes kept for its commit."""
+
+    def __init__(self, link: Link) -> None:
+        self._link = link
+        self._reads: dict[tuple[Any, ...], asyncio.Future[tuple[Parts, str, dict[str, Any]]]] = {}
+        self._written: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
+        self._cleared: list[tuple[tuple[str, bytes], tuple[str, ...], int]] = []
+        self._ops: list[_Op] = []
+        self._extra: list[Callable[[], Awaitable[None]]] = []
+        self._jobs: list[JobOp] = []
+        self._file: Literal["kv.db", "jobs.db"] | None = None
+        self.asked = Asked()
+        """the calls the function made"""
+        self.ended = False
+        """set once the function returned or raised: no call goes after it"""
+
+    async def publish(self, body: bytes) -> None:
+        """Keeps a message, which is handed over once the commit answered."""
+
         async def publish() -> None:
             await self._link.run("write", lambda c: c.session.call(methods["channels.publish"], body))
 
-        self.after(publish)
+        self._open()
+        self._extra.append(publish)
 
-    def takes(self, parts: Parts, file: Literal["kv.db", "jobs.db"], what: str) -> None:
-        self._takes(parts.link, parts.home, file, what)
-
-    def _keep_job(self, op: JobOp) -> None:
+    def keep_job(self, op: JobOp) -> None:
         self._open()
         self._jobs.append(op)
 
-    def _takes(self, link: Link, home: Home | None, file: Literal["kv.db", "jobs.db"], what: str) -> None:
+    def take_in(self, place: Place, file: Literal["kv.db", "jobs.db"]) -> None:
         """Refuses a handle of another store, one kept in a database's file, and one of the store's other file."""
-        if link is not self._link:
+        what = place.what
+        if place.link is not self._link:
             raise InvalidError(f"{what}: a handle of another store, in a transaction of this one")
-        if home is not None:
-            raise InvalidError(
-                f"{home.label}: {what}: kept in the database's file, outside this transaction of the store: "
-                "take it in with db.tx"
+        if place.home is not None:
+            raise mistake(
+                "tx/other-file",
+                f"{place.home.label}: {what}: kept in the database's file, outside this transaction of the store",
             )
         if self._file is not None and self._file != file:
-            raise InvalidError(
-                f"{what}: kept in {file}, outside this transaction of {self._file}: open both from a database "
-                "to commit them together"
-            )
+            raise mistake("tx/other-file", f"{what}: kept in {file}, outside this transaction of {self._file}")
         self._file = file
 
-    async def read(self, parts: Parts, key: Key) -> dict[str, Any]:
+    async def call(self, parts: Parts, method: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Answers a bucket's call as the store would, by what the transaction sees and what it will write."""
+        if method == "kv.clear":
+            self._write(method, parts, {})
+            self._cleared.append((_handle_of(parts), parts.under, len(self._ops)))
+            return {}
+        if method == "kv.set":
+            self._write(method, parts, fields, {"found": True, "value": fields["value"]})
+            return {}
+        found = await self._read(parts, fields["key"])
+        there = bool(found.get("found"))
+        if method == "kv.create":
+            if not there:
+                self._write(method, parts, fields, {"found": True, "value": fields.get("value")})
+            return {"written": not there}
+        # without the key it changes nothing, unless the caller named the version it must be at
+        if method not in ("kv.get", "kv.has") and (there or "if_version" in fields):
+            self._write(method, parts, fields, _expiring(found, fields) if method == "kv.expire" else _ABSENT)
+        return found
+
+    def add(self, parts: Parts, key: Key, n: int) -> None:
+        """Keeps what counters add."""
+        self._write("kv.counters.add", parts, {"key": key, "n": n})
+
+    async def _read(self, parts: Parts, key: Key) -> dict[str, Any]:
         """What the key holds as this transaction sees it: its own writes over what the store held."""
         self._open()
         text = key_text(key)
@@ -165,25 +207,15 @@ class Tx:
             self._reads[place] = reading
         return (await asyncio.shield(reading))[2]
 
-    def write(self, method: str, parts: Parts, fields: dict[str, Any], found: dict[str, Any] | None = None) -> None:
+    def _write(self, method: str, parts: Parts, fields: dict[str, Any], found: dict[str, Any] | None = None) -> None:
         """Keeps a write for the commit; found is what a read of its key answers after it."""
         self._open()
         self._ops.append(_Op(method, parts, fields))
         if found is not None and "key" in fields:
             self._written[_place(parts, key_text(fields["key"]))] = (found, len(self._ops))
 
-    def clear(self, parts: Parts) -> None:
-        self.write("kv.clear", parts, {})
-        self._cleared.append((_handle_of(parts), parts.under, len(self._ops)))
-
-    def after(self, fn: Callable[[], Awaitable[None]]) -> None:
-        """What the commit does once it answered: a message published inside is handed over then."""
-        self._open()
-        self._extra.append(fn)
-
     async def commit(self) -> None:
         """Commits the writes, then does what waited for the commit."""
-        self._done = True
         await self._commit_writes()
         for fn in self._extra:
             await fn()
@@ -215,8 +247,8 @@ class Tx:
         await self._link.run("write" if self._ops else "read", attempt)
 
     def _open(self) -> None:
-        if self._done:
-            raise InvalidError("a transaction takes its calls while its function runs, before it commits")
+        if self.ended:
+            raise mistake("tx/ended", "store.tx: a call of a transaction after its function ended")
 
     def _own(self, parts: Parts, key: str) -> dict[str, Any] | None:
         # the transaction's own word on a key: a write of it, or a clear of a
@@ -250,103 +282,22 @@ def _place(parts: Parts, key: str) -> tuple[Any, ...]:
     return (*_handle_of(parts), parts.under, key)
 
 
-class TxBucket[T]:
-    """A bucket's calls inside a transaction: reads answer at once, writes wait for its commit."""
-
-    def __init__(self, tx: Tx, parts: Parts) -> None:
-        self._tx = tx
-        self._parts = parts
-        assert parts.values is not None
-        self._values: Values[T] = parts.values
-
-    def under(self, *owners: Key) -> TxBucket[T]:
-        return TxBucket(self._tx, below(self._parts, owners))
-
-    async def get(self, key: Key) -> T | None:
-        found = await self.entry(key)
-        return None if found is None else found.value
-
-    async def entry(self, key: Key) -> Entry[T] | None:
-        found = await self._tx.read(self._parts, key)
-        return entry_of(key, found, self._values) if found.get("found") else None
-
-    async def has(self, key: Key) -> bool:
-        return bool((await self._tx.read(self._parts, key)).get("found"))
-
-    async def set(
-        self,
-        key: Key,
-        value: T,
-        *,
-        ttl: Duration | None = None,
-        expires_at: datetime | None = None,
-        **check: Unpack[IfVersion],
-    ) -> None:
-        raw = self._values.encode(value)
-        fields = {"key": key, "value": raw, **write_fields(ttl, expires_at, check)}
-        self._tx.write("kv.set", self._parts, fields, {"found": True, "value": raw})
-
-    async def create(
-        self, key: Key, value: T, *, ttl: Duration | None = None, expires_at: datetime | None = None
-    ) -> bool:
-        """Writes the value only where no live key is, and says whether it will."""
-        if (await self._tx.read(self._parts, key)).get("found"):
-            return False
-        raw = self._values.encode(value)
-        fields = {"key": key, "value": raw, **write_fields(ttl, expires_at)}
-        self._tx.write("kv.create", self._parts, fields, {"found": True, "value": raw})
-        return True
-
-    async def add(self, key: Key, *, ttl: Duration | None = None, expires_at: datetime | None = None) -> bool:
-        if (await self._tx.read(self._parts, key)).get("found"):
-            return False
-        self._tx.write("kv.create", self._parts, {"key": key, **write_fields(ttl, expires_at)}, {"found": True})
-        return True
-
-    async def take(self, key: Key, **check: Unpack[IfVersion]) -> T | None:
-        found = await self._remove("kv.take", key, check)
-        return self._values.decode(found.get("value")) if found.get("found") else None
-
-    async def delete(self, key: Key, **check: Unpack[IfVersion]) -> bool:
-        return bool((await self._remove("kv.delete", key, check)).get("found"))
-
-    async def expire(self, key: Key, when: Duration | datetime, **check: Unpack[IfVersion]) -> bool:
-        found = await self._tx.read(self._parts, key)
-        if not found.get("found") and "if_version" not in check:
-            return False
-        if isinstance(when, datetime):
-            fields = {"key": key, **write_fields(expires_at=when), **write_fields(check=check)}
-            expires_at = when
-        else:
-            fields = {"key": key, **write_fields(ttl=when), **write_fields(check=check)}
-            expires_at = datetime.now(UTC) + timedelta(milliseconds=ms(when))
-        now = {**found, "expires_at": int(expires_at.timestamp() * 1000)} if found.get("found") else None
-        self._tx.write("kv.expire", self._parts, fields, now)
-        return bool(found.get("found"))
-
-    async def clear(self) -> None:
-        """Removes this branch's keys and every branch's under it, with the commit."""
-        self._tx.clear(self._parts)
-
-    async def _remove(self, method: str, key: Key, check: IfVersion) -> dict[str, Any]:
-        # a take or a delete: what the key held, and its removal, sent when the
-        # key was there or when the caller named the version it must be at
-        found = await self._tx.read(self._parts, key)
-        if found.get("found") or "if_version" in check:
-            self._tx.write(method, self._parts, {"key": key, **write_fields(check=check)}, _ABSENT)
-        return found
+def _expiring(found: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any] | None:
+    """What a read of a key finds after its expire: what it held, ending then; None where it held nothing."""
+    if not found.get("found"):
+        return None
+    ends = fields.get("expires_at")
+    return {**found, "expires_at": unix_ms(datetime.now(UTC)) + fields["ttl"] if ends is None else ends}
 
 
-class TxCounters:
+@noted
+class TxCounters(Branch):
     """Counters inside a transaction: an add commits with its writes."""
 
-    def __init__(self, tx: Tx, parts: Parts) -> None:
-        self._tx = tx
-        self._parts = parts
-
-    def under(self, *owners: Key) -> TxCounters:
-        return TxCounters(self._tx, below(self._parts, owners))
+    def __init__(self, parts: Parts, calls: _KeptCalls) -> None:
+        super().__init__(parts)
+        self._calls = calls
 
     async def add(self, key: Key, n: int = 1) -> None:
         """Adds n, 1 unless given, with the commit; the count is known once it has."""
-        self._tx.write("kv.counters.add", self._parts, {"key": key, "n": n})
+        self._calls.add(self._parts, key, n)

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::declaration::{Choices, Declaration, Shape, joined};
+use super::declaration::{Choices, Declaration, NOT_GIVEN, Shape, joined};
 use super::env::{self, Env};
 use super::explain::Origin;
 use super::files::{self, File, Picked, Walked};
@@ -226,7 +226,7 @@ impl Base {
             let value = self.stacks.get(&path).and_then(|stack| stack.last()).map(|stacked| &stacked.value);
             if setting.required && value.is_none_or(|value| value == "") {
                 let ways = givers(&path, setting.secret, layers).unwrap_or_else(|| "no layer gives it".to_owned());
-                missing.push(format!("{path} is required: {ways}"));
+                missing.push(format!("{path}{NOT_GIVEN}: {ways}"));
             }
         }
         missing

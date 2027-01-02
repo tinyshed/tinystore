@@ -100,7 +100,7 @@ describe('the site in its own store', () => {
 			const person = records.filter(record => record.fields.provider === undefined)
 			expect(new Set(person.map(record => record.fields.visitor)).size).toBe(1)
 
-			const { series: views } = await again.metrics.read({ name: 'site_views_total', since: '1h' })
+			const { items: views } = await again.metrics.read({ name: 'site_views_total', since: '1h' })
 			expect(
 				views
 					.map(series => series.labels)

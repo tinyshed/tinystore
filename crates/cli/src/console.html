@@ -113,7 +113,9 @@ function alerts(part) {
 function queues(part) {
   return card('Queues', part, part.error ? '' : part.total + ' with jobs', () => part.items.length
     ? [table(['Queue', 'Failed', 'Waiting', 'Longest wait', 'With a worker', 'Scheduled'], part.items.map(q => [
-      named(q, q.lastError ? el('p', 'small dim v', 'Last failed ' + ago(q.lastFailed) + ': ' + q.lastError) : null),
+      named(q, q.lastError ? el('p', 'small dim v', 'Last failed ' + ago(q.lastFailed) + ': ' + q.lastError) : null,
+        q.unknown ? el('p', 'small bad', q.unknown.toLocaleString('en') + ' unknown, to be settled') : null,
+        q.blocked ? el('p', 'small dim', q.blocked.toLocaleString('en') + ' wait for an answer') : null),
       el('span', q.failed.count ? 'bad' : '', count(q.failed)), count(q.waiting),
       q.oldest ? span(now - Date.parse(q.oldest)) : '–', q.taken.toLocaleString('en'), count(q.scheduled)]))]
     : [el('p', 'dim', 'No queue holds a job.')])
@@ -123,7 +125,8 @@ function schedules(part) {
     ? el('span', 'bad', 'late by ' + span(now - Date.parse(s.next))) : when(s.next)
   return card('Schedules', part, part.error ? '' : part.total + ' in all', () => part.items.length
     ? [table(['Schedule', 'Next run', 'Last run', 'Took', 'Result'], part.items.map(s => [
-      named(s, el('p', 'small dim v', s.repeat || ''), s.error ? el('p', 'small bad v', s.error) : null),
+      named(s, el('p', 'small dim v', s.repeat || ''), s.error ? el('p', 'small bad v', s.error) : null,
+        s.error && s.lastSuccess ? el('p', 'small dim', 'Last went well ' + ago(s.lastSuccess)) : null),
       next(s), s.ran ? when(s.ran) : 'never', s.ran ? s.tookMs.toLocaleString('en') + ' ms' : '–',
       s.error ? el('span', 'bad', 'failed') : s.ran ? el('span', 'ok', 'fine') : '–']))]
     : [el('p', 'dim', 'No schedule is kept.')])

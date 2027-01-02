@@ -32,7 +32,7 @@ fn an_event_whose_id_its_stream_holds_is_written_as_nothing_packed_or_not() {
     // the step's next attempt, and one that carries something else: the first event of an id stands
     assert!(!deploys.event("push").id(DELIVERY).at(at).append(&Push { sha: "26a0865" }).unwrap());
     assert!(!deploys.event("rebase").id(DELIVERY).append(&Push { sha: "f00ba47" }).unwrap());
-    let read = deploys.list().page().unwrap().events;
+    let read = deploys.list().page().unwrap().items;
     assert_eq!((names(&read), ids(&read)), (vec!["push"], vec![Some(DELIVERY)]));
     assert_eq!(read[0].fields.json("sha"), Some(r#""26a0865""#));
     // an event without an id is written each time
@@ -45,7 +45,7 @@ fn an_event_whose_id_its_stream_holds_is_written_as_nothing_packed_or_not() {
     let fixture = fixture.reopen();
     let deploys = fixture.events("deploys");
     assert!(!deploys.event("push").id(DELIVERY).append(&()).unwrap(), "held once the store opens again");
-    let read = deploys.list().since(DAY).page().unwrap().events;
+    let read = deploys.list().since(DAY).page().unwrap().items;
     assert_eq!(ids(&read), [Some(DELIVERY), None, None], "the id read back from a block");
     let polled = fixture.store.all_events().unwrap().poll(None).unwrap().events;
     assert_eq!(ids(&polled), [Some(DELIVERY), None, None], "and from a poll");
@@ -70,7 +70,7 @@ fn of_a_list_the_first_event_of_an_id_is_written_and_the_rest_of_it_whole() {
     let refused = deploys.append_all([event("g", Some("w")), NewEvent::new("")]).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Invalid, "{refused}");
     assert_eq!(deploys.append_all([event("h", Some("w"))]).unwrap(), 1);
-    let read = deploys.list().page().unwrap().events;
+    let read = deploys.list().page().unwrap().items;
     assert_eq!(names(&read), ["a", "b", "d", "f", "h"]);
     assert_eq!(fixture.rows("event_ids"), 4);
 }
@@ -85,7 +85,7 @@ fn an_event_on_time_is_written_beside_a_late_one_its_stream_holds() {
     assert!(deploys.event("old").id("b").at(late).append(&()).unwrap());
     let both = [NewEvent::new("again").id("b").at(late), NewEvent::new("next").id("a")];
     assert_eq!(deploys.append_all(both).unwrap(), 1);
-    assert_eq!(names(&deploys.list().page().unwrap().events), ["old", "now", "next"]);
+    assert_eq!(names(&deploys.list().page().unwrap().items), ["old", "now", "next"]);
 }
 
 // contract: REC-11
@@ -115,7 +115,7 @@ fn appends_of_one_id_at_once_write_it_once_and_a_tail_sees_it_once() {
         appends.into_iter().map(|append| append.join().unwrap()).filter(|wrote| *wrote).count()
     });
     assert_eq!(written, 1);
-    assert_eq!(deploys.list().page().unwrap().events.len(), 1);
+    assert_eq!(deploys.list().page().unwrap().items.len(), 1);
     let batch = tail.next_within(SECOND).unwrap().unwrap();
     assert_eq!(batch.events.len(), 1);
     assert_eq!(tail.next_within(Duration::ZERO).unwrap(), None);
@@ -150,7 +150,7 @@ fn an_id_is_held_while_its_stream_holds_its_event() {
     // poll reads whole, is not
     fixture.pass(DAY - HOUR - HOUR / 4);
     assert_eq!(maintain(&fixture.store).unwrap().expired, 1);
-    assert_eq!(names(&deploys.list().since(2 * DAY).page().unwrap().events), ["tick"]);
+    assert_eq!(names(&deploys.list().since(2 * DAY).page().unwrap().items), ["tick"]);
     assert!(!deploys.event("push").id(DELIVERY).append(&()).unwrap());
     let polled = fixture.store.all_events().unwrap().poll(None).unwrap().events;
     assert_eq!(ids(&polled), [Some(DELIVERY), None]);

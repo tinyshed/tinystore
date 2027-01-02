@@ -49,10 +49,10 @@ use super::run;
 use crate::cancel::{self, Captured};
 use crate::pool::Pool;
 use crate::sync::lock;
-use crate::{ErrorKind, Result};
+use crate::{ErrorKind, Page, Result};
 
 pub use crate::records::{
-    Aggregate, Damage, Event, FieldInfo, Fields, Kind, Level, NameCount, NewEvent, Number, PAGE_EVENTS, Page, Part,
+    Aggregate, Damage, Event, FieldInfo, Fields, Kind, Level, NameCount, NewEvent, Number, PAGE_EVENTS, Part,
     PollBatch, Row, Session, Sessions, SpanId, Stats, StreamFields, StreamInfo, TailBatch, Top, TraceId,
 };
 
@@ -428,7 +428,7 @@ impl List {
 
     /// One page of events that match, full but for the last, as
     /// [`crate::records::List::page`] reads it.
-    pub fn page(&self) -> impl Future<Output = Result<Page>> + Send + 'static {
+    pub fn page(&self) -> impl Future<Output = Result<Page<Event>>> + Send + 'static {
         let list = self.list.clone();
         run::read(&self.pool, format!("{}: a page", self.named), move || list.page())
     }

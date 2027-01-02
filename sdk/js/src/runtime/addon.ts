@@ -5,7 +5,7 @@
 
 import { createRequire } from 'node:module'
 
-import { ClosedError } from '../errors.ts'
+import { mistake } from '../errors.ts'
 import type { Transport } from '../runtime.ts'
 import { openFailure, turning } from './shared.ts'
 
@@ -60,7 +60,7 @@ export function openAddon(
 			reader.pipe = undefined
 			clearInterval(holding)
 			closing.close()
-			events.end(new ClosedError('the store closed'))
+			events.end(mistake('store/closed', 'the store closed'))
 		},
 	}
 }

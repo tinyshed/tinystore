@@ -97,8 +97,8 @@ pub struct Transaction<'t> {
     writer: &'t dyn Writer,
     bound: Option<&'t dyn Fn() -> Result<()>>,
     #[cfg_attr(
-        not(any(feature = "jobs", all(feature = "records", feature = "sql"))),
-        expect(dead_code, reason = "only a queue and a database's stream ask for what runs once it ends")
+        not(any(feature = "jobs", feature = "kv", all(feature = "records", feature = "sql"))),
+        expect(dead_code, reason = "only a queue, a database's stream and once ask for what runs once it ends")
     )]
     ended: &'t Ended,
 }
@@ -186,9 +186,10 @@ impl Transaction<'_> {
     }
 
     /// Runs `hook` once the transaction ends, told whether it committed: a
-    /// queue wakes its workers only for jobs that are there to find, and a
-    /// database's stream moves only events that committed.
-    #[cfg(any(feature = "jobs", all(feature = "records", feature = "sql")))]
+    /// queue wakes its workers only for jobs that are there to find, a
+    /// database's stream moves only events that committed, and once lets a key
+    /// go only when its answer is there to read.
+    #[cfg(any(feature = "jobs", feature = "kv", all(feature = "records", feature = "sql")))]
     pub(crate) fn after(&self, hook: impl FnOnce(bool) + 'static) {
         self.ended.0.borrow_mut().push(Box::new(hook));
     }
@@ -233,7 +234,7 @@ impl Writer for OneFile<'_> {
         if std::ptr::eq(self.file, file) {
             return Ok(());
         }
-        Err(Error::invalid(format!("kept in {place}, outside this transaction of {}", self.owner)))
+        Err(crate::reasons::TX_OTHER_FILE.error(format!("kept in {place}, outside this transaction of {}", self.owner)))
     }
 
     fn on(&self, work: &mut dyn FnMut(&SqlTx<'_>) -> Result<()>) -> Result<()> {
@@ -281,12 +282,13 @@ impl Writer for OfStore<'_> {
             if std::ptr::eq(held.file(), file) {
                 return Ok(());
             }
-            return Err(Error::invalid(format!("kept in {place}, outside this transaction of {owner}")));
+            return Err(
+                crate::reasons::TX_OTHER_FILE.error(format!("kept in {place}, outside this transaction of {owner}"))
+            );
         }
         let Some(at) = self.files.iter().position(|own| std::ptr::eq(&**own, file)) else {
-            return Err(Error::invalid(format!(
-                "kept in {place}, which this store's transaction does not hold: a database's handle joins its db.tx"
-            )));
+            return Err(crate::reasons::TX_OTHER_FILE
+                .error(format!("kept in {place}, which this store's transaction does not hold")));
         };
         let began = self.files[at].begin(&self.marks[at])?;
         #[cfg(feature = "channels")]

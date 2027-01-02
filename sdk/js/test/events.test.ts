@@ -39,7 +39,7 @@ for (const way of ways) {
 				{ at: changedAt, context: { actor: 7 }, level: 'warn', message: 'role changed' },
 			)
 			await withTrace({ traceId, spanId }, () => audit.append('signed.in', { user: 42 }))
-			const { events, next } = await audit.list()
+			const { items: events, next } = await audit.list()
 			expect(next).toBeUndefined()
 			expect(events.map(event => event.name)).toEqual(['role.changed', 'signed.in'])
 			const [changed, signed] = events
@@ -64,7 +64,7 @@ for (const way of ways) {
 				{ name: 'tick' },
 			]
 			expect(await deploys.append(list)).toBe(2)
-			const { events } = await deploys.list()
+			const { items: events } = await deploys.list()
 			expect(events.map(event => [event.name, event.id])).toEqual([
 				['push', delivery],
 				['tick', undefined],
@@ -103,15 +103,15 @@ for (const way of ways) {
 					level: n % 10 === 0 ? ('error' as const) : ('info' as const),
 				})),
 			)
-			expect((await api.list({ where: { route: '/login' } })).events).toHaveLength(10)
-			expect((await api.list({ minLevel: 'error' })).events.map(event => event.fields.ms)).toEqual([
+			expect((await api.list({ where: { route: '/login' } })).items).toHaveLength(10)
+			expect((await api.list({ minLevel: 'error' })).items.map(event => event.fields.ms)).toEqual([
 				0, 10, 20,
 			])
 			expect(
-				(await api.list({ search: 'LOGIN', newest: true, limit: 2 })).events.map(e => e.fields.ms),
+				(await api.list({ search: 'LOGIN', newest: true, limit: 2 })).items.map(e => e.fields.ms),
 			).toEqual([27, 24])
 			const first = await api.list({ limit: 12 })
-			expect(first.events).toHaveLength(12)
+			expect(first.items).toHaveLength(12)
 			expect(first.next).toBeDefined()
 			const seen: unknown[] = []
 			for await (const event of api.all({ limit: 7 })) {
@@ -119,7 +119,7 @@ for (const way of ways) {
 			}
 			expect(seen).toEqual(Array.from({ length: 30 }, (_, n) => n))
 			expect(
-				(await store.events().list({ streams: ['api'], names: ['request'] })).events,
+				(await store.events().list({ streams: ['api'], names: ['request'] })).items,
 			).toHaveLength(30)
 		})
 
@@ -133,7 +133,7 @@ for (const way of ways) {
 				{ name: 'call', fields: { userId: 4, tags: ['a', 'b'] } },
 			])
 			const users = async (where: Record<string, unknown>) =>
-				(await calls.list({ where })).events.map(event => event.fields.userId)
+				(await calls.list({ where })).items.map(event => event.fields.userId)
 			expect(await users({ op: ['review.list', 'drafts.get'] })).toEqual([1, 2])
 			expect(await users({ userId: [1, 3, 99] })).toEqual([1, 3])
 			expect(await users({ env: { not: 'test' } })).toEqual([1, 2, 4])
@@ -215,7 +215,7 @@ for (const way of ways) {
 			})
 			expect(rows.map(row => [row.count, row.distinct.userId])).toEqual([[1, 1]])
 			const above = db.statement('select id from teachers where id > ?', 0)
-			const { events: found } = await events.list({ where: { userId: above } })
+			const { items: found } = await events.list({ where: { userId: above } })
 			expect(found.map(event => event.fields.userId)).toEqual([2])
 			expect(await store.events().count({ streams: ['used'], where: { userId: teachers } })).toBe(1)
 			const bare = await caught(events.count({ where: { userId: sql`select id from teachers` } }))
@@ -483,7 +483,7 @@ for (const way of ways) {
 			out.write(new TextEncoder().encode('00\n{"level":30,"msg":"ok"}\nthe last line'))
 			await out.end()
 			expect(out.dropped).toBe(0)
-			const { events } = await store.events('child').list()
+			const { items: events } = await store.events('child').list()
 			expect(events.map(event => [event.name, event.level])).toEqual([
 				['logfmt', 'warn'],
 				['json', 'info'],
@@ -515,7 +515,7 @@ for (const way of ways) {
 			}
 			expect(log.dropped).toBeGreaterThan(0)
 			await log.flush()
-			const kept = (await store.events('busy').list()).events.length
+			const kept = (await store.events('busy').list()).items.length
 			expect(kept + log.dropped).toBe(6)
 		})
 
@@ -535,7 +535,7 @@ for (const way of ways) {
 			log.with({ job: 7 }).warn('slow', { ms: 1200 })
 			log.event('signup', { plan: 'pro' })
 			await log.flush()
-			const { events } = await store.events('worker').list()
+			const { items: events } = await store.events('worker').list()
 			expect(events.map(event => [event.name, event.level, event.message])).toEqual([
 				['log', 'info', 'started'],
 				['log', 'warn', 'slow'],
@@ -554,10 +554,10 @@ for (const way of ways) {
 				.info('request completed')
 			await log.flush()
 			const access = store.events('access')
-			const { events } = await access.list()
+			const { items: events } = await access.list()
 			expect(events.map(event => event.context)).toEqual([{ component: 'access', user: 7 }])
 			const found = async (component: string) =>
-				(await access.list({ where: { component } })).events.length
+				(await access.list({ where: { component } })).items.length
 			expect([await found('access'), await found('http')]).toEqual([1, 0])
 		})
 
@@ -574,7 +574,7 @@ for (const way of ways) {
 			log.with({ requestId: undefined }).info('model call', { passed: undefined, n: 2 })
 			log.event('signup', { plan: undefined, n: 3 })
 			await log.flush()
-			const { events } = await store.events('kept').list()
+			const { items: events } = await store.events('kept').list()
 			// a line's time is the program's clock to the millisecond, so the names say which is which
 			const byName = Object.fromEntries(
 				events.map(event => [event.name, [event.fields, event.context]]),
@@ -601,7 +601,7 @@ for (const way of ways) {
 			log.info('signed in')
 			log.warn('slow request')
 			await log.flush()
-			const { events } = await store.events('quiet').list()
+			const { items: events } = await store.events('quiet').list()
 			expect(printed).toEqual(['slow request'])
 			expect(events.map(event => event.message)).toEqual(['signed in', 'slow request'])
 		})

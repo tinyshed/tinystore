@@ -35,7 +35,8 @@ type openOptions struct {
 	files      map[string]string
 	durability string
 	// local keeps the file in local/, where no backup looks
-	local bool
+	local  bool
+	copies int
 }
 
 type migrations struct{ fsys fs.FS }
@@ -49,7 +50,10 @@ func (m migrations) open(o *openOptions) { o.migrations = m.fsys }
 
 type files map[string]string
 
-// MigrationFiles are a database's migrations as their text by their names.
+// MigrationFiles are a database's migrations as their text by their names,
+// each its number and what it does; "0001" alone is Invalid.
+//
+//	sqldb.MigrationFiles(map[string]string{"0001_notes.sql": "create table notes (id text primary key) strict"})
 func MigrationFiles(byName map[string]string) Option { return files(byName) }
 
 func (f files) open(o *openOptions) { o.files = f }
@@ -73,11 +77,24 @@ func Backup(taken bool) Option { return backup(taken) }
 
 func (b backup) open(o *openOptions) { o.local = !bool(b) }
 
+type migrationCopies int
+
+// MigrationCopies keeps a copy of the database as it was before an open
+// applies migrations that shipped, and of those copies the newest so many:
+// sql/<name>.before-0007. tinystore migrate <store> <database> --take-back
+// takes the database back to the newest, and loses what was written since.
+// Each is a full copy, made while nothing else writes the database; one the
+// disk has no room for is ErrLimit, with nothing applied.
+func MigrationCopies(newest int) Option { return migrationCopies(newest) }
+
+func (m migrationCopies) open(o *openOptions) { o.copies = int(m) }
+
 // DB is an application's database. The verb says what comes back: all the
 // rows, one or none, one value, or what a write changed. A write with
 // returning goes through a read's verb and runs on the writer, its rows given
 // once it is durable.
 type DB struct {
+	home
 	store    *core.Store
 	name     string
 	describe string
@@ -86,6 +103,13 @@ type DB struct {
 	// guests are the buckets, queues and indexes kept in the file, by their
 	// open: a transaction opens them first
 	guests map[string]*core.Opener
+	// tracked is what the database's tables declared, each once, and told how
+	// many of them the connection toldTo was told of
+	tracked  []wire.SqlTracked
+	declared map[string]bool
+	toldTo   *core.Connection
+	told     int
+	ruled    ruled
 }
 
 // Open opens the application's database name, sql/<name>.db, once its
@@ -111,6 +135,13 @@ func Open(ctx context.Context, store *tinystore.Store, name string, opts ...Opti
 		taken := false
 		message.Backup = &taken
 	}
+	if o.copies < 0 {
+		return nil, core.Errorf(core.Invalid, "sql %s: MigrationCopies(%d): a count, 0 or more", name, o.copies)
+	}
+	if o.copies > 0 {
+		copies := uint64(o.copies)
+		message.MigrationCopies = &copies
+	}
 	migrated, err := migrationsOf(o)
 	if err != nil {
 		return nil, core.Wrap(core.Invalid, err, "sql %s: its migrations", name)
@@ -118,18 +149,25 @@ func Open(ctx context.Context, store *tinystore.Store, name string, opts ...Opti
 	if migrated != nil {
 		message.Migrations = &migrated
 	}
-	db := &DB{
-		store: store.CoreHome().Store, name: name, describe: "sql " + name,
-		opener: &core.Opener{Method: wire.MethodSqlOpen, Body: wire.Encode(&message)},
-		guests: map[string]*core.Opener{},
-	}
+	db := openedBy(core.HomeIn(store).Store, &message)
 	if err := db.store.Link.Run(ctx, core.Reading, func(c *core.Connection) error {
-		_, err := db.Handle(ctx, c)
+		_, err := db.handle(ctx, c)
 		return err
 	}); err != nil {
 		return nil, err
 	}
 	return db, nil
+}
+
+// openedBy is the database that message opens, once a call needs it.
+func openedBy(store *core.Store, message *wire.SqlOpen) *DB {
+	db := &DB{
+		store: store, name: message.Name, describe: "sql " + message.Name,
+		opener: &core.Opener{Method: wire.MethodSqlOpen, Body: wire.Encode(message)},
+		guests: map[string]*core.Opener{},
+	}
+	db.home = core.AtHome(core.HomeOf{Store: store, Database: coreDB{db}})
+	return db
 }
 
 func migrationsOf(o openOptions) ([]wire.SqlMigration, error) {
@@ -167,22 +205,24 @@ func migrationsOf(o openOptions) ([]wire.SqlMigration, error) {
 // Name is the database's name.
 func (db *DB) Name() string { return db.name }
 
-// CoreHome is how this module's packages reach the database as a handle's
-// home; a program has no use for it.
-func (db *DB) CoreHome() core.HomeOf { return core.HomeOf{Store: db.store, Database: db} }
+// home is how this module's packages reach the database as a handle's home,
+// embedded by a name of this package's own, so that a program sees no field
+// of it.
+type home = core.At
 
-// Describe is the database as an error names it: sql app.
-func (db *DB) Describe() string { return db.describe }
-
-// Handle is the database's handle on a connection, opened there first.
-func (db *DB) Handle(ctx context.Context, c *core.Connection) (uint64, error) {
-	return core.HandleOn(ctx, c, db.opener)
+// handle is the database's handle on a connection, opened there first.
+func (db *DB) handle(ctx context.Context, c *core.Connection) (uint64, error) {
+	handle, err := core.HandleOn(ctx, c, db.opener)
+	if err != nil {
+		return 0, err
+	}
+	return handle, db.tellTracked(ctx, c, handle)
 }
 
-// Keep is the opener of a handle kept in the database's file: the one made
+// keep is the opener of a handle kept in the database's file: the one made
 // first for the same open, so that its transaction opens each once, before
 // it holds the writer.
-func (db *DB) Keep(method uint16, body []byte, make func(ctx context.Context, c *core.Connection) ([]byte, error)) *core.Opener {
+func (db *DB) keep(method uint16, body []byte, make func(ctx context.Context, c *core.Connection) ([]byte, error)) *core.Opener {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	key := string(rune(method)) + "\x00" + string(body)
@@ -194,8 +234,8 @@ func (db *DB) Keep(method uint16, body []byte, make func(ctx context.Context, c 
 	return opener
 }
 
-// Via is how a handle kept in the database's file reaches the store outside a transaction.
-func (db *DB) Via() core.Via { return core.ViaLink{Link: db.store.Link} }
+// via is how a handle kept in the database's file reaches the store outside a transaction.
+func (db *DB) via() core.Via { return core.ViaLink{Link: db.store.Link} }
 
 // Result is what a write changed: the rows, and SQLite's rowid of the row it
 // inserted, 0 when none.
@@ -215,6 +255,9 @@ type Runner interface {
 	// each walks a statement's rows; ordered by order, a unique column last, it reads on past one snapshot.
 	each(ctx context.Context, statement Piece, order []wire.SqlOrder) iter.Seq2[[]any, error]
 	describeIt() string
+	track(table wire.SqlTracked)
+	// ruledTables are the tables whose rows a rule hides from some.
+	ruledTables() *ruled
 }
 
 // answered is what one query answered: its columns, and its rows' values.
@@ -269,7 +312,7 @@ func joined(parts [][]byte) (answered, error) {
 func (db *DB) download(ctx context.Context, statement Piece, method uint16, body func(handle uint64) []byte) ([][]byte, error) {
 	var parts [][]byte
 	err := db.store.Link.Run(ctx, idempotenceOf(statement.text), func(c *core.Connection) error {
-		handle, err := db.Handle(ctx, c)
+		handle, err := db.handle(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -286,7 +329,7 @@ func (db *DB) exec(ctx context.Context, statement Piece) (Result, error) {
 	}
 	var done wire.SqlDone
 	err := db.store.Link.Run(ctx, core.Writing, func(c *core.Connection) error {
-		handle, err := db.Handle(ctx, c)
+		handle, err := db.handle(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -364,7 +407,7 @@ func (db *DB) openQuery(ctx context.Context, statement Piece, order []wire.SqlOr
 	if err != nil {
 		return nil, err
 	}
-	handle, err := db.Handle(ctx, c)
+	handle, err := db.handle(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -553,12 +596,24 @@ func Columns[T any](ctx context.Context, from Source, text string, args ...any) 
 	return out, nil
 }
 
-// Column is a column a statement answers: its name as its rows name it, and
-// the type its table declares for it where it is a table's own column, as
-// SQLite keeps it, INTEGER or varchar(80); empty for an expression.
+// Column is a column a statement answers.
 type Column struct {
+	// Name is its name as the statement's rows name it.
 	Name string
+	// Type is the type its table declares for it where it is a table's own
+	// column, as SQLite keeps it, INTEGER or varchar(80); empty for an
+	// expression.
 	Type string
+	// Nullable says whether a row may hold null there: false where none can,
+	// true where the table's column takes it or the statement may make it, as
+	// a left join that finds no row does, and nil where the statement does not
+	// tell, as of a ?.
+	Nullable *bool
+	// Table is the table whose own column it is, through any view or
+	// subquery; empty for an expression.
+	Table string
+	// Column is the column of that table, whatever the statement calls it.
+	Column string
 }
 
 // Describe is the columns a statement answers, in its order, whether or not
@@ -578,7 +633,7 @@ func Describe(ctx context.Context, from Source, text string, args ...any) ([]Col
 	}
 	var described wire.SqlDescribed
 	err := db.store.Link.Run(ctx, core.Reading, func(c *core.Connection) error {
-		handle, err := db.Handle(ctx, c)
+		handle, err := db.handle(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -594,12 +649,23 @@ func Describe(ctx context.Context, from Source, text string, args ...any) ([]Col
 	}
 	columns := make([]Column, len(described.Columns))
 	for i, column := range described.Columns {
-		columns[i].Name = column.Name
-		if column.Declared != nil {
-			columns[i].Type = *column.Declared
+		columns[i] = Column{
+			Name:     column.Name,
+			Type:     orEmpty(column.Declared),
+			Nullable: column.Nullable,
+			Table:    orEmpty(column.Table),
+			Column:   orEmpty(column.Column),
 		}
 	}
 	return columns, nil
+}
+
+// orEmpty is a text an answer may leave out, empty when it does.
+func orEmpty(text *string) string {
+	if text == nil {
+		return ""
+	}
+	return *text
 }
 
 // columnsOf is a statement's rows by their columns, from the parts of its answer.
@@ -662,17 +728,6 @@ func (db *DB) Statement(text string, args ...any) BoundStatement {
 	return BoundStatement{db: db, piece: statementOf(text, args)}
 }
 
-// CoreBound is a bound statement's database, text and values, or why it
-// could not be made, as this module's packages send it: a stream's Where; a
-// program has no use for it.
-func CoreBound(s BoundStatement) (db core.Database, text string, values []any, err error) {
-	if s.db == nil {
-		return nil, "", nil, core.Errorf(core.Invalid, "a statement of no database: make it with db.Statement")
-	}
-	text, values, err = CoreStatement(s.piece)
-	return s.db, text, values, err
-}
-
 // Exec runs a write once it is durable; writes from many callers share a
 // commit, each failing alone.
 func (db *DB) Exec(ctx context.Context, text string, args ...any) (Result, error) {
@@ -695,7 +750,7 @@ func (db *DB) Batch(ctx context.Context, statements ...Statement) error {
 		}
 	}
 	return db.store.Link.Run(ctx, core.Writing, func(c *core.Connection) error {
-		handle, err := db.Handle(ctx, c)
+		handle, err := db.handle(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -716,12 +771,12 @@ func (db *DB) takes(lent *core.Lent) error {
 	if lent.Err != nil {
 		return lent.Err
 	}
-	if lent.Home != core.Database(db) {
+	if lent.Home != core.Database(coreDB{db}) {
 		kept := lent.File
 		if lent.Home != nil {
 			kept = lent.Home.Describe()
 		}
-		return core.Errorf(core.Invalid, "%s: %s: kept in %s, outside this batch of %s", db.describe, lent.What, kept, db.describe)
+		return core.Mistake(core.ReasonTxOtherFile, "%s: %s: kept in %s, outside this batch of %s", db.describe, lent.What, kept, db.describe)
 	}
 	return nil
 }

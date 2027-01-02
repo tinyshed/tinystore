@@ -81,6 +81,14 @@ const (
 )
 ```
 
+## CallSum
+
+```go
+type CallSum = core.CallSum
+```
+
+CallSum is calls that are the same, summed: the same method on the same handle with the same statement.
+
 ## ConnectOption
 
 ```go
@@ -252,6 +260,35 @@ func SelfMetrics(opts ...SelfMetricsOption) Option
 
 SelfMetrics measures the store into its own metrics, under names that start with tinystore\_: its commits and their waits, its files, its memory and the machine it runs on, which WithoutSystem leaves out. Off unless asked for; a sidecar found running keeps its own.
 
+### TraceCalls
+
+```go
+func TraceCalls(opts ...TraceCallsOption) Option
+```
+
+TraceCalls keeps the calls this program makes with a ctx of records.WithTrace, for Store.Calls to read: a statement's text and never its values. Alone it keeps every trace's, for development; with Sample or SlowerThan, the traces either takes:
+
+	tinystore.TraceCalls(tinystore.Sample(0.01), tinystore.SlowerThan(200*time.Millisecond))
+
+They are kept seven days in the stream tinystore\_calls. Off unless asked for.
+
+## Page
+
+```go
+type Page[T any] struct {
+	Items []T
+	// Next is where the next page starts, given to the list's After: "" on
+	// the last page.
+	Next string
+}
+```
+
+Page is one page of a list, whichever engine keeps what it lists: a bucket's entries, files, jobs, runs, events, a table's rows, metrics' names.
+
+	func shown[T any](page tinystore.Page[T]) string {
+		return fmt.Sprintf("%v, more: %t", page.Items, page.Next != "")
+	}
+
 ## SelfMetricsOption
 
 ```go
@@ -311,6 +348,20 @@ func Open(ctx context.Context, directory string, opts ...Option) (*Store, error)
 
 Open opens the store in a directory, and returns once it answers: through the directory's sidecar, found through its SERVE file or started, unless Private or Embedded says otherwise. A directory that cannot be served fails here, and one another process keeps to itself, embedded or private, is ErrInUse once no sidecar has answered for 15 s: to share a directory between processes, open it without Embedded in each. Open returns at ctx's end, its error wrapping ctx.Err() and saying what it waited for, and what it started for the store is let go.
 
+### Store.Calls
+
+```go
+func (s *Store) Calls(ctx context.Context, traceID string) (TracedCalls, error)
+```
+
+Calls is the calls made inside a trace, summed by what they are, of whichever process made them: kept by a store opened with TraceCalls, for seven days. A trace nothing was kept of has a Count of 0.
+
+	seen, err := store.Calls(ctx, traceID)
+	fmt.Println(seen.Summary())
+	// 51 calls, 14 ms
+	//   ×50 sql.one app select title from pages where id = ?  (9 ms)
+	//    ×1 sql.all app select id from pages  (1 ms)
+
 ### Store.Clock
 
 ```go
@@ -326,14 +377,6 @@ func (s *Store) Close() error
 ```
 
 Close stops every worker, each once its handlers under way have answered, sends what instruments changed, then closes the connection. A private child or the core in this process lets the directory go before it returns; the directory's sidecar goes once it has been idle.
-
-### Store.CoreHome
-
-```go
-func (s *Store) CoreHome() core.HomeOf
-```
-
-CoreHome is how this module's packages reach the store; a program has no use for it.
 
 ### Store.Now
 
@@ -357,7 +400,7 @@ Status is what the server this store reaches is: its version, protocol, engines 
 func (s *Store) Tx(ctx context.Context, fn func(tx *Tx) error) error
 ```
 
-Tx runs fn as one transaction over the handles it takes in with In: reads go at once; writes commit together when fn returns, after a check that nothing it read has changed, and fn runs again when something did, five times at most, so it does nothing else that must happen once. An error fn returns rolls it back and is Tx's.
+Tx runs fn as one transaction over the handles it takes in with In: reads go at once; writes commit together when fn returns, after a check that nothing it read has changed, and fn runs again a moment later when something did, so it does nothing else that must happen once. An error fn returns rolls it back and is Tx's; a Conflict of Tx's own comes only once other writes came first for 30 seconds.
 
 ## TestClock
 
@@ -393,6 +436,38 @@ func (c *TestClock) Set(ctx context.Context, to time.Time) error
 
 Set sets the clock to a time, which may not be before its own.
 
+## TraceCallsOption
+
+```go
+type TraceCallsOption func(*core.Tracing)
+```
+
+TraceCallsOption is which traces' calls are kept.
+
+### Sample
+
+```go
+func Sample(share float64) TraceCallsOption
+```
+
+Sample keeps a share of the traces, 0.01 one in a hundred: the same ones in every process, picked by the trace's id.
+
+### SlowerThan
+
+```go
+func SlowerThan(d time.Duration) TraceCallsOption
+```
+
+SlowerThan keeps a trace whose calls took longer than d, from its first call to its last answer.
+
+## TracedCalls
+
+```go
+type TracedCalls = core.TracedCalls
+```
+
+TracedCalls is the calls of one trace, as Calls gives them.
+
 ## Tx
 
 ```go
@@ -402,14 +477,6 @@ type Tx struct {
 ```
 
 Tx is the store's transaction while its function runs: a handle takes it in with In, stock.In(tx), and its calls then go through it.
-
-### Tx.CoreTx
-
-```go
-func (tx *Tx) CoreTx() core.TxOf
-```
-
-CoreTx is how this module's packages reach the transaction; a program has no use for it.
 
 ## limits.ValueBytes
 
@@ -431,6 +498,8 @@ var (
 	ProgressBytes = Limit{"progress bytes", 4 << 10}
 	// MirrorRows is the rows of a mirror's list, and those its scope holds.
 	MirrorRows = Limit{"mirror rows", 100_000}
+	// LogEntryBytes is an entry of a log of a database's, as its JSON or its bytes.
+	LogEntryBytes = Limit{"log entry bytes", 1 << 20}
 	// EventBytes is one event, its name, fields and text together.
 	EventBytes = Limit{"event bytes", 256 << 10}
 	// AppendBytes is the events of one append together.
@@ -492,4 +561,4 @@ type Limit struct {
 
 Limit is a bound by its name, as an Error's Limit says it, and the most it takes, as its Bound says it.
 
-<!-- Generated by `bun run reference` in web/ from sdk/go/store.go, sdk/go/tinystore.go, sdk/go/calendar.go and sdk/go/limits/. Edit the doc comments there, not this file. -->
+<!-- Generated by `bun run reference` in web/ from sdk/go/store.go, sdk/go/tinystore.go, sdk/go/page.go, sdk/go/calendar.go and sdk/go/limits/. Edit the doc comments there, not this file. -->

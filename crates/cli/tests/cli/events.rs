@@ -52,7 +52,7 @@ fn let_go(dir: &Path) -> Store {
 }
 
 fn listed(store: &Store, stream: &str) -> Vec<tinystore::records::Event> {
-    store.events(stream).open().unwrap().list().since(Duration::from_secs(3600)).page().unwrap().events
+    store.events(stream).open().unwrap().list().since(Duration::from_secs(3600)).page().unwrap().items
 }
 
 // contract: CLI-05

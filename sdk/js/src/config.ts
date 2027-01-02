@@ -12,6 +12,8 @@ import { readFile } from 'node:fs/promises'
 import type { Connection, Idempotence, Link } from './connection.ts'
 import { CancelledError, ConflictError, InvalidError, UnavailableError } from './errors.ts'
 import { unsent } from './handles.ts'
+import { checkOptions, named } from './options.ts'
+import { Race } from './race.ts'
 import { check, isSchema, type StandardSchemaV1 } from './schema.ts'
 import { ConnectionLostError, type Stream } from './session.ts'
 import { type DurationText, ms, spelled } from './time.ts'
@@ -31,9 +33,6 @@ import {
 // never are one and the types say them in a published declaration
 const mark = '~setting'
 const layerMark = '~layer'
-
-/** The tries a change makes while other changes race it. */
-const attempts = 8
 
 // The declaration as the core reads it: docs/guides/config/README.md, and
 // crates/tinystore/src/config/data.rs, which reads this JSON.
@@ -227,6 +226,8 @@ export interface FileOptions {
 	secrets?: boolean | undefined
 }
 
+const fileNames = named<FileOptions>({ optional: true, secrets: true })
+
 /** Settings' own variables by their paths: `{ port: 'PORT', db: { url: 'DATABASE_URL' } }`. */
 export interface Vars {
 	readonly [key: string]: string | Vars
@@ -252,6 +253,14 @@ export interface EnvOptions {
 	unknown?: 'refuse' | undefined
 }
 
+const envNames = named<EnvOptions>({
+	vars: true,
+	files: true,
+	from: true,
+	empty: true,
+	unknown: true,
+})
+
 export interface ConfigOptions<V> {
 	/**
 	 * the program's own check of the whole value, at open and before a change
@@ -263,10 +272,14 @@ export interface ConfigOptions<V> {
 	strict?: boolean | undefined
 }
 
+const configNames = named<ConfigOptions<unknown>>({ validate: true, strict: true })
+
 export interface UpdateOptions {
 	/** keeps the change only while the config is at this version, else ConflictError */
 	ifVersion?: number | undefined
 }
+
+const updateNames = named<UpdateOptions>({ ifVersion: true })
 
 /** A setting's line of explain. */
 export interface ExplainLine {
@@ -353,10 +366,14 @@ export interface EntriesOptions<G> {
 	default?: Readonly<Record<string, Overlay<G>>> | undefined
 }
 
+const entriesNames = named<EntriesOptions<unknown>>({ default: true })
+
 /** A list's default and how many items it holds at least and at most. */
 export interface ListOptions<V> extends Bounds {
 	default?: readonly V[] | undefined
 }
+
+const listNames = named<ListOptions<unknown>>({ min: true, max: true, default: true })
 
 function setting<V, L extends boolean = false, G extends boolean = true, S extends boolean = false>(
 	described: Described,
@@ -548,6 +565,7 @@ export function list<G extends object>(
 	options?: ListOptions<Value<G>>,
 ): Setting<readonly Value<G>[]>
 export function list(item: unknown, options: ListOptions<unknown> = {}): Setting<unknown> {
+	checkOptions('list', options, listNames)
 	return setting({
 		kind: { list: itemOf(item) },
 		default: options.default ?? [],
@@ -582,6 +600,7 @@ function itemOf(item: unknown): Item {
  * `{}`, is one setting, given whole.
  */
 export function entries<G extends object>(item: G, options: EntriesOptions<G> = {}): Entries<G> {
+	checkOptions('entries', options, entriesNames)
 	if (!isPlainObject(item) || describedOf(item) !== undefined || Object.keys(item).length === 0) {
 		throw new InvalidError(
 			'an entry is a group of settings: entries({ host: String, password: secret(String) })',
@@ -641,6 +660,7 @@ function refuseEntries(inner: Described): void {
  * gives.
  */
 export function file(path: string, options: FileOptions = {}): FileLayer {
+	checkOptions(`file ${JSON.stringify(path)}`, options, fileNames)
 	return Object.freeze({
 		[layerMark]: 'file' as const,
 		path,
@@ -655,6 +675,7 @@ export function file(path: string, options: FileOptions = {}): FileLayer {
  * `env('')` reads `LIMITS_RPS`.
  */
 export function env(prefix: string, options: EnvOptions = {}): EnvLayer {
+	checkOptions(`env ${JSON.stringify(prefix)}`, options, envNames)
 	return Object.freeze({
 		[layerMark]: 'env' as const,
 		prefix,
@@ -1123,6 +1144,7 @@ export class Config<D> {
 		layers: readonly unknown[],
 		options: ConfigOptions<Value<D>>,
 	): Promise<Config<D>> {
+		checkOptions(`config ${name}`, options, configNames)
 		const { declared, open } = await opening(name, layers, options.strict === true)
 		const config = new Config<D>(link, name, declared, open, checkerOf(name, options.validate))
 		await link.run('read', connection => config.#handleOn(connection))
@@ -1156,9 +1178,13 @@ export class Config<D> {
 	 * Changes live settings: the ones `changes` names are kept in the store, go
 	 * over every layer until they are reset, and reach every handle of the
 	 * config. The value they make passes validate first; all are kept or none.
+	 * When another change came first it waits a moment and is made on the newer
+	 * settings; it is ConflictError only once others came first for 30 seconds.
 	 */
 	async update(changes: Changes<D>, options: UpdateOptions = {}): Promise<void> {
-		for (let tries = 1; ; tries++) {
+		checkOptions(`config ${this.name}: update`, options, updateNames)
+		const race = new Race()
+		for (;;) {
 			const version = options.ifVersion ?? this.#version
 			await this.#check?.(merged(this.#value, changes))
 			const body = (handle: number) =>
@@ -1167,12 +1193,14 @@ export class Config<D> {
 				await this.#call('write', methods['config.update'], body)
 				return
 			} catch (err) {
-				if (
-					!(err instanceof ConflictError) ||
-					options.ifVersion !== undefined ||
-					tries === attempts
-				) {
+				if (!(err instanceof ConflictError) || options.ifVersion !== undefined) {
 					throw err
+				}
+				if (!(await race.nextTry())) {
+					throw new ConflictError(
+						`config ${this.name}: other changes came first each time it was tried, for 30 seconds`,
+						err.what,
+					)
 				}
 				await this.#newerThan(version)
 			}
@@ -1202,7 +1230,10 @@ export class Config<D> {
 		}
 	}
 
-	/** Calls `watcher` as `watch` does, for the SDK's own use: it keeps no program running. */
+	/**
+	 * Calls `watcher` as `watch` does, for the SDK's own use: it keeps no program running.
+	 * @internal
+	 */
 	hear(watcher: Watcher<Value<D>>): () => void {
 		this.#watchers.add(watcher)
 		watcher(this.#value, undefined)

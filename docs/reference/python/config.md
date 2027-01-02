@@ -227,21 +227,6 @@ class Config[T]:
 
 A program's settings as one typed value, read from memory: ``await store.config(name, [Settings, …])``.
 
-### Config.open
-
-```python
-@classmethod
-async def open(
-    link: Link,
-    name: str,
-    layers: Sequence[Any],
-    validate: Callable[[Any], object] | type | None,
-    strict: bool,
-) -> Config[T]: ...
-```
-
-Opens a config from its list: the declaration first, then its layers in order.
-
 ### Config.value
 
 ```python
@@ -272,8 +257,11 @@ async def update(
 
 Changes live settings: kept in the store, over every layer until reset, seen by every handle.
 
-The value they make passes validate first; all are kept or none. With
-``if_version``, one another change came before is ConflictError.
+The value they make passes validate first; all are kept or none. When
+another change came first it waits a moment and is made on the newer
+settings; it is ConflictError only once others came first for 30
+seconds. With ``if_version``, one another change came before is
+ConflictError at once.
 
 ### Config.reset
 
@@ -307,7 +295,9 @@ Every setting with its value, the layer that gave it and what it went over; note
 def on_change(watcher: Callable[[T], None]) -> None: ...
 ```
 
-Calls watcher with the settings now and after every change, for what follows a config inside the SDK.
+Calls watcher, a plain function, with the settings now and after every change.
+
+It is for what follows a config inside the SDK, and an async one is InvalidError.
 
 ### Config.stop
 

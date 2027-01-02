@@ -171,7 +171,7 @@ type keys struct {
 }
 
 func open(store *tinystore.Store, kind, name string, opts []Option) (*keys, error) {
-	k := &keys{store: store.CoreHome().Store, kind: kind, name: name, limit: 1, ttl: 10 * time.Second}
+	k := &keys{store: core.HomeIn(store).Store, kind: kind, name: name, limit: 1, ttl: 10 * time.Second}
 	k.link = k.store.Link
 	for _, opt := range opts {
 		opt(k)
@@ -343,7 +343,7 @@ func (k *keys) hold(ctx context.Context, given any, a asked, fn func(context.Con
 	}
 	place := k.place(key)
 	if held(ctx, k.store, place) {
-		return false, core.Errorf(core.Invalid, "%s: a hold of a key inside its own hold would wait for itself", place)
+		return false, core.Mistake(core.ReasonLocksNestedHold, "%s: a hold of a key inside its own hold would wait for itself", place)
 	}
 	// the store counts a hold's time in milliseconds: less would reach it as none
 	if a.timeout != nil && *a.timeout < time.Millisecond {

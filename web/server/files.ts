@@ -140,8 +140,8 @@ export function routeOf(file: string): { path: string; kind: Kind; page: string 
 }
 
 // what an agent reads whole, a view of no page, counted under its own name:
-// llms.txt, llms-full.txt and llms-go.txt's like, skill.md, and their copies under .well-known/
-const forAgents = /^(?:llms(?:-[a-z]+)?\.txt|skill\.md|\.well-known\/.+\.(?:txt|md))$/
+// llms.txt, llms-full.txt and llms-go.txt's like, skill.md, skill-go.md's, and their copies under .well-known/
+const forAgents = /^(?:llms(?:-[a-z]+)?\.txt|skill(?:-[a-z]+)?\.md|\.well-known\/.+\.(?:txt|md))$/
 
 /**
  * The file as the request can take it: brotli or gzip when it says so and the

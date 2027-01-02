@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 async def last(metrics: Metrics, name: str) -> dict[str, float]:
     """The last value of each series of a name, by its labels."""
-    read = (await metrics.read(name=name, since="1h")).series
+    read = (await metrics.read(name=name, since="1h")).items
     return {json.dumps(series.labels, sort_keys=True): series.values[-1] for series in read if series.values}
 
 
@@ -44,7 +44,7 @@ async def test_a_series_comes_back_bit_for_bit_its_samples_as_two_columns(store:
     values[2] = struct.unpack("<d", struct.pack("<Q", 0x7FF8_0000_DEAD_BEEF))[0]
     times = [at, at + 1000, at + 2000, at + 3000]
     await store.metrics.ingest(Series(name="cpu", kind="gauge", labels={"host": "web-1"}, times=times, values=values))
-    [cpu] = (await store.metrics.read(name="cpu", where={"host": "web-1"}, since="1h")).series
+    [cpu] = (await store.metrics.read(name="cpu", where={"host": "web-1"}, since="1h")).items
     assert cpu.labels == {"host": "web-1"}
     assert list(cpu.times or []) == times
     assert isinstance(cpu.values, array)
@@ -64,7 +64,7 @@ async def test_a_gauges_stretch_is_replaced_whole_and_a_counters_is_refused(stor
     corrected = Series(name="revenue", kind="gauge", labels=labels, samples=[(days[2], 1000), (days[4], 900)])
     for _ in range(2):
         await store.metrics.replace(corrected, from_=days[2], to=days[5])
-    [revenue] = (await store.metrics.read(name="revenue", since="7d")).series
+    [revenue] = (await store.metrics.read(name="revenue", since="7d")).items
     assert list(revenue.times or []) == [int(at.timestamp() * 1000) for at in [*days[:3], *days[4:]]]
     assert list(revenue.values or []) == [1000, 1000, 1000, 900, 1000]
     with pytest.raises(tinystore.InvalidError, match="gauge"):
@@ -78,11 +78,11 @@ async def test_a_read_and_an_aggregate_given_limit_come_in_pages_that_walk_on(st
     for host in ["a", "b"]:
         await store.metrics.ingest(Series(name="paged", kind="gauge", labels={"host": host}, samples=samples))
     whole = await store.metrics.read(name="paged", since="1h")
-    assert (len(whole.series), whole.next) == (2, None)
+    assert (len(whole.items), whole.next) == (2, None)
     first = await store.metrics.read(name="paged", since="1h", limit=300)
-    assert first.series[-1].more and first.next is not None
+    assert first.items[-1].more and first.next is not None
     more = await store.metrics.read(name="paged", since="1h", limit=300, after=first.next)
-    assert more.series[0].labels == first.series[-1].labels
+    assert more.items[0].labels == first.items[-1].labels
     read: dict[str, int] = {}
     async for part in first:
         assert len(part.times or []) <= 300
@@ -90,10 +90,10 @@ async def test_a_read_and_an_aggregate_given_limit_come_in_pages_that_walk_on(st
         read[host] = read.get(host, 0) + len(part.times or [])
     assert read == {"a": 500, "b": 500}
     paged = await store.metrics.aggregate(name="paged", since="1h", every="1m", op="avg", by=["host"], limit=3)
-    assert paged.groups[-1].more
+    assert paged.items[-1].more
     walked = [group async for group in paged]
     once = await store.metrics.aggregate(name="paged", since="1h", every="1m", op="avg", by=["host"])
-    assert walked == once.groups, "each group once, its parts joined"
+    assert walked == once.items, "each group once, its parts joined"
 
 
 PROMETHEUS = json.loads(
@@ -140,7 +140,7 @@ async def test_every_text_of_the_vectors_writes_its_series_or_is_refused_whole(s
         )
         got: list[Seen] = []
         for name in {one["name"] for one in case["series"]}:
-            got += [_seen(series) for series in (await store.metrics.read(name=name, since=PROMETHEUS["keep"])).series]
+            got += [_seen(series) for series in (await store.metrics.read(name=name, since=PROMETHEUS["keep"])).items]
         assert (case["name"], sorted(got)) == (case["name"], want)
     await store.metrics.ingest_prometheus(b"# TYPE bytes_given gauge\nbytes_given 1\n", keep="1d")
     assert await last(store.metrics, "bytes_given") == {"{}": 1}
@@ -153,7 +153,7 @@ async def test_a_text_past_one_message_goes_in_pieces_and_is_written_whole(store
     assert len(text) > 3 << 20
     await store.metrics.ingest_prometheus(text, labels={"instance": "web-1"})
     for name in range(10):
-        read = (await store.metrics.read(name=f"wide_{name}", since="1h")).series
+        read = (await store.metrics.read(name=f"wide_{name}", since="1h")).items
         wrong = [
             series.labels
             for series in read
@@ -183,7 +183,7 @@ async def test_an_ingest_of_98000_samples_past_one_message_is_one_call_written_w
         for n in range(600)
     ]
     await store.metrics.ingest(many)
-    assert len((await store.metrics.read(name="seeded_wide", since="1h")).series) == 600
+    assert len((await store.metrics.read(name="seeded_wide", since="1h")).items) == 600
     with pytest.raises(tinystore.LimitError):
         await store.metrics.ingest(
             [*hosts, Series(name="seeded", kind="gauge", labels={"host": "h"}, times=times, values=values)]
@@ -202,9 +202,9 @@ async def test_a_calendars_buckets_begin_at_the_local_midnight_of_their_time_zon
         await store.metrics.aggregate(
             name="orders", from_=midnight, to=end, op="sum", calendar="day", time_zone="Europe/Moscow"
         )
-    ).groups
+    ).items
     assert [(bucket.at, bucket.value) for bucket in local.buckets] == [(midnight, 2)]
-    [utc] = (await store.metrics.aggregate(name="orders", from_=midnight, to=end, op="sum", every="1d")).groups
+    [utc] = (await store.metrics.aggregate(name="orders", from_=midnight, to=end, op="sum", every="1d")).items
     assert [bucket.value for bucket in utc.buckets] == [1, 1]
     # contract: MET-27
     assert [bucket.date for bucket in local.buckets] == [(midnight + timedelta(hours=3)).date()]
@@ -216,11 +216,11 @@ async def test_an_aggregate_given_fill_answers_every_bucket_of_the_range(store: 
     hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     samples = [(hour - timedelta(hours=5, minutes=-1), 1.0), (hour - timedelta(minutes=59), 2.0)]
     await store.metrics.ingest(Series(name="filled_errors", kind="counter", labels={}, samples=samples))
-    sparse = (await store.metrics.aggregate(name="filled_errors", since="1d", every="1h", op="increase")).groups
+    sparse = (await store.metrics.aggregate(name="filled_errors", since="1d", every="1h", op="increase")).items
     assert len(sparse[0].buckets) == 2
     [group] = (
         await store.metrics.aggregate(name="filled_errors", since="1d", every="1h", op="increase", fill=True)
-    ).groups
+    ).items
     assert len(group.buckets) == 25
     empty = [bucket for bucket in group.buckets if bucket.samples == 0]
     assert len(empty) == 23
@@ -247,7 +247,7 @@ async def test_an_aggregate_that_skips_nan_says_how_many_each_bucket_passed_over
         await store.metrics.aggregate(
             name="scraped_seconds", from_=minute, to=end, every="1m", op="avg", by=["quantile"], skip_nan=True
         )
-    ).groups
+    ).items
     told = [(group.labels["quantile"], [(b.value, b.samples, b.skipped) for b in group.buckets]) for group in groups]
     assert told == [("0.5", [(2, 3, 1), (4, 3, 1)])]
     with pytest.raises(tinystore.InvalidError):
@@ -268,13 +268,13 @@ async def test_an_aggregates_buckets_are_exact_by_group_and_a_timers_percentile_
         return Series(name="requests_total", kind="counter", labels={"route": name}, samples=samples)
 
     await store.metrics.ingest([route("/a", [0, 10, 25]), route("/b", [0, 3, 1])])
-    traffic = (await store.metrics.aggregate(name="requests_total", since="1h", op="increase", by=["route"])).groups
+    traffic = (await store.metrics.aggregate(name="requests_total", since="1h", op="increase", by=["route"])).items
     by_route = {group.labels["route"]: group.buckets[0] for group in traffic}
     assert (by_route["/a"].value, by_route["/a"].resets) == (25, 0)
     assert (by_route["/b"].value, by_route["/b"].resets) == (4, 1)
 
     async def routes(where: dict[str, tinystore.metrics.Condition]) -> list[str]:
-        read = (await store.metrics.read(name="requests_total", where=where, since="1h")).series
+        read = (await store.metrics.read(name="requests_total", where=where, since="1h")).items
         return sorted(str(series.labels["route"]) for series in read)
 
     assert await routes({"route": {"not": "/a"}}) == ["/b"]
@@ -284,11 +284,11 @@ async def test_an_aggregates_buckets_are_exact_by_group_and_a_timers_percentile_
     for took in (3, 7, 20, 100):
         latency.record(timedelta(milliseconds=took))
     await store.metrics.flush()
-    [p50] = (await store.metrics.aggregate(name="db_ms", since="1h", op="p50")).groups
+    [p50] = (await store.metrics.aggregate(name="db_ms", since="1h", op="p50")).items
     assert (p50.buckets[0].lower, p50.buckets[0].upper, p50.buckets[0].samples) == (5, 10, 4)
-    [p99] = (await store.metrics.aggregate(name="db_ms", since="1h", op="p99.9", estimate=True)).groups
+    [p99] = (await store.metrics.aggregate(name="db_ms", since="1h", op="p99.9", estimate=True)).items
     assert (p99.buckets[0].lower, p99.buckets[0].upper, p99.buckets[0].estimate) == (25, math.inf, 25)
-    [mean] = (await store.metrics.aggregate(name="db_ms", since="1h", op="avg")).groups
+    [mean] = (await store.metrics.aggregate(name="db_ms", since="1h", op="avg")).items
     assert mean.buckets[0].value == 32.5
     with pytest.raises(tinystore.InvalidError):
         await store.metrics.aggregate(name="db_ms", since="1h", op="p")
@@ -342,7 +342,7 @@ async def test_a_timers_measure_records_whether_its_block_returns_or_raises(stor
 async def test_a_read_sees_what_the_programs_instruments_counted_with_no_flush(store: tinystore.Store) -> None:
     calls = store.metrics.counter("read_back_total")
     calls.labels(op="a").inc()
-    groups = (await store.metrics.aggregate(name="read_back_total", since="1h", op="increase")).groups
+    groups = (await store.metrics.aggregate(name="read_back_total", since="1h", op="increase")).items
     assert groups[0].buckets[0].value == 1
     calls.labels(op="a").inc()
     calls.labels(op="a").inc()
@@ -360,7 +360,7 @@ async def test_max_series_counts_past_its_sets_into_the_overflow_and_says_so_onc
         people.labels(user=user).inc()
     said = [line for line in capsys.readouterr().err.splitlines() if "counting into __overflow" in line]
     assert len(said) == 1 and "op_people" in said[0], said
-    groups = (await store.metrics.aggregate(name="op_people", since="1h", op="last", by=["user"])).groups
+    groups = (await store.metrics.aggregate(name="op_people", since="1h", op="last", by=["user"])).items
     overflow = [group for group in groups if "__overflow" in group.labels]
     assert (len(groups), overflow[0].buckets[0].value) == (3, 3)
     with pytest.raises(tinystore.InvalidError):
@@ -456,16 +456,16 @@ async def test_what_a_store_holds_a_page_at_a_time_and_its_removal(store: tinyst
     at = now_ms() - 1000
     await store.metrics.ingest(Series(name="cpu", kind="gauge", labels={"host": "web-1"}, samples=[(at, 0.5)]))
     page = await store.metrics.names(prefix="http_")
-    [held] = [name for name in page.names if name.name == "http_requests_total"]
+    [held] = [name for name in page.items if name.name == "http_requests_total"]
     assert (held.kind, held.series_count, held.help, held.keep) == ("counter", 2, "Requests served.", "30d")
     assert held.retained_from <= held.newest
     assert page.next is None
     first = await store.metrics.names(limit=1)
-    assert len(first.names) == 1
+    assert len(first.items) == 1
     rest = await store.metrics.names(after=first.next)
-    assert first.names[0].name not in [name.name for name in rest.names]
-    assert (await store.metrics.label_names("http_requests_total")).labels == ["route", "status"]
-    assert (await store.metrics.label_values("http_requests_total", "route", prefix="/n")).values == ["/notes"]
+    assert first.items[0].name not in [name.name for name in rest.items]
+    assert (await store.metrics.label_names("http_requests_total")).items == ["route", "status"]
+    assert (await store.metrics.label_values("http_requests_total", "route", prefix="/n")).items == ["/notes"]
     await store.metrics.describe("cpu", unit="%", help="Busy.")
     assert await store.metrics.description("cpu") == tinystore.metrics.Description("%", "Busy.")
     await store.metrics.describe("cpu")
@@ -509,12 +509,12 @@ async def test_compare_groups_given_limit_walk_on_a_page_at_a_time(store: tinyst
     ]
     await store.metrics.ingest(hosts)
     page = await store.metrics.compare_groups("paged_rtt", by=["host"], op="avg", window="1h", against="3h", limit=5)
-    assert (len(page.groups), page.next is None) == (5, False)
-    assert page.groups[1] == tinystore.ComparedGroup("paged_rtt", {"host": "01"}, 2.0, 1.0, 2.0, 1, 1)
+    assert (len(page.items), page.next is None) == (5, False)
+    assert page.items[1] == tinystore.ComparedGroup("paged_rtt", {"host": "01"}, 2.0, 1.0, 2.0, 1, 1)
     walked = [group async for group in page]
     whole = await store.metrics.compare_groups("paged_rtt", by=["host"], op="avg", window="1h", against="3h")
-    assert (walked, whole.next) == (whole.groups, None)
-    [one] = (await store.metrics.compare_groups("paged_rtt", op="avg", window="1h", against="3h")).groups
+    assert (walked, whole.next) == (whole.items, None)
+    [one] = (await store.metrics.compare_groups("paged_rtt", op="avg", window="1h", against="3h")).items
     assert (one.labels, one.value) == ({}, 6.5)
 
 
@@ -525,8 +525,8 @@ async def test_an_aggregate_given_fill_and_limit_fills_each_page(store: tinystor
     await store.metrics.ingest(Series(name="filled_pages", kind="gauge", labels={}, samples=samples))
     whole = await store.metrics.aggregate(name="filled_pages", since="1d", every="1h", op="max", fill=True)
     page = await store.metrics.aggregate(name="filled_pages", since="1d", every="1h", op="max", fill=True, limit=10)
-    assert (len(page.groups[0].buckets), page.next is None) == (10, False)
-    assert [group async for group in page] == whole.groups
+    assert (len(page.items[0].buckets), page.next is None) == (10, False)
+    assert [group async for group in page] == whole.items
 
 
 async def test_a_query_is_refused_before_it_leaves(store: tinystore.Store) -> None:
@@ -757,7 +757,7 @@ async def test_a_store_holds_the_memory_its_open_says(name: str, ready: bool, em
     with pytest.raises(tinystore.LimitError, match="the store's memory"):
         await store.metrics.aggregate(name="cpu", since="1d", every="1s", op="max", fill=True)
     hours = await store.metrics.aggregate(name="cpu", since="1d", every="1h", op="max", fill=True)
-    assert hours.groups == []
+    assert hours.items == []
     await store.close()
 
 

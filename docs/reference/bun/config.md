@@ -477,6 +477,8 @@ update(changes: Changes<D>, options?: UpdateOptions): Promise<void>
 Changes live settings: the ones `changes` names are kept in the store, go
 over every layer until they are reset, and reach every handle of the
 config. The value they make passes validate first; all are kept or none.
+When another change came first it waits a moment and is made on the newer
+settings; it is ConflictError only once others came first for 30 seconds.
 
 ### Config.reset
 
@@ -494,14 +496,6 @@ watch(watcher: (next: Value<D>, previous: Value<D> | undefined) => void): () => 
 
 Calls `watcher` with the settings now, then with each change and the value
 before it, made in this process or another. It returns the call that stops it.
-
-### Config.hear
-
-```ts
-hear(watcher: Watcher<Value<D>>): () => void
-```
-
-Calls `watcher` as `watch` does, for the SDK's own use: it keeps no program running.
 
 ### Config.explain
 

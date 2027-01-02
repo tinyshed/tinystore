@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Item } from './reference'
+import { type Item, withInherited } from './inherited'
 
 /**
  * The Rust API pages' items, read from the JSON rustdoc writes for
@@ -126,7 +126,8 @@ export function rustdoc(root: string): Doc {
 			stdio: ['ignore', 'ignore', 'inherit'],
 		},
 	)
-	const doc = JSON.parse(readFileSync(join(root, 'target/doc/tinystore.json'), 'utf8')) as Doc
+	const target = process.env.CARGO_TARGET_DIR ?? join(root, 'target')
+	const doc = JSON.parse(readFileSync(join(target, 'doc/tinystore.json'), 'utf8')) as Doc
 	if (doc.format_version !== formatVersion) {
 		throw new Error(
 			`rustdoc wrote format ${doc.format_version}, and rustdoc.ts reads ${formatVersion}: ` +
@@ -261,15 +262,26 @@ class Reader {
 		if (printed === undefined) {
 			return undefined
 		}
-		const members =
+		const own =
 			kind === 'struct' || kind === 'enum' || kind === 'trait' ? this.#members(entry, name) : []
 		const target = kind === 'struct' ? this.#derefTarget(entry) : undefined
-		const code = target === undefined ? printed : `${printed}\n\nimpl Deref<Target = ${target}>`
+		const members = target === undefined ? own : withInherited(own, this.#callsOf(target, name))
+		const code =
+			target === undefined
+				? printed
+				: `${printed}\n\nimpl Deref<Target = ${new Types().type(target)}>`
 		return { name, code, doc, ...(members.length > 0 ? { members } : {}) }
 	}
 
-	// a type that derefs to another has that one's methods too, as a table its query's
-	#derefTarget(entry: Entry): string | undefined {
+	/** The methods of the type another derefs to, which a program calls on that other: a table's, its query's. */
+	#callsOf(target: Json, name: string): Item[] {
+		const id = target.resolved_path?.id
+		const entry = id === undefined ? undefined : this.#index[String(id)]
+		return entry === undefined || entry.crate_id !== 0 ? [] : this.#members(entry, name)
+	}
+
+	// the type this one derefs to, as rustdoc writes it
+	#derefTarget(entry: Entry): Json | undefined {
 		const [kind] = Object.keys(entry.inner)
 		const impls = (entry.inner[kind ?? '']?.impls ?? []) as number[]
 		for (const id of impls) {
@@ -280,7 +292,7 @@ class Reader {
 			for (const itemId of impl.items as number[]) {
 				const item = this.#entry(itemId)
 				if (item.name === 'Target' && 'assoc_type' in item.inner) {
-					return new Types().type(item.inner.assoc_type.type)
+					return item.inner.assoc_type.type
 				}
 			}
 		}

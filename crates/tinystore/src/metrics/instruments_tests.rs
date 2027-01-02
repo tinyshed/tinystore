@@ -19,7 +19,7 @@ fn samples(f: &Fixture, name: &str, labels: &[(&str, &str)]) -> Vec<(i64, f64)> 
     for (label, value) in labels {
         query = query.filter(*label, *value);
     }
-    let read = query.read().unwrap().series;
+    let read = query.read().unwrap().items;
     let series = read.iter().find(|series| series.labels().len() == labels.len());
     series.map_or(Vec::new(), |series| {
         series.samples().iter().map(|sample| (crate::unix_millis(sample.at) - START, sample.value)).collect()
@@ -33,7 +33,7 @@ fn ms(span: Duration) -> i64 {
 /// The intervals of `name`'s grid, each by its label `__bin`, and its
 /// samples, from the fixture's start in milliseconds.
 fn intervals(f: &Fixture, name: &str) -> Vec<(String, Vec<(i64, f64)>)> {
-    let read = f.metrics().query().name(format!("{name}_bucket")).since(DAY).read().unwrap().series;
+    let read = f.metrics().query().name(format!("{name}_bucket")).since(DAY).read().unwrap().items;
     let interval = |series: &Series| {
         let samples = series.samples().iter().map(|sample| (crate::unix_millis(sample.at) - START, sample.value));
         (series.labels()["__bin"].clone(), samples.collect())
@@ -43,7 +43,7 @@ fn intervals(f: &Fixture, name: &str) -> Vec<(String, Vec<(i64, f64)>)> {
 
 /// The one bucket of a percentile of `name` since the day before.
 fn ranked(f: &Fixture, name: &str, percent: f64) -> (Value, u64) {
-    let answer = f.metrics().query().name(name).since(DAY).aggregate(Op::Percentile(percent)).unwrap().groups;
+    let answer = f.metrics().query().name(name).since(DAY).aggregate(Op::Percentile(percent)).unwrap().items;
     (answer[0].buckets[0].value, answer[0].buckets[0].samples)
 }
 
@@ -129,7 +129,7 @@ fn a_restart_begins_a_new_run_with_its_zero_and_increase_counts_both() {
     stats.flush().unwrap();
     let hour = ms(HOUR);
     assert_eq!(samples(&f, "jobs_total", &[]), [(-1, 0.0), (0, 2.0), (hour, 0.0), (hour + ms(15 * SECOND), 5.0)]);
-    let grew = f.metrics().query().name("jobs_total").since(DAY).aggregate(Op::Increase).unwrap().groups;
+    let grew = f.metrics().query().name("jobs_total").since(DAY).aggregate(Op::Increase).unwrap().items;
     assert_eq!(
         (grew[0].buckets[0].value, grew[0].buckets[0].resets),
         (Value::Exact(7.0), 1),
@@ -186,7 +186,7 @@ fn a_read_sees_what_the_instruments_counted_without_a_flush() {
     let calls = stats.counter("calls").open().unwrap();
     calls.with(&[("op", "a")]).inc();
     let increase = |query: crate::metrics::Query| {
-        let groups = query.since(HOUR).aggregate(Op::Increase).unwrap().groups;
+        let groups = query.since(HOUR).aggregate(Op::Increase).unwrap().items;
         groups.first().map_or(0.0, |group| group.buckets[0].value.exact().unwrap())
     };
     assert_eq!(increase(stats.query().name("calls")), 1.0, "an aggregate");
@@ -197,13 +197,13 @@ fn a_read_sees_what_the_instruments_counted_without_a_flush() {
     // a timer's own name finds the series it writes, and one of them finds the timer
     let took = stats.timer("took").open().unwrap();
     took.record(Duration::from_millis(5));
-    let counted = stats.query().name("took").since(HOUR).aggregate(Op::Count).unwrap().groups;
+    let counted = stats.query().name("took").since(HOUR).aggregate(Op::Count).unwrap().items;
     assert_eq!(counted[0].buckets[0].value.exact(), Some(1.0));
     took.record(Duration::from_millis(5));
     assert_eq!(increase(stats.query().name("took_count")), 2.0);
     // a read of what nothing changed writes nothing: a write would have made the series of op b
     calls.with(&[("op", "b")]).inc();
-    assert_eq!(stats.query().name("took").since(HOUR).read().unwrap().series.len(), 3, "count, sum and longest");
+    assert_eq!(stats.query().name("took").since(HOUR).read().unwrap().items.len(), 3, "count, sum and longest");
     assert_eq!(f.rows("series"), 4, "the read of took wrote no series of calls");
     // explain decodes nothing and writes nothing
     stats.query().name("calls").since(HOUR).explain(Op::Increase).unwrap();
@@ -214,7 +214,7 @@ fn a_read_sees_what_the_instruments_counted_without_a_flush() {
     calls.with(&[("op", "b")]).inc();
     let next = first.next.as_deref().unwrap();
     let after = stats.query().name("calls").by(&["op"]).since(HOUR).limit(1).after(next).aggregate(Op::Increase);
-    assert_eq!(after.unwrap().groups[0].buckets[0].value.exact(), Some(1.0), "the page after writes nothing");
+    assert_eq!(after.unwrap().items[0].buckets[0].value.exact(), Some(1.0), "the page after writes nothing");
 }
 
 // contract: MET-11
@@ -233,10 +233,10 @@ fn the_overflow_is_a_group_of_its_own() {
     let users = |range: std::ops::Range<u32>| range.map(|user| user.to_string()).collect::<Vec<_>>();
     let query = || f.metrics().query().name("logins_total").since(HOUR);
     let total =
-        |query: crate::metrics::Query| query.aggregate(Op::Last).unwrap().groups[0].buckets[0].value.exact().unwrap();
+        |query: crate::metrics::Query| query.aggregate(Op::Last).unwrap().items[0].buckets[0].value.exact().unwrap();
     let halves = total(query().filter("user", users(0..1000))) + total(query().filter("user", users(1000..2000)));
     let past = query().filter("user", Not(users(0..1000))).filter("user", Not(users(1000..2000)));
-    let overflow = past.by(&["user"]).aggregate(Op::Last).unwrap().groups;
+    let overflow = past.by(&["user"]).aggregate(Op::Last).unwrap().items;
     assert_eq!(overflow.len(), 1, "a group of its own, whatever the query groups by");
     let labels: Vec<&str> = overflow[0].labels.keys().map(String::as_str).collect();
     let overflowed = overflow[0].buckets[0].value.exact().unwrap();
@@ -256,7 +256,7 @@ fn max_series_bounds_the_sets_of_labels_and_counts_past_it_into_the_overflow() {
     stats.flush().unwrap();
     assert_eq!(f.engine().totals.sets_held("op_people"), 3);
     let total = |query: crate::metrics::Query| {
-        let groups = query.since(HOUR).by(&["user"]).aggregate(Op::Last).unwrap().groups;
+        let groups = query.since(HOUR).by(&["user"]).aggregate(Op::Last).unwrap().items;
         groups.iter().map(|group| (group.labels.clone(), group.buckets[0].value.exact().unwrap())).collect::<Vec<_>>()
     };
     let groups = total(stats.query().name("op_people"));
@@ -318,7 +318,7 @@ fn a_series_nothing_was_sent_to_for_an_hour_ends_and_a_call_begins_another_run()
         .since(DAY)
         .aggregate(Op::Increase)
         .unwrap()
-        .groups;
+        .items;
     assert_eq!(grew[0].buckets[0].value, Value::Exact(6.0));
 }
 
@@ -538,7 +538,7 @@ fn a_timer_the_store_refuses_writes_none_of_its_series() {
     stats.flush().unwrap();
     for name in ["latency_ms_count", "latency_ms_max", "latency_ms_bucket"] {
         assert_eq!(
-            f.metrics().query().name(name).read().unwrap().series.len(),
+            f.metrics().query().name(name).read().unwrap().items.len(),
             0,
             "{name}: a timer's series go together"
         );
@@ -626,7 +626,7 @@ fn past_128_intervals_the_grid_halves_and_a_percentile_merges_both_resolutions()
     // a minute of the finer alone keeps their resolution
     let first = f.metrics().query().name("spread").from(f.now() - 2 * MINUTE);
     let first = first.to(f.now() - MINUTE + Duration::from_millis(1));
-    let first = first.aggregate(Op::Percentile(50.0)).unwrap().groups;
+    let first = first.aggregate(Op::Percentile(50.0)).unwrap().items;
     assert_eq!(first[0].buckets[0].value, between(Bin::At { schema: 3, index: 49 }.bounds()));
 }
 
@@ -655,7 +655,7 @@ fn an_interval_nothing_fell_in_for_an_hour_ends_and_begins_again_with_its_zero()
         written.into_iter().chain(again).collect::<Vec<_>>(),
         "ended after the hour, then a run of its own"
     );
-    let counted = f.metrics().query().name("sizes").since(DAY).aggregate(Op::Percentile(30.0)).unwrap().groups;
+    let counted = f.metrics().query().name("sizes").since(DAY).aggregate(Op::Percentile(30.0)).unwrap().items;
     assert_eq!((counted[0].buckets[0].value, counted[0].buckets[0].samples), (between((0.9170040432046711, 1.0)), 6));
 }
 

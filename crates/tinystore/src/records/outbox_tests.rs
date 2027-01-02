@@ -37,7 +37,7 @@ fn kept(db: &Database) -> i64 {
 
 /// The stream `audit` as the store reads it, opened from the store.
 fn streamed(fixture: &Fixture) -> Vec<Event> {
-    fixture.store.events("audit").open().unwrap().list().since(DAY).page().unwrap().events
+    fixture.store.events("audit").open().unwrap().list().since(DAY).page().unwrap().items
 }
 
 /// Keeps an event in the outbox as a transaction would, by hand: what a
@@ -70,7 +70,7 @@ fn an_event_appended_in_a_transaction_that_rolls_back_is_never_written() {
     });
     assert_eq!(attempt.unwrap_err().kind(), ErrorKind::Conflict);
     assert_eq!((roles(&db), kept(&db)), (0, 0));
-    assert!(audit.list().since(DAY).page().unwrap().events.is_empty());
+    assert!(audit.list().since(DAY).page().unwrap().items.is_empty());
     maintain(&fixture.store).unwrap();
     assert!(streamed(&fixture).is_empty(), "nor moved later");
 }
@@ -94,9 +94,9 @@ fn an_event_appended_in_a_transaction_is_in_its_stream_when_the_transaction_retu
     assert_eq!((read[0].at, read[0].message.as_deref()), (at, Some("by ann")));
     assert!(read.iter().all(|event| event.id.as_ref().is_some_and(|id| id.len() == 36)), "{read:?}");
     assert_eq!((roles(&db), kept(&db)), (1, 0));
-    let every = fixture.store.all_events().unwrap().list().since(DAY).page().unwrap().events;
+    let every = fixture.store.all_events().unwrap().list().since(DAY).page().unwrap().items;
     assert_eq!(every.len(), 2, "every stream's read sees it");
-    assert_eq!(audit.list().since(DAY).page().unwrap().events, read, "and the database's handle reads the stream");
+    assert_eq!(audit.list().since(DAY).page().unwrap().items, read, "and the database's handle reads the stream");
 }
 
 // contract: REC-13

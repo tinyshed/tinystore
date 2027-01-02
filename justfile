@@ -85,6 +85,10 @@ protocol:
 protocol-check:
     cargo run --locked -p tinystore-protocol -- --check
 
+# the names a release's page lists under Changed names, as protocol/gone.catalogue has them
+gone release:
+    cargo run --locked -p tinystore-protocol -- --gone {{release}}
+
 # read and write every vector through the Go codec, which its test holds to gofmt's layout
 [working-directory: 'sdk/go/internal/wire']
 codec-go:
@@ -184,6 +188,10 @@ web:
 contracts:
     bun tools/contracts.ts
 
+# how many public names each language has, held to the budget in tools/surface.json
+surface *args:
+    bun tools/surface.ts {{args}}
+
 # the command line's help as data, which the site's highlighting and explain read
 cli-json:
     bun tools/cli-json.ts
@@ -200,7 +208,7 @@ fuzz target="records_rows" time="60":
     docker run --rm -v "{{justfile_directory()}}:/src" {{rust_caches}} -w /src/fuzz {{rust_image}} sh -c 'rustup toolchain install nightly --profile minimal >/dev/null && cargo +nightly install cargo-fuzz --locked --quiet && cargo +nightly fuzz run {{target}} -- -max_total_time={{time}}'
 
 # everything CI gates on
-check: fmt-check contracts lint test protocol-check codec-go codec-python sdk sdk-check sdk-go sdk-python sdk-python-check sdk-node lint-actions
+check: fmt-check contracts surface lint test protocol-check codec-go codec-python sdk sdk-check sdk-go sdk-python sdk-python-check sdk-node lint-actions
 
 # remove build output
 clean:

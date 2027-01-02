@@ -56,7 +56,7 @@ async def test_a_scan_lists_the_folder_its_changes_follow_a_cursor_and_a_read_co
     assert film.content_type == "application/octet-stream"
     assert await film.read() == b"spice must flow"
     assert await film.slice(6, 10).read() == b"must"
-    assert [file.path for file in (await films.folder("Dune (2021)").list()).files] == ["Dune.mkv"]
+    assert [file.path for file in (await films.folder("Dune (2021)").list()).items] == ["Dune.mkv"]
     head = await films.head("Heat.mkv")
     assert head is not None and head.size == 4
 

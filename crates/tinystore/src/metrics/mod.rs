@@ -11,7 +11,7 @@
 //! let requests = stats.counter("http_requests_total").open()?;
 //! requests.with(&[("route", "/notes")]).inc();
 //! stats.ingest(&[Series::gauge("cpu").label("host", "web-1").sample(SystemTime::now(), 0.42)])?;
-//! let cpu = stats.query().name("cpu").since(Duration::from_hours(1)).read()?.series;
+//! let cpu = stats.query().name("cpu").since(Duration::from_hours(1)).read()?.items;
 //! assert_eq!(cpu[0].labels()["host"], "web-1");
 //! # Ok(())
 //! # }
@@ -98,7 +98,7 @@ pub use exposition::{Exposition, Written};
 pub use held::{SeriesQuery, query};
 pub use instruments::{Builder, Counter, Gauge, GaugeFunc, Histogram, Reading, Timer, Timing};
 pub use latest::Latest;
-pub use listing::{LabelPage, List, NameInfo, NamePage, ValuePage};
+pub use listing::{List, NameInfo};
 pub use maintain::{Maintenance, maintain};
 pub use own::SelfMetrics;
 pub(crate) use own::measure_the_store;

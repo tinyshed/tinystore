@@ -8,7 +8,7 @@ use std::path::Path;
 /// Refuses `coming` bytes more on the disk that holds `dir` when they would
 /// leave it less free than the store keeps, `keep_free`, asking the system
 /// how much is free now; a store that keeps none asks nothing.
-#[cfg(any(feature = "blobs", feature = "backup"))]
+#[cfg(any(feature = "blobs", feature = "backup", feature = "sql"))]
 pub(crate) fn room(dir: &Path, keep_free: u64, coming: u64) -> crate::Result<()> {
     if keep_free == 0 {
         return Ok(());

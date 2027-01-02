@@ -19,7 +19,7 @@ async def test_a_write_past_max_size_evicts_and_the_ceiling_is_the_sets(store: t
     for path in ("a", "b", "c", "d"):
         await pages.put(path, bytes(100))
     assert await pages.usage() == tinystore.Usage(count=3, size=300, max_size=300, evictions=1)
-    assert [file.path for file in (await pages.list()).files] == ["b", "c", "d"]
+    assert [file.path for file in (await pages.list()).items] == ["b", "c", "d"]
     with pytest.raises(tinystore.ConflictError):
         await store.files("pages", max_size="1KiB").head("b")
     assert (await store.files("pages").usage()).max_size == 300

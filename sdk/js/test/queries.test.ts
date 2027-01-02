@@ -10,10 +10,12 @@ import { CorruptError, InvalidError } from '../src/errors.ts'
 import {
 	literalRows,
 	namesOf,
+	openTable,
 	type Query,
-	Table,
+	type Table,
 	type TableOptions,
 	type UpsertOptions,
+	type VisibleTable,
 } from '../src/query.ts'
 import {
 	type Condition,
@@ -33,10 +35,15 @@ interface Upserting {
 	where?: unknown
 }
 
-interface Case {
-	name: string
+/** A table as a vector opens it: its rule as it reads for whoever asks, and who does, a viewer unless said. */
+interface Opening {
 	table: string
-	options?: TableOptions
+	options?: Omit<TableOptions, 'visible'> & { visible?: unknown }
+	asked?: 'unscoped' | 'nobody'
+}
+
+interface Case extends Opening {
+	name: string
 	steps?: Step[]
 	update?: [string, unknown][]
 	delete?: true
@@ -99,12 +106,12 @@ function apply(query: Query<Record<string, unknown>>, step: Step): Query<Record<
 		case 'select':
 			return query.select(argument as string)
 		case 'join': {
-			const [table, on] = argument as [string, unknown]
-			return query.join(table, typeof on === 'string' ? on : (conditionOf(on) as Sql))
+			const [table, on] = argument as [string | Opening, unknown]
+			return query.join(joinedTo(table), typeof on === 'string' ? on : (conditionOf(on) as Sql))
 		}
 		case 'leftJoin': {
-			const [table, on] = argument as [string, unknown]
-			return query.leftJoin(table, typeof on === 'string' ? on : (conditionOf(on) as Sql))
+			const [table, on] = argument as [string | Opening, unknown]
+			return query.leftJoin(joinedTo(table), typeof on === 'string' ? on : (conditionOf(on) as Sql))
 		}
 		case 'groupBy':
 			return query.groupBy(...(argument as string[]))
@@ -124,12 +131,33 @@ function apply(query: Query<Record<string, unknown>>, step: Step): Query<Record<
 		case 'offset':
 			return query.offset(argument as number)
 		case 'include': {
-			const [name, included] = argument as [string, { table: string; steps: Step[] }]
-			const table: Query<Record<string, unknown>> = new Table(new Recorder(), included.table)
+			const [name, included] = argument as [string, Opening & { steps: Step[] }]
+			const table: Query<Record<string, unknown>> = opened(new Recorder(), included)
 			return query.include(name, included.steps.reduce(apply, table))
 		}
 	}
 	throw new Error(`no step ${verb}`)
+}
+
+function joinedTo(table: string | Opening): string | Query<Record<string, unknown>> {
+	return typeof table === 'string' ? table : opened(new Recorder(), table)
+}
+
+function opened(
+	recorder: Recorder,
+	{ table, options = {}, asked }: Opening,
+): Table<Record<string, unknown>> {
+	const { visible, ...others } = options
+	if (visible === undefined) {
+		return openTable(recorder, table, others) as Table<Record<string, unknown>>
+	}
+	const rule = { ...others, visible: conditionOf }
+	const ruled = openTable(recorder, table, rule) as Table<Record<string, unknown>> &
+		VisibleTable<Record<string, unknown>, unknown>
+	if (asked === 'nobody') {
+		return ruled
+	}
+	return asked === 'unscoped' ? ruled.unscoped() : ruled.for(visible)
 }
 
 /** A value as SQLite keeps it, which is what the vectors say. */
@@ -162,7 +190,7 @@ async function sent(
 	vector: Case,
 ): Promise<{ text: string; values: readonly SqlArg[]; history?: Keeping | undefined }> {
 	const recorder = new Recorder()
-	const table = new Table<Record<string, unknown>>(recorder, vector.table, vector.options)
+	const table = opened(recorder, vector)
 	const query = (vector.steps ?? []).reduce(apply, table as Query<Record<string, unknown>>)
 	if (vector.update !== undefined) {
 		await query.update(written(Object.fromEntries(vector.update)))

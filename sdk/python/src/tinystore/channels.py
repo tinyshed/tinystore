@@ -17,16 +17,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import copy
 import inspect
 import json
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from ._background import message_of, say_own
 from ._connection import check_name
 from ._handles import key_text
 from ._session import ConnectionLostError
+from ._threads import check_function
+from ._unawaited import noted
 from ._values import from_json, to_json
 from ._wire.protocol import ChannelsBatch, ChannelsBranch, ChannelsCount, ChannelsPublish, ChannelsSubscribe, methods
 from .errors import ClosedError, UnavailableError
@@ -66,28 +69,50 @@ type OnMissed = Callable[[Missed], object]
 type OnError = Callable[[BaseException, Message[Any]], object]
 
 
-class Channel[T]:
-    """A channel of messages of one type, or one of its branches: ``store.channel(name, Chat)``."""
+@noted
+class TxChannel[T]:
+    """A channel's calls that a transaction takes too, from ``tx.with_(channel)``.
 
-    def __init__(self, link: Link, name: str, of: Any, branch: tuple[str, ...] = ()) -> None:
-        if not branch:
-            check_name(name, "channel")
+    There a message is handed over once the transaction commits.
+    """
+
+    def __init__(self, name: str, branch: tuple[str, ...], send: Callable[[bytes], Awaitable[None]]) -> None:
         self.name = name
-        self.branch = branch
-        self._link = link
-        self._of = of
+        self._branch = branch
+        self._send = send
 
-    def under(self, *owners: Key) -> Channel[T]:
+    def under(self, *owners: Key) -> Self:
         """The branch of owners under this one: whose messages these are."""
-        return Channel(self._link, self.name, self._of, (*self.branch, *(key_text(owner) for owner in owners)))
+        channel = copy.copy(self)
+        channel._branch = (*self._branch, *(key_text(owner) for owner in owners))
+        return channel
 
     async def publish(self, value: T) -> None:
         """Hands value to every subscriber of this branch that listens now, and of those above it listened to recursive.
 
         It answers once the store has the message, not once anyone handled it.
         """
-        body = publish_body(self.name, self.branch, value)
-        await self._link.run("write", lambda c: c.session.call(methods["channels.publish"], body))
+        body = ChannelsPublish.encode(name=self.name, under=list(self._branch), value=to_json(value))
+        await self._send(body)
+
+
+def sent_through(channel: Channel[Any], send: Callable[[bytes], Awaitable[None]]) -> TxChannel[Any]:
+    """The channel inside a transaction, whose messages send keeps for its commit."""
+    return TxChannel(channel.name, channel._branch, send)  # pyright: ignore[reportPrivateUsage]
+
+
+class Channel[T](TxChannel[T]):
+    """A channel of messages of one type, or one of its branches: ``store.channel(name, Chat)``."""
+
+    def __init__(self, link: Link, name: str, of: Any) -> None:
+        check_name(name, "channel")
+
+        async def send(body: bytes) -> None:
+            await link.run("write", lambda c: c.session.call(methods["channels.publish"], body))
+
+        super().__init__(name, (), send)
+        self._link = link
+        self._of = of
 
     async def subscribers(self) -> int:
         """How many subscriptions a message published on this branch now would reach.
@@ -96,7 +121,7 @@ class Channel[T]:
         above it, of every program that reaches the store. Without under it
         counts the root's, not every branch's.
         """
-        body = ChannelsBranch.encode(name=self.name, under=list(self.branch))
+        body = ChannelsBranch.encode(name=self.name, under=list(self._branch))
         answer = await self._link.run("read", lambda c: c.session.call(methods["channels.subscribers"], body))
         return ChannelsCount.decode(answer).get("subscribers", 0)
 
@@ -111,16 +136,18 @@ class Channel[T]:
         """Calls handler with each message published from now on, one at a time and in order.
 
         It answers once the store has the subscription, so that a message
-        published after it arrives. The handler may be async; what it raises
+        published after it arrives. The handler may be async, and a plain one that
+        blocks holds the loop: ``await asyncio.to_thread(...)`` in an async one. What it raises
         goes to on_error, and the store's log says it once a minute without one::
 
             sub = await chat.under(room_id).subscribe(lambda m: show(m.value), on_missed=lambda missed: reload())
             await sub.stop()
         """
+        check_function(handler, f"{self._shown()}: a handler")
         subscription = Subscription(
             self._link, self._asked(recursive), self._of, _Told(self._shown(), on_missed, on_error)
         )
-        await subscription.start(handler)
+        await subscription._start(handler)  # pyright: ignore[reportPrivateUsage]
         return subscription
 
     async def each(self, *, recursive: bool = False, on_missed: OnMissed | None = None) -> AsyncIterator[Message[T]]:
@@ -164,10 +191,10 @@ class Channel[T]:
                 unfollow()
 
     def _asked(self, recursive: bool) -> bytes:
-        return ChannelsSubscribe.encode(name=self.name, under=list(self.branch), recursive=recursive)
+        return ChannelsSubscribe.encode(name=self.name, under=list(self._branch), recursive=recursive)
 
     def _shown(self) -> str:
-        return shown(self.name, self.branch)
+        return shown(self.name, self._branch)
 
 
 _inside: contextvars.ContextVar[Subscription | None] = contextvars.ContextVar("tinystore subscription", default=None)
@@ -197,7 +224,7 @@ class Subscription:
         with contextlib.suppress(BaseException):
             await asyncio.shield(self._done)
 
-    async def start(self, handler: Callable[[Message[Any]], object]) -> None:
+    async def _start(self, handler: Callable[[Message[Any]], object]) -> None:
         """Registers the subscription, then runs its handler in the background."""
         self._take(await _subscribed(self._link, self._asked))
         self._done = asyncio.ensure_future(self._run(handler))
@@ -289,6 +316,9 @@ class _Told:
     """What tells what a subscription missed and what its handler raised: its own, or the log once a minute."""
 
     def __init__(self, shown: str, on_missed: OnMissed | None, on_error: OnError | None) -> None:
+        for given, what in ((on_missed, "on_missed"), (on_error, "on_error")):
+            if given is not None:
+                check_function(given, f"{shown}: {what}")
         self._shown = shown
         self._on_missed = on_missed
         self._on_error = on_error
@@ -332,23 +362,3 @@ def shown(name: str, branch: tuple[str, ...]) -> str:
     if not branch:
         return f"channel {name}"
     return f"channel {name}: under {' '.join(json.dumps(owner) for owner in branch)}"
-
-
-def publish_body(name: str, branch: tuple[str, ...], value: Any) -> bytes:
-    """A publish's body: its channel, its branch and its value as JSON."""
-    return ChannelsPublish.encode(name=name, under=list(branch), value=to_json(value))
-
-
-class TxChannel[T]:
-    """A channel inside a transaction: its messages are handed over once the transaction commits."""
-
-    def __init__(self, name: str, branch: tuple[str, ...], send: Callable[[bytes], Awaitable[None]]) -> None:
-        self._name = name
-        self._branch = branch
-        self._send = send
-
-    def under(self, *owners: Key) -> TxChannel[T]:
-        return TxChannel(self._name, (*self._branch, *(key_text(owner) for owner in owners)), self._send)
-
-    async def publish(self, value: T) -> None:
-        await self._send(publish_body(self._name, self._branch, value))

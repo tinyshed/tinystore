@@ -42,7 +42,7 @@ fn a_logger_dropped_while_a_flush_writes_loses_none_of_its_lines() {
         flush.join().unwrap().unwrap();
     });
     records.flush_held(false).unwrap();
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     let messages: Vec<_> = events.iter().map(|event| event.message.as_deref()).collect();
     assert_eq!(messages, [Some("first"), Some("last")]);
 }

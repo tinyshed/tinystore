@@ -65,7 +65,7 @@ func (l *dllLibrary) close(conn uintptr) {
 // process holds the directory, closed otherwise.
 func openFailure(dir, message string) error {
 	if strings.Contains(message, "in use") {
-		return Errorf(InUse, "cannot open %s: %s", dir, message)
+		return Mistake(ReasonStoreInUse, "cannot open %s: %s", dir, message)
 	}
 	return Errorf(Closed, "cannot open %s: %s", dir, message)
 }

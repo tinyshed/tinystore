@@ -30,7 +30,7 @@ fn eleven_days(f: &Fixture) {
 /// Every sample of revenue the store keeps, as unix milliseconds and the
 /// bits of its value.
 fn read(f: &Fixture) -> Vec<(i64, u64)> {
-    let read = f.metrics().query().name("revenue").since(30 * DAY).read().unwrap().series;
+    let read = f.metrics().query().name("revenue").since(30 * DAY).read().unwrap().items;
     read.first().map(bits).unwrap_or_default()
 }
 
@@ -71,7 +71,7 @@ fn yesterdays_revenue_is_corrected_behind_what_is_packed() {
     assert_eq!(read(&f), days(&f, &expected));
     assert_eq!(f.value("select sealed_before from series_state"), sealed, "what is sealed stays");
     let yesterday = f.metrics().query().name("revenue").from(midnight(&f, 1)).to(midnight(&f, 0)).read().unwrap();
-    assert_eq!(yesterday.series[0].samples()[0].value, 900.0);
+    assert_eq!(yesterday.items[0].samples()[0].value, 900.0);
 }
 
 // contract: MET-19, MET-06
@@ -83,14 +83,14 @@ fn an_aggregate_over_the_week_agrees_with_the_samples_read() {
         revenue().sample(midnight(&f, 4), 1250.5).sample(midnight(&f, 2), -0.0).sample(midnight(&f, 1), 900.0);
     f.metrics().replace(&corrected, midnight(&f, 4)..midnight(&f, 0)).unwrap();
     let week = f.metrics().query().name("revenue").from(midnight(&f, 7)).to(midnight(&f, 0) + SECOND);
-    let samples: Vec<f64> = week.read().unwrap().series[0].samples().iter().map(|sample| sample.value).collect();
+    let samples: Vec<f64> = week.read().unwrap().items[0].samples().iter().map(|sample| sample.value).collect();
     assert_eq!(samples, [1000.0, 1000.0, 1000.0, 1250.5, -0.0, 900.0, 1000.0], "the day not given went");
-    let whole = |op| week.aggregate(op).unwrap().groups[0].buckets[0].value.exact().unwrap();
+    let whole = |op| week.aggregate(op).unwrap().items[0].buckets[0].value.exact().unwrap();
     assert_eq!(whole(Op::Sum), samples.iter().sum::<f64>());
     assert_eq!(whole(Op::Count), samples.len() as f64);
     assert_eq!(whole(Op::Min).to_bits(), (-0.0_f64).to_bits());
     assert_eq!(whole(Op::Max), 1250.5);
-    let daily = week.clone().every(DAY).aggregate(Op::Sum).unwrap().groups[0].buckets.clone();
+    let daily = week.clone().every(DAY).aggregate(Op::Sum).unwrap().items[0].buckets.clone();
     let daily: Vec<f64> = daily.iter().map(|bucket| bucket.value.exact().unwrap()).collect();
     assert_eq!(daily, samples, "each day's block answers from a summary made again");
 }
@@ -178,7 +178,7 @@ fn the_block_a_stretch_reaches_is_made_again_and_the_others_keep_their_payloads(
     given.sort_unstable();
     expected.extend(given);
     expected.extend(bits(&written).into_iter().filter(|(at, _)| *at >= unix_millis(to)));
-    let read = f.metrics().query().name("revenue").since(4 * HOUR).read().unwrap().series;
+    let read = f.metrics().query().name("revenue").since(4 * HOUR).read().unwrap().items;
     assert_eq!(bits(&read[0]), expected);
     let after = payloads(&f);
     assert_eq!(
@@ -199,7 +199,7 @@ fn the_block_a_stretch_reaches_is_made_again_and_the_others_keep_their_payloads(
         (Op::Count, |values: &[f64]| values.len() as f64),
         (Op::Last, |values: &[f64]| values[values.len() - 1]),
     ] {
-        let buckets = range.aggregate(op).unwrap().groups[0].buckets.clone();
+        let buckets = range.aggregate(op).unwrap().items[0].buckets.clone();
         let answered: Vec<f64> = buckets.iter().map(|bucket| bucket.value.exact().unwrap()).collect();
         let raw: Vec<f64> = by_hour.iter().map(|values| fold(values)).collect();
         assert_eq!(answered, raw, "{op:?}");
@@ -319,7 +319,7 @@ fn a_read_beside_a_replace_sees_the_stretch_as_it_was_or_as_it_is_never_half() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(std::sync::atomic::Ordering::Acquire) {
-                let read = f.metrics().query().name("revenue").from(from).to(to).read().unwrap().series;
+                let read = f.metrics().query().name("revenue").from(from).to(to).read().unwrap().items;
                 let values: Vec<f64> = read[0].samples().iter().map(|sample| sample.value).collect();
                 let first = values.len() == 500
                     && values.iter().enumerate().all(|(index, value)| *value == (200 + index) as f64 * 0.25);
@@ -382,7 +382,7 @@ fn what_a_replaces_range_holds_is_held_of_the_stores_memory_which_alone_refuses_
     let hour = first..first + HOUR;
     f.metrics().replace(&Series::gauge("load").sample(first, 7.0), hour.clone()).unwrap();
     let left = f.metrics().query().name("load").from(hour.start).to(hour.end).read().unwrap();
-    assert_eq!(left.series[0].samples().len(), 1, "the hour holds the one sample given");
+    assert_eq!(left.items[0].samples().len(), 1, "the hour holds the one sample given");
 }
 
 // contract: MET-19

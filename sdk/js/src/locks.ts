@@ -8,9 +8,10 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { currentSignal } from './cancel.ts'
 import type { Link } from './connection.ts'
-import { ClosedError, InUseError, InvalidError, LostError } from './errors.ts'
+import { ClosedError, InUseError, InvalidError, LostError, mistake } from './errors.ts'
 import { checkName } from './handles.ts'
 import { keyText } from './kv.ts'
+import { checkOptions, named } from './options.ts'
 import { ConnectionLostError } from './session.ts'
 import { insideDatabaseTx } from './sql.ts'
 import { type Duration, type DurationText, ms, spelled } from './time.ts'
@@ -37,6 +38,8 @@ export interface LockOptions {
 	maxHold?: Duration | undefined
 }
 
+const lockNames = named<LockOptions>({ ttl: true, maxHold: true })
+
 export interface SemaphoreOptions extends LockOptions {
 	/** how many may hold a key at once, 1 to 1000 */
 	limit: number
@@ -58,6 +61,15 @@ export interface Breaker {
 	failures: number
 	pause: Duration
 }
+
+const breakerNames = named<Breaker>({ failures: true, pause: true })
+const semaphoreNames = named<SemaphoreOptions>({
+	ttl: true,
+	maxHold: true,
+	limit: true,
+	background: true,
+	breaker: breakerNames,
+})
 
 /** How a semaphore's key stands now: `semaphore.state(key)`. */
 export interface KeyState {
@@ -81,6 +93,8 @@ export interface HoldOptions {
 	wait?: Duration | undefined
 }
 
+const holdNames = named<HoldOptions>({ wait: true })
+
 /**
  * Which line a semaphore's hold waits in: urgent holds are given a place
  * before background ones, and a background hold waiting never keeps an urgent
@@ -96,7 +110,15 @@ export interface PermitOptions {
 	timeout?: Duration | undefined
 }
 
+const permitNames = named<PermitOptions>({ priority: true, timeout: true })
+
 export interface SemaphoreHoldOptions extends HoldOptions, PermitOptions {}
+
+const semaphoreHoldNames = named<SemaphoreHoldOptions>({
+	wait: true,
+	priority: true,
+	timeout: true,
+})
 
 /** What tryHold gives: the function's value, or that the key was held. */
 export type Tried<T> = { acquired: true; value: T } | { acquired: false }
@@ -128,6 +150,7 @@ export class Lock {
 	/** A lock comes from `store.lock`. */
 	constructor(link: Link, name: string, options: LockOptions | undefined) {
 		checkName(name, 'lock')
+		checkOptions(`lock ${name}`, options, lockNames)
 		this.name = name
 		this.#keys = new Keys(link, 'lock', name, 1, options)
 	}
@@ -145,6 +168,7 @@ export class Lock {
 		if (given?.priority !== undefined || given?.timeout !== undefined) {
 			throw new InvalidError(`lock ${this.name}: a priority and a timeout are a semaphore's`)
 		}
+		checkOptions(`lock ${this.name}: hold`, options, holdNames)
 		const asked = { wait: waitOf(options), priority: undefined, timeout: undefined }
 		return held(await this.#keys.hold(key, fn, asked, leaseOf), this.#keys.place(key))
 	}
@@ -164,6 +188,7 @@ export class Semaphore {
 	/** A semaphore comes from `store.semaphore`. */
 	constructor(link: Link, name: string, options: SemaphoreOptions) {
 		checkName(name, 'semaphore')
+		checkOptions(`semaphore ${name}`, options, semaphoreNames)
 		const { limit, background } = options
 		if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
 			throw new InvalidError(`semaphore ${name}: a limit of ${limit}, not 1 to 1000`)
@@ -197,15 +222,17 @@ export class Semaphore {
 		fn: (permit: Permit) => T | Promise<T>,
 		options?: SemaphoreHoldOptions,
 	): Promise<T> {
+		checkOptions(`semaphore ${this.name}: hold`, options, semaphoreHoldNames)
 		const asked = { wait: waitOf(options), ...termsOf(this.name, options) }
 		return held(await this.#keys.hold(key, fn, asked, permitOf), this.#keys.place(key))
 	}
 
-	tryHold<T>(
+	async tryHold<T>(
 		key: Key,
 		fn: (permit: Permit) => T | Promise<T>,
 		options?: PermitOptions,
 	): Promise<Tried<T>> {
+		checkOptions(`semaphore ${this.name}: tryHold`, options, permitNames)
 		return this.#keys.hold(key, fn, { wait: 0, ...termsOf(this.name, options) }, permitOf)
 	}
 
@@ -416,12 +443,16 @@ class Keys {
 	 */
 	#refuse(place: string): void {
 		if (insideStoreTx() || insideDatabaseTx()) {
-			throw new InvalidError(
-				`${place}: a hold inside a transaction would keep its writer while the key is waited for: hold first`,
+			throw mistake(
+				'tx/slow-call',
+				`${place}: a hold inside a transaction would keep its writer while the key is waited for`,
 			)
 		}
 		if (holding.getStore()?.some(([link, held]) => link === this.#link && held === place)) {
-			throw new InvalidError(`${place}: a hold of a key inside its own hold would wait for itself`)
+			throw mistake(
+				'locks/nested-hold',
+				`${place}: a hold of a key inside its own hold would wait for itself`,
+			)
 		}
 	}
 

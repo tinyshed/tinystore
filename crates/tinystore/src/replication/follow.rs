@@ -18,7 +18,7 @@ use super::serve::{Out, PING_EVERY, SILENT_AT_MOST};
 use super::snapshot::Taking;
 use crate::store::WeakStore;
 use crate::sync::lock;
-use crate::{Error, ErrorKind, Result, Store};
+use crate::{Error, ErrorKind, Result, Store, reasons};
 
 /// How often a node that copies every file asks for the files served.
 const LIST_EVERY: Duration = Duration::from_secs(5);
@@ -62,7 +62,7 @@ impl Upstream {
         )?;
         answered.recv_timeout(at_most).map_err(|_| {
             lock(&self.waiting).remove(&id);
-            Error::new(ErrorKind::OutcomeUnknown, "the link to the home broke or went silent before the write answered")
+            reasons::STORE_OUTCOME_UNKNOWN.error("the link to the home broke or went silent before the write answered")
         })
     }
 

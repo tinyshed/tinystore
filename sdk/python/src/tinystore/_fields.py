@@ -1,29 +1,35 @@
-"""A query's keyword arguments checked against the fields it takes.
+"""The keys of a dict of options, or of a query's keyword arguments, checked against those the call knows.
 
-A query is keyword arguments, and one the SDK does not know would go nowhere:
-``names`` on a metrics query reached the store as no condition at all. So a
-query's keys are checked before anything is sent.
+One the SDK does not know would go nowhere: ``names`` on a metrics query
+reached the store as no condition at all, and ``if_versoin`` on a delete
+deleted whatever was there. So they are checked before anything is sent.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from difflib import get_close_matches
+from typing import TYPE_CHECKING, Any
 
-from .errors import InvalidError
+from .errors import mistake
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
 
-def refuse_unknown(what: str, given: Mapping[str, object], known: Collection[str]) -> None:
-    """Refuses a key of ``given`` that ``known`` does not hold, naming it.
+def refuse_unknown(what: str, given: Mapping[Any, object], known: Collection[str], said: str = "option") -> None:
+    """Refuses a key of ``given`` that ``known`` does not hold, naming it and the nearest known one.
 
-    The field it differs from by an ``s`` alone is named too, ``name`` for
-    ``names``. A key given as None carries nothing and passes.
+    Where none is near it says what there is. ``said`` is what the call calls
+    them, a query's its fields.
     """
-    for key, value in given.items():
-        if value is None or key in known:
+    for key in given:
+        if key in known:
             continue
-        near = next((field for field in sorted(known) if f"{key}s" == field or f"{field}s" == key), None)
-        hint = "" if near is None else f"; did you mean `{near}`?"
-        raise InvalidError(f"{what}: no field `{key}`{hint}")
+        near = get_close_matches(str(key), sorted(known), n=1)
+        hint = f"did you mean `{near[0]}`?" if near else f"it takes {', '.join(sorted(known))}"
+        raise mistake("option/unknown", f"{what}: no {said} `{key}`; {hint}")
+
+
+def keys_of(of: Any) -> frozenset[str]:
+    """The keys a TypedDict declares, which its types and ``refuse_unknown`` then share."""
+    return of.__required_keys__ | of.__optional_keys__

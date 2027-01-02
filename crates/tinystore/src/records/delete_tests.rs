@@ -205,7 +205,7 @@ fn after_a_delete_nothing_finds_a_deleted_event_or_a_value_only_it_held() {
     let activity = fixture.events("activity");
     let newest_before = all.streams().unwrap()[0].newest;
     assert_eq!(all.list().streams(["activity"]).filter("user", &1).delete().unwrap(), 26);
-    assert!(all.list().filter("user", &1).page().unwrap().events.is_empty());
+    assert!(all.list().filter("user", &1).page().unwrap().items.is_empty());
     let left: Vec<Event> = activity.list().all().map(Result::unwrap).collect();
     assert_eq!(left.len(), 25);
     assert!(left.iter().all(|event| event.fields.get::<u64>("user").unwrap() == Some(2)));

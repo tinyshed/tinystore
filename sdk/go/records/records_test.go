@@ -64,10 +64,10 @@ func TestAnAppendedEventComesBackWhole(t *testing.T) {
 		traced := records.WithTrace(ctx, traceID, spanID)
 		ways.Must(audit.Append(traced, "signed.in", records.Fields{"user": 42}))
 		page := ways.Must(audit.List(ctx, records.Query{}))
-		if page.Next != "" || len(page.Events) != 2 {
+		if page.Next != "" || len(page.Items) != 2 {
 			t.Fatalf("page %+v", page)
 		}
-		changed, signed := page.Events[0], page.Events[1]
+		changed, signed := page.Items[0], page.Items[1]
 		if changed.Name != "role.changed" || !changed.At.Equal(changedAt) || changed.Stream != "audit" {
 			t.Fatalf("changed %+v", changed)
 		}
@@ -104,7 +104,7 @@ func TestAnEventWhoseIDItsStreamHoldsIsWrittenAsNothingAndItsIDReadBack(t *testi
 		}
 		page := ways.Must(deploys.List(ctx, records.Query{}))
 		var got []string
-		for _, event := range page.Events {
+		for _, event := range page.Items {
 			got = append(got, event.Name+"="+event.ID)
 		}
 		if want := []string{"push=" + delivery, "tick=", "tag=v0.2.0", "tick="}; !slices.Equal(got, want) {
@@ -162,17 +162,17 @@ func TestAQueryFindsByWhatEventsHoldAPageAtATime(t *testing.T) {
 			}
 			return out
 		}
-		if found := ways.Must(api.List(ctx, records.Query{Where: records.Where{"route": "/login"}})); len(found.Events) != 10 {
-			t.Fatalf("%d events of /login", len(found.Events))
+		if found := ways.Must(api.List(ctx, records.Query{Where: records.Where{"route": "/login"}})); len(found.Items) != 10 {
+			t.Fatalf("%d events of /login", len(found.Items))
 		}
-		if got := ms(ways.Must(api.List(ctx, records.Query{MinLevel: slog.LevelError})).Events); fmt.Sprint(got) != "[0 10 20]" {
+		if got := ms(ways.Must(api.List(ctx, records.Query{MinLevel: slog.LevelError})).Items); fmt.Sprint(got) != "[0 10 20]" {
 			t.Fatalf("errors %v", got)
 		}
-		if got := ms(ways.Must(api.List(ctx, records.Query{Search: "LOGIN", Newest: true, Limit: 2})).Events); fmt.Sprint(got) != "[27 24]" {
+		if got := ms(ways.Must(api.List(ctx, records.Query{Search: "LOGIN", Newest: true, Limit: 2})).Items); fmt.Sprint(got) != "[27 24]" {
 			t.Fatalf("search %v", got)
 		}
-		if first := ways.Must(api.List(ctx, records.Query{Limit: 12})); len(first.Events) != 12 || first.Next == "" {
-			t.Fatalf("first page %d events, next %q", len(first.Events), first.Next)
+		if first := ways.Must(api.List(ctx, records.Query{Limit: 12})); len(first.Items) != 12 || first.Next == "" {
+			t.Fatalf("first page %d events, next %q", len(first.Items), first.Next)
 		}
 		var all []string
 		for event, err := range api.All(ctx, records.Query{Limit: 7}) {
@@ -185,8 +185,8 @@ func TestAQueryFindsByWhatEventsHoldAPageAtATime(t *testing.T) {
 			t.Fatalf("all %v", all)
 		}
 		every := ways.Must(records.OpenAllEvents(store))
-		if found := ways.Must(every.List(ctx, records.Query{Streams: []string{"api"}, Names: []string{"request"}})); len(found.Events) != 30 {
-			t.Fatalf("%d of every stream's", len(found.Events))
+		if found := ways.Must(every.List(ctx, records.Query{Streams: []string{"api"}, Names: []string{"request"}})); len(found.Items) != 30 {
+			t.Fatalf("%d of every stream's", len(found.Items))
 		}
 		_, err := api.List(ctx, records.Query{TraceID: "not hex"})
 		is(t, err, tinystore.ErrInvalid)
@@ -208,7 +208,7 @@ func TestAWhereListIsOneOfNotFindsAnAbsentKeyAndPrefixAText(t *testing.T) {
 		}))
 		users := func(where records.Where) string {
 			var out []string
-			for _, event := range ways.Must(calls.List(ctx, records.Query{Where: where})).Events {
+			for _, event := range ways.Must(calls.List(ctx, records.Query{Where: where})).Items {
 				out = append(out, fields(t, event.Fields)["userId"].(json.Number).String())
 			}
 			return fmt.Sprint(out)
@@ -295,8 +295,8 @@ func TestAWhereKeepsToTheValuesADatabasesStatementGives(t *testing.T) {
 		}
 		above := db.Statement("select id from teachers where id > ?", 0)
 		page := ways.Must(used.List(ctx, records.Query{Where: records.Where{"userId": above}}))
-		if len(page.Events) != 1 || fields(t, page.Events[0].Fields)["userId"].(json.Number).String() != "2" {
-			t.Fatalf("%+v", page.Events)
+		if len(page.Items) != 1 || fields(t, page.Items[0].Fields)["userId"].(json.Number).String() != "2" {
+			t.Fatalf("%+v", page.Items)
 		}
 		every := ways.Must(records.OpenAllEvents(store))
 		if n := ways.Must(every.Count(ctx, records.Query{Streams: []string{"used"}, Where: records.Where{"userId": teachers}})); n != 1 {
@@ -644,7 +644,7 @@ func TestAnotherProgramsOutputBecomesEventsHoweverItWasCut(t *testing.T) {
 		if out.Dropped() != 0 {
 			t.Fatalf("%d lines dropped", out.Dropped())
 		}
-		events := ways.Must(child.List(ctx, records.Query{})).Events
+		events := ways.Must(child.List(ctx, records.Query{})).Items
 		var got []string
 		for _, event := range events {
 			level := "none"
@@ -720,7 +720,7 @@ func TestAStoresHandlerKeepsItsLinesTheirFieldsAndTheContextOfWith(t *testing.T)
 		log.With("job", 7).WithGroup("req").WarnContext(records.WithTrace(ctx, traceID, spanID), "slow", "ms", 1200)
 		handler.Event("signup", "plan", "pro")
 		ways.Must(0, handler.Flush(ctx))
-		events := ways.Must(ways.Must(records.OpenEvents(store, "worker")).List(ctx, records.Query{})).Events
+		events := ways.Must(ways.Must(records.OpenEvents(store, "worker")).List(ctx, records.Query{})).Items
 		var got []string
 		for _, event := range events {
 			level := "none"
@@ -760,12 +760,12 @@ func TestAKeyAnInnerWithGivesAgainReplacesTheOuterOnesWhereItPrintsIsKeptAndIsFo
 			t.Fatalf("printed %q, want it to end %q", line, want)
 		}
 		events := ways.Must(records.OpenEvents(store, "access"))
-		listed := ways.Must(events.List(ctx, records.Query{})).Events
+		listed := ways.Must(events.List(ctx, records.Query{})).Items
 		if kept := string(listed[0].Context.(json.RawMessage)); kept != `{"component":"access","user":7}` {
 			t.Fatalf("context %s", kept)
 		}
 		for component, want := range map[string]int{"access": 1, "http": 0} {
-			found := ways.Must(events.List(ctx, records.Query{Where: records.Where{"component": component}})).Events
+			found := ways.Must(events.List(ctx, records.Query{Where: records.Where{"component": component}})).Items
 			if len(found) != want {
 				t.Fatalf("where component=%s finds %d, want %d", component, len(found), want)
 			}
@@ -904,7 +904,7 @@ func printedMessages(t *testing.T, printed []byte) []string {
 // keptMessages is the messages a stream kept, an event's name in place of one.
 func keptMessages(t *testing.T, store *tinystore.Store, stream string) []string {
 	t.Helper()
-	events := ways.Must(ways.Must(records.OpenEvents(store, stream)).List(context.Background(), records.Query{})).Events
+	events := ways.Must(ways.Must(records.OpenEvents(store, stream)).List(context.Background(), records.Query{})).Items
 	var messages []string
 	for _, event := range events {
 		if event.Name == "log" {

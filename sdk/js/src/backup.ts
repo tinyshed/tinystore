@@ -6,6 +6,7 @@
 import { open, rename, rm } from 'node:fs/promises'
 
 import type { Link } from './connection.ts'
+import { checkOptions, named } from './options.ts'
 import { BackupPiece, BackupWrite, BackupWritten, methods } from './wire/protocol.ts'
 
 /** What a backup takes beside every engine's files. */
@@ -23,6 +24,8 @@ export interface BackupOptions {
 	 */
 	includeEncryptionKey?: boolean
 }
+
+const backupNames = named<BackupOptions>({ include: true, includeEncryptionKey: true })
 
 /** What a backup holds. */
 export interface Backup {
@@ -46,6 +49,7 @@ const nothing = new Uint8Array()
  * a connection lost on the way makes it again from its start.
  */
 export async function backup(link: Link, path: string, options: BackupOptions): Promise<Backup> {
+	checkOptions('a backup', options, backupNames)
 	const partial = `${path}.${process.pid}.part`
 	const asked = BackupWrite.encode({
 		include: [...(options.include ?? [])],

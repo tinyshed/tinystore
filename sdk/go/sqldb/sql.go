@@ -34,22 +34,12 @@ type Piece struct {
 // Statement is a write of a batch: a piece of SQL, or a queue's Adding.
 type Statement = Piece
 
-// CoreLent is how this module's packages put a write of their own in a
-// batch, as a queue's Adding and a stream's Appending do; a program has no use
-// for it.
-func CoreLent(write core.Lent) Statement {
+// lentStatement is how this module's packages put a write of their own in a
+// batch, as a queue's Adding and a stream's Appending do, through
+// core.Statements.
+func lentStatement(write core.Lent) any {
 	refused := core.Errorf(core.Invalid, "%s: a queue's Adding or a stream's Appending goes in a batch, not in a piece of SQL", write.What)
 	return Piece{lent: &write, err: refused}
-}
-
-// CoreStatement is a piece's text and values, or why it could not be made,
-// as this module's packages send it: a table's index's Where; a program has
-// no use for it.
-func CoreStatement(p Piece) (text string, values []any, err error) {
-	if p.lent != nil {
-		return "", nil, p.err
-	}
-	return p.text, p.values, p.err
 }
 
 // Condition is a condition a query keeps to: equal values by column, Eq, or
@@ -96,7 +86,7 @@ func SQL(text string, values ...any) Piece {
 		return Piece{err: core.Errorf(core.Invalid, "a piece of SQL takes its values at ? alone: %s", text)}
 	}
 	if counted.positional != len(values) {
-		return Piece{err: core.Errorf(core.Invalid, "%d placeholders and %d values: each ? takes one value", counted.positional, len(values))}
+		return Piece{err: core.Mistake(core.ReasonSqlPlaceholders, "%d placeholders and %d values: each ? takes one value", counted.positional, len(values))}
 	}
 	parts := splitAtPlaceholders(text, counted.positional)
 	out := Piece{text: parts[0]}

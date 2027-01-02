@@ -259,11 +259,11 @@ func given(text string) *string {
 	return &text
 }
 
-// reads is what every read takes: a stream's handle, or every stream without one.
+// reads is what a stream is read by, and every stream at once.
 type reads struct {
 	store *core.Store
-	// opener is the stream's; nil reads every stream.
-	opener *core.Opener
+	// stream opens the stream; nil reads every stream.
+	stream *core.Opener
 }
 
 // ask calls a read's method of q, its body made from the query as the wire
@@ -293,11 +293,11 @@ func (r reads) ask(ctx context.Context, method uint16, q Query, body func(asked 
 // this store's file of the same name.
 func (r reads) refuseOthers(bound []sqldb.BoundStatement) error {
 	for _, statement := range bound {
-		db, _, _, err := sqldb.CoreBound(statement)
+		db, _, _, err := core.Statements.Bound(statement)
 		if err != nil {
 			return err
 		}
-		if home, ok := db.(core.Home); !ok || home.CoreHome().Store != r.store {
+		if db.Kept() != r.store {
 			return core.Errorf(core.Invalid, "%s: a statement of another store's database, in a query of this one", db.Describe())
 		}
 	}
@@ -307,15 +307,15 @@ func (r reads) refuseOthers(bound []sqldb.BoundStatement) error {
 // on is a query as it goes on a connection: with the stream's handle there,
 // and each statement with its database's.
 func (r reads) on(ctx context.Context, c *core.Connection, asked wire.RecordsQuery, bound []sqldb.BoundStatement) (wire.RecordsQuery, error) {
-	if r.opener != nil {
-		handle, err := core.HandleOn(ctx, c, r.opener)
+	if r.stream != nil {
+		handle, err := core.HandleOn(ctx, c, r.stream)
 		if err != nil {
 			return asked, err
 		}
 		asked.Handle = &handle
 	}
 	for _, statement := range bound {
-		db, text, values, err := sqldb.CoreBound(statement)
+		db, text, values, err := core.Statements.Bound(statement)
 		if err != nil {
 			return asked, err
 		}
@@ -328,12 +328,15 @@ func (r reads) on(ctx context.Context, c *core.Connection, asked wire.RecordsQue
 	return asked, nil
 }
 
-func (r reads) list(ctx context.Context, q Query) (Page, error) {
+// List is one page of the events the query finds, in this stream or, of
+// every stream's, in those Streams names: Limit of them, fewer only on the
+// last page, whose Next is "".
+func (r reads) List(ctx context.Context, q Query) (tinystore.Page[Event], error) {
 	var page wire.RecordsPage
 	if err := r.query(ctx, wire.MethodRecordsList, q, &page); err != nil {
-		return Page{}, err
+		return tinystore.Page[Event]{}, err
 	}
-	out := Page{Events: eventsOf(page.Events)}
+	out := tinystore.Page[Event]{Items: eventsOf(page.Events)}
 	if page.Next != nil {
 		out.Next = *page.Next
 	}
@@ -349,15 +352,16 @@ func (r reads) query(ctx context.Context, method uint16, q Query, m wire.Message
 	return core.Decode(answer, m)
 }
 
-func (r reads) all(ctx context.Context, q Query) iter.Seq2[Event, error] {
+// All is every event the query finds, a page after another, holding nothing between pages.
+func (r reads) All(ctx context.Context, q Query) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		for {
-			page, err := r.list(ctx, q)
+			page, err := r.List(ctx, q)
 			if err != nil {
 				yield(Event{}, err)
 				return
 			}
-			for _, event := range page.Events {
+			for _, event := range page.Items {
 				if !yield(event, nil) {
 					return
 				}
@@ -370,20 +374,34 @@ func (r reads) all(ctx context.Context, q Query) iter.Seq2[Event, error] {
 	}
 }
 
-func (r reads) count(ctx context.Context, q Query) (int, error) {
+// Count is how many events the query finds.
+func (r reads) Count(ctx context.Context, q Query) (int, error) {
 	var count wire.RecordsCount
 	err := r.query(ctx, wire.MethodRecordsCount, q, &count)
 	return int(count.Count), err
 }
 
-// delete is sent again after a lost connection: run again, it deletes what is left.
-func (r reads) delete(ctx context.Context, q Query) (int, error) {
+// Delete deletes every event the query finds, of those appended before the
+// call, and what the store keeps only for them: a context of their own,
+// their keys and counts, the bytes they lay in. It answers how many it
+// deleted. It takes a Where, and no Search, Newest, Limit or After. It
+// cannot be undone, and run again it deletes what is left: no poll's cursor
+// moves, and an event's id stays held until the stream's keep passes its
+// time. A backup taken before it, and another node's store, keep the events.
+// Of every stream's events it deletes in the streams Streams names, or in all:
+//
+//	deleted, err := events.Delete(ctx, records.Query{Streams: []string{"activity"}, Where: records.Where{"userId": 97516}})
+func (r reads) Delete(ctx context.Context, q Query) (int, error) {
+	// sent again after a lost connection: run again, it deletes what is left
 	var count wire.RecordsCount
 	err := r.query(ctx, wire.MethodRecordsDelete, q, &count)
 	return int(count.Count), err
 }
 
-func (r reads) top(ctx context.Context, key string, q Query) ([]Top, error) {
+// Top is a key's most frequent values and how many events hold each: ten
+// unless Limit asks for more, 1000 at most. The key is a field's or a
+// context's, or stream, name, level or message.
+func (r reads) Top(ctx context.Context, key string, q Query) ([]Top, error) {
 	answer, err := r.ask(ctx, wire.MethodRecordsTop, q, func(asked wire.RecordsQuery) []byte {
 		return wire.Encode(&wire.RecordsTopAsked{Query: asked, Key: key})
 	})
@@ -404,7 +422,11 @@ func (r reads) top(ctx context.Context, key string, q Query) ([]Top, error) {
 	return out, nil
 }
 
-func (r reads) largest(ctx context.Context, key string, q Query) ([]Event, error) {
+// Largest is the events whose value at key is a number, the largest first:
+// ten unless Limit asks for more, 1000 at most. The key is a field's, else
+// a context's; an event without a number there is passed over, and events
+// of one number come in the order List gives them.
+func (r reads) Largest(ctx context.Context, key string, q Query) ([]Event, error) {
 	answer, err := r.ask(ctx, wire.MethodRecordsLargest, q, func(asked wire.RecordsQuery) []byte {
 		return wire.Encode(&wire.RecordsLargestAsked{Query: asked, Key: key})
 	})
@@ -418,7 +440,10 @@ func (r reads) largest(ctx context.Context, key string, q Query) ([]Event, error
 	return eventsOf(events.Events), nil
 }
 
-func (r reads) aggregate(ctx context.Context, q Query) ([]Row, error) {
+// Aggregate is a row for each span of Every and each value of the keys of
+// By, with its count, the Stats of its fields, their Distinct values and
+// their Percentiles.
+func (r reads) Aggregate(ctx context.Context, q Query) ([]Row, error) {
 	var every *uint64
 	if q.Every != 0 {
 		ms, err := core.Millis(q.Every, "an aggregate's every")
@@ -450,7 +475,15 @@ func (r reads) aggregate(ctx context.Context, q Query) ([]Row, error) {
 	return out, nil
 }
 
-func (r reads) sessions(ctx context.Context, q Query) ([]Session, error) {
+// Sessions is the events the query finds cut into sessions by a pause: the
+// events of one value of each key of By, each within Gap of the one before,
+// in the order of their first events. The answer is whole, not paged, its
+// sessions and the events they keep held of the store's memory, which alone
+// refuses it with ErrLimit.
+//
+//	visits, err := events.Sessions(ctx, records.Query{Since: 30 * 24 * time.Hour,
+//		By: []string{"userId"}, Gap: 30 * time.Minute, Max: 4 * time.Hour, FirstSessions: 1, MaxEvents: 50})
+func (r reads) Sessions(ctx context.Context, q Query) ([]Session, error) {
 	if q.FirstSessions < 0 || q.MaxEvents < 0 {
 		return nil, core.Errorf(core.Invalid, "sessions of FirstSessions %d and MaxEvents %d: neither below 0", q.FirstSessions, q.MaxEvents)
 	}
@@ -552,7 +585,9 @@ func valueOf(spelled string) (any, error) {
 	return value, nil
 }
 
-func (r reads) fieldNames(ctx context.Context, q Query) ([]string, error) {
+// FieldNames is the keys the events hold, in fields and in context, sorted;
+// Prefix narrows them.
+func (r reads) FieldNames(ctx context.Context, q Query) ([]string, error) {
 	answer, err := r.ask(ctx, wire.MethodRecordsFieldNames, q, func(asked wire.RecordsQuery) []byte {
 		return wire.Encode(&wire.RecordsFieldNamesAsked{Query: asked, Prefix: given(q.Prefix)})
 	})
@@ -564,9 +599,11 @@ func (r reads) fieldNames(ctx context.Context, q Query) ([]string, error) {
 	return names.Names, err
 }
 
-// tail follows the events written from now on that the query finds, until
-// the caller stops, ctx is done or the store closes.
-func (r reads) tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
+// Tail is the events written from now on that the query finds, a batch as
+// they are written. A reader slower than the writers skips what left the
+// store's hold, and the batch after says how many. It ends when the loop is
+// left, ctx is done or the store closes.
+func (r reads) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
 	return func(yield func(TailBatch, error) bool) {
 		if _, bound, err := q.asked(nil); err != nil || len(bound) > 0 {
 			if err == nil {
@@ -579,8 +616,8 @@ func (r reads) tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
 		var stream *core.Stream
 		err := r.store.Link.Run(ctx, core.Reading, func(c *core.Connection) error {
 			var handle *uint64
-			if r.opener != nil {
-				opened, err := core.HandleOn(ctx, c, r.opener)
+			if r.stream != nil {
+				opened, err := core.HandleOn(ctx, c, r.stream)
 				if err != nil {
 					return err
 				}

@@ -27,7 +27,7 @@ fn pages(query: &Query, limit: usize) -> Vec<SeriesPage> {
         pages.push(paged.clone().after(&next).read().unwrap());
     }
     let held: Vec<usize> =
-        pages.iter().map(|page| page.series.iter().map(|series| series.samples().len()).sum()).collect();
+        pages.iter().map(|page| page.items.iter().map(|series| series.samples().len()).sum()).collect();
     assert!(held.iter().all(|&samples| samples <= limit), "{held:?}");
     assert!(held[..held.len() - 1].iter().all(|&samples| samples > 0), "no page but the last is empty: {held:?}");
     pages
@@ -38,7 +38,7 @@ fn pages(query: &Query, limit: usize) -> Vec<SeriesPage> {
 fn joined(pages: &[SeriesPage]) -> Vec<Bits> {
     let mut joined: Vec<Bits> = Vec::new();
     let mut more = false;
-    for series in pages.iter().flat_map(|page| &page.series) {
+    for series in pages.iter().flat_map(|page| &page.items) {
         let (name, samples) = bits(series);
         match joined.last_mut() {
             Some(last) if more => {
@@ -73,7 +73,7 @@ fn pages_followed_by_next_give_the_whole_read_once_and_in_order() {
     let f = fixture();
     written(&f);
     let query = f.metrics().query().name("cpu").since(10 * HOUR);
-    let whole: Vec<Bits> = query.read().unwrap().series.iter().map(bits).collect();
+    let whole: Vec<Bits> = query.read().unwrap().items.iter().map(bits).collect();
     assert_eq!(
         whole.iter().map(|(_, samples)| samples.len()).sum::<usize>(),
         3519,
@@ -82,11 +82,11 @@ fn pages_followed_by_next_give_the_whole_read_once_and_in_order() {
     for limit in [1, 7, 240, 1000, 3518, 3519, 100_000] {
         let read = pages(&query, limit);
         assert_eq!(joined(&read), whole, "pages of {limit}");
-        assert!(read.last().unwrap().series.iter().all(|series| !series.more()));
+        assert!(read.last().unwrap().items.iter().all(|series| !series.more()));
     }
     let from = f.now() - HOUR;
     let range = f.metrics().query().name("cpu").from(from).to(f.now());
-    let within: Vec<Bits> = range.read().unwrap().series.iter().map(bits).collect();
+    let within: Vec<Bits> = range.read().unwrap().items.iter().map(bits).collect();
     assert_eq!(joined(&pages(&range, 100)), within, "a range that cuts blocks and leaves a series out");
 }
 
@@ -105,7 +105,7 @@ fn a_page_stops_before_the_samples_it_may_decode_rather_than_fail() {
     }
     let query = f.metrics().query().name("ping_rtt_ms").since(30 * 24 * HOUR);
     let whole = query.read().unwrap();
-    let whole: Vec<usize> = whole.series.iter().map(|series| series.samples().len()).collect();
+    let whole: Vec<usize> = whole.items.iter().map(|series| series.samples().len()).collect();
     assert_eq!(whole, [1_100_000], "one call reads them all, a snapshot's room at a time");
     let (asked, paging) = query.clone().limit(10_000).paged(None).unwrap();
     let ((series, next), counted) = f.engine().read_walked(&asked, paging.as_ref()).unwrap();
@@ -121,7 +121,7 @@ fn a_page_stops_before_the_samples_it_may_decode_rather_than_fail() {
     assert_eq!(read, 1_100_000);
     let hourly = query.clone().every(HOUR);
     let median = Op::Percentile(50.0);
-    let whole = hourly.aggregate(median).unwrap().groups;
+    let whole = hourly.aggregate(median).unwrap().items;
     let whole_samples: u64 = whole[0].buckets.iter().map(|bucket| bucket.samples).sum();
     assert_eq!((whole.len(), whole_samples), (1, 1_100_000), "one call reads them all, a snapshot's room at a time");
     let mut samples = 0;
@@ -130,7 +130,7 @@ fn a_page_stops_before_the_samples_it_may_decode_rather_than_fail() {
     }
     assert_eq!(samples, 1_100_000, "every hour's median, from pages that share the samples they decode");
     let one_bucket = query.clone().limit(10).aggregate(median).unwrap();
-    let bucket = one_bucket.groups[0].buckets[0];
+    let bucket = one_bucket.items[0].buckets[0];
     assert_eq!((bucket.value, bucket.samples), (Value::Exact(549_999.0), 1_100_000), "a bucket is never split");
     assert!(one_bucket.next.is_none());
 }
@@ -144,11 +144,11 @@ fn a_page_goes_on_past_the_series_a_query_finds() {
         (0..1001).map(|host| Series::gauge("up").label("host", host).sample(now, f64::from(host))).collect();
     f.metrics().ingest(&series).unwrap();
     let query = f.metrics().query().name("up").since(HOUR);
-    assert_eq!(query.read().unwrap().series.len(), 1001, "a read whole passes the series one statement finds");
+    assert_eq!(query.read().unwrap().items.len(), 1001, "a read whole passes the series one statement finds");
     let read = pages(&query, 100_000);
-    assert_eq!(read.iter().map(|page| page.series.len()).collect::<Vec<_>>(), [1001]);
+    assert_eq!(read.iter().map(|page| page.items.len()).collect::<Vec<_>>(), [1001]);
     let read = pages(&query, 400);
-    assert_eq!(read.iter().map(|page| page.series.len()).collect::<Vec<_>>(), [400, 400, 201]);
+    assert_eq!(read.iter().map(|page| page.items.len()).collect::<Vec<_>>(), [400, 400, 201]);
 }
 
 // contract: MET-22
@@ -157,10 +157,10 @@ fn a_read_goes_on_past_the_series_without_a_sample_in_its_range() {
     let f = fixture();
     dead_first(&f);
     let query = f.metrics().query().name("cpu").since(HOUR);
-    assert_eq!(query.read().unwrap().series.len(), 1, "a read whole passes them as a page does");
+    assert_eq!(query.read().unwrap().items.len(), 1, "a read whole passes them as a page does");
     let read = pages(&query, 10);
     let pods: Vec<&str> =
-        read.iter().flat_map(|page| &page.series).map(|series| series.labels()["pod"].as_str()).collect();
+        read.iter().flat_map(|page| &page.items).map(|series| series.labels()["pod"].as_str()).collect();
     assert_eq!((read.len(), pods), (1, vec!["p1000"]), "a thousand series of nothing make no page");
 }
 
@@ -183,7 +183,7 @@ fn a_window_between_two_samples_of_a_block_or_a_head_costs_a_page_nothing() {
     let (asked, paging) = query.clone().limit(1).paged(None).unwrap();
     let ((series, next), counted) = f.engine().read_walked(&asked, paging.as_ref()).unwrap();
     assert_eq!((series.len(), counted.decoded, next), (1, 1, None), "c's sample alone is decoded");
-    let whole: Vec<Bits> = query.read().unwrap().series.iter().map(bits).collect();
+    let whole: Vec<Bits> = query.read().unwrap().items.iter().map(bits).collect();
     assert_eq!(whole.iter().map(|(series, _)| series.as_str()).collect::<Vec<_>>(), ["cpu{host=\"c\"}"]);
     assert_eq!(joined(&pages(&query, 1)), whole);
 }
@@ -213,11 +213,11 @@ fn an_aggregates_pages_go_past_the_series_a_query_finds_a_group_at_a_time() {
     let p95 = Op::Percentile(95.0);
     let alone = |query: &Query| -> Vec<Aggregate> {
         let each = (0..92).map(|function| query.clone().filter("fn", format!("fn{function:03}")).aggregate(p95));
-        each.flat_map(|page| page.unwrap().groups).collect()
+        each.flat_map(|page| page.unwrap().items).collect()
     };
-    assert_eq!(query.aggregate(p95).unwrap().groups, alone(&query), "1104 series in one call, without pages");
+    assert_eq!(query.aggregate(p95).unwrap().items, alone(&query), "1104 series in one call, without pages");
     let whole = aggregate_pages(&query, p95, 100_000);
-    let groups: Vec<usize> = whole.iter().map(|page| page.groups.len()).collect();
+    let groups: Vec<usize> = whole.iter().map(|page| page.items.len()).collect();
     assert_eq!(groups, [92], "a page holds its buckets, however many series they come from");
     assert_eq!(joined_groups(&whole), alone(&query), "each group's buckets, as a call of it alone gives them");
     for (query, limit) in [(query.clone(), 7), (query.clone().every(10 * MINUTE), 20)] {
@@ -240,7 +240,7 @@ fn a_page_holds_as_many_buckets_of_a_wide_group_as_its_bounds_allow() {
     }
     maintain(&f.store).unwrap();
     let query = f.metrics().query().name("requests_total").since(3 * HOUR).every(10 * MINUTE);
-    let whole = query.aggregate(Op::Increase).unwrap().groups;
+    let whole = query.aggregate(Op::Increase).unwrap().items;
     assert!(whole[0].buckets.len() > 10, "{} buckets", whole[0].buckets.len());
     let pages = aggregate_pages(&query, Op::Increase, 100_000);
     assert_eq!(pages.len(), 1, "300 series' packed hours and heads are within a page's bounds");
@@ -260,11 +260,11 @@ fn a_percentile_ranks_a_group_of_any_number_of_series() {
     let median = Op::Percentile(50.0);
     let page = zones.aggregate(median).unwrap();
     let ranked = |group: &Aggregate| (group.labels["zone"].clone(), group.buckets[0].value, group.buckets[0].samples);
-    let zones: Vec<_> = page.groups.iter().map(ranked).collect();
+    let zones: Vec<_> = page.items.iter().map(ranked).collect();
     let one = Value::Exact(1.0);
     assert_eq!(zones, [("a".to_owned(), one, 5), ("b".to_owned(), one, 1001)], "1001 series ranked at once");
     let name = f.metrics().query().name("up").since(HOUR).limit(100).aggregate(median).unwrap();
-    assert_eq!(name.groups[0].buckets[0].samples, 1006, "a name's series are one group without `by`");
+    assert_eq!(name.items[0].buckets[0].samples, 1006, "a name's series are one group without `by`");
 }
 
 /// What a group's buckets add up to: each one's start, value, samples and
@@ -302,7 +302,7 @@ fn a_group_past_the_series_a_query_finds_adds_up_from_its_parts() {
     wide_traffic(&f);
     let query = f.metrics().query().name("requests_total").since(2 * HOUR).every(10 * MINUTE);
     for op in [Op::Increase, Op::Count, Op::Last] {
-        let half = |half: &str| sums(&query.clone().filter("half", half).aggregate(op).unwrap().groups[0]);
+        let half = |half: &str| sums(&query.clone().filter("half", half).aggregate(op).unwrap().items[0]);
         let (even, odd) = (half("even"), half("odd"));
         let added: Vec<(i64, f64, u64, u64)> = even
             .iter()
@@ -313,7 +313,7 @@ fn a_group_past_the_series_a_query_finds_adds_up_from_its_parts() {
             })
             .collect();
         assert!(added.len() > 5, "{} buckets", added.len());
-        let at_once = query.aggregate(op).unwrap().groups;
+        let at_once = query.aggregate(op).unwrap().items;
         assert_eq!((at_once.len(), sums(&at_once[0])), (1, added.clone()), "{op} of 1100 series in one call");
         for limit in [100_000, 3] {
             let pages = aggregate_pages(&query, op, limit);
@@ -339,7 +339,7 @@ fn a_wide_group_is_answered_between_the_groups_before_it_and_after_it() {
     for (limit, held) in [(100, vec![vec!["a", "b", "c"]]), (1, vec![vec!["a"], vec!["b"], vec!["c"]])] {
         let pages = aggregate_pages(&zones, Op::Sum, limit);
         let zones_of = |page: &AggregatePage| -> Vec<String> {
-            page.groups.iter().map(|group| group.labels["zone"].clone()).collect()
+            page.items.iter().map(|group| group.labels["zone"].clone()).collect()
         };
         assert_eq!(pages.iter().map(zones_of).collect::<Vec<_>>(), held, "pages of {limit}");
         let totals: Vec<f64> = joined_groups(&pages).iter().map(|group| sums(group)[0].1).collect();
@@ -373,10 +373,10 @@ fn a_cursor_keeps_the_range_and_the_clock_the_first_page_read() {
     f.metrics().ingest(&[f.gauge("cpu", 60, MINUTE, |index| index as f64)]).unwrap();
     let query = f.metrics().query().name("cpu").since(HOUR);
     let first = query.clone().limit(20).read().unwrap();
-    let whole = query.read().unwrap().series;
+    let whole = query.read().unwrap().items;
     f.pass(30 * MINUTE);
     f.metrics().ingest(&[f.gauge("cpu", 1, MINUTE, |_| 99.0)]).unwrap();
-    let mut read: Vec<Series> = first.series.clone();
+    let mut read: Vec<Series> = first.items.clone();
     read.extend(first.all().map(Result::unwrap).skip(1));
     let samples: Vec<f64> = read.iter().flat_map(|series| series.samples()).map(|sample| sample.value).collect();
     let before: Vec<f64> = whole[0].samples().iter().map(|sample| sample.value).collect();
@@ -390,7 +390,7 @@ fn what_changes_between_pages_is_seen_ahead_of_the_cursor_and_not_behind_it() {
     f.metrics().ingest(&[host("a", MINUTE), host("b", 2 * MINUTE), host("c", MINUTE)]).unwrap();
     let query = f.metrics().query().name("cpu").since(HOUR);
     let first = query.clone().limit(10).read().unwrap();
-    assert_eq!((first.series.len(), first.series[0].more()), (1, true));
+    assert_eq!((first.items.len(), first.items[0].more()), (1, true));
     let now = f.now();
     let late = |name: &str, at| Series::gauge("cpu").label("host", name).sample(at, -1.0);
     let made = Series::gauge("cpu").label("host", "d").sample(now - MINUTE, 5.0);
@@ -466,7 +466,7 @@ fn aggregate_pages(query: &Query, op: Op, limit: usize) -> Vec<AggregatePage> {
         place = went_on;
         pages.push(paged.clone().after(&next).aggregate(op).unwrap());
     }
-    let held: Vec<usize> = pages.iter().map(|page| page.groups.iter().map(|group| group.buckets.len()).sum()).collect();
+    let held: Vec<usize> = pages.iter().map(|page| page.items.iter().map(|group| group.buckets.len()).sum()).collect();
     assert!(held.iter().all(|&buckets| buckets <= limit), "{held:?}");
     assert!(
         held[..held.len() - 1].iter().all(|&buckets| buckets == limit),
@@ -480,7 +480,7 @@ fn aggregate_pages(query: &Query, op: Op, limit: usize) -> Vec<AggregatePage> {
 fn joined_groups(pages: &[AggregatePage]) -> Vec<Aggregate> {
     let mut joined: Vec<Aggregate> = Vec::new();
     let mut more = false;
-    for group in pages.iter().flat_map(|page| &page.groups) {
+    for group in pages.iter().flat_map(|page| &page.items) {
         match joined.last_mut() {
             Some(last) if more => {
                 assert_eq!((&last.name, &last.labels), (&group.name, &group.labels), "a part goes on with its group");
@@ -541,7 +541,7 @@ fn aggregate_pages_followed_by_next_give_the_whole_aggregate_bucket_for_bucket()
         (gauges.clone().by(&["route"]), Op::Max),
     ];
     for (query, op) in cases {
-        let whole = query.aggregate(op).unwrap().groups;
+        let whole = query.aggregate(op).unwrap().items;
         assert!(!whole.is_empty() && whole.iter().all(|group| !group.more), "{op}");
         for limit in [1, 3, 17, 100_000] {
             assert_eq!(joined_groups(&aggregate_pages(&query, op, limit)), whole, "{op} in pages of {limit}");
@@ -555,10 +555,10 @@ fn a_walk_of_aggregate_pages_gives_each_group_once_whole() {
     let f = fixture();
     traffic(&f);
     let query = f.metrics().query().name("requests_total").since(10 * HOUR).every(MINUTE).by(&["route"]);
-    let whole = query.aggregate(Op::Rate).unwrap().groups;
+    let whole = query.aggregate(Op::Rate).unwrap().items;
     for limit in [1, 3, 17, 100_000] {
         let first = query.clone().limit(limit).aggregate(Op::Rate).unwrap();
-        assert_eq!(first.groups.last().is_some_and(|group| group.more), limit < 100_000, "a page cuts a group");
+        assert_eq!(first.items.last().is_some_and(|group| group.more), limit < 100_000, "a page cuts a group");
         let walked: Vec<Aggregate> = first.all().collect::<crate::Result<_>>().unwrap();
         assert_eq!(walked, whole, "each group once, its buckets whole and in order, in pages of {limit}");
     }
@@ -573,7 +573,7 @@ fn aggregate_pages_of_a_calendar_go_across_a_change_of_the_clock() {
     f.metrics().ingest(&[f.gauge("temp", 240, HOUR, |index| index as f64 * 0.25)]).unwrap();
     maintain(&f.store).unwrap();
     let query = f.metrics().query().name("temp").since(11 * DAY).calendar(crate::Calendar::Day, "Europe/Berlin");
-    let whole = query.aggregate(Op::Avg).unwrap().groups;
+    let whole = query.aggregate(Op::Avg).unwrap().items;
     assert_eq!(whole[0].buckets.len(), 11);
     for limit in [1, 2, 5] {
         assert_eq!(joined_groups(&aggregate_pages(&query, Op::Avg, limit)), whole, "days in pages of {limit}");
@@ -617,13 +617,13 @@ fn a_stretch_without_samples_costs_a_page_nothing() {
     ];
     for (query, op) in cases {
         let query = query.since(10 * HOUR).every(MINUTE);
-        let whole = query.aggregate(op).unwrap().groups;
+        let whole = query.aggregate(op).unwrap().items;
         let buckets: usize = whole.iter().map(|group| group.buckets.len()).sum();
         assert!(buckets >= 75, "{op}: every minute of samples is a bucket, of 600 in the range");
         for limit in [1, 7, 30, 1000] {
             let pages = aggregate_pages(&query, op, limit);
             assert_eq!(joined_groups(&pages), whole, "{op} in pages of {limit}");
-            let held: Vec<usize> = pages.iter().map(|page| page.groups.iter().map(|g| g.buckets.len()).sum()).collect();
+            let held: Vec<usize> = pages.iter().map(|page| page.items.iter().map(|g| g.buckets.len()).sum()).collect();
             let (last, full) = held.split_last().unwrap();
             assert!(full.iter().all(|&page| page == limit) && *last <= limit, "{op} in pages of {limit}: {held:?}");
             assert_eq!(pages.len(), buckets.div_ceil(limit), "{op} in pages of {limit}");
@@ -644,13 +644,13 @@ fn a_gap_inside_dense_samples_shortens_no_page_and_empties_none() {
     maintain(&f.store).unwrap();
     f.pass(20 * MINUTE);
     let query = f.metrics().query().name("cpu").since(3 * HOUR).every(MINUTE);
-    let whole = query.aggregate(Op::Avg).unwrap().groups;
+    let whole = query.aggregate(Op::Avg).unwrap().items;
     assert_eq!(whole[0].buckets.len(), 115, "120 minutes but the 5 without samples");
     for limit in [1, 7, 60, 100, 1000] {
         assert_eq!(joined_groups(&aggregate_pages(&query, Op::Avg, limit)), whole, "pages of {limit}");
     }
     // the five empty minutes inside a dense block count on no page
-    let held = |page: &AggregatePage| page.groups.iter().map(|group| group.buckets.len()).sum::<usize>();
+    let held = |page: &AggregatePage| page.items.iter().map(|group| group.buckets.len()).sum::<usize>();
     let pages: Vec<usize> = aggregate_pages(&query, Op::Avg, 100).iter().map(held).collect();
     assert_eq!(pages, [100, 15]);
 }
@@ -672,8 +672,7 @@ fn an_aggregates_page_goes_on_past_the_groups_without_a_sample_in_its_range() {
     dead_first(&f);
     let query = f.metrics().query().name("cpu").since(HOUR).every(MINUTE).by(&["pod"]);
     let pages = aggregate_pages(&query, Op::Avg, 10);
-    let pods: Vec<&str> =
-        pages.iter().flat_map(|page| &page.groups).map(|group| group.labels["pod"].as_str()).collect();
+    let pods: Vec<&str> = pages.iter().flat_map(|page| &page.items).map(|group| group.labels["pod"].as_str()).collect();
     assert_eq!((pages.len(), pods), (1, vec!["p1000"]), "a thousand groups of nothing make no page");
 }
 
@@ -687,7 +686,7 @@ fn a_sample_past_the_range_counts_no_bucket_toward_a_page() {
     let a = host("a").sample(from - 30 * MINUTE, 1.0).sample(from + 27 * MINUTE, 2.0);
     f.metrics().ingest(&[a, host("b").sample(from + 5 * MINUTE, 3.0)]).unwrap();
     let query = f.metrics().query().name("temp").from(from).to(from + 25 * MINUTE).every(10 * MINUTE).by(&["host"]);
-    let whole = query.aggregate(Op::Max).unwrap().groups;
+    let whole = query.aggregate(Op::Max).unwrap().items;
     assert_eq!(whole.iter().map(|group| group.labels["host"].as_str()).collect::<Vec<_>>(), ["b"]);
     assert_eq!(joined_groups(&aggregate_pages(&query, Op::Max, 1)), whole, "a's group is on no page");
 }

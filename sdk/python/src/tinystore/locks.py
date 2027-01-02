@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import json
 import secrets
 import time
@@ -23,16 +22,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
+from ._builds import HOLDING
 from ._connection import check_name
 from ._handles import key_text
 from ._session import ConnectionLostError
 from ._time import date_of, ms, spelled
 from ._wire.protocol import LocksHeld, LocksHold, LocksLease, LocksRenew, LocksState, LocksStateAsked, methods
-from .errors import ClosedError, InUseError, InvalidError, LostError
+from .errors import ClosedError, InUseError, InvalidError, LostError, mistake
 from .sql import inside_database_tx
 from .tx import inside_store_tx
 
 if TYPE_CHECKING:
+    import contextvars
     from collections.abc import Callable
     from types import TracebackType
     from typing import Any
@@ -59,15 +60,6 @@ class _Asked:
     wait: int
     priority: Priority = "urgent"
     timeout: int | None = None
-
-
-_holding: contextvars.ContextVar[tuple[tuple[int, str], ...]] = contextvars.ContextVar("tinystore holding", default=())
-"""The keys the caller holds or waits for, each with the link of the store it is of."""
-
-
-def outside_holds() -> None:
-    """Holds no key from here on in this context: work that outlives the hold its caller is inside."""
-    _holding.set(())
 
 
 _opened: weakref.WeakKeyDictionary[Link, dict[str, _Shape]] = weakref.WeakKeyDictionary()
@@ -200,11 +192,12 @@ class _Keys:
     def refuse(self, place: str) -> None:
         """Refuses a hold that would wait for what its caller holds: a writer a transaction keeps, or the same key."""
         if inside_store_tx() or inside_database_tx():
-            raise InvalidError(
-                f"{place}: a hold inside a transaction would keep its writer while the key is waited for: hold first"
+            raise mistake(
+                "tx/slow-call",
+                f"{place}: a hold inside a transaction would keep its writer while the key is waited for",
             )
-        if (id(self._link), place) in _holding.get():
-            raise InvalidError(f"{place}: a hold of a key inside its own hold would wait for itself")
+        if (id(self._link), place) in HOLDING.get():
+            raise mistake("locks/nested-hold", f"{place}: a hold of a key inside its own hold would wait for itself")
 
     async def ask(self, key: Key, asked: _Asked) -> dict[str, Any]:
         """The key, once the store gives it, or that it was held for all of wait.
@@ -283,7 +276,7 @@ class Holding[V]:
                 return None  # type: ignore[return-value]
             raise InUseError(f"{self._place}: held for all of the wait")
         self._start(answer)
-        self._token = _holding.set((*_holding.get(), (id(self._keys._link), self._place)))  # pyright: ignore[reportPrivateUsage]
+        self._token = HOLDING.set((*HOLDING.get(), (id(self._keys._link), self._place)))  # pyright: ignore[reportPrivateUsage]
         self._task = asyncio.current_task()
         self._inside = True
         fence = answer.get("fence") or "0"
@@ -301,7 +294,7 @@ class Holding[V]:
             return None
         self._inside = False
         if self._token is not None:
-            _holding.reset(self._token)
+            HOLDING.reset(self._token)
         self._stop()
         lost = self._lost
         if lost is None:

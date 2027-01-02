@@ -42,7 +42,7 @@ for (const way of ways) {
 				evictions: 1,
 				reserved: 0,
 			})
-			expect((await pages.list()).files.map(file => file.path)).toEqual(['b', 'c', 'd'])
+			expect((await pages.list()).items.map(file => file.path)).toEqual(['b', 'c', 'd'])
 			expect(await caught(store.files('pages', { maxSize: '1KiB' }).head('b'))).toBeInstanceOf(
 				ConflictError,
 			)

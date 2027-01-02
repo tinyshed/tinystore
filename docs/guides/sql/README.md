@@ -105,22 +105,28 @@ when no row comes back.
 
 ```ts
 const columns = await db.describe`select id, title, length(title) as size from notes where author_id = ${userId}`
-// [{ name: 'id', type: 'TEXT' }, { name: 'title', type: 'TEXT' }, { name: 'size' }]
+// [{ name: 'id', type: 'TEXT', nullable: false, table: 'notes', column: 'id' },
+//  { name: 'title', type: 'TEXT', nullable: false, table: 'notes', column: 'title' },
+//  { name: 'size', nullable: false }]
 ```
 
 ```python
 columns = await db.describe("select id, title, length(title) as size from notes where author_id = ?", user_id)
-# [Column(name='id', type='TEXT'), Column(name='title', type='TEXT'), Column(name='size', type=None)]
+# [Column(name='id', type='TEXT', nullable=False, table='notes', column='id'),
+#  Column(name='title', type='TEXT', nullable=False, table='notes', column='title'),
+#  Column(name='size', type=None, nullable=False, table=None, column=None)]
 ```
 
 ```go
 columns, err := sqldb.Describe(ctx, db, `select id, title, length(title) as size from notes where author_id = ?`, userID)
-// [{Name:id Type:TEXT} {Name:title Type:TEXT} {Name:size Type:}]
+// columns[0]: Name "id", Type "TEXT", *Nullable false, Table "notes", Column "id"
+// columns[2]: Name "size", *Nullable false
 ```
 
 ```rust
 let columns = db.describe(sql!("select id, title, length(title) as size from notes where author_id = ?", user_id))?;
-// [Column { name: "id", declared: Some("TEXT") }, …, Column { name: "size", declared: None }]
+// columns[0]: name "id", declared Some("TEXT"), nullable Some(false), table Some("notes"), column Some("id")
+// columns[2]: name "size", declared None, nullable Some(false), table None, column None
 ```
 
 A column that comes straight from a table has the type that its table
@@ -128,6 +134,16 @@ declares, as SQLite stores it. The types that a strict table accepts, such as
 `INTEGER` or `TEXT`, are always in capitals, in any table and however the
 table wrote them. Any other type is returned as the table wrote it, for
 example `varchar(80)`. An expression has no type.
+
+`nullable` says whether a row can hold null in that column. It is `false` only
+when no row can. It is `true` when the table's column has no `not null`, or
+when the statement can make a null: a left join that finds no row, `max` over
+no rows, a subquery that finds nothing, or a `case` without an `else`. It is
+missing (`None` in Python and Rust, `nil` in Go) when the statement doesn't
+tell, for example for a `?` (contract SQL-38). `table` and `column` name the
+table's own column that the value comes from, through views, subqueries and
+aliases. A statement of [several databases](several-databases.md) names the
+table with its database, `lms.works`.
 
 `describe` compiles the statement on a reader and runs no part of it, so it
 doesn't read the values of the `?`s. You can describe the text alone,
@@ -140,17 +156,38 @@ columns. The exception is a JavaScript object, which puts a column named like
 an integer, such as `"2"`, before the others. A Go map keeps no order. When
 the order matters, read it from `describe`.
 
+## Row types from your migrations
+
+The migrations already describe your rows, so you don't have to write the row
+types a second time. `tinystore types` prints them, and `--check` compiles the
+SQL in your source against the migrations:
+
+```sh
+tinystore types ./migrations/app --out src/db/app.gen.ts
+tinystore types ./migrations/app --check src   # in CI
+```
+
+[types](../cli/types.md) shows the printed types in each language, the
+comments that mark a column as a boolean, a time or JSON, and what the check
+finds.
+
 ## In these guides
 
 | Page                                                      | Covers                                                  |
 |-----------------------------------------------------------|---------------------------------------------------------|
-| [Migrations](migrations.md)                               | files, their order, checks, changing a schema           |
+| [Migrations](migrations.md)                               | files, their order, checks, going back after a deploy   |
 | [Writes and transactions](writes.md)                      | `exec`, `batch`, `tx`, errors and `outcome unknown`     |
 | [Stopping a slow query](cancel.md)                        | a cancel or a timeout that stops a query                |
 | [Tables and queries](tables.md)                           | the builder: conditions, joins, pages, updates, deletes |
 | [Deleted rows and versions](deleted-and-versions.md)      | deleted marks, restore, purge, edits from old versions  |
+| [Rows that somebody may see](visible.md)                  | a rule of who sees which rows, in every query and write |
 | [Rows that include rows](include.md)                      | `include`: each row with the rows of a query            |
 | [One read over several databases](several-databases.md)   | `store.reader`: a join of two databases by their names  |
+| [Live queries](live.md)                                   | what changed in an answer, and whether it still stands  |
+| [Logs](logs.md)                                           | entries numbered within a key, read from any number on  |
+| [Changes of a table](changes.md)                          | every row written in a table, kept for a consumer       |
+| [Undo and preview](undo.md)                               | one change taken back, or seen before it runs           |
+| [Forks](fork.md)                                          | a full copy to try something on and throw away          |
 | [Mirrors](mirror.md)                                      | a copy of another system's rows, and what changed       |
 | [Buckets and queues in a database](buckets-and-queues.md) | keys, jobs, files and events that commit with rows      |
 | [FTS5 and R*Tree](fts5.md)                                | SQLite's own full-text and spatial indexes              |
@@ -192,6 +229,8 @@ as in blocking Rust:
 | `db.exec(q)?`, `db.batch(writes)?`            | `db.exec(q).await?`, `db.batch(writes).await?`       |
 | `table.insert(&row)?`, `query.delete()?`      | `table.insert(&row).await?`, `query.delete().await?` |
 | `db.tx(...)?`                                 | `db.tx(move ...).await?`                             |
+| `live.read()?`, `live.changes().open()?`      | `live.read().await?`, and a `Stream` of changes      |
+| `log.append(key, &v)?`, `log.tail(key, 0)?`   | `log.append(key, &v).await?`, and a `Stream`         |
 
 A statement that writes, such as an `insert … returning id` that you run
 with `db.all`, goes on to the writer once TinyStore finds that it writes.

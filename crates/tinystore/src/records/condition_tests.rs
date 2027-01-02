@@ -41,7 +41,7 @@ fn a_where_keeps_to_the_values_a_statement_of_a_database_gives() {
     assert_eq!(list.clone().filter("userId", &teachers).count().unwrap(), 1);
     assert_eq!(list.clone().filter("userId", Not(&teachers)).count().unwrap(), 2);
     let page = list.clone().filter("userId", &teachers).page().unwrap();
-    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.items.len(), 1);
     let by = Aggregate::new().by(["name"]).distinct(["userId"]);
     let rows = list.clone().filter("userId", Not(&teachers)).aggregate(&by).unwrap();
     assert_eq!((rows.len(), rows[0].count, rows[0].distinct["userId"]), (1, 2, 1));
@@ -69,7 +69,7 @@ fn a_statements_values_compare_as_the_json_an_events_field_is_written_as() {
     let found = |k: &str| {
         let statement = db.statement(sql!("select v from kept where k = ?", k));
         let page = events.list().since(DAY).filter("userId", statement).page().unwrap();
-        page.events.iter().map(|event| event.fields.json("userId").unwrap().to_owned()).collect::<Vec<_>>()
+        page.items.iter().map(|event| event.fields.json("userId").unwrap().to_owned()).collect::<Vec<_>>()
     };
     assert_eq!(found("integer"), ["7"]);
     assert_eq!(found("text"), ["\"7\""]);
@@ -95,7 +95,7 @@ fn a_statements_ones_and_zeros_find_an_events_booleans_as_sqlite_keeps_them() {
     let found = |id: i64| {
         let statement = db.statement(sql!("select done from tasks where id = ?", id));
         let page = events.list().since(DAY).filter("userId", statement).page().unwrap();
-        page.events.iter().map(|event| event.fields.json("userId").unwrap().to_owned()).collect::<Vec<_>>()
+        page.items.iter().map(|event| event.fields.json("userId").unwrap().to_owned()).collect::<Vec<_>>()
     };
     assert_eq!(found(1), ["true", "1"]);
     assert_eq!(found(2), ["false"]);
@@ -116,10 +116,10 @@ fn a_statement_is_read_as_a_query_starts_and_again_for_a_page_asked_after() {
     let teachers = db.statement("select id from teachers");
     let list = events.list().since(DAY).filter("userId", &teachers).limit(1);
     let first = list.page().unwrap();
-    assert_eq!(first.events[0].fields.json("userId"), Some("1"));
+    assert_eq!(first.items[0].fields.json("userId"), Some("1"));
     db.exec("insert into teachers (id) values (3)").unwrap();
     let next = list.clone().after(&first.next.unwrap()).page().unwrap();
-    assert_eq!(next.events[0].fields.json("userId"), Some("3"), "the page after read the statement again");
+    assert_eq!(next.items[0].fields.json("userId"), Some("3"), "the page after read the statement again");
     // a walk reads it once, as it starts: what changes meanwhile changes nothing it reads
     let mut all = events.list().since(DAY).limit(1).filter("userId", &teachers).all();
     assert_eq!(all.next().unwrap().unwrap().fields.json("userId"), Some("1"));
@@ -225,7 +225,7 @@ fn a_delete_reads_its_statement_once_as_it_starts() {
     let students = db.statement("select id from students");
     assert_eq!(events.list().filter("userId", &students).delete().unwrap(), 3);
     let left = events.list().page().unwrap();
-    assert_eq!(left.events.iter().map(|event| event.fields.json("userId").unwrap()).collect::<Vec<_>>(), ["2"]);
+    assert_eq!(left.items.iter().map(|event| event.fields.json("userId").unwrap()).collect::<Vec<_>>(), ["2"]);
 }
 
 /// Users `u-0` to `u-1999` a few events each, packed into blocks whose
@@ -274,7 +274,7 @@ fn a_statement_keeps_to_its_values_what_v0_1_0_packed() {
     assert_eq!(all.list().filter("userId", &teachers).count().unwrap(), 1);
     assert_eq!(all.list().filter("userId", Not(&teachers)).count().unwrap(), packed + 2);
     let page = all.list().filter("userId", Not(&teachers)).limit(10_000).page().unwrap();
-    assert_eq!(page.events.len() as u64, packed + 2);
+    assert_eq!(page.items.len() as u64, packed + 2);
 }
 
 #[test]

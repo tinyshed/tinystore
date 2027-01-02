@@ -303,7 +303,7 @@ func TestAStoreClosedWhileItDialsReturnsAtOnceAndItsWaitingCallFailsClosed(t *te
 	}
 	select {
 	case err := <-waited:
-		if !errors.Is(err, tinystore.ErrClosed) || err.Error() != "the store is closed" {
+		if !errors.Is(err, tinystore.ErrClosed) || !strings.HasPrefix(err.Error(), "the store is closed: ") {
 			t.Fatalf("the waiting call got %v, want a closed error", err)
 		}
 	case <-time.After(time.Second):

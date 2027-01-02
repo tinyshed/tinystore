@@ -16,6 +16,8 @@ mod shared;
 pub(crate) use shared::Home;
 #[cfg(any(feature = "sql", feature = "wire"))]
 pub(crate) use shared::SharedFile;
+#[cfg(feature = "sql")]
+pub(crate) use shared::{Forked, Guest};
 #[cfg(all(feature = "sql", any(feature = "jobs", feature = "records")))]
 pub(crate) use shared::{LentWrite, Wrote};
 
@@ -47,6 +49,13 @@ pub trait Engine: Send + Sync + 'static {
     /// An engine whose file another lends names none: the lender does.
     fn snapshot(&self) -> Result<Copying<'_>> {
         Ok(Copying::default())
+    }
+
+    /// What the engine copies beside the file another lends it once that file
+    /// is copied, alone or in a snapshot: none for one that keeps every byte
+    /// in the file.
+    fn beside_its_file(&self) -> Option<AtTheMoment<'_>> {
+        None
     }
 }
 

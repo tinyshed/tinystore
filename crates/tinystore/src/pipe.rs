@@ -13,7 +13,7 @@ use crate::wire::Session;
 pub use crate::wire::Wake;
 use crate::wire::codec::Message;
 use crate::wire::protocol::StoreOptions;
-use crate::{Durability, Error, ErrorKind, Options, Result, Store, TestClock};
+use crate::{Durability, Error, ErrorKind, Options, Result, Store, TestClock, reasons};
 
 /// The stores this process holds through pipes, by directory: one store a
 /// directory, closed with its last pipe.
@@ -345,9 +345,8 @@ fn join(dir: &Path, asked: Asked) -> Result<(Store, Option<Arc<TestClock>>)> {
     if let Some(Held { store, pipes, clock }) = stores.get_mut(dir) {
         if asked.clock.is_some() != clock.is_some() {
             let (opened, instead) = if clock.is_some() { ("on", "with") } else { ("without", "without") };
-            return Err(Error::invalid(format!(
-                "pipe: the store is open {opened} a test's clock: open it {instead} one"
-            )));
+            return Err(reasons::STORE_OPENED_OTHERWISE
+                .error(format!("pipe: the store is open {opened} a test's clock: open it {instead} one")));
         }
         if let Some(durability) = asked.durability
             && store.durability() != Some(durability)
@@ -356,30 +355,32 @@ fn join(dir: &Path, asked: Asked) -> Result<(Store, Option<Arc<TestClock>>)> {
                 None => ("no durability set, full but os for records and metrics".to_owned(), String::new()),
                 Some(opened) => (format!("durability {opened}"), format!("with {opened} or ")),
             };
-            return Err(Error::invalid(format!(
+            return Err(reasons::STORE_OPENED_OTHERWISE.error(format!(
                 "pipe: the store is open with {opened}, and asked for {durability}: open it {instead}without durability"
             )));
         }
         if let Some(key_file) = &asked.encryption_key_file
             && store.encryption_key_file() != Some(key_file)
         {
-            return Err(Error::invalid(format!(
+            return Err(reasons::STORE_OPENED_OTHERWISE.error(format!(
                 "pipe: the store is open with another encryption key file than {}",
                 key_file.display()
             )));
         }
         if !asked.older_encryption_keys.is_empty() && store.older_encryption_keys() != asked.older_encryption_keys {
-            return Err(Error::invalid("pipe: the store is open with other older encryption keys than those asked"));
+            return Err(reasons::STORE_OPENED_OTHERWISE
+                .error("pipe: the store is open with other older encryption keys than those asked"));
         }
         #[cfg(feature = "metrics")]
         if asked.self_metrics.is_some() && !store.probe().listening() {
-            return Err(Error::invalid("pipe: the store is open without its own metrics, and asked for them"));
+            return Err(reasons::STORE_OPENED_OTHERWISE
+                .error("pipe: the store is open without its own metrics, and asked for them"));
         }
         if let Some(memory) = asked.memory
             && store.memory().limit() != memory
         {
             let opened = store.memory().limit();
-            return Err(Error::invalid(format!(
+            return Err(reasons::STORE_OPENED_OTHERWISE.error(format!(
                 "pipe: the store is open with a memory of {opened} bytes, and asked for {memory}: open it with \
                  {opened} or without memory"
             )));
@@ -389,18 +390,20 @@ fn join(dir: &Path, asked: Asked) -> Result<(Store, Option<Arc<TestClock>>)> {
             && store.max_series() != max_series
         {
             let opened = store.max_series();
-            return Err(Error::invalid(format!(
+            return Err(reasons::STORE_OPENED_OTHERWISE.error(format!(
                 "pipe: the store is open with max_series {opened}, and asked for {max_series}: open it with \
                  {opened} or without max_series"
             )));
         }
         #[cfg(feature = "replication")]
         if asked.node.is_some() && store.node().is_none() {
-            return Err(Error::invalid("pipe: the store is open as no node, and asked to be one"));
+            return Err(
+                reasons::STORE_OPENED_OTHERWISE.error("pipe: the store is open as no node, and asked to be one")
+            );
         }
         #[cfg(feature = "local")]
         if asked.cli && !store.serves_the_command_line() {
-            return Err(Error::invalid("pipe: the store is open without cli, and asked for it"));
+            return Err(reasons::STORE_OPENED_OTHERWISE.error("pipe: the store is open without cli, and asked for it"));
         }
         *pipes += 1;
         return Ok((store.clone(), clock.clone()));

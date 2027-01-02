@@ -67,17 +67,17 @@ async fn every_awaited_call_answers_as_its_blocking_twin_on_the_same_store() {
 
     let blocking = stats.blocking();
     let (query, twin) = (|| stats.query().name("cpu").since(HOUR), || blocking.query().name("cpu").since(HOUR));
-    assert_eq!(seen(&query().read().await.unwrap().series), seen(&twin().read().unwrap().series));
-    let odd = stats.query().name("odd").since(HOUR).read().await.unwrap().series;
-    assert_eq!(seen(&odd), seen(&blocking.query().name("odd").since(HOUR).read().unwrap().series), "bit for bit");
+    assert_eq!(seen(&query().read().await.unwrap().items), seen(&twin().read().unwrap().items));
+    let odd = stats.query().name("odd").since(HOUR).read().await.unwrap().items;
+    assert_eq!(seen(&odd), seen(&blocking.query().name("odd").since(HOUR).read().unwrap().items), "bit for bit");
     let every = || query().every(5 * MINUTE);
     assert_eq!(
-        every().aggregate(Op::Avg).await.unwrap().groups,
-        twin().every(5 * MINUTE).aggregate(Op::Avg).unwrap().groups
+        every().aggregate(Op::Avg).await.unwrap().items,
+        twin().every(5 * MINUTE).aggregate(Op::Avg).unwrap().items
     );
-    let passed = stats.query().name("odd").since(HOUR).skip_nan().aggregate(Op::Count).await.unwrap().groups;
+    let passed = stats.query().name("odd").since(HOUR).skip_nan().aggregate(Op::Count).await.unwrap().items;
     assert_eq!((passed[0].buckets[0].samples, passed[0].buckets[0].skipped), (1, 1), "its NaN passed over");
-    assert_eq!(passed, blocking.query().name("odd").since(HOUR).skip_nan().aggregate(Op::Count).unwrap().groups);
+    assert_eq!(passed, blocking.query().name("odd").since(HOUR).skip_nan().aggregate(Op::Count).unwrap().items);
     assert_eq!(query().latest().await.unwrap(), twin().latest().unwrap());
     assert_eq!(every().explain(Op::Avg).await.unwrap(), twin().every(5 * MINUTE).explain(Op::Avg).unwrap());
     assert_eq!(query().explain(None).await.unwrap(), twin().explain(None).unwrap());
@@ -110,7 +110,7 @@ async fn an_awaited_replace_writes_what_its_blocking_twin_writes_and_fails_as_it
     let cpu = |value: f64| Series::gauge("cpu").sample(now - 2 * MINUTE, value).sample(now - MINUTE, value + 1.0);
     stats.ingest(&[cpu(0.25)]).await.unwrap();
     stats.replace(&cpu(7.0), now - 2 * MINUTE..now).await.unwrap();
-    let read = stats.query().name("cpu").since(HOUR).read().await.unwrap().series;
+    let read = stats.query().name("cpu").since(HOUR).read().await.unwrap().items;
     assert_eq!(bits(&read[0]), bits(&cpu(7.0)));
     let refused = stats.replace(&Series::counter("cpu"), now - MINUTE..now).await.unwrap_err();
     let twin = stats.blocking().replace(&Series::counter("cpu"), now - MINUTE..now).unwrap_err();
@@ -148,8 +148,8 @@ fn a_query_is_checked_in_its_first_poll_where_since_becomes_its_start() {
     // before its poll, which the sample is older than.
     let made = stats.query().name("cpu").since(30 * MINUTE).read();
     f.pass(HOUR);
-    assert!(runtime().block_on(made).unwrap().series.is_empty());
-    assert_eq!(stats.blocking().query().name("cpu").since(2 * HOUR).read().unwrap().series.len(), 1);
+    assert!(runtime().block_on(made).unwrap().items.is_empty());
+    assert_eq!(stats.blocking().query().name("cpu").since(2 * HOUR).read().unwrap().items.len(), 1);
     f.store.close().unwrap();
 }
 
@@ -258,10 +258,10 @@ fn ingests_that_wait_for_memory_hold_no_thread_of_the_pool_and_commit_once_it_co
     wait_until(|| memory.waiting() == waiting, "ingests dropped after their first poll", "waited for memory");
     // More ingests wait than the pool has threads, and a read still finds one.
     let page = runtime().block_on(async { tokio::time::timeout(Duration::from_secs(5), stats.names().page()).await });
-    assert!(page.expect("a page of names ran on the pool").unwrap().names.is_empty(), "no ingest wrote yet");
+    assert!(page.expect("a page of names ran on the pool").unwrap().items.is_empty(), "no ingest wrote yet");
     drop(held);
     let blocking = stats.blocking();
-    let written = || blocking.query().name("cpu").since(HOUR).read().unwrap().series.len() == waiting;
+    let written = || blocking.query().name("cpu").since(HOUR).read().unwrap().items.len() == waiting;
     wait_until(written, "ingests dropped while they waited for memory", "committed");
     store.blocking().close().unwrap();
 }
@@ -287,7 +287,7 @@ fn the_samples_of_a_text_that_give_no_time_take_the_clock_at_the_first_poll_not_
     f.pass(MINUTE);
     free.wait();
     runtime().block_on(ingest).unwrap();
-    let read = stats.blocking().query().name("queue_length").since(HOUR).read().unwrap().series;
+    let read = stats.blocking().query().name("queue_length").since(HOUR).read().unwrap().items;
     assert_eq!(bits(&read[0]), [(crate::unix_millis(polled_at), 3f64.to_bits())]);
     f.store.close().unwrap();
 }
@@ -320,10 +320,10 @@ fn an_ingest_polled_once_commits_though_its_future_is_dropped_and_one_never_poll
         let _ = polled.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     }
     let blocking = stats.blocking();
-    let written = || !blocking.query().name("polled").since(HOUR).read().unwrap().series.is_empty();
+    let written = || !blocking.query().name("polled").since(HOUR).read().unwrap().items.is_empty();
     wait_until(written, "an ingest dropped after its first poll", "committed");
-    assert!(blocking.query().name("never").since(HOUR).read().unwrap().series.is_empty());
-    let names: Vec<String> = blocking.names().page().unwrap().names.into_iter().map(|info| info.name).collect();
+    assert!(blocking.query().name("never").since(HOUR).read().unwrap().items.is_empty());
+    let names: Vec<String> = blocking.names().page().unwrap().items.into_iter().map(|info| info.name).collect();
     assert_eq!(names, ["polled"], "the ingest never polled made no name");
     f.store.close().unwrap();
 }
@@ -346,7 +346,7 @@ async fn a_flush_awaited_writes_the_totals_on_the_stores_pool_never_on_the_threa
     tokio::spawn(stats.flush()).await.unwrap().unwrap();
     let read_on = read_on.lock().unwrap().clone();
     assert_eq!(read_on, [Some(crate::pool::THREAD.to_owned())], "the write of the totals ran on the pool");
-    let read = stats.query().name("http_requests_total").since(HOUR).read().await.unwrap().series;
+    let read = stats.query().name("http_requests_total").since(HOUR).read().await.unwrap().items;
     assert_eq!(read[0].samples().last().map(|sample| sample.value), Some(1.0));
     f.store.close().unwrap();
 }
@@ -364,7 +364,7 @@ queue_length -0
     stats.blocking().prometheus().label("instance", "blocking").ingest(text).unwrap();
     for name in ["http_requests_total", "queue_length"] {
         let read = |instance| stats.blocking().query().name(name).filter("instance", instance).since(HOUR).read();
-        let (awaited, blocking) = (read("awaited").unwrap().series, read("blocking").unwrap().series);
+        let (awaited, blocking) = (read("awaited").unwrap().items, read("blocking").unwrap().items);
         assert_eq!(awaited.len(), 1, "{name}");
         assert_eq!((awaited[0].kind(), bits(&awaited[0])), (blocking[0].kind(), bits(&blocking[0])), "{name}");
     }
@@ -395,8 +395,8 @@ async fn a_handle_crosses_from_the_blocking_api_and_fails_closed_once_its_store_
     let blocking = f.metrics();
     let stats = Metrics::from(blocking.clone());
     stats.ingest(&[Series::gauge("cpu").sample(f.now(), 0.5)]).await.unwrap();
-    let read = blocking.query().name("cpu").since(HOUR).read().unwrap().series;
-    assert_eq!(seen(&read), seen(&stats.query().name("cpu").since(HOUR).read().await.unwrap().series));
+    let read = blocking.query().name("cpu").since(HOUR).read().unwrap().items;
+    assert_eq!(seen(&read), seen(&stats.query().name("cpu").since(HOUR).read().await.unwrap().items));
 
     Store::from(f.store.clone()).close().await.unwrap();
     let closed = stats.ingest(&[Series::gauge("cpu").sample(f.now(), 0.7)]).await.unwrap_err();
@@ -448,14 +448,14 @@ async fn an_awaited_page_walks_on_as_a_stream_as_its_blocking_twin_walks() {
     assert_eq!(seen(&walked), seen(&blocking));
     assert_eq!(walked.iter().map(|series| series.samples().len()).sum::<usize>(), 1000);
     let groups = query().every(MINUTE).by(&["host"]).limit(3).aggregate(Op::Avg).await.unwrap();
-    assert!(groups.groups[0].more, "a page cuts the group");
+    assert!(groups.items[0].more, "a page cuts the group");
     let mut walk = groups.all();
     let mut joined = Vec::new();
     while let Some(group) = std::future::poll_fn(|context| Pin::new(&mut walk).poll_next(context)).await {
         joined.push(group.unwrap());
     }
     let once = stats.query().name("paged").since(HOUR).every(MINUTE).by(&["host"]).aggregate(Op::Avg).await.unwrap();
-    assert_eq!(joined, once.groups, "each group once, whole");
+    assert_eq!(joined, once.items, "each group once, whole");
 }
 
 // contract: MET-34
@@ -471,13 +471,13 @@ async fn awaited_pages_of_a_comparisons_groups_walk_on_as_a_stream() {
     let query = || stats.query().name("rtt").limit(2);
     let compare = || query().by(&["host"]).compare(Op::Avg, HOUR).against(3 * HOUR);
     let page = compare().groups().await.unwrap();
-    assert_eq!(page.groups.len(), 2);
+    assert_eq!(page.items.len(), 2);
     let mut walk = page.all();
     let mut groups = Vec::new();
     while let Some(group) = std::future::poll_fn(|context| Pin::new(&mut walk).poll_next(context)).await {
         groups.push(group.unwrap());
     }
     let whole = stats.blocking().query().name("rtt").by(&["host"]).compare(Op::Avg, HOUR).against(3 * HOUR);
-    assert_eq!(groups, whole.groups().unwrap().groups);
+    assert_eq!(groups, whole.groups().unwrap().items);
     assert_eq!((groups[0].value, groups[0].usual, groups[0].ratio), (Some(2.0), Some(1.0), Some(2.0)));
 }

@@ -260,7 +260,7 @@ func binOf(value float64) string {
 
 // instrumentsOf is the store's instruments, made the first time.
 func instrumentsOf(store *tinystore.Store) *instruments {
-	held := store.CoreHome().Store
+	held := core.HomeIn(store).Store
 	return held.Kept("metrics.instruments", func() any { return newInstruments(held) }).(*instruments)
 }
 

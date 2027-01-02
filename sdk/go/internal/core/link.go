@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -114,6 +115,63 @@ type Link struct {
 	// waiting is what the dial under way waits for, which a caller who gives
 	// up on it is told
 	waiting string
+	// watching is what each connection's calls are told to, and what stops
+	// telling it on the one there now
+	watching []*watch
+}
+
+type watch struct {
+	make func(*Connection) Watcher
+	stop func()
+}
+
+// Watch tells a watcher make makes for each connection of its calls, this
+// one's from now on and those dialled later, until what it gives is called.
+func (l *Link) Watch(make func(*Connection) Watcher) (stop func()) {
+	current := l.ready()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := &watch{make: make, stop: func() {}}
+	if current != nil {
+		w.stop = current.Session.Watch(make(current))
+	}
+	l.watching = append(l.watching, w)
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		w.stop()
+		l.watching = slices.DeleteFunc(l.watching, func(each *watch) bool { return each == w })
+	}
+}
+
+// watched has a connection just dialled told to every watcher, before any
+// caller has it, so that its first call is seen.
+func (l *Link) watched(c *Connection) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, w := range l.watching {
+		w.stop = c.Session.Watch(w.make(c))
+	}
+}
+
+// ready is the connection a call goes on, when one is there to take it
+// without waiting; nil otherwise.
+func (l *Link) ready() *Connection {
+	l.mu.Lock()
+	current := l.current
+	l.mu.Unlock()
+	if current == nil {
+		return nil
+	}
+	select {
+	case <-current.done:
+	default:
+		return nil
+	}
+	if c := current.connection; current.err == nil && c.Session.Ended() == nil && !c.Session.GoingAway() {
+		return c
+	}
+	return nil
 }
 
 type dialling struct {
@@ -168,7 +226,7 @@ func (l *Link) Connection(ctx context.Context) (*Connection, error) {
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
-			return nil, Errorf(Closed, "the store is closed")
+			return nil, Mistake(ReasonStoreClosed, "the store is closed")
 		}
 		current := l.current
 		if current == nil {
@@ -181,6 +239,9 @@ func (l *Link) Connection(ctx context.Context) (*Connection, error) {
 			l.mu.Unlock()
 			go func() {
 				current.connection, current.err = l.dial(dial)
+				if current.err == nil {
+					l.watched(current.connection)
+				}
 				close(current.done)
 			}()
 		} else {
@@ -203,7 +264,7 @@ func (l *Link) Connection(ctx context.Context) (*Connection, error) {
 		// a dial the close stopped failed with its context's cancel, which
 		// is no caller's: what every caller waiting sees is the close
 		if closed {
-			return nil, Errorf(Closed, "the store is closed")
+			return nil, Mistake(ReasonStoreClosed, "the store is closed")
 		}
 		if current.err != nil {
 			return nil, current.err
@@ -247,8 +308,7 @@ func goesAgain(err error, idempotence Idempotence) (bool, error) {
 		if !sent || idempotence == Reading {
 			return true, err
 		}
-		return false, Wrap(OutcomeUnknown, err,
-			"the connection was lost with the write in flight; read what it wrote before writing again")
+		return false, MistakeFrom(ReasonStoreOutcomeUnknown, err, "the connection was lost with the write in flight")
 	}
 	if KindOf(err) == Unavailable {
 		return true, err

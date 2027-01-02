@@ -300,7 +300,9 @@ Changes live settings: the ones `change` changes are kept in kv.db,
 go over every layer until they are reset, and reach every handle of
 the config before this returns. All of them are kept or none is, and
 another change made meanwhile stays: `change` runs again on the
-settings it made, so `|s| s.rps += 1` racing another counts both.
+settings it made, a moment later, so `|s| s.rps += 1` racing another
+counts both. It is `conflict` only once others came first for 30
+seconds.
 
 ### Config.if_version
 
@@ -678,8 +680,8 @@ pub fn update(
 Changes live settings as `crate::config::Config::update` does: kept
 in kv.db over every layer until they are reset, and seen by every
 handle of the config before the future answers. Another change made
-meanwhile stays: `change` runs again on the settings it made, eight
-tries at most.
+meanwhile stays: `change` waits a moment, on no thread, and runs again
+on the settings it made, as the blocking one does.
 
 `change` and the config's `validate` run in a poll, on the thread that
 polls the future, and the commit on the store's pool. The poll after

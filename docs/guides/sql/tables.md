@@ -315,7 +315,8 @@ does, gives its rows as `all` does too. In async Rust, `each()` is a
 `Stream`. Stop a walk by breaking out of the loop: it stops its read and
 gives its reader back (contract SQL-13). A walk left half read and still
 held keeps its snapshot, so closing the store waits for it, 5 seconds at
-most.
+most. In Python, closing the store ends such a walk at once, and the next row
+you ask for fails `closed`.
 
 ## Columns, groups and joins
 
@@ -373,6 +374,10 @@ let totals = orders
 chooses can never be SQL. To order by an expression, pass a piece of SQL:
 `orderBy(sql`lower(email)`)` (`order_by_sql` in Rust).
 
+`join` takes a table's name, or its handle. By the name it reads every row, also
+the [deleted ones](deleted-and-versions.md). By the handle it reads the rows
+that the handle shows.
+
 ## Update and delete
 
 ```ts
@@ -415,6 +420,8 @@ the same steps (contract SQL-10).
 ## See also
 
 - [SQL](README.md): the engine's overview.
+- [Rows that somebody may see](visible.md): a table that reads nothing until you
+  say who asks.
 - [Deleted rows and versions](deleted-and-versions.md): a table that hides
   deleted rows and rejects edits made from an old version.
 - [Rows that include rows](include.md): each row with the rows of another

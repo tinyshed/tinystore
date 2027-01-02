@@ -19,8 +19,15 @@ fn database() -> (Store, Database, tempfile::TempDir) {
     (store, db, dir)
 }
 
-fn column(name: &str, declared: Option<&str>) -> Column {
-    Column { name: name.to_owned(), declared: declared.map(str::to_owned) }
+/// An expression's column: no table's, and whether null as `nullable` says.
+fn expression(name: &str, nullable: Option<bool>) -> Column {
+    Column { name: name.to_owned(), declared: None, nullable, table: None, column: None }
+}
+
+/// The column `column` of `notes`, which the statement calls `name`.
+fn of_notes(name: &str, declared: Option<&str>, nullable: bool, column: &str) -> Column {
+    let (table, column) = (Some("notes".to_owned()), Some(column.to_owned()));
+    Column { name: name.to_owned(), declared: declared.map(str::to_owned), nullable: Some(nullable), table, column }
 }
 
 // contract: SQL-16
@@ -33,11 +40,11 @@ fn a_statement_that_answers_no_row_still_names_its_columns_in_its_order_with_the
     assert_eq!(
         described,
         [
-            column("done", Some("INTEGER")),
-            column("heading", Some("varchar(80)")),
-            column("id", Some("INTEGER")),
-            column("body", None),
-            column("size", None),
+            of_notes("done", Some("INTEGER"), false, "done"),
+            of_notes("heading", Some("varchar(80)"), false, "title"),
+            of_notes("id", Some("INTEGER"), false, "id"),
+            of_notes("body", None, true, "body"),
+            expression("size", Some(false)),
         ]
     );
     assert!(db.all::<IgnoredAny>(sql!(statement, 1)).unwrap().is_empty(), "the table holds no row");
@@ -50,7 +57,7 @@ fn describing_runs_nothing_of_the_statement() {
     // SQLite fails this only as it runs: the absolute value of the least i64
     let overflows = "select abs(-9223372036854775807 - 1) as overflow";
     assert_eq!(db.all::<IgnoredAny>(overflows).unwrap_err().kind(), ErrorKind::Invalid);
-    assert_eq!(db.describe(overflows).unwrap(), [column("overflow", None)]);
+    assert_eq!(db.describe(overflows).unwrap(), [expression("overflow", None)]);
 }
 
 #[test]
@@ -81,5 +88,5 @@ fn a_reader_describes_a_table_as_the_writer_changed_it_since() {
     assert_eq!(db.describe("select * from notes").unwrap().len(), 4);
     db.exec("alter table notes add column due text").unwrap();
     let described = db.describe("select * from notes").unwrap();
-    assert_eq!(described.last(), Some(&column("due", Some("TEXT"))));
+    assert_eq!(described.last(), Some(&of_notes("due", Some("TEXT"), true, "due")));
 }

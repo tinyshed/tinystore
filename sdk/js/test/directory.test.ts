@@ -59,7 +59,7 @@ for (const way of ways) {
 			expect(film.contentType).toBe('application/octet-stream')
 			expect(await film.text()).toBe('spice must flow')
 			expect(await film.slice(6, 10).text()).toBe('must')
-			expect((await directory.folder('Dune (2021)').list()).files.map(file => file.path)).toEqual([
+			expect((await directory.folder('Dune (2021)').list()).items.map(file => file.path)).toEqual([
 				'Dune.mkv',
 			])
 			expect(await directory.head('Heat.mkv')).toMatchObject({ size: 4 })

@@ -3,7 +3,10 @@
 // around names, and nothing else. It runs in this process; the server sees
 // the text and the values, as it would a statement written by hand.
 
-import { ConflictError, CorruptError, InvalidError } from './errors.ts'
+import { ConflictError, CorruptError, InvalidError, mistake } from './errors.ts'
+import { type Page, paged } from './handles.ts'
+import { Live } from './live.ts'
+import { checkOptions, named } from './options.ts'
 import { check, type StandardSchemaV1 } from './schema.ts'
 import {
 	type Condition,
@@ -11,22 +14,30 @@ import {
 	checked,
 	conditionOf,
 	type Done,
-	type Embeddable,
 	grouped,
 	identOf,
 	joinedWith,
 	type Keeping,
+	live,
 	type Ordered,
 	placeholders,
 	type Row,
 	type Runner,
+	ruled,
 	Sql,
 	type SqlArg,
 	type SqlValue,
+	tracks,
 	type Unit,
 	walk,
 } from './sql.ts'
 import { type Duration, ms } from './time.ts'
+
+/** The same table read and written by another runner. */
+export const inside: unique symbol = Symbol('inside')
+
+/** What reads and writes a table: its database, or a transaction of it. */
+export const runnerOf: unique symbol = Symbol('runnerOf')
 
 /** How a column SQLite keeps otherwise reads in JavaScript. */
 export type ColumnType = 'bool' | 'time' | 'json' | 'bigint'
@@ -40,6 +51,8 @@ export interface Mark {
 	column: string
 	unit?: Unit | undefined
 }
+
+const markNames = named<Mark>({ column: true, unit: true })
 
 /**
  * Where a table's handle keeps the past versions of its rows, and how many:
@@ -66,6 +79,8 @@ export interface History {
 	 */
 	by?: string | undefined
 }
+
+const historyNames = named<History>({ table: true, keep: true, merge: true, by: true })
 
 /** A past version of a row: the row as it was, its version with it, and when an edit replaced it. */
 export interface Past<T> {
@@ -97,10 +112,63 @@ export interface TableOptions {
 	 * of the handle changed it, which `history` reads: an update, a delete
 	 * that marks, a restore and an upsert's update keep the rows they change
 	 * in the same write, both or neither, and a row deleted for good takes
-	 * its history with it. It needs `version`. SQL by hand, a batch and a
-	 * mirror keep nothing
+	 * its history with it. It needs `version`. Once the table is opened so,
+	 * SQL by hand, a batch, a mirror and a trigger of this store keep the rows
+	 * they change too: a write that leaves the version as it was has it
+	 * raised, and one that does not set `by` leaves it null where it may be
 	 */
 	history?: History
+	/** a rule of who sees the table's rows makes it a `VisibleTable`: see `VisibleOptions` */
+	visible?: undefined
+}
+
+const tableNames = named<TableOptions>({
+	types: true,
+	schema: true,
+	version: true,
+	visible: true,
+	deleted: markNames,
+	history: historyNames,
+})
+
+/** How a table opens some of whose rows only some may see. */
+export interface VisibleOptions<W> extends Omit<TableOptions, 'visible'> {
+	/**
+	 * the rule of who sees which rows, a condition written for who asks: a
+	 * piece of SQL, or equal values. Every query and write of `for(viewer)`
+	 * keeps to it, and so does a join, an include and the history of that
+	 * handle. It names the table's columns plainly, or by the table's own name,
+	 * `pages.book`, where a subquery of its own needs it. One that gives
+	 * nothing is InvalidError, and never every row: a rule that shows every
+	 * row is `` sql`1` ``. SQL by hand is not rewritten
+	 */
+	visible: (who: W) => Condition
+}
+
+/**
+ * A table some of whose rows only some may see, from `db.table` with the
+ * `visible` option. It reads and writes nothing until it is told who asks:
+ * its queries are `for(viewer)`'s, or `unscoped()`'s.
+ *
+ *     const pages = db.table<Page, Viewer>('pages', {
+ *       deleted: 'deleted_at',
+ *       visible: who => (who.editor ? sql`1` : sql`opens_at is null or opens_at <= ${Date.now()}`),
+ *     })
+ *     await pages.for(viewer).where({ book }).all()
+ */
+export interface VisibleTable<T, W> {
+	readonly name: string
+	/**
+	 * The table as `who` sees it. A row they may not see is not there: no
+	 * query finds or counts it, and an update, a delete, a restore, a purge
+	 * and an upsert's update leave it as it is. An insert is not asked about:
+	 * it changes no row that is there, and gives back the row it wrote, one
+	 * `who` may not see among them. The rule is asked here, once, a time in it
+	 * too: make a handle for each request.
+	 */
+	for(who: W): Table<T>
+	/** The table with every row, whoever may see it: a job's, an export's, an administrator's. */
+	unscoped(): Table<T>
 }
 
 /** An edit made from the version a program saw: every row the where names must be at it. */
@@ -108,6 +176,8 @@ export interface EditOptions {
 	/** the version every row must be at, or nothing is written and the call fails ConflictError */
 	ifVersion?: number
 }
+
+const editNames = named<EditOptions>({ ifVersion: true })
 
 /** What an upsert does when the row's key is taken. */
 export interface UpsertOptions<T> {
@@ -119,11 +189,12 @@ export interface UpsertOptions<T> {
 	where?: Condition | undefined
 }
 
-/** A page of a query's rows, and the cursor that reads the next; none when no row follows it. */
-export interface RowPage<T> {
-	rows: T[]
-	next?: string
-}
+const upsertNames = named<UpsertOptions<unknown>>({ conflict: true, update: true, where: true })
+
+const listNames = named<{ limit: number; after: string }>({ limit: true, after: true })
+
+// a restore and a purge take no options: an `ifVersion` they let pass would guard nothing
+const noNames = named<Record<never, never>>({})
 
 type Direction = 'asc' | 'desc'
 
@@ -136,11 +207,18 @@ interface Kept {
 	bare: boolean
 }
 
+/** A table a query joins, with what its handle keeps its rows to, and on what. */
+interface Join {
+	kind: 'join' | 'left join'
+	table: Parts
+	on: Sql
+}
+
 interface Parts {
 	table: string
 	alias?: string | undefined
 	select?: Sql | undefined
-	joins: Sql[]
+	joins: Join[]
 	conditions: Kept[]
 	groups: string[]
 	having: Kept[]
@@ -151,6 +229,10 @@ interface Parts {
 	/** the column that marks a deleted row, and which rows the query shows */
 	deleted?: string | undefined
 	sees: Sees
+	/** the condition that shows the rows somebody may see, of a table with a rule asked for them */
+	rule?: Kept | undefined
+	/** why the query reads nothing: its table has a rule, and nobody said who asks */
+	unasked?: string | undefined
 }
 
 /** A query whose rows each row of another holds as a list under a name. */
@@ -185,7 +267,7 @@ interface Source {
  *       .limit(50)
  *       .all()
  */
-export class Query<T = Row> implements Embeddable {
+export class Query<T = Row> {
 	readonly #source: Source
 	readonly #parts: Parts
 
@@ -224,6 +306,7 @@ export class Query<T = Row> implements Embeddable {
 	include<N extends string, C>(name: N, query: Query<C>): Query<T & Record<N, C[]>> {
 		const describe = `the included ${JSON.stringify(name)}`
 		const parts = query.parts
+		refuseUnasked(parts)
 		if (parts.select === undefined) {
 			throw new InvalidError(`${describe}: it names its columns with select('p.id, p.title')`)
 		}
@@ -249,13 +332,19 @@ export class Query<T = Row> implements Embeddable {
 		})
 	}
 
-	/** Joins a table, `'users as u'`, on a condition as SQL text or a piece of SQL. */
-	join(table: string, on: string | Sql): Query<T> {
+	/**
+	 * Joins a table on a condition as SQL text or a piece of SQL: by its name,
+	 * `'users as u'`, which reads every row of it, or by its handle,
+	 * `pages.for(viewer)`, which reads the rows the handle shows. A table with
+	 * a rule of who sees its rows is joined by its handle, and InvalidError
+	 * by its name.
+	 */
+	join<C>(table: string | Query<C>, on: string | Sql): Query<T> {
 		return this.#joined('join', table, on)
 	}
 
 	/** Joins a table whose columns may be null where no row of it meets the condition. */
-	leftJoin(table: string, on: string | Sql): Query<T> {
+	leftJoin<C>(table: string | Query<C>, on: string | Sql): Query<T> {
 		return this.#joined('left join', table, on)
 	}
 
@@ -298,7 +387,10 @@ export class Query<T = Row> implements Embeddable {
 		return { text: rendered.text, values: [...rendered.values] }
 	}
 
-	/** The query inside another piece of SQL: a subquery, in parentheses. */
+	/**
+	 * The query inside another piece of SQL: a subquery, in parentheses.
+	 * @internal
+	 */
 	embedded(): Sql {
 		const rendered = render(this.#parts)
 		return new Sql(`(${rendered.text})`, rendered.values)
@@ -317,6 +409,33 @@ export class Query<T = Row> implements Embeddable {
 	async scalar<V = SqlValue>(): Promise<V> {
 		const answered = await this.#source.runner.rows(render(this.#parts), 'scalar')
 		return answered.rows[0]?.[0] as V
+	}
+
+	/**
+	 * The query as one whose answer can be asked about later, as `db.live`
+	 * makes one: its rows read as this query's, and its `changes` tell them
+	 * apart by the table's primary key, which the select names.
+	 *
+	 *     for await (const change of pages.where({ space }).live().changes()) send(change)
+	 */
+	live(): Live<T> {
+		const link = this.#source.runner[live]?.()
+		if (link === undefined) {
+			throw this.refusal(
+				'a live query of a transaction, which ends with it: make it of the database',
+			)
+		}
+		const types = this.#source.types
+		return new Live<T>(link, render(this.#parts), {
+			rows: (columns, rows) => this.#rows(columns, rows),
+			key: (columns, key) =>
+				key.map((value, at) => {
+					const column = columns[at] ?? ''
+					const type = types[column]
+					return type === undefined ? value : typedOf(value, type, column)
+				}),
+			table: this.#parts.table,
+		})
 	}
 
 	/** Every row the conditions match, without the order and the limit. */
@@ -365,14 +484,15 @@ export class Query<T = Row> implements Embeddable {
 	 * or hides a row whatever is written between two pages; an order whose
 	 * last column rows share still gives every row once, as long as none of
 	 * those rows is written between the pages. `next` reads the next page, and
-	 * only of this query; it is undefined when no row follows the page.
+	 * only of this query; it is absent when no row follows the page.
 	 *
 	 *     const first = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50 })
 	 *     const second = await orders.orderBy('created_at', 'desc').orderBy('id', 'desc').list({ limit: 50, after: first.next })
 	 */
 	async list(
 		options: { limit?: number | undefined; after?: string | undefined } = {},
-	): Promise<RowPage<T>> {
+	): Promise<Page<T>> {
+		checkOptions(`table ${this.#parts.table}: list`, options, listNames)
 		const order = this.#parts.order
 		if (order.length === 0 || order.some(each => each.column === undefined)) {
 			throw new InvalidError(
@@ -387,7 +507,7 @@ export class Query<T = Row> implements Embeddable {
 			)
 		}
 		const limit = whole(options.limit ?? 100, 'a page limit')
-		const digest = digestOf(render(this.#parts))
+		const digest = digestOf(render(withoutRules(this.#parts)))
 		// One row more than the page's: whether it shares the last row's order
 		// says where the next page starts.
 		let parts: Parts = { ...this.#parts, limit: limit > 0 ? limit + 1 : 0 }
@@ -405,7 +525,7 @@ export class Query<T = Row> implements Embeddable {
 		const answered = await this.#source.runner.rows(render(parts), 'all')
 		const next = nextCursor(order, answered, limit, after)
 		const rows = await this.#rows(answered.columns, answered.rows.slice(0, limit))
-		return next === undefined ? { rows } : { rows, next: cursorText(next, digest) }
+		return paged(rows, next === undefined ? undefined : cursorText(next, digest), 'RowPage')
 	}
 
 	/** SQLite's plan for the query, a line a step. */
@@ -431,6 +551,7 @@ export class Query<T = Row> implements Embeddable {
 		values: { [K in keyof T]?: T[K] | Sql } & Record<string, unknown>,
 		options: EditOptions = {},
 	): Promise<Done> {
+		checkOptions(`table ${this.#parts.table}: update`, options, editNames)
 		this.#refuseEveryRow('an update')
 		const names = Object.keys(values)
 		if (names.length === 0) {
@@ -463,6 +584,7 @@ export class Query<T = Row> implements Embeddable {
 	 * version; `ifVersion` is update's.
 	 */
 	async delete(options: EditOptions = {}): Promise<Done> {
+		checkOptions(`table ${this.#parts.table}: delete`, options, editNames)
 		this.#refuseEveryRow('a delete')
 		const deleted = this.#parts.deleted
 		if (deleted === undefined) {
@@ -471,7 +593,7 @@ export class Query<T = Row> implements Embeddable {
 					"ifVersion on a delete is a mark's: open the table with a deleted column",
 				)
 			}
-			return this.#deleteForGood(this.#parts.conditions)
+			return this.#deleteForGood()
 		}
 		const marking = { now: this.#source.unit, merges: false }
 		return this.#edit([`${identOf(deleted)} = ?`], [], 'live', options.ifVersion, marking)
@@ -492,7 +614,9 @@ export class Query<T = Row> implements Embeddable {
 	 * the handle shows, and says how many came back; a versioned table's
 	 * version goes up by one.
 	 */
-	async restore(): Promise<Done> {
+	async restore(): Promise<Done>
+	async restore(options?: object): Promise<Done> {
+		checkOptions(`table ${this.#parts.table}: restore`, options, noNames)
 		this.#refuseEveryRow('a restore')
 		const deleted = this.#parts.deleted
 		if (deleted === undefined) {
@@ -511,21 +635,24 @@ export class Query<T = Row> implements Embeddable {
 	 *
 	 *     await tasks.deletedOnly().where`deleted_at < ${monthAgo}`.purge()
 	 */
-	async purge(): Promise<Done> {
+	async purge(): Promise<Done>
+	async purge(options?: object): Promise<Done> {
+		checkOptions(`table ${this.#parts.table}: purge`, options, noNames)
 		this.#refuseEveryRow('a purge')
 		if (this.#parts.sees === 'live') {
 			throw this.refusal(
 				'a purge deletes for good, and only what deletedOnly() or withDeleted() shows: ask one first',
 			)
 		}
-		return this.#deleteForGood(
-			withMark(this.#parts.conditions, markOf(this.#parts, this.#parts.sees)),
-		)
+		return this.#deleteForGood()
 	}
 
-	/** Deletes the rows the conditions match from the file, their history with them. */
-	#deleteForGood(conditions: readonly Kept[]): Promise<Done> {
-		const where = conditionsText(conditions)
+	/** Deletes the rows the conditions match, of those the handle shows, from the file, their history with them. */
+	#deleteForGood(): Promise<Done> {
+		const where = conditionsText([
+			...this.#parts.conditions,
+			...shown(this.#parts, this.#parts.sees),
+		])
 		const statement = new Sql(
 			`delete from ${tableName(this.#parts)} where ${where.text}`,
 			where.values,
@@ -624,7 +751,7 @@ export class Query<T = Row> implements Embeddable {
 			sets.push(`${version} = ${version} + 1`)
 		}
 		const table = tableName(this.#parts)
-		const named = withMark(this.#parts.conditions, markOf(this.#parts, sees))
+		const named = [...this.#parts.conditions, ...shown(this.#parts, sees)]
 		const runner = this.#source.runner
 		const updating = (conditions: readonly Kept[]): Sql => {
 			const where = conditionsText(conditions)
@@ -664,34 +791,43 @@ export class Query<T = Row> implements Embeddable {
 		return runner.tx === undefined ? edit(runner) : runner.tx(edit)
 	}
 
-	#joined(kind: string, table: string, on: string | Sql): Query<T> {
+	#joined<C>(kind: Join['kind'], table: string | Query<C>, on: string | Sql): Query<T> {
 		const condition = checked(typeof on === 'string' ? new Sql(on, []) : on)
-		const ref = tableRef(table)
-		const join = new Sql(`${kind} ${ref.text} on ${condition.text}`, condition.values)
-		return this.#with({ joins: [...this.#parts.joins, join] })
+		const joined = typeof table === 'string' ? this.#named(table) : table.parts
+		refuseUnasked(joined)
+		if (joined.conditions.length > 0 || joined.joins.length > 0 || isShaped(joined)) {
+			throw new InvalidError(
+				`a join of ${joined.table} with a query's steps: say them in the query that joins it`,
+			)
+		}
+		return this.#with({ joins: [...this.#parts.joins, { kind, table: joined, on: condition }] })
+	}
+
+	/** A table a join names: refused when a handle gave it a rule, which a name alone would read past. */
+	#named(table: string): Parts {
+		const { name, alias } = tableRef(table)
+		if (this.#source.runner[ruled]?.has(knownAs(name))) {
+			throw mistake(
+				'sql/no-viewer',
+				`a join of ${name} by its name, which would read the rows its rule hides`,
+			)
+		}
+		return emptyParts(name, alias)
 	}
 
 	/** Refuses an update or a delete of every row, which SQL says plainly. */
 	#refuseEveryRow(what: string): void {
+		refuseUnasked(this.#parts)
 		const conditions = this.#parts.conditions.filter(each => each.piece.text !== '1')
 		if (conditions.length === 0) {
-			throw new InvalidError(`${what} without a condition: every row is said in SQL, delete from …`)
+			throw mistake('sql/no-condition', `${what} without a condition`)
 		}
 		if (this.#parts.joins.length > 0) {
 			throw new InvalidError(`${what} of a join: write it in SQL`)
 		}
 		// SQLite's update and delete take none of these: limit(10).delete()
 		// would delete every row the conditions match.
-		const parts = this.#parts
-		const shaped =
-			parts.limit !== undefined ||
-			parts.offset !== undefined ||
-			parts.order.length > 0 ||
-			parts.groups.length > 0 ||
-			parts.having.length > 0 ||
-			parts.select !== undefined ||
-			parts.includes.length > 0
-		if (shaped) {
+		if (isShaped(this.#parts)) {
 			throw new InvalidError(
 				`${what} with a limit, offset, order, group, select or include: narrow it by conditions, or write it in SQL`,
 			)
@@ -707,9 +843,10 @@ export class Query<T = Row> implements Embeddable {
  */
 export class Table<T = Row> extends Query<T> {
 	readonly name: string
+	readonly #opened: Opened
 
 	/** Tables come from `db.table` and `tx.table`. */
-	constructor(runner: Runner, name: string, options: TableOptions = {}) {
+	constructor(runner: Runner, name: string, options: TableOptions = {}, rule: Rule = {}) {
 		const ref = tableRef(name)
 		const deleted = markOption(options.deleted, "a table's deleted option")
 		const version = columnOf(options.version, 'version')
@@ -726,9 +863,27 @@ export class Table<T = Row> extends Query<T> {
 					refusal: why => refusalOf(runner, ref.name, why),
 				}),
 			},
-			{ ...emptyParts(ref.name, ref.alias), deleted: deleted?.column },
+			{ ...emptyParts(ref.name, ref.alias), deleted: deleted?.column, ...rule },
 		)
 		this.name = ref.name
+		this.#opened = { name, options, rule }
+		if (version !== undefined) {
+			runner[tracks]?.({ table: ref.name, version, history: this.source.history })
+		}
+	}
+
+	/**
+	 * The table as `runner` reads and writes it, with everything it was opened with: a transaction takes it in so.
+	 * @internal
+	 */
+	[inside](runner: Runner): Table<T> {
+		const { name, options, rule } = this.#opened
+		return new Table<T>(runner, name, options, rule)
+	}
+
+	/** @internal */
+	get [runnerOf](): Runner {
+		return this.source.runner
 	}
 
 	/**
@@ -739,6 +894,7 @@ export class Table<T = Row> extends Query<T> {
 	insert(row: Partial<T>): Promise<T>
 	insert(rows: readonly Partial<T>[]): Promise<T[]>
 	async insert(given: Partial<T> | readonly Partial<T>[]): Promise<T | T[]> {
+		refuseUnasked(this.parts)
 		const rows = Array.isArray(given) ? (given as readonly Partial<T>[]) : [given as Partial<T>]
 		if (rows.length === 0) {
 			return []
@@ -767,6 +923,8 @@ export class Table<T = Row> extends Query<T> {
 		given: Partial<T> | readonly Partial<T>[],
 		options: UpsertOptions<T>,
 	): Promise<T | undefined | T[]> {
+		refuseUnasked(this.parts)
+		checkOptions(`table ${this.name}: upsert`, options, upsertNames)
 		// checked before anything is read of them: a caller without types may leave either out
 		if (options?.conflict === undefined || options.conflict.length === 0) {
 			throw new InvalidError('an upsert names its conflict columns, the key')
@@ -799,9 +957,13 @@ export class Table<T = Row> extends Query<T> {
 		const sets = named.join(', ')
 		let text = `${insert.text} on conflict (${conflict.join(', ')}) do update set ${sets}`
 		const values = [...insert.values]
-		if (options.where !== undefined) {
-			// in an upsert's update, a column is the row's that holds the key
-			const where = checked(conditionOf(options.where))
+		// in an upsert's update, a column is the row's that holds the key
+		const conditions = [
+			...(options.where === undefined ? [] : [keptOf(options.where)]),
+			...(this.parts.rule === undefined ? [] : [this.parts.rule]),
+		]
+		if (conditions.length > 0) {
+			const where = conditionsText(conditions)
 			text += ` where ${where.text}`
 			values.push(...where.values)
 		}
@@ -824,6 +986,7 @@ export class Table<T = Row> extends Query<T> {
 	 *     for (const { row, at } of await tasks.history(1)) console.log(at, row.title)
 	 */
 	async history(...key: SqlArg[]): Promise<Past<T>[]> {
+		refuseUnasked(this.parts)
 		const { runner, history } = this.source
 		if (history === undefined) {
 			throw this.refusal(
@@ -845,8 +1008,8 @@ export class Table<T = Row> extends Query<T> {
 			)
 		}
 		const row = columns.map(column => `${wholeIdentOf(column)} = ?`).join(' and ')
-		const text = `select * from ${wholeIdentOf(history.history)} where ${row} order by ${wholeIdentOf(history.version)} desc`
-		return this.#past(await runner.rows(new Sql(text, values), 'all'))
+		const past = pastSql(this.parts, history, new Sql(row, values, true))
+		return this.#past(await runner.rows(past, 'all'))
 	}
 
 	/** The past versions a history's rows hold, each with when it was replaced. */
@@ -898,6 +1061,130 @@ export class Table<T = Row> extends Query<T> {
 		}
 		return read
 	}
+}
+
+/** A rule as a table's parts hold it: asked for somebody, for nobody yet, or, on a table with none, neither. */
+type Rule = Pick<Parts, 'rule' | 'unasked'>
+
+/** What a table was opened with, which opens it again inside a transaction. */
+interface Opened {
+	name: string
+	options: TableOptions
+	rule: Rule
+}
+
+/** A table `db.table` and `tx.table` open: one that waits to be told who asks, when its options have a rule. */
+export function openTable(
+	runner: Runner,
+	name: string,
+	options: TableOptions | VisibleOptions<unknown> = {},
+): Table<unknown> {
+	checkOptions(`${runner.label}: table ${name}`, options, tableNames)
+	return options.visible === undefined
+		? new Table(runner, name, options)
+		: new RuledTable(runner, name, options)
+}
+
+/**
+ * A table with a rule of who sees its rows, as JavaScript holds it: a table
+ * whose every call is refused, so that a program without types is told what
+ * one with them does not compile.
+ */
+class RuledTable<T, W> extends Table<T> implements VisibleTable<T, W> {
+	readonly #reference: string
+	readonly #options: VisibleOptions<W>
+
+	constructor(runner: Runner, name: string, options: VisibleOptions<W>) {
+		const { name: table } = tableRef(name)
+		if (typeof options.visible !== 'function') {
+			throw refusalOf(runner, table, 'the visible option is a function of who asks')
+		}
+		super(runner, name, unruled(options), {
+			unasked: `${runner.label}: table ${table}: it is read for somebody, and nobody was named`,
+		})
+		this.#reference = name
+		this.#options = options
+		runner[ruled]?.add(knownAs(table))
+	}
+
+	for(who: W): Table<T> {
+		const given = this.#options.visible(who)
+		if (isNothing(given)) {
+			throw this.refusal(
+				'its rule of who sees its rows: it gave no SQL: a rule that shows every row is sql`1`',
+			)
+		}
+		const rule = keptOf(given)
+		return new Table<T>(this.source.runner, this.#reference, unruled(this.#options), { rule })
+	}
+
+	unscoped(): Table<T> {
+		return new Table<T>(this.source.runner, this.#reference, unruled(this.#options))
+	}
+
+	override [inside](runner: Runner): RuledTable<T, W> {
+		return new RuledTable<T, W>(runner, this.#reference, this.#options)
+	}
+}
+
+function unruled<W>({ visible: _, ...options }: VisibleOptions<W>): TableOptions {
+	return options
+}
+
+/** Whether a rule gave no condition: nothing at all, a promise of one, no column or an empty text. */
+function isNothing(given: Condition | undefined | null): boolean {
+	if (given instanceof Sql) {
+		return given.text.trim().length === 0
+	}
+	return typeof given !== 'object' || given === null || Object.keys(given).length === 0
+}
+
+/** Refuses a query of a table with a rule that nobody said who reads. */
+function refuseUnasked(parts: Parts): void {
+	if (parts.unasked !== undefined) {
+		throw mistake('sql/no-viewer', parts.unasked)
+	}
+}
+
+/** The query as it reads without its rules, which whom it is read for and when change and its cursors do not. */
+function withoutRules(parts: Parts): Parts {
+	return {
+		...parts,
+		rule: undefined,
+		joins: parts.joins.map(join => ({ ...join, table: { ...join.table, rule: undefined } })),
+		includes: parts.includes.map(each => ({ ...each, parts: withoutRules(each.parts) })),
+	}
+}
+
+/** Whether the query has what an update or a delete of SQLite's takes none of. */
+function isShaped(parts: Parts): boolean {
+	return (
+		parts.limit !== undefined ||
+		parts.offset !== undefined ||
+		parts.order.length > 0 ||
+		parts.groups.length > 0 ||
+		parts.having.length > 0 ||
+		parts.select !== undefined ||
+		parts.includes.length > 0
+	)
+}
+
+/**
+ * The past versions of `row`, the newest first. A table's rule is asked
+ * twice, of the row as it is now and of each version as it was: a page opened
+ * today shows nothing of what it said while it was closed, and one closed
+ * today nothing at all.
+ */
+function pastSql(parts: Parts, history: Keeping, row: Sql): Sql {
+	const [past, version] = [wholeIdentOf(history.history), wholeIdentOf(history.version)]
+	if (parts.rule === undefined) {
+		return new Sql(`select * from ${past} where ${row.text} order by ${version} desc`, row.values)
+	}
+	const seen = conditionsText([{ piece: row, bare: true }, parts.rule])
+	return new Sql(
+		`select * from ${past} as ${identOf(ownName(parts.table))} where ${seen.text} and exists (select 1 from ${tableName(parts)} where ${seen.text}) order by ${version} desc`,
+		[...seen.values, ...seen.values],
+	)
 }
 
 /** The history's own column: when its row was replaced. */
@@ -982,9 +1269,13 @@ export function markOption(
 	return { column, unit }
 }
 
-/** The conditions of a query, and the deleted column's condition last. */
-function withMark(conditions: readonly Kept[], mark: Kept | undefined): readonly Kept[] {
-	return mark === undefined ? conditions : [...conditions, mark]
+/**
+ * What a handle keeps its table's rows to, beside a query's own conditions,
+ * where the table has its own name: the mark `sees` asks for, and the rule of
+ * who sees them.
+ */
+function shown(parts: Parts, sees: Sees): Kept[] {
+	return [markOf(parts, sees), parts.rule].filter(each => each !== undefined)
 }
 
 /**
@@ -1268,6 +1559,16 @@ function tableRef(text: string): { name: string; alias?: string | undefined; tex
 	}
 }
 
+/** A table's name without the schema before it. */
+function ownName(table: string): string {
+	return table.split('.').pop()!
+}
+
+/** A table's name as SQLite finds it: whatever its case, `main.` before it or not. */
+function knownAs(table: string): string {
+	return ownName(table).toLowerCase()
+}
+
 function tableName(parts: Parts): string {
 	return identOf(parts.table)
 }
@@ -1277,7 +1578,8 @@ function kept(condition: Condition | string, values: unknown[]): Kept[] {
 	if (typeof condition === 'string') {
 		const counted = placeholders(condition)
 		if (counted.positional !== values.length || counted.named.length > 0 || counted.numbered) {
-			throw new InvalidError(
+			throw mistake(
+				'sql/placeholders',
 				`${counted.positional} placeholders and ${values.length} values: each ? takes one value`,
 			)
 		}
@@ -1291,12 +1593,17 @@ function kept(condition: Condition | string, values: unknown[]): Kept[] {
 		throw new InvalidError('a condition that is not text carries its values: pass it alone')
 	}
 	if (condition instanceof Sql) {
-		const piece = checked(condition)
-		return [{ piece, bare: piece.bare || grouped(piece.text) }]
+		return [keptOf(condition)]
 	}
 	return Object.keys(condition)
 		.sort()
 		.map(name => ({ piece: conditionOf({ [name]: condition[name] }), bare: true }))
+}
+
+/** A condition as one piece an and joins. */
+function keptOf(condition: Condition): Kept {
+	const piece = checked(conditionOf(condition))
+	return { piece, bare: piece.bare || grouped(piece.text) }
 }
 
 function conditionsText(conditions: readonly Kept[]): Sql {
@@ -1308,33 +1615,63 @@ function conditionsText(conditions: readonly Kept[]): Sql {
 	)
 }
 
+/** The name a query's own table goes by in a read. */
+function readName(parts: Parts): string {
+	return parts.alias ?? (parts.rule === undefined ? parts.table : ownName(parts.table))
+}
+
+/**
+ * A table as a read names it after `from` or `join`: its name, or, when its
+ * rows are kept to `conditions`, a query of those rows under that name. There
+ * the conditions read as they do alone, whatever the query around joins, and
+ * a left join gives a row it hides as it gives one that is not there. SQLite
+ * reads such a query as part of the one around it, by the same indexes.
+ *
+ *     (select * from "pages" where "deleted_at" is null and (opens_at is null or opens_at <= ?)) as "p"
+ */
+function sourceOf(parts: Parts, conditions: readonly Kept[]): Sql {
+	const name = tableName(parts)
+	if (conditions.length === 0) {
+		return new Sql(parts.alias === undefined ? name : `${name} as ${identOf(parts.alias)}`, [])
+	}
+	const where = conditionsText(conditions)
+	const named = identOf(parts.alias ?? ownName(parts.table))
+	return new Sql(`(select * from ${name} where ${where.text}) as ${named}`, where.values)
+}
+
 /** The query as one statement. */
 function render(parts: Parts): Sql {
+	refuseUnasked(parts)
 	const values: SqlArg[] = []
-	const from =
-		parts.alias === undefined
-			? identOf(parts.table)
-			: `${identOf(parts.table)} as ${identOf(parts.alias)}`
 	let columns = '*'
 	if (parts.select !== undefined) {
 		columns = parts.select.text
 		values.push(...parts.select.values)
 	} else if (parts.joins.length > 0 || parts.includes.length > 0) {
-		columns = `${identOf(parts.alias ?? parts.table)}.*`
+		columns = `${identOf(readName(parts))}.*`
 	}
 	for (const included of parts.includes) {
 		const list = includedText(included)
 		columns += `, ${list.text} as ${identOf(included.name)}`
 		values.push(...list.values)
 	}
-	let text = `select ${columns} from ${from}`
-	for (const join of parts.joins) {
-		text += ` ${join.text}`
-		values.push(...join.values)
+	// a join's columns of the same name would make the bare column ambiguous
+	const owner = parts.alias !== undefined || parts.joins.length > 0 ? readName(parts) : undefined
+	const rule = parts.rule === undefined ? [] : [parts.rule]
+	const from = sourceOf(parts, owner === undefined ? [] : rule)
+	let text = `select ${columns} from ${from.text}`
+	values.push(...from.values)
+	for (const { kind, table, on } of parts.joins) {
+		const source = sourceOf(table, shown(table, table.sees))
+		text += ` ${kind} ${source.text} on ${on.text}`
+		values.push(...source.values, ...on.values)
 	}
-	// a join's columns of the same name would make the bare deleted column ambiguous
-	const owner = parts.alias ?? (parts.joins.length > 0 ? parts.table : undefined)
-	const conditions = withMark(parts.conditions, markOf(parts, parts.sees, owner))
+	const mark = markOf(parts, parts.sees, owner)
+	const conditions = [
+		...parts.conditions,
+		...(mark === undefined ? [] : [mark]),
+		...(owner === undefined ? rule : []),
+	]
 	if (conditions.length > 0) {
 		const where = conditionsText(conditions)
 		text += ` where ${where.text}`
@@ -1520,16 +1857,17 @@ function cursorOf(cursor: string, digest: string): Cursor {
 	try {
 		read = JSON.parse(Buffer.from(cursor, 'base64url').toString())
 	} catch {
-		throw new InvalidError('a cursor that is not one: pass the next of a page')
+		throw mistake('page/wrong-cursor', 'a cursor that is not one')
 	}
 	if (read.q !== digest || !Array.isArray(read.v)) {
-		throw new InvalidError(
+		throw mistake(
+			'page/wrong-cursor',
 			"a cursor of another query: a page's next reads only the query that made it",
 		)
 	}
 	const given = read.g ?? 0
 	if (read.g !== undefined && !(Number.isSafeInteger(given) && (given as number) > 0)) {
-		throw new InvalidError('a cursor that is not one: pass the next of a page')
+		throw mistake('page/wrong-cursor', 'a cursor that is not one')
 	}
 	const values = read.v.map(v => {
 		if (typeof v === 'object' && v !== null && 'n' in v) {

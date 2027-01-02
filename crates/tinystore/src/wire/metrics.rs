@@ -350,7 +350,7 @@ fn paged<P>(mut list: List<P>, asked: &MetricsPageAsked) -> List<P> {
 /// A page of names, cut where a body ends, `next` past the last it holds.
 fn names(metrics: &Metrics, asked: MetricsPageAsked, max_body: usize) -> Answered {
     let page = paged(metrics.names(), &asked).page()?;
-    let names = page.names.into_iter().map(|info| MetricsName {
+    let names = page.items.into_iter().map(|info| MetricsName {
         kind: info.kind.as_str().to_owned(),
         series_count: info.series_count,
         keep: crate::clock::millis(info.keep) as u64,
@@ -372,11 +372,11 @@ fn texts(metrics: &Metrics, called: u16, asked: MetricsPageAsked, max_body: usiz
     let name = asked.name.clone().unwrap_or_default();
     let (texts, next) = if called == method::METRICS_LABEL_NAMES {
         let page = paged(metrics.label_names(name), &asked).page()?;
-        (page.labels, page.next)
+        (page.items, page.next)
     } else {
         let label = asked.label.clone().unwrap_or_default();
         let page = paged(metrics.label_values(name, label), &asked).page()?;
-        (page.values, page.next)
+        (page.items, page.next)
     };
     let (texts, next) = fitted(texts, next, max_body, |text| (text.clone(), text.len() + 8));
     Ok(MetricsTextPage { texts, next }.encode())
@@ -494,7 +494,7 @@ fn delete(metrics: &Metrics, named: MetricsSeriesNamed) -> Answered {
 /// what a part leaves goes on in the next, `more` set on the piece before.
 fn read_parts(page: SeriesPage, bound: usize) -> VecDeque<Vec<u8>> {
     let mut parts: Parts<MetricsRead> = Parts::new(bound);
-    for read in page.series {
+    for read in page.items {
         let head = read.name().len() + labels_weight(read.labels()) + ENVELOPE;
         let samples = read.samples();
         let mut from = 0;
@@ -537,7 +537,7 @@ fn latest_parts(latest: Vec<Latest>, bound: usize) -> VecDeque<Vec<u8>> {
 /// `next` on the last.
 fn compared_parts(page: ComparePage, bound: usize) -> VecDeque<Vec<u8>> {
     let mut parts: Parts<MetricsComparedGroups> = Parts::new(bound);
-    for group in page.groups {
+    for group in page.items {
         let weight = group.name.len() + labels_weight(&group.labels) + COMPARED;
         parts.room(weight, 0);
         let compared = MetricsComparedGroup {
@@ -560,7 +560,7 @@ fn compared_parts(page: ComparePage, bound: usize) -> VecDeque<Vec<u8>> {
 /// before.
 fn aggregate_parts(page: AggregatePage, bound: usize) -> VecDeque<Vec<u8>> {
     let mut parts: Parts<MetricsAggregates> = Parts::new(bound);
-    for group in page.groups {
+    for group in page.items {
         let head = group.name.len() + labels_weight(&group.labels) + ENVELOPE;
         let mut buckets = group.buckets.into_iter().map(bucket_of).peekable();
         loop {

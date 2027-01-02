@@ -145,3 +145,101 @@ async def test_a_cancelled_waiting_call_stops_while_the_run_goes_on(store: tinys
     held.go.set()
     page = await run
     assert await page.read() == b"made" and held.runs == 1
+
+
+# contract: BLOB-40, BLOB-41
+async def test_a_file_is_made_again_when_its_input_differs_the_old_one_served_meanwhile(
+    store: tinystore.Store,
+) -> None:
+    pdfs = store.files("inputs")
+    one = await pdfs.get_or_create("book.pdf", lambda: Fill("one"), input={"pages": 12, "style": "mono"})
+    assert not one.stale
+    same = await pdfs.get_or_create("book.pdf", lambda: Fill("no"), input={"style": "mono", "pages": 12})
+    assert await same.read() == b"one"
+
+    slow = Held(b"two")
+
+    async def asked() -> tinystore.StoredFile:
+        return await pdfs.get_or_create("book.pdf", slow, input=13, serve_stale=True)
+
+    old = await asked()
+    assert (old.stale, await old.read()) == (True, b"one")
+    assert (await asked()).stale
+    slow.go.set()
+    now = await asked()
+    for _ in range(500):
+        if not now.stale:
+            break
+        await asyncio.sleep(0.01)
+        now = await asked()
+    assert (now.stale, await now.read(), slow.runs) == (False, b"two", 1)
+
+    await pdfs.put("book.pdf", b"by hand")
+    over = await pdfs.get_or_create("book.pdf", lambda: Fill("three"), input=3)
+    assert await over.read() == b"three"
+    with pytest.raises(tinystore.InvalidError):
+        await pdfs.get_or_create("book.pdf", lambda: Fill("no"), serve_stale=True)
+
+
+# contract: BLOB-42
+async def test_a_failure_kept_with_backoff_answers_its_input_and_runs_nothing(store: tinystore.Store) -> None:
+    pdfs = store.files("failures")
+    tries = 0
+
+    def broken() -> Fill:
+        nonlocal tries
+        tries += 1
+        raise RuntimeError("line 12: undefined command")
+
+    for asked in range(5):
+        kind = RuntimeError if asked == 0 else tinystore.ConflictError
+        with pytest.raises(kind, match="line 12: undefined command"):
+            await pdfs.get_or_create("a.pdf", broken, input=1, backoff="10m")
+    assert tries == 1
+    fixed = await pdfs.get_or_create("a.pdf", lambda: Fill("fixed"), input=2)
+    assert await fixed.read() == b"fixed"
+
+
+# contract: BLOB-43
+async def test_a_file_given_with_cache_false_reaches_every_call_that_waited_and_is_kept_nowhere(
+    store: tinystore.Store,
+) -> None:
+    pdfs = store.files("uncached")
+    large = pattern(3 << 20)
+    go = asyncio.Event()
+
+    async def stand_in() -> Fill:
+        await go.wait()
+        return Fill(large, content_type="application/pdf", cache=False)
+
+    first = asyncio.create_task(pdfs.get_or_create("a.pdf", stand_in))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(pdfs.get_or_create("a.pdf", lambda: Fill("ran again")))
+    await asyncio.sleep(0.2)
+    go.set()
+    for given in await asyncio.gather(first, second):
+        assert (given.size, given.content_type) == (len(large), "application/pdf")
+        assert await given.read() == large
+    assert await pdfs.head("a.pdf") is None
+
+
+# contract: BLOB-44
+async def test_a_build_past_its_bound_waits_its_turn_and_past_max_waiting_is_a_limit_error(
+    store: tinystore.Store,
+) -> None:
+    pdfs = store.files("bounded", builds=tinystore.Builds(concurrency=2, max_waiting=3))
+    now = peak = 0
+
+    async def build() -> Fill:
+        nonlocal now, peak
+        now += 1
+        peak = max(peak, now)
+        await asyncio.sleep(0.15)
+        now -= 1
+        return Fill("x")
+
+    asked = [pdfs.get_or_create(f"{i}.pdf", build) for i in range(12)]
+    came = await asyncio.gather(*asked, return_exceptions=True)
+    assert sum(isinstance(one, tinystore.StoredFile) for one in came) == 5
+    assert sum(isinstance(one, tinystore.LimitError) for one in came) == 7
+    assert peak == 2

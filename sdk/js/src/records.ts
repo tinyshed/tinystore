@@ -7,9 +7,17 @@
 
 import { type Connection, type Link, pieceOf } from './connection.ts'
 import { type ConsoleLine, jsonOf } from './console.ts'
-import { ClosedError, InvalidError } from './errors.ts'
-import { refuseUnknown } from './fields.ts'
-import { checkName, type Home, handleOn, type Open, type Via, viaLink } from './handles.ts'
+import { ClosedError, InvalidError, mistake } from './errors.ts'
+import {
+	checkName,
+	type Home,
+	handleOn,
+	type Open,
+	type Page,
+	paged,
+	type Via,
+	viaLink,
+} from './handles.ts'
 import { parseJson } from './json.ts'
 import {
 	encodeFields,
@@ -18,6 +26,7 @@ import {
 	type LoggerOptions,
 	newStoreLogger,
 } from './logger.ts'
+import { checkOptions, named } from './options.ts'
 import type { Stream } from './session.ts'
 import { BoundStatement, reachOf, Sql } from './sql.ts'
 import { type Calendar, type Duration, type DurationText, keepSpelled, ms } from './time.ts'
@@ -104,12 +113,26 @@ export interface NewEvent {
 	spanId?: string
 }
 
+const eventNames = named<NewEvent>({
+	name: true,
+	id: true,
+	fields: true,
+	at: true,
+	context: true,
+	level: true,
+	message: true,
+	traceId: true,
+	spanId: true,
+})
+
 export type AppendOptions = Omit<NewEvent, 'name' | 'fields'>
 
 export interface EventsOptions {
 	/** how long the stream keeps its events: its own, kept in the file; 14 days until one says */
 	keep?: Duration
 }
+
+const eventsNames = named<EventsOptions>({ keep: true })
 
 /** What a read finds: every condition given holds; one given as undefined is InvalidError. */
 export interface Query {
@@ -152,12 +175,6 @@ export type Counted = Omit<Query, 'newest' | 'limit' | 'after'>
 
 /** A query of every event a delete takes out: one with a `where`, and no `search`. */
 export type Deleted = Omit<Counted, 'search' | 'where'> & { where: Record<string, unknown> }
-
-export interface Page {
-	events: Event[]
-	/** the page after it; the last page has none */
-	next?: string
-}
 
 export interface Top {
 	value: unknown
@@ -350,10 +367,10 @@ abstract class Reads {
 	protected abstract follow(stream: Stream): () => void
 
 	/**
-	 * One page: `{ events, next }`, its `limit` of events that match, fewer
+	 * One page: `{ items, next }`, its `limit` of events that match, fewer
 	 * only on the last, which has no `next`.
 	 */
-	async list(query?: Query): Promise<Page> {
+	async list(query?: Query): Promise<Page<Event>> {
 		const asked = queryOf(query)
 		const answer = await this.ask(
 			'records.list',
@@ -361,8 +378,7 @@ abstract class Reads {
 			databasesOf(asked),
 		)
 		const page = RecordsPage.decode(answer)
-		const events = (page.events ?? []).map(eventOf)
-		return page.next === undefined ? { events } : { events, next: page.next }
+		return paged((page.events ?? []).map(eventOf), page.next, 'EventsPage')
 	}
 
 	/** Every event the query finds, a page after another. */
@@ -370,7 +386,7 @@ abstract class Reads {
 		let after = query?.after
 		for (;;) {
 			const page = await this.list(after === undefined ? query : { ...query, after })
-			yield* page.events
+			yield* page.items
 			if (page.next === undefined) {
 				return
 			}
@@ -582,6 +598,7 @@ export function openEvents(link: Link, stream: string, options?: EventsOptions):
 /** A stream's open, through the database of `database`, a handle on the connection, when given. */
 export function eventsOpen(stream: string, options?: EventsOptions, database?: number): Uint8Array {
 	checkName(stream, 'stream')
+	checkOptions(`events ${stream}`, options, eventsNames)
 	const keep = options?.keep === undefined ? undefined : ms(options.keep)
 	return RecordsOpen.encode({ stream, keep, database })
 }
@@ -654,7 +671,10 @@ export class Events extends Reads {
 		return typeof first === 'string' ? written === 1 : written
 	}
 
-	/** A logger's lines, each an event of this stream. */
+	/**
+	 * A logger's lines, each an event of this stream.
+	 * @internal
+	 */
 	appendLines(lines: readonly ConsoleLine[]): Promise<void> {
 		const events = lines.map(line => ({
 			name: line.event ?? 'log',
@@ -807,7 +827,8 @@ export function appendingIn(
 	const { stream, open, home: kept, event } = appendingPartsOf(appending)
 	if (kept !== home) {
 		const where = kept === undefined ? 'records.db' : kept.label
-		throw new InvalidError(
+		throw mistake(
+			'tx/other-file',
 			`${home.label}: events ${stream}: kept in ${where}, outside this batch of ${home.label}`,
 		)
 	}
@@ -870,6 +891,7 @@ export class AllEvents extends Reads {
 	 * event past the cursor, the batch is empty and its cursor the one given.
 	 */
 	async poll(cursor?: string, options?: { limit?: number }): Promise<PollBatch> {
+		checkOptions('records poll', options, named<{ limit: number }>({ limit: true }))
 		const answer = await this.ask('records.poll', () =>
 			RecordsPollAsked.encode({ cursor, limit: options?.limit }),
 		)
@@ -1133,6 +1155,21 @@ export interface Levels {
 	console?: Level
 }
 
+const storeLoggerNames = named<StoreLoggerOptions>({
+	buffer: true,
+	console: true,
+	time: true,
+	hideStream: true,
+	to: true,
+	redact: true,
+	keepUrlPasswords: true,
+	replace: true,
+	env: true,
+	source: true,
+	level: true,
+	keep: true,
+})
+
 /**
  * A logger of `stream` that keeps its lines there through an append of their
  * own, and what it declares its config `log` with.
@@ -1142,6 +1179,7 @@ export function storeLogger(
 	stream: string,
 	options: StoreLoggerOptions = {},
 ): [Logger, LogConfig] {
+	checkOptions(`logger ${stream}`, options, storeLoggerNames)
 	const { keep, ...told } = options
 	const events = openEvents(link, stream, keep === undefined ? undefined : { keep })
 	return newStoreLogger(lines => events.appendLines(lines), stream, told)
@@ -1158,25 +1196,26 @@ function oneEvent(
 
 /** An event as the wire carries it, the current trace's ids when it gives none. */
 function newEventOf(event: NewEvent, place: number): Parameters<typeof RecordsNewEvent.encode>[0] {
-	const named = `event ${place} ${JSON.stringify(event.name)}`
+	const what = `event ${place} ${JSON.stringify(event.name)}`
+	checkOptions(what, event, eventNames)
 	if (typeof event.name !== 'string' || event.name === '') {
-		throw new InvalidError(`${named}: an event has a name`)
+		throw new InvalidError(`${what}: an event has a name`)
 	}
 	if (event.at !== undefined && Number.isNaN(event.at.getTime())) {
-		throw new InvalidError(`${named}: a time that is no date`)
+		throw new InvalidError(`${what}: a time that is no date`)
 	}
 	const given =
 		event.traceId === undefined
 			? traceOf(currentTrace())
 			: { traceId: event.traceId, spanId: event.spanId }
 	if (event.id !== undefined && (typeof event.id !== 'string' || event.id === '')) {
-		throw new InvalidError(`${named}: an id is a string of 1 to 128 bytes`)
+		throw new InvalidError(`${what}: an id is a string of 1 to 128 bytes`)
 	}
 	return {
 		name: event.name,
 		id: event.id,
 		at: event.at === undefined ? undefined : nanosOf(event.at),
-		level: event.level === undefined ? undefined : levelNumber(event.level, named),
+		level: event.level === undefined ? undefined : levelNumber(event.level, what),
 		message: event.message,
 		fields:
 			event.fields === undefined ? undefined : objectOf(encodeFields(event.fields, undefined)),
@@ -1187,20 +1226,20 @@ function newEventOf(event: NewEvent, place: number): Parameters<typeof RecordsNe
 }
 
 /** The fields of a query, which a call takes on top of its own. */
-const queryFields: readonly string[] = [
-	'since',
-	'from',
-	'to',
-	'streams',
-	'names',
-	'minLevel',
-	'traceId',
-	'where',
-	'search',
-	'newest',
-	'limit',
-	'after',
-]
+const queryFields = named<Query>({
+	since: true,
+	from: true,
+	to: true,
+	streams: true,
+	names: true,
+	minLevel: true,
+	traceId: true,
+	where: true,
+	search: true,
+	newest: true,
+	limit: true,
+	after: true,
+})
 
 /**
  * A query as the wire carries it; a condition given as undefined reads
@@ -1209,7 +1248,7 @@ const queryFields: readonly string[] = [
  */
 function queryOf(query: Query | undefined): Asked {
 	const q = query ?? {}
-	refuseUnknown('records query', q, queryFields)
+	checkOptions('records query', q, queryFields, 'field')
 	for (const [key, value] of Object.entries(q)) {
 		if (value === undefined) {
 			throw new InvalidError(`a query's ${key} given as undefined: leave it out to read without it`)

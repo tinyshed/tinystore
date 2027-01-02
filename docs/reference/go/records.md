@@ -47,7 +47,7 @@ OpenAllEvents is every stream's events of the store, to read.
 ### AllEvents.Aggregate
 
 ```go
-func (a *AllEvents) Aggregate(ctx context.Context, q Query) ([]Row, error)
+func (r AllEvents) Aggregate(ctx context.Context, q Query) ([]Row, error)
 ```
 
 Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields, their Distinct values and their Percentiles.
@@ -55,7 +55,7 @@ Aggregate is a row for each span of Every and each value of the keys of By, with
 ### AllEvents.All
 
 ```go
-func (a *AllEvents) All(ctx context.Context, q Query) iter.Seq2[Event, error]
+func (r AllEvents) All(ctx context.Context, q Query) iter.Seq2[Event, error]
 ```
 
 All is every event the query finds, a page after another, holding nothing between pages.
@@ -63,7 +63,7 @@ All is every event the query finds, a page after another, holding nothing betwee
 ### AllEvents.Count
 
 ```go
-func (a *AllEvents) Count(ctx context.Context, q Query) (int, error)
+func (r AllEvents) Count(ctx context.Context, q Query) (int, error)
 ```
 
 Count is how many events the query finds.
@@ -79,10 +79,10 @@ Damaged is what reads met that no longer reads, which Drop removes: each head ro
 ### AllEvents.Delete
 
 ```go
-func (a *AllEvents) Delete(ctx context.Context, q Query) (int, error)
+func (r AllEvents) Delete(ctx context.Context, q Query) (int, error)
 ```
 
-Delete deletes every event the query finds in the streams it names, or in every stream, as a stream's Delete does:
+Delete deletes every event the query finds, of those appended before the call, and what the store keeps only for them: a context of their own, their keys and counts, the bytes they lay in. It answers how many it deleted. It takes a Where, and no Search, Newest, Limit or After. It cannot be undone, and run again it deletes what is left: no poll's cursor moves, and an event's id stays held until the stream's keep passes its time. A backup taken before it, and another node's store, keep the events. Of every stream's events it deletes in the streams Streams names, or in all:
 
 	deleted, err := events.Delete(ctx, records.Query{Streams: []string{"activity"}, Where: records.Where{"userId": 97516}})
 
@@ -97,7 +97,7 @@ Drop removes a head row or a segment that Damaged listed, so that the reads over
 ### AllEvents.FieldNames
 
 ```go
-func (a *AllEvents) FieldNames(ctx context.Context, q Query) ([]string, error)
+func (r AllEvents) FieldNames(ctx context.Context, q Query) ([]string, error)
 ```
 
 FieldNames is the keys the events hold, in fields and in context, sorted; Prefix narrows them.
@@ -113,18 +113,18 @@ Fields is what the events of stream carry, none of it read from a packed event: 
 ### AllEvents.Largest
 
 ```go
-func (a *AllEvents) Largest(ctx context.Context, key string, q Query) ([]Event, error)
+func (r AllEvents) Largest(ctx context.Context, key string, q Query) ([]Event, error)
 ```
 
-Largest is the events whose value at key is a number, the largest first, as a stream's Largest gives them.
+Largest is the events whose value at key is a number, the largest first: ten unless Limit asks for more, 1000 at most. The key is a field's, else a context's; an event without a number there is passed over, and events of one number come in the order List gives them.
 
 ### AllEvents.List
 
 ```go
-func (a *AllEvents) List(ctx context.Context, q Query) (Page, error)
+func (r AllEvents) List(ctx context.Context, q Query) (tinystore.Page[Event], error)
 ```
 
-List is one page of every stream's events, as a stream's List reads it; Streams narrows them.
+List is one page of the events the query finds, in this stream or, of every stream's, in those Streams names: Limit of them, fewer only on the last page, whose Next is "".
 
 ### AllEvents.Poll
 
@@ -137,10 +137,13 @@ Poll is every event once, a batch a call, from a cursor the program keeps, the o
 ### AllEvents.Sessions
 
 ```go
-func (a *AllEvents) Sessions(ctx context.Context, q Query) ([]Session, error)
+func (r AllEvents) Sessions(ctx context.Context, q Query) ([]Session, error)
 ```
 
-Sessions is the events the query finds cut into sessions by a pause, as a stream's Sessions cuts them.
+Sessions is the events the query finds cut into sessions by a pause: the events of one value of each key of By, each within Gap of the one before, in the order of their first events. The answer is whole, not paged, its sessions and the events they keep held of the store's memory, which alone refuses it with ErrLimit.
+
+	visits, err := events.Sessions(ctx, records.Query{Since: 30 * 24 * time.Hour,
+		By: []string{"userId"}, Gap: 30 * time.Minute, Max: 4 * time.Hour, FirstSessions: 1, MaxEvents: 50})
 
 ### AllEvents.Streams
 
@@ -153,7 +156,7 @@ Streams is every stream with events, by name, with what it keeps, where that beg
 ### AllEvents.Tail
 
 ```go
-func (a *AllEvents) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error]
+func (r AllEvents) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error]
 ```
 
 Tail is the events written from now on that the query finds, a batch as they are written. A reader slower than the writers skips what left the store's hold, and the batch after says how many. It ends when the loop is left, ctx is done or the store closes.
@@ -161,7 +164,7 @@ Tail is the events written from now on that the query finds, a batch as they are
 ### AllEvents.Top
 
 ```go
-func (a *AllEvents) Top(ctx context.Context, key string, q Query) ([]Top, error)
+func (r AllEvents) Top(ctx context.Context, key string, q Query) ([]Top, error)
 ```
 
 Top is a key's most frequent values and how many events hold each: ten unless Limit asks for more, 1000 at most. The key is a field's or a context's, or stream, name, level or message.
@@ -301,6 +304,7 @@ Event is an event: what AppendMany writes and what a read gives back. A read fil
 
 ```go
 type Events struct {
+	TxEvents
 	// contains filtered or unexported fields
 }
 ```
@@ -327,7 +331,7 @@ OpenEvents opens a stream of events on a store, or through a database: the strea
 ### Events.Aggregate
 
 ```go
-func (e *Events) Aggregate(ctx context.Context, q Query) ([]Row, error)
+func (r Events) Aggregate(ctx context.Context, q Query) ([]Row, error)
 ```
 
 Aggregate is a row for each span of Every and each value of the keys of By, with its count, the Stats of its fields, their Distinct values and their Percentiles.
@@ -335,7 +339,7 @@ Aggregate is a row for each span of Every and each value of the keys of By, with
 ### Events.All
 
 ```go
-func (e *Events) All(ctx context.Context, q Query) iter.Seq2[Event, error]
+func (r Events) All(ctx context.Context, q Query) iter.Seq2[Event, error]
 ```
 
 All is every event the query finds, a page after another, holding nothing between pages.
@@ -369,7 +373,7 @@ Appending is an event's append for a batch of the database the stream was opened
 ### Events.Count
 
 ```go
-func (e *Events) Count(ctx context.Context, q Query) (int, error)
+func (r Events) Count(ctx context.Context, q Query) (int, error)
 ```
 
 Count is how many events the query finds.
@@ -377,15 +381,17 @@ Count is how many events the query finds.
 ### Events.Delete
 
 ```go
-func (e *Events) Delete(ctx context.Context, q Query) (int, error)
+func (r Events) Delete(ctx context.Context, q Query) (int, error)
 ```
 
-Delete deletes every event the query finds, of those appended before the call, and what the store keeps only for them: a context of their own, their keys and counts, the bytes they lay in. It answers how many it deleted. It takes a Where, and no Search, Newest, Limit or After. It cannot be undone, and run again it deletes what is left: no poll's cursor moves, and an event's id stays held until the stream's keep passes its time. A backup taken before it, and another node's store, keep the events.
+Delete deletes every event the query finds, of those appended before the call, and what the store keeps only for them: a context of their own, their keys and counts, the bytes they lay in. It answers how many it deleted. It takes a Where, and no Search, Newest, Limit or After. It cannot be undone, and run again it deletes what is left: no poll's cursor moves, and an event's id stays held until the stream's keep passes its time. A backup taken before it, and another node's store, keep the events. Of every stream's events it deletes in the streams Streams names, or in all:
+
+	deleted, err := events.Delete(ctx, records.Query{Streams: []string{"activity"}, Where: records.Where{"userId": 97516}})
 
 ### Events.FieldNames
 
 ```go
-func (e *Events) FieldNames(ctx context.Context, q Query) ([]string, error)
+func (r Events) FieldNames(ctx context.Context, q Query) ([]string, error)
 ```
 
 FieldNames is the keys the events hold, in fields and in context, sorted; Prefix narrows them.
@@ -393,7 +399,7 @@ FieldNames is the keys the events hold, in fields and in context, sorted; Prefix
 ### Events.In
 
 ```go
-func (e *Events) In(tx tinystore.InTx) *Events
+func (e *Events) In(tx tinystore.InTx) *TxEvents
 ```
 
 In is the stream inside a transaction of the database it was opened through: an append there is kept with the transaction's rows and reaches the stream once it commits, before db.Tx returns. A read goes through the stream itself, and finds what committed.
@@ -401,7 +407,7 @@ In is the stream inside a transaction of the database it was opened through: an 
 ### Events.Largest
 
 ```go
-func (e *Events) Largest(ctx context.Context, key string, q Query) ([]Event, error)
+func (r Events) Largest(ctx context.Context, key string, q Query) ([]Event, error)
 ```
 
 Largest is the events whose value at key is a number, the largest first: ten unless Limit asks for more, 1000 at most. The key is a field's, else a context's; an event without a number there is passed over, and events of one number come in the order List gives them.
@@ -422,10 +428,10 @@ Lines is a writer of another program's output into this stream, each line an eve
 ### Events.List
 
 ```go
-func (e *Events) List(ctx context.Context, q Query) (Page, error)
+func (r Events) List(ctx context.Context, q Query) (tinystore.Page[Event], error)
 ```
 
-List is one page of the stream's events: Limit of them that match, fewer only on the last page, whose Next is "".
+List is one page of the events the query finds, in this stream or, of every stream's, in those Streams names: Limit of them, fewer only on the last page, whose Next is "".
 
 ### Events.Name
 
@@ -438,7 +444,7 @@ Name is the stream's name.
 ### Events.Sessions
 
 ```go
-func (e *Events) Sessions(ctx context.Context, q Query) ([]Session, error)
+func (r Events) Sessions(ctx context.Context, q Query) ([]Session, error)
 ```
 
 Sessions is the events the query finds cut into sessions by a pause: the events of one value of each key of By, each within Gap of the one before, in the order of their first events. The answer is whole, not paged, its sessions and the events they keep held of the store's memory, which alone refuses it with ErrLimit.
@@ -449,7 +455,7 @@ Sessions is the events the query finds cut into sessions by a pause: the events 
 ### Events.Tail
 
 ```go
-func (e *Events) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error]
+func (r Events) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error]
 ```
 
 Tail is the events written from now on that the query finds, a batch as they are written. A reader slower than the writers skips what left the store's hold, and the batch after says how many. It ends when the loop is left, ctx is done or the store closes.
@@ -457,7 +463,7 @@ Tail is the events written from now on that the query finds, a batch as they are
 ### Events.Top
 
 ```go
-func (e *Events) Top(ctx context.Context, key string, q Query) ([]Top, error)
+func (r Events) Top(ctx context.Context, key string, q Query) ([]Top, error)
 ```
 
 Top is a key's most frequent values and how many events hold each: ten unless Limit asks for more, 1000 at most. The key is a field's or a context's, or stream, name, level or message.
@@ -662,17 +668,6 @@ type Option interface {
 
 Option is how a stream opens.
 
-## Page
-
-```go
-type Page struct {
-	Events []Event
-	Next   string
-}
-```
-
-Page is a page of events, and where the next begins: "" on the last.
-
 ## Percentile
 
 ```go
@@ -855,6 +850,40 @@ type Top struct {
 ```
 
 Top is one of a key's most frequent values, and how many events hold it.
+
+## TxEvents
+
+```go
+type TxEvents struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxEvents is what a stream can do inside a transaction too, from In. Every Events has its Append and its AppendMany.
+
+### TxEvents.Append
+
+```go
+func (e *TxEvents) Append(ctx context.Context, name string, fields any, opts ...AppendOption) (bool, error)
+```
+
+Append writes an event: fields any value JSON writes as an object, a Fields or a struct. It returns once the event is written, and a read finds it at once, and says whether it wrote it: false when the stream holds its ID.
+
+### TxEvents.AppendMany
+
+```go
+func (e *TxEvents) AppendMany(ctx context.Context, events []Event) (int, error)
+```
+
+AppendMany writes a list of events whole or not at all, and says how many it wrote: an event whose ID the stream holds, or an earlier event of the list has, is nothing. A refused event names its place in the list and its name.
+
+### TxEvents.Name
+
+```go
+func (e *TxEvents) Name() string
+```
+
+Name is the stream's name.
 
 ## Where
 

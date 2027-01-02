@@ -33,11 +33,11 @@ tinystore serve ./data --self-metrics
 Then read them as any series:
 
 ```ts
-const { groups: slow } = await store.metrics.aggregate({ name: 'tinystore_commit_ms', since: '1h', every: '1m', op: 'max', by: ['file'] })
+const { items: slow } = await store.metrics.aggregate({ name: 'tinystore_commit_ms', since: '1h', every: '1m', op: 'max', by: ['file'] })
 ```
 
 ```python
-slow = (await store.metrics.aggregate(name="tinystore_commit_ms", since="1h", every="1m", op="max", by=["file"])).groups
+slow = (await store.metrics.aggregate(name="tinystore_commit_ms", since="1h", every="1m", op="max", by=["file"])).items
 ```
 
 ```go
@@ -53,7 +53,7 @@ let slow = store
     .since(Duration::from_hours(1))
     .every(Duration::from_mins(1))
     .by(&["file"])
-    .aggregate(Op::Max)?.groups;
+    .aggregate(Op::Max)?.items;
 ```
 
 ## The store, SQLite and the writer

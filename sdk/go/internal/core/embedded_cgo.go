@@ -79,7 +79,7 @@ func (l *cgoLibrary) open(dir, options []byte) (uintptr, error) {
 	if written > 0 {
 		message := C.GoStringN((*C.char)(cfailure), C.int(written))
 		if strings.Contains(message, "in use") {
-			return 0, Errorf(InUse, "cannot open %s: %s", dir, message)
+			return 0, Mistake(ReasonStoreInUse, "cannot open %s: %s", dir, message)
 		}
 		return 0, Errorf(Closed, "cannot open %s: %s", dir, message)
 	}

@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::declaration::{Declaration, Keys, Kind, Setting, at, holds_secret, masked, unmarked};
+use super::declaration::{Declaration, Keys, Kind, NO_SETTING, NOT_GIVEN, Setting, at, holds_secret, masked, unmarked};
 #[cfg(all(feature = "config", any(test, feature = "wire")))]
 use super::declaration::{Group, Node, joined, shown};
 use super::explain::{Explained, Given, Line, Origin};
@@ -26,12 +26,11 @@ use super::store::{Hook, Unpublished};
 use super::{ConfigBuilder, Source, Store};
 use crate::clock::from_unix_millis;
 use crate::limits::SETTING_BYTES;
+use crate::race::Race;
 use crate::sync::lock;
 use crate::text::check_name;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
-/// The tries a change makes while others race it before it gives up.
-const ATTEMPTS: usize = 8;
 /// The longest JSON one setting's change holds.
 const MOST_VALUE: usize = SETTING_BYTES.bound as usize;
 /// What `explain` shows of a setting with no value, which JSON's `null` would
@@ -231,7 +230,15 @@ fn declared<T: Serialize + DeserializeOwned>(declaration: &T) -> Result<Declarat
 
 /// One error that says every problem at once.
 fn refused(problems: Vec<String>) -> Error {
-    Error::invalid(problems.join("; "))
+    let why = problems.join("; ");
+    let any = |said: &str| problems.iter().any(|problem| problem.contains(said));
+    if any(NO_SETTING) {
+        reasons::CONFIG_UNKNOWN_SETTING.error(why)
+    } else if any(NOT_GIVEN) {
+        reasons::CONFIG_MISSING_SETTING.error(why)
+    } else {
+        Error::invalid(why)
+    }
 }
 
 fn ignored(path: &str, change: &Change, why: &str) -> String {
@@ -252,7 +259,9 @@ where
     /// go over every layer until they are reset, and reach every handle of
     /// the config before this returns. All of them are kept or none is, and
     /// another change made meanwhile stays: `change` runs again on the
-    /// settings it made, so `|s| s.rps += 1` racing another counts both.
+    /// settings it made, a moment later, so `|s| s.rps += 1` racing another
+    /// counts both. It is `conflict` only once others came first for 30
+    /// seconds.
     pub fn update(&self, change: impl FnMut(&mut T)) -> Result<()> {
         self.change(None, change)
     }
@@ -280,7 +289,7 @@ where
         let under = format!("{path}.");
         let has_kept = kept.changes.keys().any(|changed| changed == path || changed.starts_with(&under));
         if path.is_empty() || (!has_kept && self.inner.declaration.node(path).is_none()) {
-            let unknown = Error::invalid("no such setting, and no change of it is kept");
+            let unknown = reasons::CONFIG_UNKNOWN_SETTING.error("no such setting, and no change of it is kept");
             return Err(unknown.within(format!("config {}: reset {path}", self.inner.name)));
         }
         Ok(has_kept)
@@ -340,7 +349,9 @@ where
         let Some(setting) = self.inner.declaration.setting(path) else {
             let near = crate::typos::meant(path, declared.iter().map(|(path, _)| path));
             let hint = super::declaration::did_you_mean(near);
-            return Err(Error::invalid(format!("config {}: no setting {path}{hint}", self.inner.name)));
+            return Err(
+                reasons::CONFIG_UNKNOWN_SETTING.error(format!("config {}: no setting {path}{hint}", self.inner.name))
+            );
         };
         rules::parse(setting, text).map_err(|why| Error::invalid(format!("config {}: {path}: {why}", self.inner.name)))
     }
@@ -363,14 +374,17 @@ where
 
     fn change(&self, if_version: Option<i64>, mut change: impl FnMut(&mut T)) -> Result<()> {
         let within = |error: Error| error.within(format!("config {}", self.inner.name));
-        for _ in 0..ATTEMPTS {
+        let mut race = Race::default();
+        loop {
             let Some((expected, leaves)) = self.proposal(if_version, &mut change)? else { return Ok(()) };
             match self.inner.hub.change(expected, leaves) {
                 Err(error) if error.kind() == ErrorKind::Conflict && if_version.is_none() => {}
                 done => return done.map(drop).map_err(within),
             }
+            if !race.wait(|| format!("config {}: a change", self.inner.name))? {
+                return Err(self.raced());
+            }
         }
-        Err(self.raced())
     }
 
     /// One try of a change: the live settings `change` changes, each checked
@@ -388,9 +402,9 @@ where
         Ok(Some((if_version.unwrap_or(version), leaves)))
     }
 
-    /// What a change answers once others came first each of its tries.
+    /// What a change answers once it gives up on a [`Race`].
     pub(crate) fn raced(&self) -> Error {
-        let raced = Error::new(ErrorKind::Conflict, "other changes came first each time it was tried");
+        let raced = Error::new(ErrorKind::Conflict, "other changes came first each time it was tried, for 30 seconds");
         raced.within(format!("config {}", self.inner.name))
     }
 }
@@ -406,9 +420,6 @@ impl<T> Config<T>
 where
     T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {
-    /// The tries a change makes while others race it, as `update`'s.
-    pub(crate) const ATTEMPTS: usize = ATTEMPTS;
-
     /// Submits a try to kv.db's writer. `done` gets what it wrote, on the
     /// thread that commits it, for the caller to publish; dropped unpublished,
     /// it is published on `elsewhere`.
@@ -579,7 +590,7 @@ where
         for (key, value) in map {
             let at = joined(path, key);
             match group.get(key) {
-                None => return Err(Error::invalid(format!("{at}: no such setting"))),
+                None => return Err(reasons::CONFIG_UNKNOWN_SETTING.error(format!("{at}: no such setting"))),
                 Some(Node::Group(inner)) => self.flatten(inner, value, &at, leaves)?,
                 Some(Node::Entries(_)) => {
                     return Err(Error::invalid(format!("{at} is not live: the layers give its entries")));

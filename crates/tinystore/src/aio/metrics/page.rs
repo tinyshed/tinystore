@@ -29,22 +29,22 @@ use crate::metrics::page::{Parts, group_parts};
 /// One page of an awaited read: its series, and `next` while there is more.
 #[derive(Clone, Debug)]
 pub struct SeriesPage {
-    pub series: Vec<Series>,
+    pub items: Vec<Series>,
     pub next: Option<String>,
     query: Query,
 }
 
 impl SeriesPage {
     pub(super) fn of(page: crate::metrics::SeriesPage, query: Query) -> SeriesPage {
-        SeriesPage { series: page.series, next: page.next, query }
+        SeriesPage { items: page.items, next: page.next, query }
     }
 
     /// The page's series, then those of each page after it, as a stream.
     pub fn all(self) -> All<Series> {
         let query = self.query;
-        All::of(self.series, self.next, None, move |after| {
+        All::of(self.items, self.next, None, move |after| {
             let read = query.clone().after(after).read();
-            Box::pin(async move { read.await.map(|page| (page.series, page.next)) })
+            Box::pin(async move { read.await.map(|page| (page.items, page.next)) })
         })
     }
 }
@@ -53,7 +53,7 @@ impl SeriesPage {
 /// more.
 #[derive(Clone, Debug)]
 pub struct AggregatePage {
-    pub groups: Vec<Aggregate>,
+    pub items: Vec<Aggregate>,
     pub next: Option<String>,
     query: Query,
     op: Op,
@@ -61,16 +61,16 @@ pub struct AggregatePage {
 
 impl AggregatePage {
     pub(super) fn of(page: crate::metrics::AggregatePage, query: Query, op: Op) -> AggregatePage {
-        AggregatePage { groups: page.groups, next: page.next, query, op }
+        AggregatePage { items: page.items, next: page.next, query, op }
     }
 
     /// The page's groups, then those of each page after it, as a stream: a
     /// group a page cut comes once, whole, its parts joined.
     pub fn all(self) -> All<Aggregate> {
         let (query, op) = (self.query, self.op);
-        All::of(self.groups, self.next, group_parts(), move |after| {
+        All::of(self.items, self.next, group_parts(), move |after| {
             let read = query.clone().after(after).aggregate(op);
-            Box::pin(async move { read.await.map(|page| (page.groups, page.next)) })
+            Box::pin(async move { read.await.map(|page| (page.items, page.next)) })
         })
     }
 }
@@ -79,22 +79,22 @@ impl AggregatePage {
 /// and `next` while there is more.
 #[derive(Clone, Debug)]
 pub struct ComparePage {
-    pub groups: Vec<ComparedGroup>,
+    pub items: Vec<ComparedGroup>,
     pub next: Option<String>,
     compare: Compare,
 }
 
 impl ComparePage {
     pub(super) fn of(page: crate::metrics::ComparePage, compare: Compare) -> ComparePage {
-        ComparePage { groups: page.groups, next: page.next, compare }
+        ComparePage { items: page.items, next: page.next, compare }
     }
 
     /// The page's groups, then those of each page after it, as a stream.
     pub fn all(self) -> All<ComparedGroup> {
         let compare = self.compare;
-        All::of(self.groups, self.next, None, move |after| {
+        All::of(self.items, self.next, None, move |after| {
             let read = compare.after(after).groups();
-            Box::pin(async move { read.await.map(|page| (page.groups, page.next)) })
+            Box::pin(async move { read.await.map(|page| (page.items, page.next)) })
         })
     }
 }

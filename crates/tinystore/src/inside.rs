@@ -23,6 +23,34 @@ impl Database {
     pub fn bucket<V: crate::kv::Value>(&self, name: &str) -> crate::kv::BucketBuilder<V> {
         crate::kv::BucketBuilder::in_file(std::sync::Arc::clone(self.shared()), name)
     }
+
+    /// Functions run once a key, their answers kept in this database's file, as
+    /// [`Store::once`](crate::Store::once) keeps them in kv.db. Inside
+    /// [`Database::tx`], `tx.with(&answers).run(…)` keeps the answer in the
+    /// commit of the rows its function writes, or neither: a request sent
+    /// twice makes one row, whenever the process dies.
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize)]
+    /// # struct Order { item: String }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let (request, order) = ("key-7f", Order { item: "lamp".into() });
+    /// use tinystore::sql;
+    ///
+    /// let db = store.database("app").open()?;
+    /// let answers = db.once::<i64>("orders").open()?;
+    /// let id = db.tx(|tx| {
+    ///     tx.with(&answers).key(request).input(&order).run(|| {
+    ///         tx.scalar::<i64>(sql!("insert into orders (item) values (?) returning id", &order.item))
+    ///     })
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn once<V: crate::kv::Value>(&self, name: &str) -> crate::kv::OnceBuilder<V> {
+        crate::kv::OnceBuilder::in_file(std::sync::Arc::clone(self.shared()), name)
+    }
 }
 
 #[cfg(feature = "jobs")]
@@ -155,6 +183,9 @@ impl crate::search::Values for crate::sql::Sql {
     fn listing(self) -> crate::search::Listing {
         let described = self.describe();
         let read = move |connection: &rusqlite::Connection, held: &mut crate::Reservation| {
+            if let Some(why) = self.why_refused() {
+                return Err(crate::Error::invalid(why.to_owned()));
+            }
             crate::sql::column_on(connection, &self, held)
         };
         crate::search::Listing::rows(described, std::sync::Arc::new(read))
@@ -165,6 +196,23 @@ impl crate::search::Values for crate::sql::Sql {
 impl crate::search::Values for &crate::sql::Sql {
     fn listing(self) -> crate::search::Listing {
         self.clone().listing()
+    }
+}
+
+/// The values of a table's query as what a search of its index keeps to, so
+/// that the table's rule of who sees its rows reaches the search:
+/// `is_in("id", &pages.for_viewer(&viewer).select::<i64>("id"))`.
+#[cfg(feature = "search")]
+impl<T> crate::search::Values for &crate::sql::Query<'_, T> {
+    fn listing(self) -> crate::search::Listing {
+        self.to_sql().unwrap_or_else(|error| crate::sql::Sql::refused(error.what().to_owned())).listing()
+    }
+}
+
+#[cfg(all(feature = "search", feature = "async"))]
+impl<T> crate::search::Values for &crate::aio::sql::Query<T> {
+    fn listing(self) -> crate::search::Listing {
+        self.to_sql().unwrap_or_else(|error| crate::sql::Sql::refused(error.what().to_owned())).listing()
     }
 }
 
@@ -281,6 +329,14 @@ impl crate::aio::sql::Database {
     /// [`tx`](crate::aio::sql::Database::tx) through `tx.with(&bucket)`.
     pub fn bucket<V: crate::kv::Value>(&self, name: &str) -> crate::aio::kv::BucketBuilder<V> {
         crate::aio::kv::BucketBuilder::new(self.blocking().bucket(name), std::sync::Arc::clone(self.pool()))
+    }
+
+    /// Functions run once a key, their answers kept in this database's file,
+    /// as [`Database::once`] keeps them, the functions here async. Inside
+    /// [`tx`](crate::aio::sql::Database::tx) `tx.with(&answers).run(…)` takes
+    /// a function that does not await, as the transaction's own does not.
+    pub fn once<V: crate::kv::Value>(&self, name: &str) -> crate::aio::kv::OnceBuilder<V> {
+        crate::aio::kv::OnceBuilder::new(self.blocking().once(name), std::sync::Arc::clone(self.pool()))
     }
 }
 

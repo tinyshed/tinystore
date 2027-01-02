@@ -1,11 +1,11 @@
 export type { Backup, BackupOptions } from './backup.ts'
 export type {
 	Body,
+	BuildsOptions,
 	FileBytes,
 	FileInfo,
 	FileListOptions,
 	FileOptions,
-	FilePage,
 	Files,
 	FilesOptions,
 	FilesUsage,
@@ -80,7 +80,34 @@ export type {
 	FileChange,
 	Scan,
 } from './directory.ts'
-export * from './errors.ts'
+export {
+	CancelledError,
+	ClosedError,
+	type Code,
+	CommittedLocallyError,
+	ConflictError,
+	type Constraint,
+	CorruptError,
+	InternalError,
+	InUseError,
+	InvalidError,
+	type Limit,
+	LimitError,
+	LostError,
+	limits,
+	NotFoundError,
+	OutcomeUnknownError,
+	PermissionDeniedError,
+	ProtocolError,
+	SuspendedError,
+	TinystoreError,
+	TooNewError,
+	TooOldError,
+	UnauthenticatedError,
+	UnavailableError,
+	UnimplementedError,
+	type What,
+} from './errors.ts'
 export type { Page } from './handles.ts'
 export type {
 	Adding,
@@ -91,22 +118,28 @@ export type {
 	AlertStatus,
 	Answer,
 	Backoff,
+	Check,
 	Concurrency,
 	Dedupe,
+	Failed,
+	Found,
 	Gathered,
 	GatherOptions,
 	Handler,
 	Job,
 	JobCounts,
 	JobOptions,
-	JobPage,
 	JobState,
+	KeepRuns,
 	ListOptions,
 	Notice,
+	PastRun,
 	Queue,
 	QueueOptions,
 	Quiet,
 	Run,
+	RunOutcome,
+	RunsOptions,
 	Schedule,
 	ScheduleOptions,
 	ScheduleWhen,
@@ -115,17 +148,27 @@ export type {
 	Worker,
 	WorkOptions,
 } from './jobs.ts'
+export { WaitingError } from './jobs.ts'
 export type {
 	Bucket,
 	BucketOptions,
 	Counters,
 	CountersOptions,
 	Entry,
-	Page as KvPage,
+	TxBucket,
 	ValueType,
 	WriteOptions,
 } from './kv.ts'
-export type { Allowance, Quota, Rate, RateLimit, RateLimitOptions, WindowUse } from './limits.ts'
+export type {
+	Allowance,
+	CalendarWindow,
+	Quota,
+	Rate,
+	RateLimit,
+	RateLimitOptions,
+	WindowUse,
+} from './limits.ts'
+export type { Change as LiveChange, ChangesOptions, Live } from './live.ts'
 export type {
 	Breaker,
 	HoldOptions,
@@ -141,6 +184,21 @@ export type {
 	SemaphoreOptions,
 	Tried,
 } from './locks.ts'
+export type {
+	AfterOptions,
+	AppendIf,
+	Log,
+	LogEntry,
+	LogOptions,
+	LogPage,
+	LogPageOptions,
+	LogReset,
+	TableChange,
+	TableChangePage,
+	TableChanges,
+	TableReset,
+	TxLog,
+} from './log.ts'
 export { type ConsoleOut, colors, type Logger, type LoggerOptions, logger } from './logger.ts'
 export {
 	type Aggregate,
@@ -165,12 +223,10 @@ export {
 	type HistogramOptions,
 	type InstrumentLabels,
 	type InstrumentOptions,
-	type LabelPage,
 	type Labels,
 	type LabelValue,
 	type Metrics,
 	type NameInfo,
-	type NamePage,
 	type Newest,
 	type Op as MetricsOp,
 	type PageOptions,
@@ -187,20 +243,30 @@ export {
 	type TimerOptions,
 	type Timing,
 	type ValueBucket,
-	type ValuePage,
 } from './metrics.ts'
-export type { Diff, Mirror, MirrorOptions, MirrorRun, ReplaceOptions } from './mirror.ts'
-export type { Fetched, Once, OnceOptions } from './once.ts'
+export type {
+	DeltaOptions,
+	Diff,
+	DiffOptions,
+	Mirror,
+	MirrorKey,
+	MirrorOptions,
+	MirrorRun,
+	ReplaceOptions,
+	TxMirror,
+} from './mirror.ts'
+export type { Fetched, Once, OnceOptions, OnceRunOptions, TxOnce } from './once.ts'
 export type {
 	ColumnType,
 	History,
 	Mark,
 	Past,
 	Query,
-	RowPage,
 	Table,
 	TableOptions,
 	UpsertOptions,
+	VisibleOptions,
+	VisibleTable,
 } from './query.ts'
 export type {
 	Aggregate as EventsAggregate,
@@ -221,7 +287,6 @@ export type {
 	Lines,
 	NameCount,
 	NewEvent,
-	Page as EventsPage,
 	Percentile as EventsPercentile,
 	PollBatch,
 	Query as EventsQuery,
@@ -273,6 +338,7 @@ export {
 	type DatabaseOptions,
 	type DatabaseReader,
 	type Done,
+	type ForkOptions,
 	type Migrations,
 	type Row,
 	Sql,
@@ -296,5 +362,7 @@ export {
 } from './store.ts'
 export { type Calendar, type Duration, type DurationText, ms, spelled, type Time } from './time.ts'
 export { type Trace, withTrace } from './trace.ts'
-export type { Tx, TxBucket, TxCounters } from './tx.ts'
+export type { TraceCalls, TraceCallsOptions } from './trace-calls.ts'
+export type { Tx, TxCounters } from './tx.ts'
+export type { Preview, RowChange, RowKey, Skipped, Undone, UndoOptions } from './undo.ts'
 export type { Key } from './wire/codec.ts'

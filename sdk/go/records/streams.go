@@ -2,7 +2,6 @@ package records
 
 import (
 	"context"
-	"iter"
 	"time"
 
 	"tinyshed.org/tinystore"
@@ -10,147 +9,12 @@ import (
 	"tinyshed.org/tinystore/internal/wire"
 )
 
-func (e *Events) reads() reads { return reads{store: e.store, opener: e.opener} }
-
-// List is one page of the stream's events: Limit of them that match, fewer
-// only on the last page, whose Next is "".
-func (e *Events) List(ctx context.Context, q Query) (Page, error) { return e.reads().list(ctx, q) }
-
-// All is every event the query finds, a page after another, holding nothing between pages.
-func (e *Events) All(ctx context.Context, q Query) iter.Seq2[Event, error] {
-	return e.reads().all(ctx, q)
-}
-
-// Count is how many events the query finds.
-func (e *Events) Count(ctx context.Context, q Query) (int, error) { return e.reads().count(ctx, q) }
-
-// Delete deletes every event the query finds, of those appended before the
-// call, and what the store keeps only for them: a context of their own,
-// their keys and counts, the bytes they lay in. It answers how many it
-// deleted. It takes a Where, and no Search, Newest, Limit or After. It
-// cannot be undone, and run again it deletes what is left: no poll's cursor
-// moves, and an event's id stays held until the stream's keep passes its
-// time. A backup taken before it, and another node's store, keep the events.
-func (e *Events) Delete(ctx context.Context, q Query) (int, error) { return e.reads().delete(ctx, q) }
-
-// Top is a key's most frequent values and how many events hold each: ten
-// unless Limit asks for more, 1000 at most. The key is a field's or a
-// context's, or stream, name, level or message.
-func (e *Events) Top(ctx context.Context, key string, q Query) ([]Top, error) {
-	return e.reads().top(ctx, key, q)
-}
-
-// Largest is the events whose value at key is a number, the largest first:
-// ten unless Limit asks for more, 1000 at most. The key is a field's, else
-// a context's; an event without a number there is passed over, and events
-// of one number come in the order List gives them.
-func (e *Events) Largest(ctx context.Context, key string, q Query) ([]Event, error) {
-	return e.reads().largest(ctx, key, q)
-}
-
-// Aggregate is a row for each span of Every and each value of the keys of
-// By, with its count, the Stats of its fields, their Distinct values and
-// their Percentiles.
-func (e *Events) Aggregate(ctx context.Context, q Query) ([]Row, error) {
-	return e.reads().aggregate(ctx, q)
-}
-
-// Sessions is the events the query finds cut into sessions by a pause: the
-// events of one value of each key of By, each within Gap of the one before,
-// in the order of their first events. The answer is whole, not paged, its
-// sessions and the events they keep held of the store's memory, which alone
-// refuses it with ErrLimit.
-//
-//	visits, err := events.Sessions(ctx, records.Query{Since: 30 * 24 * time.Hour,
-//		By: []string{"userId"}, Gap: 30 * time.Minute, Max: 4 * time.Hour, FirstSessions: 1, MaxEvents: 50})
-func (e *Events) Sessions(ctx context.Context, q Query) ([]Session, error) {
-	return e.reads().sessions(ctx, q)
-}
-
-// FieldNames is the keys the events hold, in fields and in context, sorted;
-// Prefix narrows them.
-func (e *Events) FieldNames(ctx context.Context, q Query) ([]string, error) {
-	return e.reads().fieldNames(ctx, q)
-}
-
-// Tail is the events written from now on that the query finds, a batch as
-// they are written. A reader slower than the writers skips what left the
-// store's hold, and the batch after says how many. It ends when the loop is
-// left, ctx is done or the store closes.
-func (e *Events) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
-	return e.reads().tail(ctx, q)
-}
-
 // AllEvents is every stream's events, to read, and what a store holds of them.
-type AllEvents struct {
-	store *core.Store
-}
+type AllEvents struct{ reads }
 
 // OpenAllEvents is every stream's events of the store, to read.
 func OpenAllEvents(store *tinystore.Store) (*AllEvents, error) {
-	return &AllEvents{store: store.CoreHome().Store}, nil
-}
-
-func (a *AllEvents) reads() reads { return reads{store: a.store} }
-
-// List is one page of every stream's events, as a stream's List reads it;
-// Streams narrows them.
-func (a *AllEvents) List(ctx context.Context, q Query) (Page, error) { return a.reads().list(ctx, q) }
-
-// All is every event the query finds, a page after another, holding nothing between pages.
-func (a *AllEvents) All(ctx context.Context, q Query) iter.Seq2[Event, error] {
-	return a.reads().all(ctx, q)
-}
-
-// Count is how many events the query finds.
-func (a *AllEvents) Count(ctx context.Context, q Query) (int, error) { return a.reads().count(ctx, q) }
-
-// Delete deletes every event the query finds in the streams it names, or in
-// every stream, as a stream's Delete does:
-//
-//	deleted, err := events.Delete(ctx, records.Query{Streams: []string{"activity"}, Where: records.Where{"userId": 97516}})
-func (a *AllEvents) Delete(ctx context.Context, q Query) (int, error) {
-	return a.reads().delete(ctx, q)
-}
-
-// Top is a key's most frequent values and how many events hold each: ten
-// unless Limit asks for more, 1000 at most. The key is a field's or a
-// context's, or stream, name, level or message.
-func (a *AllEvents) Top(ctx context.Context, key string, q Query) ([]Top, error) {
-	return a.reads().top(ctx, key, q)
-}
-
-// Largest is the events whose value at key is a number, the largest first,
-// as a stream's Largest gives them.
-func (a *AllEvents) Largest(ctx context.Context, key string, q Query) ([]Event, error) {
-	return a.reads().largest(ctx, key, q)
-}
-
-// Aggregate is a row for each span of Every and each value of the keys of
-// By, with its count, the Stats of its fields, their Distinct values and
-// their Percentiles.
-func (a *AllEvents) Aggregate(ctx context.Context, q Query) ([]Row, error) {
-	return a.reads().aggregate(ctx, q)
-}
-
-// Sessions is the events the query finds cut into sessions by a pause, as a
-// stream's Sessions cuts them.
-func (a *AllEvents) Sessions(ctx context.Context, q Query) ([]Session, error) {
-	return a.reads().sessions(ctx, q)
-}
-
-// FieldNames is the keys the events hold, in fields and in context, sorted;
-// Prefix narrows them.
-func (a *AllEvents) FieldNames(ctx context.Context, q Query) ([]string, error) {
-	return a.reads().fieldNames(ctx, q)
-}
-
-// Tail is the events written from now on that the query finds, a batch as
-// they are written. A reader slower than the writers skips what left the
-// store's hold, and the batch after says how many. It ends when the loop is
-// left, ctx is done or the store closes.
-func (a *AllEvents) Tail(ctx context.Context, q Query) iter.Seq2[TailBatch, error] {
-	return a.reads().tail(ctx, q)
+	return &AllEvents{reads{store: core.HomeIn(store).Store}}, nil
 }
 
 // Streams is every stream with events, by name, with what it keeps, where

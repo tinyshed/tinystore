@@ -59,7 +59,7 @@ live store before `drop`:
 const audit = store.events('audit') // the live stream
 const old = await open('./restored', { private: true })
 const lost = await old.events('audit').list({ from: damage.first, to: new Date(damage.last.getTime() + 1), limit: 10_000 })
-await audit.append(lost.events.map(e => ({ name: e.name, fields: e.fields, at: e.at })))
+await audit.append(lost.items.map(e => ({ name: e.name, fields: e.fields, at: e.at })))
 ```
 
 An event older than its stream keeps cannot be appended again: what `keep`

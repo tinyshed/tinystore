@@ -34,7 +34,7 @@ func (r *Reader) source() *DB { return r.joined }
 // A name SQL reads as something else is quoted, "my-app".notes. Open it once,
 // beside the databases.
 func OpenReader(ctx context.Context, store *tinystore.Store, databases ...*DB) (*Reader, error) {
-	home := store.CoreHome().Store
+	home := core.HomeIn(store).Store
 	names := make([]string, len(databases))
 	for i, db := range databases {
 		names[i] = db.name
@@ -48,7 +48,7 @@ func OpenReader(ctx context.Context, store *tinystore.Store, databases ...*DB) (
 	opener := &core.Opener{Method: wire.MethodSqlReader, Make: func(ctx context.Context, c *core.Connection) ([]byte, error) {
 		handles := make([]uint64, len(databases))
 		for i, db := range databases {
-			handle, err := db.Handle(ctx, c)
+			handle, err := db.handle(ctx, c)
 			if err != nil {
 				return nil, err
 			}
@@ -58,7 +58,7 @@ func OpenReader(ctx context.Context, store *tinystore.Store, databases ...*DB) (
 	}}
 	reader := &Reader{&DB{store: home, name: name, describe: "sql " + name, opener: opener, guests: map[string]*core.Opener{}}}
 	err := home.Link.Run(ctx, core.Reading, func(c *core.Connection) error {
-		_, err := reader.joined.Handle(ctx, c)
+		_, err := reader.joined.handle(ctx, c)
 		return err
 	})
 	if err != nil {
@@ -78,5 +78,7 @@ func (r *Reader) exec(ctx context.Context, statement Piece) (Result, error) {
 func (r *Reader) each(ctx context.Context, statement Piece, order []wire.SqlOrder) iter.Seq2[[]any, error] {
 	return r.joined.each(ctx, statement, order)
 }
+
+func (r *Reader) track(wire.SqlTracked) {}
 
 func (r *Reader) describeIt() string { return r.joined.describe }

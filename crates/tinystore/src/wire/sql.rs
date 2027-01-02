@@ -15,16 +15,15 @@ use super::Link;
 use super::codec::{Cell, Map, Message};
 use super::protocol::{
     Empty, Failure, Handle, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed, SqlDescribedColumn,
-    SqlDiff, SqlDone, SqlHistory, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows, SqlRun, SqlStatement,
-    SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
+    SqlDone, SqlHistory, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows, SqlRun, SqlStatement, SqlText, SqlTxAnswer,
+    SqlTxCall, SqlTxOpen, method,
 };
 use super::{Route, codec, msgpack};
 use crate::engine::SharedFile;
 use crate::limits::{ANSWER_BYTES, ROW_BYTES};
 use crate::sql::{
-    Answer, Columns, Database, Direction, Done, End, First, Found, Given, Held, Keep, Keeping, Kept, Key, Listed,
-    Migrations, Mode, Packed, Part, Rows, Shape, Sql, TX_HELD, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write,
-    Writes, is_query,
+    Answer, Columns, Database, Direction, Done, End, First, Held, Keep, Keeping, Kept, Key, Migrations, Packed, Part,
+    Rows, Sql, TX_HELD, TableChanges, Taken, Tx, Unit, Value, Walk, Walking, Wanted, Write, Writes, is_query,
 };
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Store, Transaction};
@@ -40,6 +39,9 @@ pub(crate) fn route(called: u16) -> Route {
     match called {
         method::SQL_EXEC | method::SQL_BATCH | method::SQL_MIRROR | method::SQL_ADD => Route::Submit,
         method::SQL_QUERY | method::SQL_COLUMNS | method::SQL_COMMIT => Route::Download,
+        method::SQL_LIVE_READ | method::SQL_MIRROR_DIFF => Route::Download,
+        method::SQL_LIVE_CHANGES | method::SQL_LOG_TAIL | method::SQL_TABLE_TAIL => Route::Changes,
+        method::SQL_LOG_APPEND | method::SQL_LOG_COMPACT | method::SQL_LOG_DELETE => Route::Submit,
         method::SQL_TX => Route::Transaction,
         _ => Route::Worker,
     }
@@ -52,6 +54,10 @@ pub(crate) struct Handles {
     downloads: Arc<Downloads>,
     txs: Mutex<HashMap<u32, Arc<Txing>>>,
     runs: Mutex<run::Runs>,
+    followings: following::Followings,
+    logs: super::ByHandle<log::LogHandle>,
+    /// The tables whose changes the connection opened.
+    followed: super::ByHandle<TableChanges>,
 }
 
 impl Handles {
@@ -82,7 +88,11 @@ impl Handles {
         }
         let tx = lock(&self.txs).get(&stream).cloned();
         if let Some(tx) = tx {
-            tx.grant(credit);
+            return tx.grant(credit);
+        }
+        let following = lock(&self.followings).get(&stream).cloned();
+        if let Some(following) = following {
+            following.grant(credit);
         }
     }
 
@@ -102,7 +112,22 @@ impl Handles {
             tx.leave();
             return true;
         }
+        let following = lock(&self.followings).remove(&stream);
+        if let Some(following) = following {
+            following.close(Err(Failure::cancelled("the client cancelled its changes")));
+            return true;
+        }
         false
+    }
+
+    /// Ends what the client follows: the server is closing, and the client
+    /// goes on from where it was on another connection.
+    pub(crate) fn go_away(&self, why: &str) {
+        let all: Vec<_> = lock(&self.followings).drain().map(|(_, following)| following).collect();
+        for following in all {
+            following
+                .close(Err(Failure::unavailable(format!("{why}; go on from where you were on another connection"))));
+        }
     }
 
     /// Lets go of every stream: the connection ended. A transaction rolls
@@ -113,6 +138,10 @@ impl Handles {
             tx.leave();
         }
         lock(&self.runs).clear();
+        let followings: Vec<_> = lock(&self.followings).drain().map(|(_, following)| following).collect();
+        for following in followings {
+            following.end();
+        }
     }
 }
 
@@ -123,8 +152,24 @@ pub(crate) fn call(store: &Store, handles: &Handles, called: u16, body: &[u8], r
         method::SQL_OPEN => open(store, handles, SqlOpen::decode(body)?, read_only),
         method::SQL_DESCRIBE => describe(handles, SqlStatement::decode(body)?),
         method::SQL_READER => reader(store, handles, &SqlReader::decode(body)?),
+        method::SQL_FORK => fork::fork(handles, body),
+        method::SQL_FORK_DROP => fork::drop(handles, body),
         method::SQL_BEGIN => run::begin(handles, SqlBegin::decode(body)?),
         method::SQL_DROP => run::drop(handles, SqlRun::decode(body)?),
+        method::SQL_LIVE_CURRENT => live::current(handles, body, read_only),
+        method::SQL_LOG_OPEN => log::open(handles, body, read_only),
+        method::SQL_LOG_LIST => log::list(handles, body),
+        method::SQL_LOG_DROP => log::drop_log(handles, body),
+        method::SQL_TABLE_FOLLOW => log::follow_table(handles, body, read_only),
+        method::SQL_TABLE_CHANGES => log::changes(handles, body),
+        method::SQL_TABLE_UNFOLLOW => log::unfollow_table(handles, body),
+        method::SQL_UNDO => undo::undo(handles, body),
+        method::SQL_TRACK => undo::track(handles, body),
+        method::SQL_UNDOABLE | method::SQL_PREVIEW => Err(undo::inside_alone()),
+        method::SQL_LIVE_EXPECT => Err(Failure::invalid("an answer is expected inside a transaction alone")),
+        method::SQL_MIRROR_PART => {
+            Err(Failure::invalid("a mirror's list goes in parts inside a transaction alone: begin a run"))
+        }
         other => Err(Failure::unimplemented(format!("method {other:#06x}"))),
     }
 }
@@ -136,7 +181,7 @@ pub(crate) fn call(store: &Store, handles: &Handles, called: u16, body: &[u8], r
 fn open(store: &Store, handles: &Handles, asked: SqlOpen, read_only: bool) -> Answered {
     if asked.durability.is_some() && read_only {
         let refused = format!("sql {}: a read connection chooses no durability: a file's is its writers'", asked.name);
-        return Err(Failure::permission(refused));
+        return Err(Failure::read_only(refused));
     }
     let mut builder = store.database(&asked.name).backup(asked.backup.unwrap_or(true));
     if read_only {
@@ -146,6 +191,12 @@ fn open(store: &Store, handles: &Handles, asked: SqlOpen, read_only: bool) -> An
     if let Some(migrations) = asked.migrations {
         let files = migrations.into_iter().map(|migration| (migration.name, migration.sql)).collect();
         builder = builder.migrations(Migrations::Files(files));
+    }
+    if let Some(copies) = asked.migration_copies {
+        builder = builder.migration_copies(u32::try_from(copies).unwrap_or(u32::MAX));
+    }
+    if asked.fork {
+        builder = builder.only_a_fork();
     }
     if let Some(word) = asked.durability {
         let durability = word.parse().map_err(|error: Error| error.within(format!("sql {}", asked.name)))?;
@@ -170,8 +221,30 @@ fn describe(handles: &Handles, asked: SqlStatement) -> Answered {
     let database = handles.read(asked.handle)?;
     let values = stamped(asked.values, asked.now.as_deref(), || database.now())?;
     let columns = database.describe(statement(asked.text, values)?)?;
-    let columns = columns.into_iter().map(|column| SqlDescribedColumn { name: column.name, declared: column.declared });
+    let columns = columns.into_iter().map(|column| SqlDescribedColumn {
+        name: column.name,
+        declared: column.declared,
+        nullable: column.nullable,
+        table: column.table,
+        column: column.column,
+    });
     Ok(SqlDescribed { columns: columns.collect() }.encode())
+}
+
+/// Opens what a client follows on stream `number`: it sends nothing until
+/// [`Following::begin`], once its RESPONSE went out.
+///
+/// [`Following::begin`]: following::Following::begin
+pub(crate) fn follow(
+    handles: &Handles,
+    (number, called, body): (u32, u16, &[u8]),
+    link: Link,
+    read_only: bool,
+) -> Result<Arc<following::Following>, Failure> {
+    match called {
+        method::SQL_LIVE_CHANGES => live::changes(handles, (number, body), link, read_only),
+        _ => log::tail(handles, (number, called, body), link),
+    }
 }
 
 /// A call of another engine that a database's batch carries, made into a
@@ -217,68 +290,12 @@ pub(crate) fn submit(
                 Err(failure) => done(Err(failure)),
             }
         }
-        method::SQL_MIRROR => match SqlMirror::decode(body).and_then(|asked| mirrored(handles, asked)) {
-            Ok((database, asked)) => database.mirror_then(asked, ANSWER_BYTES, move |found| {
-                done(found.map(|found| diff_of(found).encode()).map_err(Failure::from));
-            }),
-            Err(failure) => done(Err(failure)),
-        },
+        method::SQL_MIRROR => mirror::submit(handles, body, done),
+        method::SQL_LOG_APPEND | method::SQL_LOG_COMPACT | method::SQL_LOG_DELETE => {
+            log::submit(handles, (called, body), done);
+        }
         method::SQL_ADD => run::add(handles, body, done),
         other => done(Err(Failure::unimplemented(format!("method {other:#06x}")))),
-    }
-}
-
-/// A mirror's call as the core takes it: its database, its table's shape,
-/// its list as checked, and what it compares the list with.
-fn mirrored(handles: &Handles, asked: SqlMirror) -> Result<(Database, (Shape, Given, Mode)), Failure> {
-    let database = handles.database(asked.handle)?;
-    let describe = format!("sql {}: mirror {}", database.name(), asked.table);
-    let unit = unit_named(asked.gone_unit.as_deref())
-        .map_err(|failure| Failure::invalid(format!("{describe}: gone {}", failure.message)))?;
-    let shape = Shape { table: asked.table, key: asked.key, gone: asked.gone, unit, change_on: asked.change_on };
-    let mode = match asked.mode.as_str() {
-        "replace" => replace_mode(&describe, (asked.scope, asked.scope_values), asked.min_kept)?,
-        "upsert" if asked.scope.is_none() && asked.min_kept.is_none() => Mode::Upsert,
-        "upsert" => return Err(Failure::invalid(format!("{describe}: an upsert takes no scope and no minKept"))),
-        other => {
-            return Err(Failure::invalid(format!("{describe}: a mirror's mode {other:?}: it is replace or upsert")));
-        }
-    };
-    let rows = asked.rows.rows.into_iter().map(|row| row.into_iter().map(value_of).collect::<Result<Vec<_>, _>>());
-    let listed = Listed { columns: asked.rows.columns, rows: rows.collect::<Result<_, _>>()? };
-    let given = Given::checked(&shape, listed, &mode).map_err(|error| error.within(describe))?;
-    Ok((database, (shape, given, mode)))
-}
-
-/// A replace of the scope its columns and values name, with its guard.
-fn replace_mode(
-    describe: &str,
-    (columns, values): (Option<Vec<String>>, Option<Vec<Cell>>),
-    min_kept: Option<f64>,
-) -> Result<Mode, Failure> {
-    let (columns, values) = (columns.unwrap_or_default(), values.unwrap_or_default());
-    if columns.len() != values.len() {
-        let why = format!("{describe}: a scope of {} columns and {} values", columns.len(), values.len());
-        return Err(Failure::invalid(why));
-    }
-    let values = values.into_iter().map(value_of).collect::<Result<Vec<_>, _>>()?;
-    Ok(Mode::Replace { scope: columns.into_iter().zip(values).collect(), min_kept })
-}
-
-/// A mirror's answer as cells.
-fn diff_of(found: Found) -> SqlDiff {
-    let cells = |rows: Vec<Vec<Value>>| -> Vec<Vec<Cell>> {
-        rows.into_iter().map(|row| row.into_iter().map(cell_of).collect()).collect()
-    };
-    let (before, after): (Vec<_>, Vec<_>) = found.changed.into_iter().unzip();
-    SqlDiff {
-        columns: found.columns,
-        added: cells(found.added),
-        before: cells(before),
-        after: cells(after),
-        gone: cells(found.gone),
-        same: found.same,
-        suspect: found.suspect,
     }
 }
 
@@ -299,6 +316,12 @@ pub(crate) fn query(
 ) {
     if called == method::SQL_COMMIT {
         return run::commit(handles, body, link, done);
+    }
+    if called == method::SQL_LIVE_READ {
+        return done(live::read(handles, body, link, read_only));
+    }
+    if called == method::SQL_MIRROR_DIFF {
+        return done(mirror::diff(handles, body, link));
     }
     if called == method::SQL_COLUMNS {
         let asked = SqlStatement::decode(body).and_then(|asked| {
@@ -485,7 +508,7 @@ fn read_into<A: Parted>(
         let rows = database
             .read::<A>(&statement, wanted)
             .map_err(Failure::from)
-            .and_then(|rows| rows.ok_or_else(|| Failure::permission("a read connection's SQL writes nothing")));
+            .and_then(|rows| rows.ok_or_else(|| Failure::read_only("a read connection's SQL writes nothing")));
         return done(rows.and_then(|rows| queried(rows, bound)));
     }
     database.rows_then(statement, wanted, move |rows: crate::Result<A>| {
@@ -893,7 +916,7 @@ pub(crate) fn transaction(
     let txing =
         Arc::new(Txing { calls: Mutex::new(Some(calls)), credit: Mutex::new(link.credit), granted: Condvar::new() });
     lock(&handles.txs).insert(stream, Arc::clone(&txing));
-    Ok((txing, Running { database, received, link: link.clone() }))
+    Ok((txing, Running { database, received, link: link.clone(), preview: asked.preview }))
 }
 
 /// What a transaction's thread runs with.
@@ -901,6 +924,8 @@ pub(crate) struct Running {
     database: Database,
     received: Receiver<TxItem>,
     link: Link,
+    /// Rolls back whatever its client says, which reads what it changed.
+    preview: bool,
 }
 
 impl Running {
@@ -969,11 +994,18 @@ impl Txing {
     /// jobs goes to `nested`, which runs it in the transaction. One whose
     /// client left while it waited for its turn takes no writer.
     pub(crate) fn run(self: &Arc<Self>, running: Running, handles: &Handles, stream: u32, nested: Nested<'_>) {
-        let Running { database, received, link } = running;
+        let Running { database, received, link, preview } = running;
         let ended = if lock(&self.calls).is_none() {
             Err(Ended::Failed(left_its_transaction()))
         } else {
-            database.tx(|tx| -> Result<(), Ended> { self.answer_calls(tx, &received, &link, nested) })
+            database.tx(|tx| -> Result<(), Ended> {
+                if preview {
+                    tx.record_changes()?;
+                }
+                let inside = Inside { tx, database: &database, parts: mirror::Parts::default(), preview, handles };
+                self.answer_calls(inside, &received, &link, nested)?;
+                if preview { Err(Ended::RolledBack) } else { Ok(()) }
+            })
         };
         lock(&handles.txs).remove(&stream);
         let last = match ended {
@@ -990,7 +1022,7 @@ impl Txing {
     /// holds the writer, until its last or its bound.
     fn answer_calls(
         &self,
-        tx: &Tx<'_>,
+        mut inside: Inside<'_>,
         received: &Receiver<TxItem>,
         link: &Link,
         nested: Nested<'_>,
@@ -1005,7 +1037,7 @@ impl Txing {
                 Err(RecvTimeoutError::Timeout) => return Err(Ended::Failed(past_bound())),
                 Err(RecvTimeoutError::Disconnected) => return Err(Ended::Failed(left_its_transaction())),
             };
-            let answers = answer(tx, call, link, nested);
+            let answers = answer(&mut inside, call, link, nested);
             // before the answer: by the time a client reads it, its call's credit is counted back
             if let Ok(read) = u32::try_from(read) {
                 (link.grant)(read);
@@ -1047,6 +1079,17 @@ fn left_its_transaction() -> Error {
 /// the largest answer the connection agreed.
 pub(crate) type Nested<'a> = &'a dyn Fn(&Transaction<'_>, u16, &[u8], usize) -> Answered;
 
+/// What a transaction's calls run on: the transaction, its database, and the
+/// parts its client sent of lists that no mirror's call took yet.
+struct Inside<'t> {
+    tx: &'t Tx<'t>,
+    database: &'t Database,
+    parts: mirror::Parts,
+    preview: bool,
+    /// What its connection opened, its logs among them.
+    handles: &'t Handles,
+}
+
 /// A call's answers: its rows, what it changed, a method's answer, or why it
 /// failed, which left the transaction as it was before the call. A DATA that
 /// is not a call ran nothing, and its failure names the field that did not
@@ -1055,13 +1098,28 @@ pub(crate) type Nested<'a> = &'a dyn Fn(&Transaction<'_>, u16, &[u8], usize) -> 
 /// Rows past one answer go in several, each within the client's credit and
 /// every one but the last saying `more`, to a client that asked for parts;
 /// a client of 0.10 or before asks for none and is refused them.
-fn answer(tx: &Tx<'_>, call: Result<SqlTxCall, Failure>, link: &Link, nested: Nested<'_>) -> Vec<SqlTxAnswer> {
+fn answer(
+    inside: &mut Inside<'_>,
+    call: Result<SqlTxCall, Failure>,
+    link: &Link,
+    nested: Nested<'_>,
+) -> Vec<SqlTxAnswer> {
     let ran = || -> Result<Vec<SqlTxAnswer>, Failure> {
+        let tx = inside.tx;
         let call = call?;
         if call.want == "call" {
             let method = call.method.and_then(|method| u16::try_from(method).ok());
             let method = method.ok_or_else(|| Failure::invalid("a call inside a transaction names its method"))?;
-            let body = nested(tx.transaction(), method, call.body.as_deref().unwrap_or_default(), link.max_body)?;
+            let body = call.body.as_deref().unwrap_or_default();
+            let body = match method {
+                method::SQL_MIRROR | method::SQL_MIRROR_DIFF => return mirror::in_tx(inside, method, body, link),
+                method::SQL_PREVIEW => return undo::changed(inside, link),
+                method::SQL_UNDOABLE => undo::undoable(tx, body)?,
+                method::SQL_MIRROR_PART => mirror::part(inside, body)?,
+                method::SQL_LIVE_EXPECT => live::expect(tx, body)?,
+                method::SQL_LOG_APPEND | method::SQL_LOG_DELETE => log::write_in(tx, inside.handles, (method, body))?,
+                _ => nested(tx.transaction(), method, body, link.max_body)?,
+            };
             return Ok(vec![SqlTxAnswer { body: Some(body), ..SqlTxAnswer::default() }]);
         }
         let keeping = keeping_of(call.history, || tx.now())?;
@@ -1174,8 +1232,22 @@ fn done_of(done: &Done) -> SqlDone {
     SqlDone { changes: done.changes, last_insert_rowid: done.last_insert_rowid }
 }
 
+#[path = "sql_following.rs"]
+mod following;
+#[path = "sql_fork.rs"]
+mod fork;
+#[path = "sql_live.rs"]
+mod live;
+#[path = "sql_log.rs"]
+mod log;
+#[path = "sql_mirror.rs"]
+mod mirror;
 #[path = "sql_run.rs"]
 mod run;
+#[path = "sql_undo.rs"]
+mod undo;
+#[cfg(feature = "client")]
+pub(crate) use undo::row_change_of;
 
 #[cfg(test)]
 #[path = "sql_tests.rs"]

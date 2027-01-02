@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Protocol
 from ._runtime import Transport
 from ._wire import frame as f
 from ._wire.protocol import GoAway
-from .errors import ClosedError, error_of
+from .errors import ClosedError, error_of, mistake
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -87,7 +87,8 @@ async def open_pipe(
         pipe: _Pipe = opening.result()
     except ConnectionError as err:
         code, message = err.args if len(err.args) == 2 else ("closed", str(err))
-        raise error_of(code, f"cannot open {directory}: {message}") from None
+        said = f"cannot open {directory}: {message}"
+        raise (mistake("store/in-use", said) if code == "in_use" else error_of(code, said)) from None
     loop = asyncio.get_running_loop()
     reading = threading.Thread(target=_read, args=(pipe, loop, data, end), name="tinystore pipe", daemon=True)
     reading.start()

@@ -23,9 +23,11 @@ from typing import TYPE_CHECKING, Any, Literal, Self, TypedDict, Unpack, cast, o
 
 from ._connection import check_name, piece_of
 from ._console import Line, encode_fields
-from ._fields import refuse_unknown
-from ._handles import BoundStatement, Home, Opener, Via, handle_on, via_link
+from ._fields import keys_of, refuse_unknown
+from ._handles import BoundStatement, Home, Opener, Place, TakenIn, Via, handle_on, place_of, via_link
+from ._page import Page, page_of
 from ._time import Calendar, Duration, ms, spelled_keep
+from ._unawaited import noted
 from ._values import to_json
 from ._wire.protocol import (
     Empty,
@@ -58,7 +60,7 @@ from ._wire.protocol import (
     RecordsTops,
     methods,
 )
-from .errors import ClosedError, InvalidError
+from .errors import ClosedError, InvalidError, mistake
 from .trace import current_trace
 
 if TYPE_CHECKING:
@@ -106,14 +108,6 @@ class Event:
     """the stream a read found it in"""
     id: str | None = None
     """what names it in its stream, 1 to 128 bytes: an append of an id the stream holds writes nothing"""
-
-
-@dataclass(frozen=True, slots=True)
-class EventPage:
-    """A page of events, and the page after it; the last page has none."""
-
-    events: list[Event]
-    next: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,7 +351,7 @@ def _id_bytes(hex_id: str, size: int, what: str) -> bytes:
     return bytes.fromhex(hex_id)
 
 
-_QUERY_FIELDS = Query.__required_keys__ | Query.__optional_keys__
+_QUERY_FIELDS = keys_of(Query)
 """The fields of a query, which a call takes on top of its own."""
 
 
@@ -384,7 +378,7 @@ def _refuse_statements(link: Link, asked: _Asked) -> None:
     Its database's handle would be opened on this store's connection, and read this store's file of the same name.
     """
     for each in asked.bound:
-        if getattr(each.database, "_link", None) is not link:
+        if each.database.link is not link:
             raise InvalidError(
                 f"{each.database.label}: a statement of another store's database, in a query of this one"
             )
@@ -396,7 +390,7 @@ def _query_of(query: Mapping[str, Any]) -> _Asked:
     A condition given as None reads nothing it was not asked, and a field no query has is refused by name, since one
     left out would read every event.
     """
-    refuse_unknown("records query", query, _QUERY_FIELDS)
+    refuse_unknown("records query", query, _QUERY_FIELDS, "field")
     for key, value in query.items():
         if value is None:
             raise InvalidError(f"a query's {key} given as None: leave it out to read without it")
@@ -453,6 +447,10 @@ def _where_of(
     return where, conditions
 
 
+_CONDITIONS = ("not", "prefix")
+"""What a condition of a where says by name."""
+
+
 def _condition_of(named: str, condition: Mapping[str, Any], bound: list[BoundStatement]) -> dict[str, Any]:
     if list(condition) == ["not"] and isinstance(condition["not"], BoundStatement):
         bound.append(condition["not"])
@@ -461,6 +459,7 @@ def _condition_of(named: str, condition: Mapping[str, Any], bound: list[BoundSta
         nots = condition["not"]
         listed = list(cast("Sequence[Any]", nots)) if isinstance(nots, (list, tuple)) else [nots]
         return {"values": [to_json(item) for item in listed], "not": True}
+    refuse_unknown(f"{named}, where a dict as the value itself goes in a list, [{{…}}]", condition, _CONDITIONS)
     if list(condition) == ["prefix"] and isinstance(condition["prefix"], str):
         return {"prefix": condition["prefix"]}
     raise InvalidError(f"{named}: a value, a list, not or prefix; a dict as the value itself goes in a list, [{{…}}]")
@@ -517,7 +516,7 @@ def _new_event(event: Event, place: int) -> dict[str, Any]:
     }
 
 
-class _Reads:
+class Reads:
     """What every read takes: a stream's handle, or every stream without one."""
 
     _link: Link
@@ -529,19 +528,19 @@ class _Reads:
     async def _opened(self, method: str, body: Callable[[int | None], bytes]) -> Stream:
         raise NotImplementedError
 
-    async def list(self, **query: Unpack[Query]) -> EventPage:
-        """One page: EventPage(events, next), its limit of events that match, fewer only on the last, without a next."""
+    async def list(self, **query: Unpack[Query]) -> Page[Event]:
+        """One page: Page(items, next), its limit of events that match, fewer only on the last, without a next."""
         asked = _query_of(query)
         page = RecordsPage.decode(
             await self._ask("records.list", lambda h: RecordsQuery.encode(asked, handle=h), asked)
         )
-        return EventPage([_event_of(each) for each in page.get("events", [])], page.get("next"))
+        return page_of("EventPage", [_event_of(each) for each in page.get("events", [])], page.get("next"))
 
     async def all(self, **query: Unpack[Query]) -> AsyncIterator[Event]:
         """Every event the query finds, a page after another."""
         while True:
             page = await self.list(**query)
-            for event in page.events:
+            for event in page.items:
                 yield event
             if page.next is None:
                 return
@@ -740,7 +739,7 @@ def events_open(stream: str, keep: Duration | None, database: int | None = None)
     )
 
 
-class Events(_Reads):
+class Events(Reads, TakenIn):
     """A stream of events: written with append, which waits for the file, and read back."""
 
     def __init__(self, link: Link, stream: str, opener: Opener, home: Home | None = None) -> None:
@@ -748,12 +747,14 @@ class Events(_Reads):
         self._link = link
         self._via = via_link(link) if home is None else home.via(f"events {stream}")
         self._opener = opener
-        self.home = home
+        self._home = home
         """the database the stream was opened through, whose transactions and batches its appends join"""
 
-    @property
-    def opener(self) -> Opener:
-        return self._opener
+    def _place(self) -> Place:
+        return Place(self._link, self._home, self._opener, f"events {self.stream}")
+
+    def _inside(self, via: Via) -> TxEvents:
+        return TxEvents(self.stream, self._opener, via)
 
     def appending(
         self,
@@ -831,22 +832,6 @@ class Events(_Reads):
         written = len(events) - RecordsAppended.decode(answer).get("held", 0)
         return written == 1 if isinstance(name_or_events, str) else written
 
-    async def append_lines(self, lines: list[Line]) -> None:
-        """A logger's lines, each an event of this stream."""
-        events = [
-            {
-                "name": line.event or "log",
-                "at": line.at,
-                "level": line.level,
-                "message": line.msg,
-                "fields": _object_of(line.attrs),
-                "context": _object_of(line.context),
-                **_wire_trace(line.trace_id, line.span_id),
-            }
-            for line in lines
-        ]
-        await self._call("records.append", lambda h: RecordsAppend.encode(handle=h, events=events), "write")
-
     def lines(self) -> Lines:
         """A writer of another program's output into this stream, each line an event at the time it arrived.
 
@@ -869,9 +854,8 @@ class Events(_Reads):
         if asked is None or not asked.bound:
             return await self._call(method, body, "read")
         _refuse_statements(self._link, asked)
-        refuse_around = getattr(self.home, "refuse_around", None)
-        if refuse_around is not None:
-            refuse_around(f"events {self.stream}")
+        if self._home is not None:
+            self._home.refuse_around(f"events {self.stream}")
 
         # the databases' handles are the connection's the call goes on, opened before it
         async def attempt(connection: Connection) -> bytes:
@@ -892,6 +876,26 @@ class Events(_Reads):
         return await self._via.call(methods["records.open"], self._opener, methods[method], body, idempotence)
 
 
+async def append_lines(events: Events, lines: list[Line]) -> None:
+    """A logger's lines, each an event of the stream."""
+    written = [
+        {
+            "name": line.event or "log",
+            "at": line.at,
+            "level": line.level,
+            "message": line.msg,
+            "fields": _object_of(line.attrs),
+            "context": _object_of(line.context),
+            **_wire_trace(line.trace_id, line.span_id),
+        }
+        for line in lines
+    ]
+    await events._call(  # pyright: ignore[reportPrivateUsage]
+        "records.append", lambda h: RecordsAppend.encode(handle=h, events=written), "write"
+    )
+
+
+@noted
 class TxEvents:
     """A stream's appends inside a transaction of the database it was opened from, ``tx.with_(audit)``.
 
@@ -900,9 +904,9 @@ class TxEvents:
     and finds what committed.
     """
 
-    def __init__(self, events: Events, via: Via) -> None:
-        self.stream = events.stream
-        self._opener = events.opener
+    def __init__(self, stream: str, opener: Opener, via: Via) -> None:
+        self.stream = stream
+        self._opener = opener
         self._via = via
 
     async def append(
@@ -951,20 +955,22 @@ def appending_in(appending: Appending, home: Home) -> Callable[[Connection], Awa
     A stream opened from the store or another database is refused, since its
     event would not commit with the rows.
     """
-    events, event = appending.events, appending.event
-    if events.home is not home:
-        kept = "records.db" if events.home is None else events.home.label
-        raise InvalidError(f"{home.label}: events {events.stream}: kept in {kept}, outside this batch of {home.label}")
+    place, event = place_of(appending.events), appending.event
+    if place.home is not home:
+        kept = "records.db" if place.home is None else place.home.label
+        raise mistake(
+            "tx/other-file", f"{home.label}: {place.what}: kept in {kept}, outside this batch of {home.label}"
+        )
 
     async def sent(connection: Connection) -> dict[str, Any]:
-        handle = await handle_on(connection, methods["records.open"], events.opener)
+        handle = await handle_on(connection, methods["records.open"], place.opener)
         body = RecordsAppend.encode(handle=handle, events=[event])
         return {"text": "", "values": [], "method": methods["records.append"], "body": body}
 
     return sent
 
 
-class AllEvents(_Reads):
+class AllEvents(Reads):
     """Every stream's events, to read: ``store.events()``."""
 
     def __init__(self, link: Link) -> None:

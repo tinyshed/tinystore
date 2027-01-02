@@ -177,7 +177,7 @@
       ],
       "flags": [
         {
-          "means": "scheduled, waiting, running, done or failed alone",
+          "means": "scheduled, waiting, running, blocked, unknown, done or failed alone",
           "name": "--state",
           "value": "<state>"
         },
@@ -230,7 +230,7 @@
         }
       ],
       "group": "Look",
-      "more": "It reads beside the program or server that holds the directory, every state from one snapshot:            scheduled is due later, waiting is due and not running yet, running is in a handler's hands, and failed            waits for the queue's keep. A job done has left the queue and is not counted.",
+      "more": "It reads beside the program or server that holds the directory, every state from one snapshot:            scheduled is due later, waiting is due and not running yet, running is in a handler's hands, failed            waits for the queue's keep, blocked waits for an answer, and unknown ended without one and waits to be            settled. A job done has left the queue and is not counted.",
       "name": "jobs counts",
       "takes": "[dir] counts <queue>"
     },
@@ -305,12 +305,18 @@
       "does": "a query's rows; reads only unless --write",
       "examples": [
         "tinystore sql ./data app \"select count(*) from users\"",
+        "tinystore sql ./data app \"delete from users where id = 7\" --preview",
         "tinystore sql ./data app \"delete from users where id = 7\" --write"
       ],
       "flags": [
         {
           "means": "let the statement write, here or through the server that holds the directory",
           "name": "--write",
+          "value": ""
+        },
+        {
+          "means": "say every row the statement would change, and write nothing",
+          "name": "--preview",
           "value": ""
         },
         {
@@ -1337,7 +1343,7 @@
         }
       ],
       "group": "Run",
-      "more": "The Model Context Protocol on stdin and stdout. Its tools that read: status, logs, kv_get, kv_list, jobs_list, alerts_list, sql_query and search_list. Those that write, a tool an operation, only as --write names them: kv_set, kv_delete, jobs_add, jobs_cancel, files_put, files_delete, events_append, channels_publish, config_update, config_reset and sql_exec. Each is marked as writing, and as destructive where it removes or replaces something, so that the agent's host asks for each; they write through the server that holds the directory, or one they start.",
+      "more": "The Model Context Protocol on stdin and stdout. Its tools that read: status, logs, kv_get, kv_list, jobs_list, alerts_list, sql_query, sql_preview and search_list. Those that write, a tool an operation, only as --write names them: kv_set, kv_delete, jobs_add, jobs_cancel, files_put, files_delete, events_append, channels_publish, config_update, config_reset and sql_exec. Each is marked as writing, and as destructive where it removes or replaces something, so that the agent's host asks for each; they write through the server that holds the directory, or one they start.",
       "name": "mcp",
       "takes": "[dir]"
     },
@@ -1493,25 +1499,74 @@
       "takes": "<dir> --listen <host>:<port>"
     },
     {
-      "does": "apply a database's migration files",
+      "does": "apply a database's migration files, or take them back",
       "examples": [
         "tinystore migrate ./data app ./migrations",
+        "tinystore migrate ./data app --take-back",
         "tinystore migrate ./data app ./migrations --redo-drafts"
       ],
       "flags": [
         {
+          "means": "keep a copy from before the migrations that shipped, and of those the newest n",
+          "name": "--copies",
+          "value": "<n>"
+        },
+        {
+          "means": "take the database back to the newest copy from before a migration, losing what was written since",
+          "name": "--take-back",
+          "value": ""
+        },
+        {
+          "means": "with --take-back, take it back without asking",
+          "name": "--yes",
+          "value": ""
+        },
+        {
           "means": "take the database back to its copy from before its drafts, losing what was written since, and apply them again",
           "name": "--redo-drafts",
+          "value": ""
+        },
+        {
+          "means": "one JSON document, for scripts",
+          "name": "--json",
           "value": ""
         }
       ],
       "group": "Develop",
-      "more": "It applies the files the database has not applied, those that shipped in one transaction and the drafts, named NNNN_name.draft.sql, in another once the database is copied, and refuses one that applied an edited, renamed or missing file. A draft edited since it was applied is applied again with --redo-drafts. No program may hold the directory meanwhile.",
+      "more": "It applies the files the database has not applied, those that shipped in one transaction and the drafts, named NNNN_name.draft.sql, in another once the database is copied, says how long each took, and refuses one that applied an edited, renamed or missing file. --take-back needs a copy that an open with migrationCopies, or --copies, kept: it says what is lost and asks, and takes no migrations. A draft edited since it was applied is applied again with --redo-drafts. No program may hold the directory meanwhile.",
       "name": "migrate",
       "takes": "<dir> <db> <migrations>"
     },
     {
-      "does": "a database's tables, columns and indexes",
+      "does": "what a database's new migrations would do, tried on a copy",
+      "examples": [
+        "tinystore rehearse backup.zip app ./migrations",
+        "tinystore rehearse ./data app ./migrations --max 5s --no-loss"
+      ],
+      "flags": [
+        {
+          "means": "exit 1 when they hold the database's writer longer, as 5s",
+          "name": "--max",
+          "value": "<span>"
+        },
+        {
+          "means": "exit 1 when a row loses a value that is not null",
+          "name": "--no-loss",
+          "value": ""
+        },
+        {
+          "means": "one JSON document, for scripts",
+          "name": "--json",
+          "value": ""
+        }
+      ],
+      "group": "Develop",
+      "more": "It copies the database out of a backup, or out of a store while a program writes it, into the system's temporary folder, runs the migrations the database has not applied, and removes the copy: neither the backup nor the store is written. For each statement it says its time, the rows that lose a value and what the file grows by, and for all of them whether the version before could open the database after. It exits 1 when a migration fails, or a rule given as a flag is broken. The copy and the work on it take up to three times the database's size there; TMPDIR, or TEMP on Windows, names another folder.",
+      "name": "rehearse",
+      "takes": "<zip|dir> <db> <migrations>"
+    },
+    {
+      "does": "a database's tables, columns, indexes and logs",
       "examples": [
         "tinystore schema ./data app",
         "tinystore schema ./data"
@@ -1527,6 +1582,64 @@
       "more": "Without a database it lists the store's databases.",
       "name": "schema",
       "takes": "<dir> [db]"
+    },
+    {
+      "does": "a row type of each table, and a program's statements checked against them",
+      "examples": [
+        "tinystore types ./migrations --out app.gen.ts",
+        "tinystore types ./migrations --for py",
+        "tinystore types ./migrations --check src"
+      ],
+      "flags": [
+        {
+          "means": "write the types to this file, in the language of its extension",
+          "name": "--out",
+          "value": "<file>"
+        },
+        {
+          "means": "ts, py, go or rs, where --out does not say",
+          "name": "--for",
+          "value": "<language>"
+        },
+        {
+          "means": "where the types that `-- json: Settings` names are, as ./model.ts",
+          "name": "--import",
+          "value": "<module>"
+        },
+        {
+          "means": "check the statements of the source under this path, and write nothing",
+          "name": "--check",
+          "value": "<path>"
+        },
+        {
+          "means": "with --check, one JSON document, for scripts",
+          "name": "--json",
+          "value": ""
+        }
+      ],
+      "group": "Develop",
+      "more": "It opens no store: the migrations, drafts too, run on an empty database in memory. A comment beside a column says what SQLite cannot: -- bool, -- time, -- json, or -- json: Settings. --check compiles each statement it finds in TypeScript, Python, Go and Rust, compares the type its rows read into by name and by null, and exits 1 on a finding; a statement put together as the program runs is counted and not checked. Give --check more than once for several paths, and several folders of migrations for a program of several databases.",
+      "name": "types",
+      "takes": "<migrations>"
+    },
+    {
+      "does": "tell a project's AGENTS.md where the installed package's skill is",
+      "examples": [
+        "tinystore agents",
+        "tinystore agents ./api",
+        "tinystore agents --check"
+      ],
+      "flags": [
+        {
+          "means": "write nothing, and exit 1 when AGENTS.md does not say it as it is now",
+          "name": "--check",
+          "value": ""
+        }
+      ],
+      "group": "Develop",
+      "more": "The package of each language carries a skill, a page that tells an AI agent how to write code with this version of TinyStore. The command looks for the package in node_modules, in the Python environment, and by go.mod and Cargo.lock, from the project's directory up to its repository's. It writes the skill's path between two marker lines of AGENTS.md, and makes the file when there is none. Nothing outside the markers changes, and no other command does this by itself. Run it again after an upgrade.",
+      "name": "agents",
+      "takes": "[project]"
     }
   ],
   "words": {
@@ -1566,6 +1679,7 @@
     "[label=value]": "the series' labels, exactly",
     "[name]": "the event's name; without one, each line of stdin is an event",
     "[path]": "a setting or a group; every change when left out",
-    "[prefix]": "only the names, ids or paths that start with it"
+    "[prefix]": "only the names, ids or paths that start with it",
+    "[project]": "the directory of a program's source; the current one when left out"
   }
 }

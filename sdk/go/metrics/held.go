@@ -54,33 +54,21 @@ type Name struct {
 	Newest       time.Time
 }
 
-// NamePage is a page of names and where the next starts: "" on the last.
-type NamePage struct {
-	Names []Name
-	Next  string
-}
-
-// TextPage is a page of a name's labels or a label's values, and where the next starts.
-type TextPage struct {
-	Texts []string
-	Next  string
-}
-
 // Names is a page of the names the store holds samples of, in the byte
 // order of their text; none of it reads a sample.
-func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (NamePage, error) {
+func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (tinystore.Page[Name], error) {
 	asked := pageAsked(opts)
 	answer, err := linkOf(store).Call(ctx, core.Reading, wire.MethodMetricsNames, wire.Encode(&asked))
 	if err != nil {
-		return NamePage{}, err
+		return tinystore.Page[Name]{}, err
 	}
 	var page wire.MetricsNamePage
 	if err := core.Decode(answer, &page); err != nil {
-		return NamePage{}, err
+		return tinystore.Page[Name]{}, err
 	}
-	out := NamePage{Names: make([]Name, len(page.Names))}
+	out := tinystore.Page[Name]{Items: make([]Name, len(page.Names))}
 	for i, each := range page.Names {
-		out.Names[i] = Name{
+		out.Items[i] = Name{
 			Name: each.Name, Kind: Kind(each.Kind), SeriesCount: int(each.SeriesCount), Unit: each.Unit, Help: each.Help,
 			Keep:         time.Duration(each.Keep) * time.Millisecond,
 			RetainedFrom: time.UnixMilli(each.RetainedFrom).UTC(), Newest: time.UnixMilli(each.Newest).UTC(),
@@ -93,29 +81,29 @@ func Names(ctx context.Context, store *tinystore.Store, opts ...PageOption) (Nam
 }
 
 // LabelNames is a page of a name's label names, but the store's own.
-func LabelNames(ctx context.Context, store *tinystore.Store, name string, opts ...PageOption) (TextPage, error) {
+func LabelNames(ctx context.Context, store *tinystore.Store, name string, opts ...PageOption) (tinystore.Page[string], error) {
 	asked := pageAsked(opts)
 	asked.Name = &name
 	return textPage(ctx, store, wire.MethodMetricsLabelNames, asked)
 }
 
 // LabelValues is a page of the values a label of a name's series holds.
-func LabelValues(ctx context.Context, store *tinystore.Store, name, label string, opts ...PageOption) (TextPage, error) {
+func LabelValues(ctx context.Context, store *tinystore.Store, name, label string, opts ...PageOption) (tinystore.Page[string], error) {
 	asked := pageAsked(opts)
 	asked.Name, asked.Label = &name, &label
 	return textPage(ctx, store, wire.MethodMetricsLabelValues, asked)
 }
 
-func textPage(ctx context.Context, store *tinystore.Store, method uint16, asked wire.MetricsPageAsked) (TextPage, error) {
+func textPage(ctx context.Context, store *tinystore.Store, method uint16, asked wire.MetricsPageAsked) (tinystore.Page[string], error) {
 	answer, err := linkOf(store).Call(ctx, core.Reading, method, wire.Encode(&asked))
 	if err != nil {
-		return TextPage{}, err
+		return tinystore.Page[string]{}, err
 	}
 	var page wire.MetricsTextPage
 	if err := core.Decode(answer, &page); err != nil {
-		return TextPage{}, err
+		return tinystore.Page[string]{}, err
 	}
-	out := TextPage{Texts: page.Texts}
+	out := tinystore.Page[string]{Items: page.Texts}
 	if page.Next != nil {
 		out.Next = *page.Next
 	}

@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::declaration::{
-    Choices, Chosen, Declaration, Entries, Group, Node, did_you_mean, entry_path, joined, shown_unless_secret,
+    Choices, Chosen, Declaration, Entries, Group, NO_SETTING, Node, did_you_mean, entry_path, joined,
+    shown_unless_secret,
 };
 use super::rules;
 use crate::typos::meant;
@@ -366,7 +367,7 @@ pub(super) fn walk(group: &Group, tree: &Map<String, Value>, path: &str, walked:
             (_, Value::Null) => {}
             (None, _) => {
                 let near = meant(key, group.keys()).map(|near| joined(path, &near));
-                walked.problems.push(format!("{at}: no such setting{}", did_you_mean(near)));
+                walked.problems.push(format!("{at}{NO_SETTING}{}", did_you_mean(near)));
             }
             (Some(Node::Group(inner)), Value::Object(map)) => walk(inner, map, &at, walked),
             (Some(Node::Entries(entries)), Value::Object(map)) => walk_entries(entries, map, &at, walked),

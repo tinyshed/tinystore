@@ -108,14 +108,11 @@ A series as a read gives it: its samples as two columns.
 ## SeriesPage
 
 ```ts
-interface SeriesPage extends AsyncIterable<Series> {
-    series: Series[]
-    /** where the page after it begins; absent on the last */
-    next?: string
+interface SeriesPage extends Page<Series>, AsyncIterable<Series> {
 }
 ```
 
-One page of a read: its series, and next while there is more. Walking it
+One page of a read: its series as `items`, and next while there is more. Walking it
 with for await gives its series, then those of each page after it, one
 page held at a time. Without limit it is the whole answer.
 
@@ -237,14 +234,11 @@ What compareGroups found of one group: its name and labels, and what compare fin
 ## ComparePage
 
 ```ts
-interface ComparePage extends AsyncIterable<ComparedGroup> {
-    groups: ComparedGroup[]
-    /** where the page after it begins; absent on the last */
-    next?: string
+interface ComparePage extends Page<ComparedGroup>, AsyncIterable<ComparedGroup> {
 }
 ```
 
-One page of compareGroups: its groups, and next while there is more,
+One page of compareGroups: its groups as `items`, and next while there is more,
 walked as a SeriesPage is.
 
 ## ValueBucket
@@ -308,14 +302,11 @@ interface Aggregate<O extends Op = Op, F extends boolean = false> {
 ## AggregatePage
 
 ```ts
-interface AggregatePage<O extends Op = Op, F extends boolean = false> extends AsyncIterable<Aggregate<O, F>> {
-    groups: Aggregate<O, F>[]
-    /** where the page after it begins; absent on the last */
-    next?: string
+interface AggregatePage<O extends Op = Op, F extends boolean = false> extends Page<Aggregate<O, F>>, AsyncIterable<Aggregate<O, F>> {
 }
 ```
 
-One page of an aggregate: its groups, and next while there is more,
+One page of an aggregate: its groups as `items`, and next while there is more,
 walked as a SeriesPage is. A page ends between two whole buckets.
 
 ## Newest
@@ -382,34 +373,6 @@ interface NameInfo {
 ```
 
 A name the store holds samples of.
-
-## NamePage
-
-```ts
-interface NamePage {
-    names: NameInfo[]
-    /** where the next page starts; none on the last */
-    next?: string
-}
-```
-
-## LabelPage
-
-```ts
-interface LabelPage {
-    labels: string[]
-    next?: string
-}
-```
-
-## ValuePage
-
-```ts
-interface ValuePage {
-    values: string[]
-    next?: string
-}
-```
 
 ## Description
 
@@ -553,7 +516,7 @@ series, for every op, a percentile too.
 ### Metrics.names
 
 ```ts
-names(options?: PageOptions): Promise<NamePage>
+names(options?: PageOptions): Promise<Page<NameInfo>>
 ```
 
 A page of the names the store holds samples of, in the byte order of their text.
@@ -561,7 +524,7 @@ A page of the names the store holds samples of, in the byte order of their text.
 ### Metrics.labelNames
 
 ```ts
-labelNames(name: string, options?: PageOptions): Promise<LabelPage>
+labelNames(name: string, options?: PageOptions): Promise<Page<string>>
 ```
 
 A page of a name's label names, but the store's own.
@@ -569,7 +532,7 @@ A page of a name's label names, but the store's own.
 ### Metrics.labelValues
 
 ```ts
-labelValues(name: string, label: string, options?: PageOptions): Promise<ValuePage>
+labelValues(name: string, label: string, options?: PageOptions): Promise<Page<string>>
 ```
 
 A page of the values a label of a name's series holds.
@@ -750,90 +713,6 @@ type InstrumentLabels<L extends string = string> = {
 
 The labels `with` takes: any, or, when the instrument was made with their
 names, `counter<'route' | 'status'>(…)`, those alone, checked as they are written.
-
-## Instruments
-
-```ts
-class Instruments {}
-```
-
-The instruments of a store's handle, and what sends their changes. A store
-has one; `store.metrics` makes its instruments through it.
-
-### Instruments.declare
-
-```ts
-declare(name: string, form: Form, options: HistogramOptions, read?: boolean): Declared
-```
-
-An instrument of name, made the first time, read by functions when
-`read` says so; another form or other options than it has are refused.
-
-### Instruments.reader
-
-```ts
-reader(name: string, labels: Record<string, string>, options: InstrumentOptions, read: () => unknown): void
-```
-
-A gauge of name whose set of labels `read` gives every 15 seconds; each
-set has a function of its own, made once while the store is open.
-
-### Instruments.setOf
-
-```ts
-setOf(instrument: Declared, labels: Record<string, string>): LabelSet
-```
-
-The set of labels of an instrument, made the first time; past the sets it holds, its __overflow.
-
-### Instruments.pending
-
-```ts
-pending(set: LabelSet): Change | undefined
-```
-
-What calls changed of a set since the last batch, if any.
-
-### Instruments.change
-
-```ts
-change(set: LabelSet): Change
-```
-
-What a call changes of a set, kept for the next batch.
-
-### Instruments.flush
-
-```ts
-flush(): Promise<boolean>
-```
-
-Sends what changed now and has the store write its totals; resolves
-once it has, and says whether there was anything to send it with. One
-the store cannot be reached for fails as a call does, and what it
-carried goes once the store can be. What the store refused since the
-flush before, and what a store that started again may have lost, fail
-it, each once.
-
-### Instruments.sent
-
-```ts
-sent(): Promise<void>
-```
-
-Sends what changed and waits for the store to apply it, without asking
-it to write: the store writes its totals before a read that finds an
-instrument that changed, so a read after this sees what the calls
-counted. It waits for nothing when nothing is on its way, and fails
-never, since the read meets what kept the batch from the store.
-
-### Instruments.stop
-
-```ts
-stop(): Promise<void>
-```
-
-Stops the timers, sends what is left, and ends the stream; the store's close calls it.
 
 ## Counter
 

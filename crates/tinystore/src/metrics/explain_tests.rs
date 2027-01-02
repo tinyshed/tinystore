@@ -26,7 +26,7 @@ fn a_plan_says_what_the_call_spends_and_whole_blocks_decode_nothing() {
     // a first step begins at the last sample of the hour before the range, which its directory holds
     let stepped = hours().from(now - 7 * HOUR).every(HOUR).explain(Op::Delta).unwrap();
     assert_eq!(stepped.decoded, 0);
-    let moved = hours().from(now - 7 * HOUR).every(HOUR).filter("host", "a").aggregate(Op::Delta).unwrap().groups;
+    let moved = hours().from(now - 7 * HOUR).every(HOUR).filter("host", "a").aggregate(Op::Delta).unwrap().items;
     assert_eq!(moved[0].buckets.iter().map(|hour| hour.value.exact()).collect::<Vec<_>>(), [Some(240.0); 7]);
     // what each plan says is what its call reads
     let asked = hours().asked().unwrap();
@@ -37,7 +37,7 @@ fn a_plan_says_what_the_call_spends_and_whole_blocks_decode_nothing() {
         assert_eq!((plan.series as usize, plan.decoded as usize), (cost.kept + cost.read, cost.decoded), "{every:?}");
     }
     // and the aggregates it planned answer
-    assert_eq!(hours().every(HOUR).aggregate(Op::Avg).unwrap().groups[0].buckets.len(), 8);
+    assert_eq!(hours().every(HOUR).aggregate(Op::Avg).unwrap().items[0].buckets.len(), 8);
 }
 
 // contract: MET-07
@@ -49,11 +49,11 @@ fn a_plan_counts_every_series_and_sample_a_call_would_read_and_no_bound_of_a_que
     f.metrics().ingest(&series).unwrap();
     let plan = f.metrics().query().name("wide").explain(None).unwrap();
     assert_eq!((plan.series, plan.decoded, &plan.exceeds), (1001, 1001, &None), "a read reads them all");
-    assert_eq!(f.metrics().query().name("wide").read().unwrap().series.len(), 1001, "as the call does");
+    assert_eq!(f.metrics().query().name("wide").read().unwrap().items.len(), 1001, "as the call does");
     let summed = f.metrics().query().name("wide").since(HOUR).explain(Op::Sum).unwrap();
     assert_eq!((summed.series, summed.decoded, &summed.exceeds), (1001, 1001, &None), "and so does an aggregate");
     assert_eq!(
-        f.metrics().query().name("wide").since(HOUR).aggregate(Op::Sum).unwrap().groups[0].buckets[0].samples,
+        f.metrics().query().name("wide").since(HOUR).aggregate(Op::Sum).unwrap().items[0].buckets[0].samples,
         1001
     );
     let invalid = f.metrics().query().name("wide").filter("n", "7").explain(Op::Increase).unwrap_err();
@@ -86,9 +86,9 @@ fn a_plan_names_the_stores_memory_where_the_calls_answer_is_more_than_it_holds()
     assert_eq!(seconds.exceeds.as_ref().map(|exceeds| exceeds.limit), Some("store memory"), "80,001 buckets");
     assert_eq!(all().every(SECOND).aggregate(Op::Avg).unwrap_err().fact("limit"), Some("store memory"));
     assert_eq!(all().every(MINUTE).explain(Op::Avg).unwrap().exceeds, None);
-    assert_eq!(all().every(MINUTE).aggregate(Op::Avg).unwrap().groups[0].buckets.len(), 1335);
+    assert_eq!(all().every(MINUTE).aggregate(Op::Avg).unwrap().items[0].buckets.len(), 1335);
     // a range the newest samples cut fits
     let cut = all().from(f.now() - HOUR).explain(None).unwrap();
     assert_eq!((cut.decoded >= 3600, cut.exceeds), (true, None));
-    assert_eq!(all().from(f.now() - HOUR).read().unwrap().series[0].samples().len(), 3601);
+    assert_eq!(all().from(f.now() - HOUR).read().unwrap().items[0].samples().len(), 3601);
 }

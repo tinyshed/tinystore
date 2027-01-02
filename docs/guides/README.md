@@ -23,8 +23,13 @@ engines as parts of one application, and why they work as they do.
 The [command line](cli/README.md) has a guide of its own: serving a store,
 reading it while it runs, backups and nodes.
 
+If an AI agent writes your code, each package carries a skill for it, a short
+page on the installed version. [`tinystore agents`](cli/agents.md) writes where
+the skill is into your project's `AGENTS.md`.
+
 Every engine opens from the store, which [Your first
 store](../handbook/start/first-store.md) opens in each language.
 A program reaches the store in its own process, through a sidecar, a private
 child or a server on another machine: [Connecting](connecting.md) compares
-the four.
+the four. [Testing](testing.md) opens a store for each test, counts the calls
+a request makes and tries them in other orders.

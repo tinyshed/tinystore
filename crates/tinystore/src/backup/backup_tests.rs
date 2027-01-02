@@ -71,10 +71,10 @@ impl Fixture {
         assert_eq!(app.scalar::<String>(sql!("select text from notes")).unwrap(), "a note");
         let mut cat = store.files("photos").open().unwrap().get("cat.jpg").unwrap().expect("the file kept");
         assert_eq!(cat.read_all().unwrap(), photo());
-        let events = store.events("audit").open().unwrap().list().page().unwrap().events;
+        let events = store.events("audit").open().unwrap().list().page().unwrap().items;
         assert_eq!(events.iter().map(|event| event.name.as_str()).collect::<Vec<_>>(), ["role.changed"]);
         let read = store.metrics().unwrap().query().name("temperature").since(Duration::from_secs(3600)).read();
-        assert_eq!(read.unwrap().series[0].samples()[0].value, 21.5);
+        assert_eq!(read.unwrap().items[0].samples()[0].value, 21.5);
         let notes = store.index::<String>("notes").open().unwrap();
         let hits = notes.search("starter").run().unwrap().hits;
         assert_eq!(hits.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>(), ["n-1"]);
@@ -464,7 +464,7 @@ fn a_backup_is_one_moment_of_the_store_so_a_cursor_names_only_samples_it_holds()
                 let app = again.database("app").migrations([("0001_cursor.sql", CURSOR)]).open().unwrap();
                 let cursor: i64 = app.scalar(sql!("select upto from cursor where id = 1")).unwrap();
                 let read = again.metrics().unwrap().query().name("reading").since(Duration::from_secs(7200)).read();
-                let kept = read.unwrap().series.iter().flat_map(|series| series.samples().to_vec()).count() as i64;
+                let kept = read.unwrap().items.iter().flat_map(|series| series.samples().to_vec()).count() as i64;
                 assert!(
                     kept == cursor + 1 || kept == cursor + 2,
                     "metrics first {metrics_first}, backup {n}: the cursor says {cursor}, and {kept} samples are kept"

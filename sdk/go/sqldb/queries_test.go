@@ -37,14 +37,22 @@ func (r *recorder) each(context.Context, Piece, []wire.SqlOrder) iter.Seq2[[]any
 	return func(func([]any, error) bool) {}
 }
 
+func (r *recorder) track(wire.SqlTracked) {}
+
+func (r *recorder) ruledTables() *ruled { return &ruled{} }
+
 func (r *recorder) describeIt() string { return "sql vectors" }
 
-type vector struct {
-	Name    string `json:"name"`
+// tableGiven is a table as a vector opens it: its rule as it reads for
+// whoever asks, and who does, a viewer unless Asked says unscoped, or nobody,
+// which does not compile here.
+type tableGiven struct {
 	Table   string `json:"table"`
+	Asked   string `json:"asked"`
 	Options struct {
-		Deleted any    `json:"deleted"`
-		Version string `json:"version"`
+		Visible map[string]any `json:"visible"`
+		Deleted any            `json:"deleted"`
+		Version string         `json:"version"`
 		History *struct {
 			Table string `json:"table"`
 			Keep  int    `json:"keep"`
@@ -52,6 +60,11 @@ type vector struct {
 			By    string `json:"by"`
 		} `json:"history"`
 	} `json:"options"`
+}
+
+type vector struct {
+	tableGiven
+	Name    string            `json:"name"`
 	Steps   []json.RawMessage `json:"steps"`
 	Update  [][]any           `json:"update"`
 	Delete  bool              `json:"delete"`
@@ -71,7 +84,7 @@ type vector struct {
 }
 
 // opening is a table's options as a vector gives them.
-func opening(t *testing.T, v vector) []TableOption {
+func opening(t *testing.T, v tableGiven) []TableOption {
 	t.Helper()
 	var opts []TableOption
 	switch deleted := v.Options.Deleted.(type) {
@@ -95,6 +108,34 @@ func opening(t *testing.T, v vector) []TableOption {
 		opts = append(opts, history)
 	}
 	return opts
+}
+
+// opened is a table as a vector gives it, asked for a viewer when it has a rule.
+func opened[T any](t *testing.T, r Runner, v tableGiven) *Table[T] {
+	t.Helper()
+	table := OpenTable[T](r, v.Table, opening(t, v)...)
+	if v.Options.Visible == nil {
+		return table
+	}
+	pages := Visible(table, func(rule map[string]any) Condition { return conditionOf(t, rule) })
+	if v.Asked == "unscoped" {
+		return pages.Unscoped()
+	}
+	return pages.For(v.Options.Visible)
+}
+
+// givenTable is a table a step holds, as JSON decoded it.
+func givenTable(t *testing.T, given any) tableGiven {
+	t.Helper()
+	raw, err := json.Marshal(given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v tableGiven
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 // carried is what a statement carries of a history, as the vectors say it;
@@ -189,10 +230,14 @@ func applied(t *testing.T, q *Query[Row], step json.RawMessage) *Query[Row] {
 			if m, ok := items[1].(map[string]any); ok {
 				on = conditionOf(t, m).condition()
 			}
-			if verb == "join" {
-				return q.Join(items[0].(string), on)
+			table := items[0]
+			if _, named := table.(string); !named {
+				table = opened[Row](t, &recorder{}, givenTable(t, table))
 			}
-			return q.LeftJoin(items[0].(string), on)
+			if verb == "join" {
+				return q.Join(table, on)
+			}
+			return q.LeftJoin(table, on)
 		case "groupBy":
 			var columns []string
 			for _, c := range argument.([]any) {
@@ -216,7 +261,7 @@ func applied(t *testing.T, q *Query[Row], step json.RawMessage) *Query[Row] {
 		case "include":
 			items := argument.([]any)
 			inner := items[1].(map[string]any)
-			query := OpenTable[Row](&recorder{}, inner["table"].(string)).Query
+			query := opened[Row](t, &recorder{}, givenTable(t, inner)).Query
 			for _, each := range inner["steps"].([]any) {
 				raw, _ := json.Marshal(each)
 				query = applied(t, query, raw)
@@ -283,12 +328,14 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, v := range file.Queries {
+		if asked, _ := json.Marshal(v); strings.Contains(string(asked), `"nobody"`) {
+			continue // a query of a table with a rule that says nobody asks does not compile
+		}
 		t.Run(v.Name, func(t *testing.T) {
 			// each vector's own, so that the refusal of the one before stays there
 			var err error
 			r := &recorder{}
-			opts := opening(t, v)
-			table := OpenTable[Row](r, v.Table, opts...)
+			table := opened[Row](t, r, v.tableGiven)
 			q := table.Query
 			for _, step := range v.Steps {
 				q = applied(t, q, step)
@@ -316,7 +363,7 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 			case v.Upsert != nil:
 				var pairs [][]any
 				_ = json.Unmarshal(v.Upsert[0], &pairs)
-				anyTable := OpenTable[any](r, v.Table, opts...)
+				anyTable := opened[any](t, r, v.tableGiven)
 				_, err = anyTable.Upsert(ctx, orderedRow(pairs), upserting(t, v.Upsert[1])...)
 			case v.Upserts != nil:
 				var given [][][]any
@@ -325,7 +372,7 @@ func TestEveryQueryVectorIsWrittenAlike(t *testing.T) {
 				for i, pairs := range given {
 					rows[i] = orderedRow(pairs)
 				}
-				anyTable := OpenTable[any](r, v.Table, opts...)
+				anyTable := opened[any](t, r, v.tableGiven)
 				_, err = anyTable.UpsertMany(ctx, rows, upserting(t, v.Upserts[1])...)
 			case v.Count:
 				_, err = q.Count(ctx)

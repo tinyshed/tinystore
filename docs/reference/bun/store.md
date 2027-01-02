@@ -100,6 +100,14 @@ interface OpenOptions {
      *     const store = await open('./data', { embedded: true, node: { from: ['eu.internal:7444'] } })
      */
     node?: NodeOptions | undefined
+    /**
+     * Keeps the calls this program makes inside `withTrace`, for
+     * `store.calls({ traceId })` to read: a statement's text and never its
+     * values. `true` keeps every trace's, for development; `{ sample: 0.01,
+     * slowerThan: '200ms' }` one trace in a hundred and every slow one. They
+     * are kept seven days in the stream `tinystore_calls`. Off unless asked for.
+     */
+    traceCalls?: boolean | TraceCallsOptions
 }
 ```
 
@@ -159,6 +167,8 @@ interface ConnectOptions {
     /** the token of a line of the server's tokens file, admin, data or read */
     token: string
     tls?: TlsOptions
+    /** keeps the calls this program makes inside `withTrace`, as `open`'s `traceCalls` does */
+    traceCalls?: boolean | TraceCallsOptions
 }
 ```
 
@@ -237,11 +247,13 @@ A smooth rate of requests a key: `store.rateLimit('api', { rate: '100/s', burst:
 ### Store.quota
 
 ```ts
-quota<W extends string>(name: string, windows: Record<W, Rate>): Quota<W>
+quota<W extends string>(name: string, windows: Record<W, Rate | CalendarWindow>): Quota<W>
 ```
 
-Uses by key in named windows, each counted from a key's first use, all
-of them or none: `store.quota('ai', { daily: '100/1d', weekly: '300/7d' })`.
+Uses by key in named windows, all of them or none, each counted from a
+key's first use: `store.quota('ai', { daily: '100/1d', weekly: '300/7d' })`;
+or in a local day, week or month:
+`{ daily: { limit: 100, calendar: 'day', timeZone: 'Europe/Moscow' } }`.
 
 ### Store.index
 
@@ -341,10 +353,10 @@ A function run once a key, its JSON answer kept a day unless `keep` says: `store
 ### Store.queue
 
 ```ts
-queue<S extends StandardSchemaV1>(name: string, options: QueueOptions & {
+queue<S extends StandardSchemaV1>(name: string, options: QueueOptions<StandardSchemaV1.InferOutput<S>> & {
         schema: S
     }): Queue<StandardSchemaV1.InferOutput<S>>
-queue<T = unknown>(name: string, options?: QueueOptions): Queue<T>
+queue<T = unknown>(name: string, options?: QueueOptions<T>): Queue<T>
 ```
 
 A queue of jobs of one type, JSON, run in the order of their time; a
@@ -394,8 +406,9 @@ tx<T>(fn: (tx: Tx) => T | Promise<T>): Promise<T>
 Runs fn as one transaction over the handles it takes in with
 `tx.with(handle)`, and gives back what fn returns. Reads go at once;
 writes commit together when fn returns, after a check that nothing it
-read has changed, and fn runs again when something did, five times at
-most, so it does nothing else that must happen once.
+read has changed, and fn runs again a moment later when something did, so
+it does nothing else that must happen once. It throws ConflictError only
+once other writes came first for 30 seconds.
 
     await store.tx(async tx => {
       const left = (await tx.with(stock).get(sku)) ?? 0
@@ -421,6 +434,24 @@ over the ones before it, and a live setting's change over them all.
 
 It follows every change, whoever makes it, until the store closes; the
 same config opened again in the process shares its one stream.
+
+### Store.calls
+
+```ts
+calls(options: {
+        traceId: string
+    }): Promise<TraceCalls>
+```
+
+The calls made inside a trace, summed by what they are, of whichever
+process made them: kept by a store opened with `traceCalls`, for seven
+days. A trace nothing was kept of has a `count` of 0.
+
+    const seen = await store.calls({ traceId })
+    console.log(seen.summary())
+    // 51 calls, 14 ms
+    //   ×50 sql.one app select title from pages where id = ?  (9 ms)
+    //    ×1 sql.all app select id from pages  (1 ms)
 
 ### Store.backup
 
@@ -476,7 +507,7 @@ reads and never writes; over a token, the server's own by its name:
 ### Store.database
 
 ```ts
-database(name: string, options?: DatabaseOptions): Promise<Database>
+database<Tables = AnyTables>(name: string, options?: DatabaseOptions): Promise<Database<Tables>>
 ```
 
 The application's database name, sql/&lt;name>.db, once its migrations
@@ -485,6 +516,11 @@ it was applied, is told here, at the start. Without migrations the file
 opens as it is, an empty one when there is none.
 
     const db = await store.database('app', { migrations: `${import.meta.dir}/migrations` })
+    const db = await store.database('app', { migrations: { '0001_notes.sql': 'create table notes (…)' } })
+
+With the types `tinystore types` writes from the migrations,
+`store.database<App>('app', { migrations })`, each of its tables has its
+row's type by its name.
 
 ### Store.reader
 
@@ -607,85 +643,6 @@ type SelfMetrics = boolean | {
 What a store measures of itself: `true` its commits, files and memory and
 the machine it runs on, `{ system: false }` the same without the machine.
 
-## Link
-
-```ts
-class Link {}
-```
-
-Gives calls a connection, dialling again once the last one ended, and runs
-a call so that a lost connection costs it what it must: a call whose
-REQUEST had not left goes again, so does a read that had, and a write that
-had is OutcomeUnknownError.
-
-### Link.connection
-
-```ts
-connection(signal?: AbortSignal, of?: string): Promise<Connection>
-```
-
-The connection a call goes on. A caller whose signal aborts stops
-waiting at once, CancelledError naming what the dial waits for, and
-the dial goes on for the others.
-
-### Link.ready
-
-```ts
-ready(): Connection | undefined
-```
-
-The connection a call goes on, when one is there to take it without waiting.
-
-### Link.run
-
-```ts
-run<T>(idempotence: Idempotence, attempt: (connection: Connection) => Promise<T>, signal?: AbortSignal): Promise<T>
-```
-
-Runs a call on the link's connection. build makes its REQUEST's body for
-that connection, whose handles it may open; run sends it.
-
-### Link.follow
-
-```ts
-follow(stream: Stream): () => void
-```
-
-Keeps a stream that follows the store until it closes, a subscription's,
-a loop's, a tail's or a watch's, for close to cancel; it returns what
-lets the stream go. Once the link is closed it cancels the stream at
-once.
-
-### Link.hold
-
-```ts
-hold(): () => void
-```
-
-Keeps the event loop running until what it returns is called: for work under way between calls, as a lock's hold.
-
-### Link.abandon
-
-```ts
-abandon(why: Error): void
-```
-
-Gives up on a close that takes too long, or on a server that never hangs
-up after one: every call waiting fails with `why`, no connection is
-dialled again, and the last one no longer keeps the program running.
-
-### Link.close
-
-```ts
-close(): Promise<void>
-```
-
-Closes the connection and every one to come. Each stream that follows
-the store is cancelled first, and its end waited for, a moment at most:
-one the server still ran would keep a private child, or a sidecar's
-connection, draining for ten seconds. A dial under way stops at its next
-wait, and every call waiting on it fails ClosedError.
-
 ## Clock
 
 ```ts
@@ -767,11 +724,16 @@ primary key already held is a ConflictError, any other an InvalidError.
 
 ```ts
 class TinystoreError extends Error {
+    readonly fix?: string
+    readonly reason?: string
     readonly code: Code
     readonly what: What
     readonly constraint: Constraint | undefined
 }
 ```
+
+An error printed whole, by `String(err)`, an uncaught one or `console.error`,
+says the fix after its message; `message` alone is one line.
 
 ## InvalidError
 
@@ -827,6 +789,8 @@ const limits: Readonly<{
     progressBytes: Limit
     /** The rows of a mirror's list, and those its scope holds. */
     mirrorRows: Limit
+    /** An entry of a log of a database's, as its JSON or its bytes. */
+    logEntryBytes: Limit
     /** One event, its name, fields and text together. */
     eventBytes: Limit
     /** The events of one append together. */
@@ -873,7 +837,7 @@ const limits: Readonly<{
     requestBytes: Limit
     /** One answer, its message as the store sends it. */
     answerBytes: Limit
-}>
+} & GoneLimits>
 ```
 
 The bounds one call meets, the same in every SDK and in Rust's
@@ -1037,34 +1001,21 @@ class UnauthenticatedError extends TinystoreError {}
 
 A remote connection whose token the server does not know.
 
-## codes
-
-```ts
-const codes: Code[]
-```
-
-The codes this SDK knows, each a class of its own.
-
-## errorOf
-
-```ts
-function errorOf(code: string, message: string, what?: What): TinystoreError
-```
-
-The error a code names. A code this SDK does not know yet is an
-`InternalError` keeping the code in its message.
-
 ## Page
 
 ```ts
-interface Page<T, After> {
+interface Page<T, After = string> {
     items: T[]
-    /** the place the next page begins after; undefined once the scan has ended */
-    next: After | undefined
+    /** the next page's `after`; absent on the last page */
+    next?: After | undefined
 }
 ```
 
-A page of a scan: its items, and where the next begins when more remain.
+One page of a list. Every list of every engine answers one, so a function of
+a program's own takes them all:
+
+    function table<T>({ items, next }: Page<T>, columns: (keyof T)[]) { … }
+    table(await sessions.list({ limit: 50 }), ['key', 'expiresAt'])
 
 ## withSignal
 
@@ -1139,6 +1090,16 @@ function spelled(milliseconds: number): DurationText
 
 Milliseconds as a duration is written, largest units first: 5_400_000 is 1h30m, 0 is 0s.
 
+## StandardSchemaV1
+
+```ts
+interface StandardSchemaV1<Input = unknown, Output = Input> {
+    readonly '~standard': StandardSchemaV1.Props<Input, Output>
+}
+```
+
+A schema that checks a value and may give back one of another type.
+
 ## Key
 
 ```ts
@@ -1147,4 +1108,4 @@ type Key = string | Uint8Array | number | bigint
 
 A kv key's text: a str, a bin, or an integer, which is its decimal spelling.
 
-<!-- Generated by `bun run reference` in web/ from sdk/js/src/store.ts, sdk/js/src/connection.ts, sdk/js/src/clock.ts, sdk/js/src/errors.ts, sdk/js/src/handles.ts, sdk/js/src/cancel.ts, sdk/js/src/time.ts, sdk/js/src/wire/codec.ts. Edit the doc comments there, not this file. -->
+<!-- Generated by `bun run reference` in web/ from sdk/js/src/store.ts, sdk/js/src/connection.ts, sdk/js/src/clock.ts, sdk/js/src/errors.ts, sdk/js/src/handles.ts, sdk/js/src/cancel.ts, sdk/js/src/time.ts, sdk/js/src/schema.ts, sdk/js/src/wire/codec.ts. Edit the doc comments there, not this file. -->

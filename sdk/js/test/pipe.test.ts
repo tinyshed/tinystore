@@ -89,14 +89,14 @@ test.skipIf(!library)('take reads a key once', async () => {
 })
 
 test.skipIf(!library || !binary || binary === 'unused')(
-	'a directory a sidecar holds refuses the core in this process as in use, and says how to stop it',
+	'a directory a sidecar holds refuses the core in this process as in use, and says how to share it',
 	async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'tinystore-pipe-held-'))
 		const sidecar = await open(dir, { idle: 1 })
 		try {
 			const refused = await caught(open(dir, { embedded: true, library }))
 			expect(refused).toBeInstanceOf(InUseError)
-			expect((refused as Error).message).toContain('tinystore stop')
+			expect((refused as InUseError).reason).toBe('store/in-use')
 		} finally {
 			await sidecar.close()
 			await until(() => !existsSync(join(dir, 'server', 'SERVE')))

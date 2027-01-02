@@ -120,6 +120,17 @@ export const methods = {
 	 */
 	'jobs.alert.open': 0x0212,
 	'jobs.alert.get': 0x0213,
+	/**
+	 * A run that waits for an answer, and the answer given to its job: changed is
+	 * whether this answer is the one the job gets. A job that is gone is not_found.
+	 */
+	'jobs.await': 0x0220,
+	'jobs.answer': 0x0221,
+	/**
+	 * Settles a job in the state unknown: changed is whether it was.
+	 */
+	'jobs.settle': 0x0222,
+	'jobs.runs': 0x0223,
 	'kv.bucket.open': 0x0101,
 	'kv.get': 0x0102,
 	'kv.has': 0x0103,
@@ -143,10 +154,27 @@ export const methods = {
 	'kv.peek': 0x0123,
 	'kv.reset': 0x0124,
 	'kv.refund': 0x0125,
+	/**
+	 * Lets no request of a rate limit's key through until expiresAt, or for ttl
+	 * from now; on disk as it answers. A shorter pause changes nothing.
+	 */
+	'kv.pause': 0x0126,
+	/**
+	 * Counts n uses in every window of a quota's key, past their limits too, and
+	 * answers how the key stands after it.
+	 */
+	'kv.charge': 0x0127,
 	'kv.once.open': 0x0130,
 	'kv.once.run': 0x0131,
 	'kv.once.get': 0x0132,
 	'kv.once.delete': 0x0133,
+	/**
+	 * Inside a transaction of the database that keeps the answers, as get and
+	 * delete are too: the answer kept, or not found, and the run is the client's
+	 * until the transaction ends.
+	 */
+	'kv.once.claim': 0x0135,
+	'kv.once.keep': 0x0136,
 	'kv.tx': 0x0140,
 	/**
 	 * Answers once the key is held, or held past the wait, `in_use`; a CANCEL
@@ -251,6 +279,61 @@ export const methods = {
 	'sql.commit': 0x030b,
 	'sql.drop': 0x030c,
 	'sql.reader': 0x030d,
+	'sql.live.read': 0x0320,
+	'sql.live.current': 0x0321,
+	/**
+	 * One change after another, as commits make them, until the client cancels or
+	 * the store closes. The next is computed only once the client gave back the
+	 * credit the last one took: a client gives a change's last part back when its
+	 * program asks for the next, so that a slow one is sent fewer and larger.
+	 */
+	'sql.live.changes': 0x0322,
+	/**
+	 * Inside a transaction alone, as a call of sql.TxCall: a conflict when the
+	 * answer is another, and the transaction stays as it was.
+	 */
+	'sql.live.expect': 0x0323,
+	'sql.log.open': 0x0330,
+	'sql.log.append': 0x0331,
+	'sql.log.list': 0x0332,
+	/**
+	 * The entries after a number and then each as its commit makes it, until the
+	 * client cancels or the store closes. The next page is read only once the
+	 * client gave back the credit the last one took.
+	 */
+	'sql.log.tail': 0x0333,
+	'sql.log.compact': 0x0334,
+	'sql.log.drop': 0x0335,
+	'sql.table.follow': 0x0336,
+	'sql.table.changes': 0x0337,
+	'sql.table.tail': 0x0338,
+	'sql.table.unfollow': 0x0339,
+	'sql.log.delete': 0x033a,
+	/**
+	 * Inside a transaction alone, as a call of sql.TxCall.
+	 */
+	'sql.undoable': 0x0340,
+	'sql.undo': 0x0341,
+	/**
+	 * Inside a transaction opened with preview alone, as a call of sql.TxCall:
+	 * every row changed so far, in as many answers as they take.
+	 */
+	'sql.preview': 0x0342,
+	'sql.track': 0x0343,
+	/**
+	 * What a replace would change, nothing written: its difference in parts, each
+	 * within the client's credit. Inside a transaction, a call of sql.TxCall too.
+	 */
+	'sql.mirror.diff': 0x0350,
+	/**
+	 * Inside a transaction alone, as a call of sql.TxCall.
+	 */
+	'sql.mirror.part': 0x0351,
+	'sql.fork': 0x0360,
+	/**
+	 * Removes a fork at once: every handle of it is closed from then on.
+	 */
+	'sql.fork.drop': 0x0361,
 } as const
 
 export type Method = keyof typeof methods
@@ -426,6 +509,56 @@ export const BackupWritten = message(
 )
 
 /**
+ * The bound of a set's builds: a getOrCreate past it waits for its turn, and
+ * one past maxWaiting fails limit at once. One that waits for another's run of
+ * its path is no build.
+ */
+export const BlobsBuilds = message(
+	'blobs.Builds',
+	{
+		/** one at least */
+		concurrency: [1, uint],
+		/** any number when absent */
+		maxWaiting: [2, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.concurrency !== undefined) {
+				w.field(1)
+				w.uint(v.concurrency)
+				n++
+			}
+			if (v.maxWaiting !== undefined) {
+				w.field(2)
+				w.uint(v.maxWaiting)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $concurrency: number | undefined
+			let $maxWaiting: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$concurrency = r.uint()
+						break
+					case 2:
+						$maxWaiting = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { concurrency: $concurrency, maxWaiting: $maxWaiting }
+		},
+	},
+)
+
+/**
  * A bucket of S3, or of a service that speaks as it does. The set keeps the
  * endpoint, the bucket and the prefix; its keys stay in the server's memory.
  */
@@ -445,6 +578,8 @@ export const BlobsS3 = message(
 		keep: [7, uint],
 		/** takes the prefix over from the store that wrote it first */
 		adopt: [8, bool],
+		/** path, https://host/bucket/key, or virtual, https://bucket.host/key; path when absent */
+		addressing: [9, str],
 	},
 	{
 		write(w, v) {
@@ -490,6 +625,11 @@ export const BlobsS3 = message(
 				w.bool(v.adopt)
 				n++
 			}
+			if (v.addressing !== undefined) {
+				w.field(9)
+				w.str(v.addressing)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -501,6 +641,7 @@ export const BlobsS3 = message(
 			let $secretKey: string | undefined
 			let $keep: number | undefined
 			let $adopt: boolean | undefined
+			let $addressing: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -527,6 +668,9 @@ export const BlobsS3 = message(
 					case 8:
 						$adopt = r.bool()
 						break
+					case 9:
+						$addressing = r.str()
+						break
 					default:
 						r.skip()
 				}
@@ -541,6 +685,7 @@ export const BlobsS3 = message(
 				secretKey: $secretKey,
 				keep: $keep,
 				adopt: $adopt,
+				addressing: $addressing,
 			}
 		},
 	},
@@ -743,6 +888,8 @@ export const BlobsWrite = message(
 		fill: [11, uint],
 		/** the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill */
 		slot: [12, uint],
+		/** beside fill, a put's alone: the bytes go to the getOrCreates that waited for the run, as it ends, and are written nowhere; info is what they carry */
+		uncached: [13, bool],
 	},
 	{
 		write(w, v) {
@@ -811,6 +958,11 @@ export const BlobsWrite = message(
 				w.uint(v.slot)
 				n++
 			}
+			if (v.uncached !== undefined) {
+				w.field(13)
+				w.bool(v.uncached)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -826,6 +978,7 @@ export const BlobsWrite = message(
 			let $bytes: Uint8Array | undefined
 			let $fill: number | undefined
 			let $slot: number | undefined
+			let $uncached: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -870,6 +1023,9 @@ export const BlobsWrite = message(
 					case 12:
 						$slot = r.uint()
 						break
+					case 13:
+						$uncached = r.bool()
+						break
 					default:
 						r.skip()
 				}
@@ -888,6 +1044,7 @@ export const BlobsWrite = message(
 				bytes: $bytes,
 				fill: $fill,
 				slot: $slot,
+				uncached: $uncached,
 			}
 		},
 	},
@@ -2686,8 +2843,14 @@ export const BlobsClaim = message(
 		handle: [1, uint],
 		folder: [2, list(str)],
 		path: [3, str],
-		/** how long the server renews the claim while the run goes; 10 minutes when absent */
+		/** how long the run holds the path; 10 minutes when absent */
 		timeout: [4, uint],
+		/** the JSON the file is made from: a file made from another, or from nothing the server knows, is made again */
+		input: [5, bin],
+		/** answers a file made from another input at once, stale; never without input */
+		serveStale: [6, bool],
+		/** how long the run's failure answers the getOrCreates of its input, which build nothing until then */
+		backoff: [7, uint],
 	},
 	{
 		write(w, v) {
@@ -2716,6 +2879,21 @@ export const BlobsClaim = message(
 				w.uint(v.timeout)
 				n++
 			}
+			if (v.input !== undefined) {
+				w.field(5)
+				w.bin(v.input)
+				n++
+			}
+			if (v.serveStale !== undefined) {
+				w.field(6)
+				w.bool(v.serveStale)
+				n++
+			}
+			if (v.backoff !== undefined) {
+				w.field(7)
+				w.uint(v.backoff)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -2723,6 +2901,9 @@ export const BlobsClaim = message(
 			let $folder: string[] | undefined
 			let $path: string | undefined
 			let $timeout: number | undefined
+			let $input: Uint8Array | undefined
+			let $serveStale: boolean | undefined
+			let $backoff: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -2743,12 +2924,29 @@ export const BlobsClaim = message(
 					case 4:
 						$timeout = r.uint()
 						break
+					case 5:
+						$input = r.bytes()
+						break
+					case 6:
+						$serveStale = r.bool()
+						break
+					case 7:
+						$backoff = r.uint()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle, folder: $folder, path: $path, timeout: $timeout }
+			return {
+				handle: $handle,
+				folder: $folder,
+				path: $path,
+				timeout: $timeout,
+				input: $input,
+				serveStale: $serveStale,
+				backoff: $backoff,
+			}
 		},
 	},
 )
@@ -4381,6 +4579,12 @@ export const JobsQueueOpen = message(
 		dedupeCalendar: [12, JobsCalendar],
 		/** hours in which the queue's jobs do not run */
 		quiet: [13, JobsQuiet],
+		/** a queue's handle, one kept in the same file: a job that failed for good is added to it, in that commit */
+		failedTo: [14, uint],
+		/** how long a done job with an id is kept to be read, its id free: when absent an hour with a result, not at all without; 0 not at all */
+		keepDone: [15, uint],
+		/** how long a run is kept, for jobs.runs: not at all when absent */
+		keepRuns: [16, uint],
 	},
 	{
 		write(w, v) {
@@ -4451,6 +4655,21 @@ export const JobsQueueOpen = message(
 				JobsQuiet.write(w, v.quiet)
 				n++
 			}
+			if (v.failedTo !== undefined) {
+				w.field(14)
+				w.uint(v.failedTo)
+				n++
+			}
+			if (v.keepDone !== undefined) {
+				w.field(15)
+				w.uint(v.keepDone)
+				n++
+			}
+			if (v.keepRuns !== undefined) {
+				w.field(16)
+				w.uint(v.keepRuns)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -4467,6 +4686,9 @@ export const JobsQueueOpen = message(
 			let $groupRate: Read<typeof JobsRate.fields> | undefined
 			let $dedupeCalendar: Read<typeof JobsCalendar.fields> | undefined
 			let $quiet: Read<typeof JobsQuiet.fields> | undefined
+			let $failedTo: number | undefined
+			let $keepDone: number | undefined
+			let $keepRuns: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -4508,6 +4730,15 @@ export const JobsQueueOpen = message(
 					case 13:
 						$quiet = JobsQuiet.read(r)
 						break
+					case 14:
+						$failedTo = r.uint()
+						break
+					case 15:
+						$keepDone = r.uint()
+						break
+					case 16:
+						$keepRuns = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -4527,6 +4758,9 @@ export const JobsQueueOpen = message(
 				groupRate: $groupRate,
 				dedupeCalendar: $dedupeCalendar,
 				quiet: $quiet,
+				failedTo: $failedTo,
+				keepDone: $keepDone,
+				keepRuns: $keepRuns,
 			}
 		},
 	},
@@ -4548,6 +4782,8 @@ export const JobsScheduleOpen = message(
 		attempts: [5, uint],
 		backoff: [6, JobsBackoff],
 		timeout: [7, uint],
+		/** how long a run is kept, for jobs.runs: not at all when absent */
+		keepRuns: [8, uint],
 	},
 	{
 		write(w, v) {
@@ -4588,6 +4824,11 @@ export const JobsScheduleOpen = message(
 				w.uint(v.timeout)
 				n++
 			}
+			if (v.keepRuns !== undefined) {
+				w.field(8)
+				w.uint(v.keepRuns)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -4598,6 +4839,7 @@ export const JobsScheduleOpen = message(
 			let $attempts: number | undefined
 			let $backoff: Read<typeof JobsBackoff.fields> | undefined
 			let $timeout: number | undefined
+			let $keepRuns: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -4621,6 +4863,9 @@ export const JobsScheduleOpen = message(
 					case 7:
 						$timeout = r.uint()
 						break
+					case 8:
+						$keepRuns = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -4634,6 +4879,7 @@ export const JobsScheduleOpen = message(
 				attempts: $attempts,
 				backoff: $backoff,
 				timeout: $timeout,
+				keepRuns: $keepRuns,
 			}
 		},
 	},
@@ -5303,9 +5549,9 @@ export const JobsJob = message(
 		found: [1, bool],
 		id: [2, str],
 		value: [3, str],
-		/** scheduled, waiting, running, done, failed or cancelled */
+		/** scheduled, waiting, running, blocked, unknown, done, failed or cancelled */
 		state: [4, str],
-		/** when it runs next; for one done or failed, when its last run was for */
+		/** when it runs next; for one done or failed, when its last run was for; for one blocked, when its wait is over */
 		at: [5, int],
 		attempt: [6, uint],
 		/** the jobs that run before a waiting one: exactly up to 10,000 */
@@ -5326,6 +5572,13 @@ export const JobsJob = message(
 		expiresAt: [16, int],
 		/** ahead stopped counting at 10,000, more being there */
 		aheadAtLeast: [17, bool],
+		/** what a done job's last run answered */
+		result: [18, str],
+		/** the name of the answer a blocked job waits for */
+		waitsFor: [19, str],
+		/** the last run of a job that repeats that went well */
+		successStartedAt: [20, int],
+		successEndedAt: [21, int],
 	},
 	{
 		write(w, v) {
@@ -5416,6 +5669,26 @@ export const JobsJob = message(
 				w.bool(v.aheadAtLeast)
 				n++
 			}
+			if (v.result !== undefined) {
+				w.field(18)
+				w.str(v.result)
+				n++
+			}
+			if (v.waitsFor !== undefined) {
+				w.field(19)
+				w.str(v.waitsFor)
+				n++
+			}
+			if (v.successStartedAt !== undefined) {
+				w.field(20)
+				w.int(v.successStartedAt)
+				n++
+			}
+			if (v.successEndedAt !== undefined) {
+				w.field(21)
+				w.int(v.successEndedAt)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -5436,6 +5709,10 @@ export const JobsJob = message(
 			let $failure: Read<typeof Failure.fields> | undefined
 			let $expiresAt: number | undefined
 			let $aheadAtLeast: boolean | undefined
+			let $result: string | undefined
+			let $waitsFor: string | undefined
+			let $successStartedAt: number | undefined
+			let $successEndedAt: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -5489,6 +5766,18 @@ export const JobsJob = message(
 					case 17:
 						$aheadAtLeast = r.bool()
 						break
+					case 18:
+						$result = r.str()
+						break
+					case 19:
+						$waitsFor = r.str()
+						break
+					case 20:
+						$successStartedAt = r.int()
+						break
+					case 21:
+						$successEndedAt = r.int()
+						break
 					default:
 						r.skip()
 				}
@@ -5512,6 +5801,10 @@ export const JobsJob = message(
 				failure: $failure,
 				expiresAt: $expiresAt,
 				aheadAtLeast: $aheadAtLeast,
+				result: $result,
+				waitsFor: $waitsFor,
+				successStartedAt: $successStartedAt,
+				successEndedAt: $successEndedAt,
 			}
 		},
 	},
@@ -5528,7 +5821,7 @@ export const JobsList = message(
 	{
 		handle: [1, uint],
 		prefix: [2, str],
-		/** scheduled, waiting, running or failed */
+		/** scheduled, waiting, running, blocked, unknown, done or failed */
 		state: [3, str],
 		/** the page before's next */
 		after: [4, str],
@@ -5683,6 +5976,10 @@ export const JobsCounts = message(
 		running: [3, uint],
 		/** kept for the queue's keep */
 		failed: [4, uint],
+		/** waiting for an answer */
+		blocked: [5, uint],
+		/** ended without an answer, and not settled yet */
+		unknown: [6, uint],
 	},
 	{
 		write(w, v) {
@@ -5708,6 +6005,16 @@ export const JobsCounts = message(
 				w.uint(v.failed)
 				n++
 			}
+			if (v.blocked !== undefined) {
+				w.field(5)
+				w.uint(v.blocked)
+				n++
+			}
+			if (v.unknown !== undefined) {
+				w.field(6)
+				w.uint(v.unknown)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -5715,6 +6022,8 @@ export const JobsCounts = message(
 			let $waiting: number | undefined
 			let $running: number | undefined
 			let $failed: number | undefined
+			let $blocked: number | undefined
+			let $unknown: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -5729,12 +6038,25 @@ export const JobsCounts = message(
 					case 4:
 						$failed = r.uint()
 						break
+					case 5:
+						$blocked = r.uint()
+						break
+					case 6:
+						$unknown = r.uint()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { scheduled: $scheduled, waiting: $waiting, running: $running, failed: $failed }
+			return {
+				scheduled: $scheduled,
+				waiting: $waiting,
+				running: $running,
+				failed: $failed,
+				blocked: $blocked,
+				unknown: $unknown,
+			}
 		},
 	},
 )
@@ -5755,6 +6077,8 @@ export const JobsWork = message(
 		concurrency: [2, uint],
 		/** runDue: the server ends the stream once no job is due and none is held */
 		untilIdle: [3, bool],
+		/** a job whose last run ended without an answer: ask, its held job asks the client's check first; unknown, it is left unknown; run again when absent */
+		check: [4, str],
 	},
 	{
 		write(w, v) {
@@ -5775,12 +6099,18 @@ export const JobsWork = message(
 				w.bool(v.untilIdle)
 				n++
 			}
+			if (v.check !== undefined) {
+				w.field(4)
+				w.str(v.check)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
 			let $handle: number | undefined
 			let $concurrency: number | undefined
 			let $untilIdle: boolean | undefined
+			let $check: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -5792,12 +6122,15 @@ export const JobsWork = message(
 					case 3:
 						$untilIdle = r.bool()
 						break
+					case 4:
+						$check = r.str()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle, concurrency: $concurrency, untilIdle: $untilIdle }
+			return { handle: $handle, concurrency: $concurrency, untilIdle: $untilIdle, check: $check }
 		},
 	},
 )
@@ -5819,6 +6152,12 @@ export const JobsHeld = message(
 		attempt: [5, uint],
 		group: [6, str],
 		cancelled: [7, bool],
+		/** a run that fails now fails its job for good */
+		lastAttempt: [8, bool],
+		/** its last run ended without an answer: ask the check before the handler */
+		ask: [9, bool],
+		/** with ask: no attempt is left, and the handler does not run */
+		spent: [10, bool],
 	},
 	{
 		write(w, v) {
@@ -5859,6 +6198,21 @@ export const JobsHeld = message(
 				w.bool(v.cancelled)
 				n++
 			}
+			if (v.lastAttempt !== undefined) {
+				w.field(8)
+				w.bool(v.lastAttempt)
+				n++
+			}
+			if (v.ask !== undefined) {
+				w.field(9)
+				w.bool(v.ask)
+				n++
+			}
+			if (v.spent !== undefined) {
+				w.field(10)
+				w.bool(v.spent)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -5869,6 +6223,9 @@ export const JobsHeld = message(
 			let $attempt: number | undefined
 			let $group: string | undefined
 			let $cancelled: boolean | undefined
+			let $lastAttempt: boolean | undefined
+			let $ask: boolean | undefined
+			let $spent: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -5892,6 +6249,15 @@ export const JobsHeld = message(
 					case 7:
 						$cancelled = r.bool()
 						break
+					case 8:
+						$lastAttempt = r.bool()
+						break
+					case 9:
+						$ask = r.bool()
+						break
+					case 10:
+						$spent = r.bool()
+						break
 					default:
 						r.skip()
 				}
@@ -5905,6 +6271,9 @@ export const JobsHeld = message(
 				attempt: $attempt,
 				group: $group,
 				cancelled: $cancelled,
+				lastAttempt: $lastAttempt,
+				ask: $ask,
+				spent: $spent,
 			}
 		},
 	},
@@ -5919,7 +6288,7 @@ export const JobsAnswer = message(
 	'jobs.Answer',
 	{
 		run: [1, uint],
-		/** done, retry, snooze, fail, back, progress or stop */
+		/** done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop */
 		how: [2, str],
 		/** when a retry or a snooze runs again; a retry without one waits its backoff */
 		at: [3, int],
@@ -5931,6 +6300,14 @@ export const JobsAnswer = message(
 		delay: [6, uint],
 		/** with done, an alert's: whether its condition holds, which an alert's done says and no other's */
 		holds: [7, bool],
+		/** with done: what came of the job, 1 MiB at most */
+		result: [8, str],
+		/** with retry: the run ended without an answer, as a throw does, and nobody knows what it did */
+		unanswered: [9, bool],
+		/** with wait: the answer the job waits for */
+		name: [10, str],
+		/** with wait: for how long from its first wait; without an end when absent */
+		timeout: [11, uint],
 	},
 	{
 		write(w, v) {
@@ -5971,6 +6348,26 @@ export const JobsAnswer = message(
 				w.bool(v.holds)
 				n++
 			}
+			if (v.result !== undefined) {
+				w.field(8)
+				w.str(v.result)
+				n++
+			}
+			if (v.unanswered !== undefined) {
+				w.field(9)
+				w.bool(v.unanswered)
+				n++
+			}
+			if (v.name !== undefined) {
+				w.field(10)
+				w.str(v.name)
+				n++
+			}
+			if (v.timeout !== undefined) {
+				w.field(11)
+				w.uint(v.timeout)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -5981,6 +6378,10 @@ export const JobsAnswer = message(
 			let $progress: string | undefined
 			let $delay: number | undefined
 			let $holds: boolean | undefined
+			let $result: string | undefined
+			let $unanswered: boolean | undefined
+			let $name: string | undefined
+			let $timeout: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -6004,6 +6405,18 @@ export const JobsAnswer = message(
 					case 7:
 						$holds = r.bool()
 						break
+					case 8:
+						$result = r.str()
+						break
+					case 9:
+						$unanswered = r.bool()
+						break
+					case 10:
+						$name = r.str()
+						break
+					case 11:
+						$timeout = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -6017,6 +6430,10 @@ export const JobsAnswer = message(
 				progress: $progress,
 				delay: $delay,
 				holds: $holds,
+				result: $result,
+				unanswered: $unanswered,
+				name: $name,
+				timeout: $timeout,
 			}
 		},
 	},
@@ -6120,6 +6537,482 @@ export const JobsKept = message(
 			}
 			r.leave()
 			return { found: $found, answer: $answer }
+		},
+	},
+)
+
+/**
+ * Looks for the answer a held job's run waits for.
+ */
+export const JobsAwait = message(
+	'jobs.Await',
+	{
+		run: [1, uint],
+		/** 1 to 256 bytes */
+		name: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.run !== undefined) {
+				w.field(1)
+				w.uint(v.run)
+				n++
+			}
+			if (v.name !== undefined) {
+				w.field(2)
+				w.str(v.name)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $run: number | undefined
+			let $name: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$run = r.uint()
+						break
+					case 2:
+						$name = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { run: $run, name: $name }
+		},
+	},
+)
+
+/**
+ * What a run that comes to a wait finds: the answer; or the wait over, without
+ * one; or neither, and the client ends the run with how wait.
+ */
+export const JobsAwaited = message(
+	'jobs.Awaited',
+	{
+		found: [1, bool],
+		answer: [2, str],
+		over: [3, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.found !== undefined) {
+				w.field(1)
+				w.bool(v.found)
+				n++
+			}
+			if (v.answer !== undefined) {
+				w.field(2)
+				w.str(v.answer)
+				n++
+			}
+			if (v.over !== undefined) {
+				w.field(3)
+				w.bool(v.over)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $found: boolean | undefined
+			let $answer: string | undefined
+			let $over: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$found = r.bool()
+						break
+					case 2:
+						$answer = r.str()
+						break
+					case 3:
+						$over = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { found: $found, answer: $answer, over: $over }
+		},
+	},
+)
+
+/**
+ * An answer given to the job under an id, which its run waits for by name.
+ */
+export const JobsAnswerTo = message(
+	'jobs.AnswerTo',
+	{
+		handle: [1, uint],
+		id: [2, str],
+		/** 1 to 256 bytes */
+		name: [3, str],
+		/** 1 MiB at most */
+		answer: [4, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.id !== undefined) {
+				w.field(2)
+				w.str(v.id)
+				n++
+			}
+			if (v.name !== undefined) {
+				w.field(3)
+				w.str(v.name)
+				n++
+			}
+			if (v.answer !== undefined) {
+				w.field(4)
+				w.str(v.answer)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $id: string | undefined
+			let $name: string | undefined
+			let $answer: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$id = r.str()
+						break
+					case 3:
+						$name = r.str()
+						break
+					case 4:
+						$answer = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, id: $id, name: $name, answer: $answer }
+		},
+	},
+)
+
+/**
+ * What a person says of a job in the state unknown: done, with a result, or
+ * not done, after which it runs again or, with no attempt left, fails.
+ */
+export const JobsSettle = message(
+	'jobs.Settle',
+	{
+		handle: [1, uint],
+		id: [2, str],
+		done: [3, bool],
+		/** with done alone */
+		result: [4, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.id !== undefined) {
+				w.field(2)
+				w.str(v.id)
+				n++
+			}
+			if (v.done !== undefined) {
+				w.field(3)
+				w.bool(v.done)
+				n++
+			}
+			if (v.result !== undefined) {
+				w.field(4)
+				w.str(v.result)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $id: string | undefined
+			let $done: boolean | undefined
+			let $result: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$id = r.str()
+						break
+					case 3:
+						$done = r.bool()
+						break
+					case 4:
+						$result = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, id: $id, done: $done, result: $result }
+		},
+	},
+)
+
+/**
+ * The runs of a queue or a schedule that keeps them, the last started first.
+ */
+export const JobsRuns = message(
+	'jobs.Runs',
+	{
+		handle: [1, uint],
+		/** one job's */
+		id: [2, str],
+		/** the page before's next */
+		after: [3, str],
+		/** 100 when absent, 1000 at most */
+		limit: [4, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.id !== undefined) {
+				w.field(2)
+				w.str(v.id)
+				n++
+			}
+			if (v.after !== undefined) {
+				w.field(3)
+				w.str(v.after)
+				n++
+			}
+			if (v.limit !== undefined) {
+				w.field(4)
+				w.uint(v.limit)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $id: string | undefined
+			let $after: string | undefined
+			let $limit: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$id = r.str()
+						break
+					case 3:
+						$after = r.str()
+						break
+					case 4:
+						$limit = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, id: $id, after: $after, limit: $limit }
+		},
+	},
+)
+
+export const JobsPastRun = message(
+	'jobs.PastRun',
+	{
+		id: [1, str],
+		/** when it was due */
+		at: [2, int],
+		attempt: [3, uint],
+		startedAt: [4, int],
+		/** absent while it runs */
+		endedAt: [5, int],
+		/** running, done, failed, retried, snoozed, blocked, unknown, died or cancelled */
+		outcome: [6, str],
+		error: [7, str],
+		result: [8, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.id !== undefined) {
+				w.field(1)
+				w.str(v.id)
+				n++
+			}
+			if (v.at !== undefined) {
+				w.field(2)
+				w.int(v.at)
+				n++
+			}
+			if (v.attempt !== undefined) {
+				w.field(3)
+				w.uint(v.attempt)
+				n++
+			}
+			if (v.startedAt !== undefined) {
+				w.field(4)
+				w.int(v.startedAt)
+				n++
+			}
+			if (v.endedAt !== undefined) {
+				w.field(5)
+				w.int(v.endedAt)
+				n++
+			}
+			if (v.outcome !== undefined) {
+				w.field(6)
+				w.str(v.outcome)
+				n++
+			}
+			if (v.error !== undefined) {
+				w.field(7)
+				w.str(v.error)
+				n++
+			}
+			if (v.result !== undefined) {
+				w.field(8)
+				w.str(v.result)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $id: string | undefined
+			let $at: number | undefined
+			let $attempt: number | undefined
+			let $startedAt: number | undefined
+			let $endedAt: number | undefined
+			let $outcome: string | undefined
+			let $error: string | undefined
+			let $result: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$id = r.str()
+						break
+					case 2:
+						$at = r.int()
+						break
+					case 3:
+						$attempt = r.uint()
+						break
+					case 4:
+						$startedAt = r.int()
+						break
+					case 5:
+						$endedAt = r.int()
+						break
+					case 6:
+						$outcome = r.str()
+						break
+					case 7:
+						$error = r.str()
+						break
+					case 8:
+						$result = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				id: $id,
+				at: $at,
+				attempt: $attempt,
+				startedAt: $startedAt,
+				endedAt: $endedAt,
+				outcome: $outcome,
+				error: $error,
+				result: $result,
+			}
+		},
+	},
+)
+
+export const JobsRunsPage = message(
+	'jobs.RunsPage',
+	{
+		runs: [1, list(JobsPastRun)],
+		next: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.runs !== undefined) {
+				w.field(1)
+				w.array(v.runs.length)
+				for (const item0 of v.runs) {
+					JobsPastRun.write(w, item0)
+				}
+				n++
+			}
+			if (v.next !== undefined) {
+				w.field(2)
+				w.str(v.next)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $runs: Read<typeof JobsPastRun.fields>[] | undefined
+			let $next: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof JobsPastRun.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(JobsPastRun.read(r))
+						}
+						r.leave()
+						$runs = items0
+						break
+					}
+					case 2:
+						$next = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { runs: $runs, next: $next }
 		},
 	},
 )
@@ -6366,14 +7259,16 @@ export const KvCall = message(
 		key: [3, key],
 		/** what a set or a create writes */
 		value: [4, kvValue],
-		/** the expiry a write gives, from now */
+		/** the expiry a write gives, or how long a pause lasts, from now */
 		ttl: [5, uint],
-		/** the expiry a write gives, as a time */
+		/** the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two */
 		expiresAt: [6, int],
 		/** the version the key must still be at */
 		ifVersion: [7, bin],
-		/** what a counter adds; the requests or uses a limit is asked for, 1 when absent */
+		/** what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent */
 		n: [8, int64],
+		/** the JSON a once's answer is made from: one made from another is a conflict, kept or still being made */
+		input: [9, bin],
 	},
 	{
 		write(w, v) {
@@ -6422,6 +7317,11 @@ export const KvCall = message(
 				w.int(v.n)
 				n++
 			}
+			if (v.input !== undefined) {
+				w.field(9)
+				w.bin(v.input)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -6433,6 +7333,7 @@ export const KvCall = message(
 			let $expiresAt: number | undefined
 			let $ifVersion: Uint8Array | undefined
 			let $n: bigint | undefined
+			let $input: Uint8Array | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -6465,6 +7366,9 @@ export const KvCall = message(
 					case 8:
 						$n = r.int64()
 						break
+					case 9:
+						$input = r.bytes()
+						break
 					default:
 						r.skip()
 				}
@@ -6479,6 +7383,7 @@ export const KvCall = message(
 				expiresAt: $expiresAt,
 				ifVersion: $ifVersion,
 				n: $n,
+				input: $input,
 			}
 		},
 	},
@@ -7040,7 +7945,8 @@ export const KvRateLimitOpen = message(
 )
 
 /**
- * One window of a quota: a key may use up to limit every per from its first use.
+ * One window of a quota: a key may use up to limit every per from its first
+ * use, or every local day, week or month of a time zone.
  */
 export const KvWindow = message(
 	'kv.Window',
@@ -7048,7 +7954,12 @@ export const KvWindow = message(
 		/** [a-z][a-z0-9_]{0,31} */
 		name: [1, str],
 		limit: [2, uint],
+		/** 0 beside a calendar */
 		per: [3, uint],
+		/** day, week or month, in the place of per; with timeZone */
+		calendar: [4, str],
+		/** an IANA name, Europe/Moscow */
+		timeZone: [5, str],
 	},
 	{
 		write(w, v) {
@@ -7069,12 +7980,24 @@ export const KvWindow = message(
 				w.uint(v.per)
 				n++
 			}
+			if (v.calendar !== undefined) {
+				w.field(4)
+				w.str(v.calendar)
+				n++
+			}
+			if (v.timeZone !== undefined) {
+				w.field(5)
+				w.str(v.timeZone)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
 			let $name: string | undefined
 			let $limit: number | undefined
 			let $per: number | undefined
+			let $calendar: string | undefined
+			let $timeZone: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -7086,12 +8009,18 @@ export const KvWindow = message(
 					case 3:
 						$per = r.uint()
 						break
+					case 4:
+						$calendar = r.str()
+						break
+					case 5:
+						$timeZone = r.str()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { name: $name, limit: $limit, per: $per }
+			return { name: $name, limit: $limit, per: $per, calendar: $calendar, timeZone: $timeZone }
 		},
 	},
 )
@@ -7159,7 +8088,7 @@ export const KvWindowUse = message(
 		used: [2, uint],
 		limit: [3, uint],
 		left: [4, uint],
-		/** absent for a window not started */
+		/** absent for a span not started */
 		resetsAt: [5, int],
 	},
 	{
@@ -7321,6 +8250,8 @@ export const KvOnceOpen = message(
 		aged: [4, bool],
 		/** its answers are sealed with the server's encryption key; a read connection opens none */
 		encrypted: [5, bool],
+		/** a database's handle: the answers live in its file, and join its transactions; kv.db when absent */
+		database: [6, uint],
 	},
 	{
 		write(w, v) {
@@ -7351,6 +8282,11 @@ export const KvOnceOpen = message(
 				w.bool(v.encrypted)
 				n++
 			}
+			if (v.database !== undefined) {
+				w.field(6)
+				w.uint(v.database)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -7359,6 +8295,7 @@ export const KvOnceOpen = message(
 			let $fresh: number | undefined
 			let $aged: boolean | undefined
 			let $encrypted: boolean | undefined
+			let $database: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -7376,12 +8313,22 @@ export const KvOnceOpen = message(
 					case 5:
 						$encrypted = r.bool()
 						break
+					case 6:
+						$database = r.uint()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { name: $name, keep: $keep, fresh: $fresh, aged: $aged, encrypted: $encrypted }
+			return {
+				name: $name,
+				keep: $keep,
+				fresh: $fresh,
+				aged: $aged,
+				encrypted: $encrypted,
+				database: $database,
+			}
 		},
 	},
 )
@@ -7466,6 +8413,93 @@ export const KvAnswer = message(
 			}
 			r.leave()
 			return { found: $found, value: $value, age: $age, stale: $stale, refresh: $refresh }
+		},
+	},
+)
+
+/**
+ * The end of a run a database's transaction claimed: what it answered, kept in
+ * the transaction's commit, or not found when its function failed, which lets
+ * the transaction run the key again.
+ */
+export const KvKept = message(
+	'kv.Kept',
+	{
+		handle: [1, uint],
+		under: [2, list(key)],
+		key: [3, key],
+		found: [4, bool],
+		value: [5, kvValue],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.under !== undefined) {
+				w.field(2)
+				w.array(v.under.length)
+				for (const item0 of v.under) {
+					key.write(w, item0)
+				}
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(3)
+				key.write(w, v.key)
+				n++
+			}
+			if (v.found !== undefined) {
+				w.field(4)
+				w.bool(v.found)
+				n++
+			}
+			if (v.value !== undefined) {
+				w.field(5)
+				kvValue.write(w, v.value)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $under: (string | Uint8Array)[] | undefined
+			let $key: string | Uint8Array | undefined
+			let $found: boolean | undefined
+			let $value: Raw | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: (string | Uint8Array)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(key.read(r))
+						}
+						r.leave()
+						$under = items0
+						break
+					}
+					case 3:
+						$key = key.read(r)
+						break
+					case 4:
+						$found = r.bool()
+						break
+					case 5:
+						$value = kvValue.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, under: $under, key: $key, found: $found, value: $value }
 		},
 	},
 )
@@ -14208,8 +15242,8 @@ export const SearchMark = message(
  * Where a search's word matched a hit: a range of a field's text, or of a
  * string of a field that holds a list, counted in the unit the query asked:
  * bytes of UTF-8, units of UTF-16 or code points. The whole word for a word
- * found as written, by its stem or once corrected; the letters typed for a
- * word a prefix began.
+ * found as written, by its stem, in another form or once corrected; the
+ * letters typed for a word a prefix began.
  */
 export const SearchMatch = message(
 	'search.Match',
@@ -14772,6 +15806,10 @@ export const SqlOpen = message(
 		durability: [3, str],
 		/** false: no backup takes it, nor any node; true when absent */
 		backup: [4, bool],
+		/** a fork a client made, opened again after its connection was lost: one that is gone is not_found rather than made */
+		fork: [5, bool],
+		/** a copy of the file is kept from before migrations that shipped are applied, and of those the newest so many; none when absent */
+		migrationCopies: [6, uint],
 	},
 	{
 		write(w, v) {
@@ -14800,6 +15838,16 @@ export const SqlOpen = message(
 				w.bool(v.backup)
 				n++
 			}
+			if (v.fork !== undefined) {
+				w.field(5)
+				w.bool(v.fork)
+				n++
+			}
+			if (v.migrationCopies !== undefined) {
+				w.field(6)
+				w.uint(v.migrationCopies)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -14807,6 +15855,8 @@ export const SqlOpen = message(
 			let $migrations: Read<typeof SqlMigration.fields>[] | undefined
 			let $durability: string | undefined
 			let $backup: boolean | undefined
+			let $fork: boolean | undefined
+			let $migrationCopies: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -14827,12 +15877,25 @@ export const SqlOpen = message(
 					case 4:
 						$backup = r.bool()
 						break
+					case 5:
+						$fork = r.bool()
+						break
+					case 6:
+						$migrationCopies = r.uint()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { name: $name, migrations: $migrations, durability: $durability, backup: $backup }
+			return {
+				name: $name,
+				migrations: $migrations,
+				durability: $durability,
+				backup: $backup,
+				fork: $fork,
+				migrationCopies: $migrationCopies,
+			}
 		},
 	},
 )
@@ -15725,6 +16788,8 @@ export const SqlTxOpen = message(
 	'sql.TxOpen',
 	{
 		handle: [1, uint],
+		/** never commits, whatever its last DATA says: sql.preview tells what its calls changed */
+		preview: [2, bool],
 	},
 	{
 		write(w, v) {
@@ -15735,21 +16800,30 @@ export const SqlTxOpen = message(
 				w.uint(v.handle)
 				n++
 			}
+			if (v.preview !== undefined) {
+				w.field(2)
+				w.bool(v.preview)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
 			let $handle: number | undefined
+			let $preview: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
 						$handle = r.uint()
+						break
+					case 2:
+						$preview = r.bool()
 						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { handle: $handle }
+			return { handle: $handle, preview: $preview }
 		},
 	},
 )
@@ -15914,7 +16988,7 @@ export const SqlTxAnswer = message(
 		failure: [3, Failure],
 		/** what a method answered, as its own answer */
 		body: [4, bin],
-		/** rows of the same call follow in the next answer */
+		/** more of the same call's rows, or of a mirror's difference, follow in the next answer */
 		more: [5, bool],
 	},
 	{
@@ -15982,8 +17056,9 @@ export const SqlTxAnswer = message(
 )
 
 /**
- * A column a statement answers, without its rows: its name, and the type its
- * table declares for it where it is a table's own column, as SQLite keeps it.
+ * A column a statement answers, without its rows: its name, the type its table
+ * declares for it where it is a table's own column, as SQLite keeps it, which
+ * table and column that is, and whether a row may hold null there.
  */
 export const SqlDescribedColumn = message(
 	'sql.DescribedColumn',
@@ -15991,6 +17066,12 @@ export const SqlDescribedColumn = message(
 		name: [1, str],
 		/** absent for an expression */
 		declared: [2, str],
+		/** false: no row holds null there; absent where the statement does not tell, and from a server older than the field */
+		nullable: [3, bool],
+		/** the table whose own column it is, through any view or subquery; absent for an expression */
+		table: [4, str],
+		/** the column of that table, whatever the statement calls it */
+		column: [5, str],
 	},
 	{
 		write(w, v) {
@@ -16006,11 +17087,29 @@ export const SqlDescribedColumn = message(
 				w.str(v.declared)
 				n++
 			}
+			if (v.nullable !== undefined) {
+				w.field(3)
+				w.bool(v.nullable)
+				n++
+			}
+			if (v.table !== undefined) {
+				w.field(4)
+				w.str(v.table)
+				n++
+			}
+			if (v.column !== undefined) {
+				w.field(5)
+				w.str(v.column)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
 			let $name: string | undefined
 			let $declared: string | undefined
+			let $nullable: boolean | undefined
+			let $table: string | undefined
+			let $column: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -16019,12 +17118,27 @@ export const SqlDescribedColumn = message(
 					case 2:
 						$declared = r.str()
 						break
+					case 3:
+						$nullable = r.bool()
+						break
+					case 4:
+						$table = r.str()
+						break
+					case 5:
+						$column = r.str()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { name: $name, declared: $declared }
+			return {
+				name: $name,
+				declared: $declared,
+				nullable: $nullable,
+				table: $table,
+				column: $column,
+			}
 		},
 	},
 )
@@ -16080,7 +17194,9 @@ export const SqlDescribed = message(
  * makes the scope, the rows whose columns hold its values, what the list
  * lists, and upsert writes what the list adds and changes. The table's key,
  * the columns that name a row at the source, is covered by a unique index or
- * its primary key. A row the same as held is not written.
+ * its primary key. A row the same as held is not written. Inside a
+ * transaction, as a call of sql.TxCall, it is the transaction's own, and its
+ * handle is not read.
  */
 export const SqlMirror = message(
 	'sql.Mirror',
@@ -16104,6 +17220,12 @@ export const SqlMirror = message(
 		minKept: [10, float],
 		/** s or ms: the unit gone marks the store's time in; ms when absent */
 		goneUnit: [11, str],
+		/** replace: the tag of the one difference it may write; another is a conflict, and nothing written */
+		ifSame: [12, str],
+		/** upsert: the keys of rows to mark gone in the same write, each its values in the key's order */
+		goneKeys: [13, list(list(sqlValue))],
+		/** inside a transaction: the number of the parts sent before it, whose rows and keys come before its own */
+		parts: [14, uint],
 	},
 	{
 		write(w, v) {
@@ -16176,6 +17298,27 @@ export const SqlMirror = message(
 				w.str(v.goneUnit)
 				n++
 			}
+			if (v.ifSame !== undefined) {
+				w.field(12)
+				w.str(v.ifSame)
+				n++
+			}
+			if (v.goneKeys !== undefined) {
+				w.field(13)
+				w.array(v.goneKeys.length)
+				for (const item0 of v.goneKeys) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			if (v.parts !== undefined) {
+				w.field(14)
+				w.uint(v.parts)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -16190,6 +17333,9 @@ export const SqlMirror = message(
 			let $rows: Read<typeof SqlRows.fields> | undefined
 			let $minKept: number | undefined
 			let $goneUnit: string | undefined
+			let $ifSame: string | undefined
+			let $goneKeys: (SqlValue | boolean)[][] | undefined
+			let $parts: number | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -16249,6 +17395,26 @@ export const SqlMirror = message(
 					case 11:
 						$goneUnit = r.str()
 						break
+					case 12:
+						$ifSame = r.str()
+						break
+					case 13: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$goneKeys = items0
+						break
+					}
+					case 14:
+						$parts = r.uint()
+						break
 					default:
 						r.skip()
 				}
@@ -16266,6 +17432,9 @@ export const SqlMirror = message(
 				rows: $rows,
 				minKept: $minKept,
 				goneUnit: $goneUnit,
+				ifSame: $ifSame,
+				goneKeys: $goneKeys,
+				parts: $parts,
 			}
 		},
 	},
@@ -16275,6 +17444,9 @@ export const SqlMirror = message(
  * What a mirror's call changed, each row by columns: the list's, or the
  * table's when the list names none. A changed row is before as it was held
  * and after as the list gave it, in the same order; suspect wrote nothing.
+ * The last of added, as many as returned has, were held marked gone, as
+ * returned has them, in the same order. The tag digests the difference, the
+ * same for the same one in every language; in parts, the last has it.
  */
 export const SqlDiff = message(
 	'sql.Diff',
@@ -16286,6 +17458,8 @@ export const SqlDiff = message(
 		gone: [5, list(list(sqlValue))],
 		same: [6, uint],
 		suspect: [7, bool],
+		returned: [8, list(list(sqlValue))],
+		tag: [9, str],
 	},
 	{
 		write(w, v) {
@@ -16353,6 +17527,22 @@ export const SqlDiff = message(
 				w.bool(v.suspect)
 				n++
 			}
+			if (v.returned !== undefined) {
+				w.field(8)
+				w.array(v.returned.length)
+				for (const item0 of v.returned) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			if (v.tag !== undefined) {
+				w.field(9)
+				w.str(v.tag)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -16363,6 +17553,8 @@ export const SqlDiff = message(
 			let $gone: (SqlValue | boolean)[][] | undefined
 			let $same: number | undefined
 			let $suspect: boolean | undefined
+			let $returned: (SqlValue | boolean)[][] | undefined
+			let $tag: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1: {
@@ -16436,6 +17628,23 @@ export const SqlDiff = message(
 					case 7:
 						$suspect = r.bool()
 						break
+					case 8: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$returned = items0
+						break
+					}
+					case 9:
+						$tag = r.str()
+						break
 					default:
 						r.skip()
 				}
@@ -16449,6 +17658,8 @@ export const SqlDiff = message(
 				gone: $gone,
 				same: $same,
 				suspect: $suspect,
+				returned: $returned,
+				tag: $tag,
 			}
 		},
 	},
@@ -16481,6 +17692,8 @@ export const SqlBegin = message(
 		scopeValues: [8, list(sqlValue)],
 		/** the commit writes nothing, and answers suspect, when fewer than this fraction would stay live */
 		minKept: [9, float],
+		/** as sql.Mirror's: the commit is a conflict when its difference is another */
+		ifSame: [10, str],
 	},
 	{
 		write(w, v) {
@@ -16543,6 +17756,11 @@ export const SqlBegin = message(
 				w.float(v.minKept)
 				n++
 			}
+			if (v.ifSame !== undefined) {
+				w.field(10)
+				w.str(v.ifSame)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -16555,6 +17773,7 @@ export const SqlBegin = message(
 			let $scope: string[] | undefined
 			let $scopeValues: (SqlValue | boolean)[] | undefined
 			let $minKept: number | undefined
+			let $ifSame: string | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -16608,6 +17827,9 @@ export const SqlBegin = message(
 					case 9:
 						$minKept = r.float()
 						break
+					case 10:
+						$ifSame = r.str()
+						break
 					default:
 						r.skip()
 				}
@@ -16623,6 +17845,7 @@ export const SqlBegin = message(
 				scope: $scope,
 				scopeValues: $scopeValues,
 				minKept: $minKept,
+				ifSame: $ifSame,
 			}
 		},
 	},
@@ -16713,6 +17936,2164 @@ export const SqlRun = message(
 )
 
 /**
+ * A live query: a query whose answer is asked about later. A tag is a digest
+ * of an answer's columns, rows and order, as text, the same for the same
+ * answer on every platform and in every process.
+ */
+export const SqlLive = message(
+	'sql.Live',
+	{
+		handle: [1, uint],
+		text: [2, str],
+		values: [3, list(sqlValue)],
+		/** with sql.live.current: the tag asked about */
+		tag: [4, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.text !== undefined) {
+				w.field(2)
+				w.str(v.text)
+				n++
+			}
+			if (v.values !== undefined) {
+				w.field(3)
+				w.array(v.values.length)
+				for (const item0 of v.values) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.tag !== undefined) {
+				w.field(4)
+				w.str(v.tag)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $text: string | undefined
+			let $values: (SqlValue | boolean)[] | undefined
+			let $tag: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$text = r.str()
+						break
+					case 3: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$values = items0
+						break
+					}
+					case 4:
+						$tag = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, text: $text, values: $values, tag: $tag }
+		},
+	},
+)
+
+/**
+ * A part of a live query's answer, and, in the last, its tag.
+ */
+export const SqlSeen = message(
+	'sql.Seen',
+	{
+		rows: [1, SqlRows],
+		tag: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.rows !== undefined) {
+				w.field(1)
+				SqlRows.write(w, v.rows)
+				n++
+			}
+			if (v.tag !== undefined) {
+				w.field(2)
+				w.str(v.tag)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $rows: Read<typeof SqlRows.fields> | undefined
+			let $tag: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$rows = SqlRows.read(r)
+						break
+					case 2:
+						$tag = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { rows: $rows, tag: $tag }
+		},
+	},
+)
+
+/**
+ * Whether a live query's answer is the one of the tag asked about.
+ */
+export const SqlCurrent = message(
+	'sql.Current',
+	{
+		same: [1, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.same !== undefined) {
+				w.field(1)
+				w.bool(v.same)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $same: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$same = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { same: $same }
+		},
+	},
+)
+
+/**
+ * A live query's changes, its rows told apart by the columns key names, or by
+ * the primary key of table. With since, the tag of the answer the client
+ * holds, nothing comes first while that is the answer still.
+ */
+export const SqlChanges = message(
+	'sql.Changes',
+	{
+		handle: [1, uint],
+		text: [2, str],
+		values: [3, list(sqlValue)],
+		key: [4, list(str)],
+		/** without key: the table whose primary key it is */
+		table: [5, str],
+		since: [6, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.text !== undefined) {
+				w.field(2)
+				w.str(v.text)
+				n++
+			}
+			if (v.values !== undefined) {
+				w.field(3)
+				w.array(v.values.length)
+				for (const item0 of v.values) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(4)
+				w.array(v.key.length)
+				for (const item0 of v.key) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.table !== undefined) {
+				w.field(5)
+				w.str(v.table)
+				n++
+			}
+			if (v.since !== undefined) {
+				w.field(6)
+				w.str(v.since)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $text: string | undefined
+			let $values: (SqlValue | boolean)[] | undefined
+			let $key: string[] | undefined
+			let $table: string | undefined
+			let $since: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$text = r.str()
+						break
+					case 3: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$values = items0
+						break
+					}
+					case 4: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$key = items0
+						break
+					}
+					case 5:
+						$table = r.str()
+						break
+					case 6:
+						$since = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				handle: $handle,
+				text: $text,
+				values: $values,
+				key: $key,
+				table: $table,
+				since: $since,
+			}
+		},
+	},
+)
+
+/**
+ * What moved of an answer since the change before: the rows added and
+ * changed as they are now, and the keys of those gone, each key's values in
+ * the key's order. With reset, added is the whole answer, and what the client
+ * held is to be forgotten. A change past one message goes in parts, each but
+ * the last with more; only the first names the columns, and only the last
+ * has the tag.
+ */
+export const SqlChange = message(
+	'sql.Change',
+	{
+		columns: [1, list(str)],
+		added: [2, list(list(sqlValue))],
+		changed: [3, list(list(sqlValue))],
+		gone: [4, list(list(sqlValue))],
+		reset: [5, bool],
+		tag: [6, str],
+		more: [7, bool],
+		/** in the first part: the columns whose values gone holds */
+		key: [8, list(str)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.columns !== undefined) {
+				w.field(1)
+				w.array(v.columns.length)
+				for (const item0 of v.columns) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.added !== undefined) {
+				w.field(2)
+				w.array(v.added.length)
+				for (const item0 of v.added) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			if (v.changed !== undefined) {
+				w.field(3)
+				w.array(v.changed.length)
+				for (const item0 of v.changed) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			if (v.gone !== undefined) {
+				w.field(4)
+				w.array(v.gone.length)
+				for (const item0 of v.gone) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			if (v.reset !== undefined) {
+				w.field(5)
+				w.bool(v.reset)
+				n++
+			}
+			if (v.tag !== undefined) {
+				w.field(6)
+				w.str(v.tag)
+				n++
+			}
+			if (v.more !== undefined) {
+				w.field(7)
+				w.bool(v.more)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(8)
+				w.array(v.key.length)
+				for (const item0 of v.key) {
+					w.str(item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $columns: string[] | undefined
+			let $added: (SqlValue | boolean)[][] | undefined
+			let $changed: (SqlValue | boolean)[][] | undefined
+			let $gone: (SqlValue | boolean)[][] | undefined
+			let $reset: boolean | undefined
+			let $tag: string | undefined
+			let $more: boolean | undefined
+			let $key: string[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$columns = items0
+						break
+					}
+					case 2: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$added = items0
+						break
+					}
+					case 3: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$changed = items0
+						break
+					}
+					case 4: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$gone = items0
+						break
+					}
+					case 5:
+						$reset = r.bool()
+						break
+					case 6:
+						$tag = r.str()
+						break
+					case 7:
+						$more = r.bool()
+						break
+					case 8: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$key = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				columns: $columns,
+				added: $added,
+				changed: $changed,
+				gone: $gone,
+				reset: $reset,
+				tag: $tag,
+				more: $more,
+				key: $key,
+			}
+		},
+	},
+)
+
+/**
+ * What a transaction expects of a live query: that its answer, read inside
+ * the transaction, is the one of this tag still.
+ */
+export const SqlExpect = message(
+	'sql.Expect',
+	{
+		text: [1, str],
+		values: [2, list(sqlValue)],
+		tag: [3, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.text !== undefined) {
+				w.field(1)
+				w.str(v.text)
+				n++
+			}
+			if (v.values !== undefined) {
+				w.field(2)
+				w.array(v.values.length)
+				for (const item0 of v.values) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.tag !== undefined) {
+				w.field(3)
+				w.str(v.tag)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $text: string | undefined
+			let $values: (SqlValue | boolean)[] | undefined
+			let $tag: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$text = r.str()
+						break
+					case 2: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$values = items0
+						break
+					}
+					case 3:
+						$tag = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { text: $text, values: $values, tag: $tag }
+		},
+	},
+)
+
+/**
+ * Opens a log of the database's, made the first time: entries appended under a
+ * key, each key numbering its own from 1. A connection that only reads makes
+ * none, and is refused one the file does not hold.
+ */
+export const SqlLogOpen = message(
+	'sql.LogOpen',
+	{
+		handle: [1, uint],
+		/** [a-z0-9][a-z0-9_-]{0,63} */
+		log: [2, str],
+		/** how long the log keeps an entry, its own, kept in the file; absent changes nothing */
+		keep: [3, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.log !== undefined) {
+				w.field(2)
+				w.str(v.log)
+				n++
+			}
+			if (v.keep !== undefined) {
+				w.field(3)
+				w.uint(v.keep)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $log: string | undefined
+			let $keep: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$log = r.str()
+						break
+					case 3:
+						$keep = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, log: $log, keep: $keep }
+		},
+	},
+)
+
+/**
+ * Appends a value under a key. Inside a transaction, as a call of sql.TxCall,
+ * it commits with the rows.
+ */
+export const SqlLogAppend = message(
+	'sql.LogAppend',
+	{
+		/** the handle its open answered */
+		log: [1, uint],
+		key: [2, str],
+		/** its JSON as str, or bytes as bin; always there, no bytes being a value too */
+		value: [3, sqlValue],
+		/** only while the key's newest entry has this number, 0 for none: a conflict otherwise */
+		ifSeq: [4, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.log !== undefined) {
+				w.field(1)
+				w.uint(v.log)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.str(v.key)
+				n++
+			}
+			if (v.value !== undefined) {
+				w.field(3)
+				sqlValue.write(w, v.value)
+				n++
+			}
+			if (v.ifSeq !== undefined) {
+				w.field(4)
+				w.uint(v.ifSeq)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $log: number | undefined
+			let $key: string | undefined
+			let $value: SqlValue | boolean | undefined
+			let $ifSeq: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$log = r.uint()
+						break
+					case 2:
+						$key = r.str()
+						break
+					case 3:
+						$value = sqlValue.read(r)
+						break
+					case 4:
+						$ifSeq = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { log: $log, key: $key, value: $value, ifSeq: $ifSeq }
+		},
+	},
+)
+
+export const SqlLogAppended = message(
+	'sql.LogAppended',
+	{
+		/** the entry's number, the next of its key */
+		seq: [1, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.seq !== undefined) {
+				w.field(1)
+				w.uint(v.seq)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $seq: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$seq = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { seq: $seq }
+		},
+	},
+)
+
+/**
+ * The entries of a key after a number, 0 for the first.
+ */
+export const SqlLogRead = message(
+	'sql.LogRead',
+	{
+		log: [1, uint],
+		key: [2, str],
+		after: [3, uint],
+		/** sql.log.list: the entries at most, 1000 or past the first a megabyte whatever it says */
+		limit: [4, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.log !== undefined) {
+				w.field(1)
+				w.uint(v.log)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.str(v.key)
+				n++
+			}
+			if (v.after !== undefined) {
+				w.field(3)
+				w.uint(v.after)
+				n++
+			}
+			if (v.limit !== undefined) {
+				w.field(4)
+				w.uint(v.limit)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $log: number | undefined
+			let $key: string | undefined
+			let $after: number | undefined
+			let $limit: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$log = r.uint()
+						break
+					case 2:
+						$key = r.str()
+						break
+					case 3:
+						$after = r.uint()
+						break
+					case 4:
+						$limit = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { log: $log, key: $key, after: $after, limit: $limit }
+		},
+	},
+)
+
+export const SqlLogEntry = message(
+	'sql.LogEntry',
+	{
+		seq: [1, uint],
+		at: [2, int],
+		value: [3, sqlValue],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.seq !== undefined) {
+				w.field(1)
+				w.uint(v.seq)
+				n++
+			}
+			if (v.at !== undefined) {
+				w.field(2)
+				w.int(v.at)
+				n++
+			}
+			if (v.value !== undefined) {
+				w.field(3)
+				sqlValue.write(w, v.value)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $seq: number | undefined
+			let $at: number | undefined
+			let $value: SqlValue | boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$seq = r.uint()
+						break
+					case 2:
+						$at = r.int()
+						break
+					case 3:
+						$value = sqlValue.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { seq: $seq, at: $at, value: $value }
+		},
+	},
+)
+
+/**
+ * What stands for the entries a log has no more: those after seq follow.
+ */
+export const SqlLogReset = message(
+	'sql.LogReset',
+	{
+		seq: [1, uint],
+		/** what they were compacted to; absent where they were dropped, or none were there */
+		state: [2, bin],
+		/** the state is bytes; its JSON as UTF-8 when not */
+		bytes: [3, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.seq !== undefined) {
+				w.field(1)
+				w.uint(v.seq)
+				n++
+			}
+			if (v.state !== undefined) {
+				w.field(2)
+				w.bin(v.state)
+				n++
+			}
+			if (v.bytes !== undefined) {
+				w.field(3)
+				w.bool(v.bytes)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $seq: number | undefined
+			let $state: Uint8Array | undefined
+			let $bytes: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$seq = r.uint()
+						break
+					case 2:
+						$state = r.bytes()
+						break
+					case 3:
+						$bytes = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { seq: $seq, state: $state, bytes: $bytes }
+		},
+	},
+)
+
+/**
+ * Entries of a key in their order. A reset comes before them, where what was
+ * asked for is not all there. A tail gives a state past one message in parts,
+ * each but the last with more, the last with the entries.
+ */
+export const SqlLogPage = message(
+	'sql.LogPage',
+	{
+		entries: [1, list(SqlLogEntry)],
+		/** sql.log.list: the next page's after; absent once this holds the newest */
+		next: [2, uint],
+		/** the number of the key's newest entry; 0 before the first */
+		newest: [3, uint],
+		reset: [4, SqlLogReset],
+		more: [5, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.entries !== undefined) {
+				w.field(1)
+				w.array(v.entries.length)
+				for (const item0 of v.entries) {
+					SqlLogEntry.write(w, item0)
+				}
+				n++
+			}
+			if (v.next !== undefined) {
+				w.field(2)
+				w.uint(v.next)
+				n++
+			}
+			if (v.newest !== undefined) {
+				w.field(3)
+				w.uint(v.newest)
+				n++
+			}
+			if (v.reset !== undefined) {
+				w.field(4)
+				SqlLogReset.write(w, v.reset)
+				n++
+			}
+			if (v.more !== undefined) {
+				w.field(5)
+				w.bool(v.more)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $entries: Read<typeof SqlLogEntry.fields>[] | undefined
+			let $next: number | undefined
+			let $newest: number | undefined
+			let $reset: Read<typeof SqlLogReset.fields> | undefined
+			let $more: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof SqlLogEntry.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(SqlLogEntry.read(r))
+						}
+						r.leave()
+						$entries = items0
+						break
+					}
+					case 2:
+						$next = r.uint()
+						break
+					case 3:
+						$newest = r.uint()
+						break
+					case 4:
+						$reset = SqlLogReset.read(r)
+						break
+					case 5:
+						$more = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { entries: $entries, next: $next, newest: $newest, reset: $reset, more: $more }
+		},
+	},
+)
+
+/**
+ * Puts a state in the place of the entries it was made of: a conflict when
+ * the key was compacted since they were read.
+ */
+export const SqlLogCompact = message(
+	'sql.LogCompact',
+	{
+		log: [1, uint],
+		key: [2, str],
+		/** the seq of the reset the entries were read with, 0 without one */
+		began: [3, uint],
+		/** the last entry the state holds */
+		through: [4, uint],
+		/** as an entry's value */
+		state: [5, sqlValue],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.log !== undefined) {
+				w.field(1)
+				w.uint(v.log)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.str(v.key)
+				n++
+			}
+			if (v.began !== undefined) {
+				w.field(3)
+				w.uint(v.began)
+				n++
+			}
+			if (v.through !== undefined) {
+				w.field(4)
+				w.uint(v.through)
+				n++
+			}
+			if (v.state !== undefined) {
+				w.field(5)
+				sqlValue.write(w, v.state)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $log: number | undefined
+			let $key: string | undefined
+			let $began: number | undefined
+			let $through: number | undefined
+			let $state: SqlValue | boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$log = r.uint()
+						break
+					case 2:
+						$key = r.str()
+						break
+					case 3:
+						$began = r.uint()
+						break
+					case 4:
+						$through = r.uint()
+						break
+					case 5:
+						$state = sqlValue.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { log: $log, key: $key, began: $began, through: $through, state: $state }
+		},
+	},
+)
+
+/**
+ * Deletes every entry of a key and its state in one commit. Inside a
+ * transaction, as a call of sql.TxCall, it commits with the rows.
+ */
+export const SqlLogDelete = message(
+	'sql.LogDelete',
+	{
+		log: [1, uint],
+		key: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.log !== undefined) {
+				w.field(1)
+				w.uint(v.log)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.str(v.key)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $log: number | undefined
+			let $key: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$log = r.uint()
+						break
+					case 2:
+						$key = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { log: $log, key: $key }
+		},
+	},
+)
+
+export const SqlLogDrop = message(
+	'sql.LogDrop',
+	{
+		handle: [1, uint],
+		log: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.log !== undefined) {
+				w.field(2)
+				w.str(v.log)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $log: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$log = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, log: $log }
+		},
+	},
+)
+
+export const SqlDropped = message(
+	'sql.Dropped',
+	{
+		/** whether there was one */
+		dropped: [1, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.dropped !== undefined) {
+				w.field(1)
+				w.bool(v.dropped)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $dropped: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$dropped = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { dropped: $dropped }
+		},
+	},
+)
+
+/**
+ * Follows a table, and reads its changes: a log its own triggers write.
+ */
+export const SqlTableFollow = message(
+	'sql.TableFollow',
+	{
+		handle: [1, uint],
+		table: [2, str],
+		/** as a log's */
+		keep: [3, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.table !== undefined) {
+				w.field(2)
+				w.str(v.table)
+				n++
+			}
+			if (v.keep !== undefined) {
+				w.field(3)
+				w.uint(v.keep)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $table: string | undefined
+			let $keep: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$table = r.str()
+						break
+					case 3:
+						$keep = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, table: $table, keep: $keep }
+		},
+	},
+)
+
+export const SqlTableRead = message(
+	'sql.TableRead',
+	{
+		/** the handle its follow answered */
+		changes: [1, uint],
+		after: [2, uint],
+		/** as sql.LogRead's */
+		limit: [3, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.changes !== undefined) {
+				w.field(1)
+				w.uint(v.changes)
+				n++
+			}
+			if (v.after !== undefined) {
+				w.field(2)
+				w.uint(v.after)
+				n++
+			}
+			if (v.limit !== undefined) {
+				w.field(3)
+				w.uint(v.limit)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $changes: number | undefined
+			let $after: number | undefined
+			let $limit: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$changes = r.uint()
+						break
+					case 2:
+						$after = r.uint()
+						break
+					case 3:
+						$limit = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { changes: $changes, after: $after, limit: $limit }
+		},
+	},
+)
+
+export const SqlTableChange = message(
+	'sql.TableChange',
+	{
+		seq: [1, uint],
+		/** insert, update or delete */
+		op: [2, str],
+		/** the row's primary key's values, in the key's order */
+		key: [3, list(sqlValue)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.seq !== undefined) {
+				w.field(1)
+				w.uint(v.seq)
+				n++
+			}
+			if (v.op !== undefined) {
+				w.field(2)
+				w.str(v.op)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(3)
+				w.array(v.key.length)
+				for (const item0 of v.key) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $seq: number | undefined
+			let $op: string | undefined
+			let $key: (SqlValue | boolean)[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$seq = r.uint()
+						break
+					case 2:
+						$op = r.str()
+						break
+					case 3: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$key = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { seq: $seq, op: $op, key: $key }
+		},
+	},
+)
+
+/**
+ * A table's changes in their order. With reset, those asked for are not all
+ * there, and these come after the number it gives.
+ */
+export const SqlTableChanges = message(
+	'sql.TableChanges',
+	{
+		changes: [1, list(SqlTableChange)],
+		next: [2, uint],
+		newest: [3, uint],
+		reset: [4, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.changes !== undefined) {
+				w.field(1)
+				w.array(v.changes.length)
+				for (const item0 of v.changes) {
+					SqlTableChange.write(w, item0)
+				}
+				n++
+			}
+			if (v.next !== undefined) {
+				w.field(2)
+				w.uint(v.next)
+				n++
+			}
+			if (v.newest !== undefined) {
+				w.field(3)
+				w.uint(v.newest)
+				n++
+			}
+			if (v.reset !== undefined) {
+				w.field(4)
+				w.uint(v.reset)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $changes: Read<typeof SqlTableChange.fields>[] | undefined
+			let $next: number | undefined
+			let $newest: number | undefined
+			let $reset: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof SqlTableChange.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(SqlTableChange.read(r))
+						}
+						r.leave()
+						$changes = items0
+						break
+					}
+					case 2:
+						$next = r.uint()
+						break
+					case 3:
+						$newest = r.uint()
+						break
+					case 4:
+						$reset = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { changes: $changes, next: $next, newest: $newest, reset: $reset }
+		},
+	},
+)
+
+export const SqlTableUnfollow = message(
+	'sql.TableUnfollow',
+	{
+		handle: [1, uint],
+		table: [2, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.table !== undefined) {
+				w.field(2)
+				w.str(v.table)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $table: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$table = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, table: $table }
+		},
+	},
+)
+
+/**
+ * Has everything the transaction changes from here on be taken back for as
+ * long as keep says. A call of sql.TxCall alone; asked twice in a
+ * transaction, it answers the same id, kept for the longer of the two.
+ */
+export const SqlUndoable = message(
+	'sql.Undoable',
+	{
+		keep: [1, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.keep !== undefined) {
+				w.field(1)
+				w.uint(v.keep)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $keep: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$keep = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { keep: $keep }
+		},
+	},
+)
+
+export const SqlUndoId = message(
+	'sql.UndoId',
+	{
+		/** what sql.undo takes */
+		undo: [1, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.undo !== undefined) {
+				w.field(1)
+				w.str(v.undo)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $undo: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$undo = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { undo: $undo }
+		},
+	},
+)
+
+/**
+ * Takes back what a transaction changed, in a transaction of its own: a
+ * column goes back if it still holds what the transaction left there, a row it
+ * inserted goes if nobody touched it, and one it deleted comes back. An id
+ * whose time ran out is not_found.
+ */
+export const SqlUndo = message(
+	'sql.Undo',
+	{
+		handle: [1, uint],
+		undo: [2, str],
+		/** all of it or none: a conflict when anything was changed since */
+		ifUnchanged: [3, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.undo !== undefined) {
+				w.field(2)
+				w.str(v.undo)
+				n++
+			}
+			if (v.ifUnchanged !== undefined) {
+				w.field(3)
+				w.bool(v.ifUnchanged)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $undo: string | undefined
+			let $ifUnchanged: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$undo = r.str()
+						break
+					case 3:
+						$ifUnchanged = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, undo: $undo, ifUnchanged: $ifUnchanged }
+		},
+	},
+)
+
+/**
+ * A row that stayed, in whole or in the columns somebody changed since.
+ */
+export const SqlSkipped = message(
+	'sql.Skipped',
+	{
+		table: [1, str],
+		/** its primary key's values in the key's order, or its rowid */
+		key: [2, list(sqlValue)],
+		/** none when the row as a whole cannot go back */
+		columns: [3, list(str)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.table !== undefined) {
+				w.field(1)
+				w.str(v.table)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.array(v.key.length)
+				for (const item0 of v.key) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.columns !== undefined) {
+				w.field(3)
+				w.array(v.columns.length)
+				for (const item0 of v.columns) {
+					w.str(item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $table: string | undefined
+			let $key: (SqlValue | boolean)[] | undefined
+			let $columns: string[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$table = r.str()
+						break
+					case 2: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$key = items0
+						break
+					}
+					case 3: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$columns = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { table: $table, key: $key, columns: $columns }
+		},
+	},
+)
+
+/**
+ * What an undo took back: nothing, and no redo, at the second of one id.
+ */
+export const SqlUndone = message(
+	'sql.Undone',
+	{
+		/** the rows that went back */
+		undone: [1, uint],
+		skipped: [2, list(SqlSkipped)],
+		/** takes this undo back; absent when it changed nothing */
+		redo: [3, str],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.undone !== undefined) {
+				w.field(1)
+				w.uint(v.undone)
+				n++
+			}
+			if (v.skipped !== undefined) {
+				w.field(2)
+				w.array(v.skipped.length)
+				for (const item0 of v.skipped) {
+					SqlSkipped.write(w, item0)
+				}
+				n++
+			}
+			if (v.redo !== undefined) {
+				w.field(3)
+				w.str(v.redo)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $undone: number | undefined
+			let $skipped: Read<typeof SqlSkipped.fields>[] | undefined
+			let $redo: string | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$undone = r.uint()
+						break
+					case 2: {
+						const items0: Read<typeof SqlSkipped.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(SqlSkipped.read(r))
+						}
+						r.leave()
+						$skipped = items0
+						break
+					}
+					case 3:
+						$redo = r.str()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { undone: $undone, skipped: $skipped, redo: $redo }
+		},
+	},
+)
+
+/**
+ * What a transaction did to a row: insert, update or delete in op, with the
+ * columns an update changed, or the whole row. A row that ended as it began
+ * is not among them.
+ */
+export const SqlRowChange = message(
+	'sql.RowChange',
+	{
+		table: [1, str],
+		key: [2, list(sqlValue)],
+		/** insert, update or delete */
+		op: [3, str],
+		columns: [4, list(str)],
+		/** absent for an insert */
+		before: [5, list(sqlValue)],
+		/** absent for a delete */
+		after: [6, list(sqlValue)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.table !== undefined) {
+				w.field(1)
+				w.str(v.table)
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(2)
+				w.array(v.key.length)
+				for (const item0 of v.key) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.op !== undefined) {
+				w.field(3)
+				w.str(v.op)
+				n++
+			}
+			if (v.columns !== undefined) {
+				w.field(4)
+				w.array(v.columns.length)
+				for (const item0 of v.columns) {
+					w.str(item0)
+				}
+				n++
+			}
+			if (v.before !== undefined) {
+				w.field(5)
+				w.array(v.before.length)
+				for (const item0 of v.before) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			if (v.after !== undefined) {
+				w.field(6)
+				w.array(v.after.length)
+				for (const item0 of v.after) {
+					sqlValue.write(w, item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $table: string | undefined
+			let $key: (SqlValue | boolean)[] | undefined
+			let $op: string | undefined
+			let $columns: string[] | undefined
+			let $before: (SqlValue | boolean)[] | undefined
+			let $after: (SqlValue | boolean)[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$table = r.str()
+						break
+					case 2: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$key = items0
+						break
+					}
+					case 3:
+						$op = r.str()
+						break
+					case 4: {
+						const items0: string[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(r.str())
+						}
+						r.leave()
+						$columns = items0
+						break
+					}
+					case 5: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$before = items0
+						break
+					}
+					case 6: {
+						const items0: (SqlValue | boolean)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(sqlValue.read(r))
+						}
+						r.leave()
+						$after = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				table: $table,
+				key: $key,
+				op: $op,
+				columns: $columns,
+				before: $before,
+				after: $after,
+			}
+		},
+	},
+)
+
+export const SqlRowChanges = message(
+	'sql.RowChanges',
+	{
+		changes: [1, list(SqlRowChange)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.changes !== undefined) {
+				w.field(1)
+				w.array(v.changes.length)
+				for (const item0 of v.changes) {
+					SqlRowChange.write(w, item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $changes: Read<typeof SqlRowChange.fields>[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof SqlRowChange.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(SqlRowChange.read(r))
+						}
+						r.leave()
+						$changes = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { changes: $changes }
+		},
+	},
+)
+
+export const SqlTracked = message(
+	'sql.Tracked',
+	{
+		table: [1, str],
+		/** its version column */
+		version: [2, str],
+		history: [3, SqlHistory],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.table !== undefined) {
+				w.field(1)
+				w.str(v.table)
+				n++
+			}
+			if (v.version !== undefined) {
+				w.field(2)
+				w.str(v.version)
+				n++
+			}
+			if (v.history !== undefined) {
+				w.field(3)
+				SqlHistory.write(w, v.history)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $table: string | undefined
+			let $version: string | undefined
+			let $history: Read<typeof SqlHistory.fields> | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$table = r.str()
+						break
+					case 2:
+						$version = r.str()
+						break
+					case 3:
+						$history = SqlHistory.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { table: $table, version: $version, history: $history }
+		},
+	},
+)
+
+/**
+ * A part of the list of a mirror's call inside a transaction, which one
+ * message does not carry: its rows, of the first part's columns, and its keys
+ * to mark gone. The sql.mirror or sql.mirror.diff that names parts by the
+ * same number takes them, and ends them; a part that fails ends them too.
+ */
+export const SqlMirrorPart = message(
+	'sql.MirrorPart',
+	{
+		/** a number of the client's own, one a call */
+		parts: [1, uint],
+		rows: [2, SqlRows],
+		goneKeys: [3, list(list(sqlValue))],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.parts !== undefined) {
+				w.field(1)
+				w.uint(v.parts)
+				n++
+			}
+			if (v.rows !== undefined) {
+				w.field(2)
+				SqlRows.write(w, v.rows)
+				n++
+			}
+			if (v.goneKeys !== undefined) {
+				w.field(3)
+				w.array(v.goneKeys.length)
+				for (const item0 of v.goneKeys) {
+					w.array(item0.length)
+					for (const item1 of item0) {
+						sqlValue.write(w, item1)
+					}
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $parts: number | undefined
+			let $rows: Read<typeof SqlRows.fields> | undefined
+			let $goneKeys: (SqlValue | boolean)[][] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$parts = r.uint()
+						break
+					case 2:
+						$rows = SqlRows.read(r)
+						break
+					case 3: {
+						const items0: (SqlValue | boolean)[][] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							const items1: (SqlValue | boolean)[] = []
+							for (let i1 = r.array(); i1 > 0; i1--) {
+								items1.push(sqlValue.read(r))
+							}
+							r.leave()
+							items0.push(items1)
+						}
+						r.leave()
+						$goneKeys = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { parts: $parts, rows: $rows, goneKeys: $goneKeys }
+		},
+	},
+)
+
+/**
+ * Copies a database whole, as it stands at one moment, under a name the store
+ * does not hold, conflict otherwise, and opens the copy. It lies in local/,
+ * in no backup and no node's to copy, unless backup says; its queues' workers
+ * take no job unless runJobs does.
+ */
+export const SqlFork = message(
+	'sql.Fork',
+	{
+		handle: [1, uint],
+		name: [2, str],
+		/** the store removes it once it is this old; kept until dropped when absent */
+		ttl: [3, uint],
+		backup: [4, bool],
+		runJobs: [5, bool],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.name !== undefined) {
+				w.field(2)
+				w.str(v.name)
+				n++
+			}
+			if (v.ttl !== undefined) {
+				w.field(3)
+				w.uint(v.ttl)
+				n++
+			}
+			if (v.backup !== undefined) {
+				w.field(4)
+				w.bool(v.backup)
+				n++
+			}
+			if (v.runJobs !== undefined) {
+				w.field(5)
+				w.bool(v.runJobs)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $name: string | undefined
+			let $ttl: number | undefined
+			let $backup: boolean | undefined
+			let $runJobs: boolean | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2:
+						$name = r.str()
+						break
+					case 3:
+						$ttl = r.uint()
+						break
+					case 4:
+						$backup = r.bool()
+						break
+					case 5:
+						$runJobs = r.bool()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, name: $name, ttl: $ttl, backup: $backup, runJobs: $runJobs }
+		},
+	},
+)
+
+/**
+ * A fork, by its handle: any other database is invalid, and stays.
+ */
+export const SqlDropFork = message(
+	'sql.DropFork',
+	{
+		handle: [1, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle }
+		},
+	},
+)
+
+/**
  * Opens a set of files by name, made the first time.
  */
 export const BlobsOpen = message(
@@ -16736,6 +20117,8 @@ export const BlobsOpen = message(
 		maxFolderSize: [8, uint],
 		/** keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set */
 		s3: [9, BlobsS3],
+		/** how many getOrCreates of the set run their function at once for this handle, every client's counted */
+		builds: [10, BlobsBuilds],
 	},
 	{
 		write(w, v) {
@@ -16786,6 +20169,11 @@ export const BlobsOpen = message(
 				BlobsS3.write(w, v.s3)
 				n++
 			}
+			if (v.builds !== undefined) {
+				w.field(10)
+				BlobsBuilds.write(w, v.builds)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
@@ -16798,6 +20186,7 @@ export const BlobsOpen = message(
 			let $whenFull: string | undefined
 			let $maxFolderSize: number | undefined
 			let $s3: Read<typeof BlobsS3.fields> | undefined
+			let $builds: Read<typeof BlobsBuilds.fields> | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -16827,6 +20216,9 @@ export const BlobsOpen = message(
 					case 9:
 						$s3 = BlobsS3.read(r)
 						break
+					case 10:
+						$builds = BlobsBuilds.read(r)
+						break
 					default:
 						r.skip()
 				}
@@ -16842,6 +20234,7 @@ export const BlobsOpen = message(
 				whenFull: $whenFull,
 				maxFolderSize: $maxFolderSize,
 				s3: $s3,
+				builds: $builds,
 			}
 		},
 	},
@@ -16862,6 +20255,10 @@ export const BlobsFilled = message(
 		info: [1, BlobsInfo],
 		bytes: [2, bin],
 		failure: [3, Failure],
+		/** the file was made from another input, and a new one is to be made */
+		stale: [4, bool],
+		/** the client makes the new one in the background */
+		refresh: [5, bool],
 	},
 	{
 		write(w, v) {
@@ -16882,12 +20279,24 @@ export const BlobsFilled = message(
 				Failure.write(w, v.failure)
 				n++
 			}
+			if (v.stale !== undefined) {
+				w.field(4)
+				w.bool(v.stale)
+				n++
+			}
+			if (v.refresh !== undefined) {
+				w.field(5)
+				w.bool(v.refresh)
+				n++
+			}
 			w.closeMap(head, n)
 		},
 		read(r) {
 			let $info: Read<typeof BlobsInfo.fields> | undefined
 			let $bytes: Uint8Array | undefined
 			let $failure: Read<typeof Failure.fields> | undefined
+			let $stale: boolean | undefined
+			let $refresh: boolean | undefined
 			for (let n = r.message(); n > 0; n--) {
 				switch (r.field()) {
 					case 1:
@@ -16899,12 +20308,18 @@ export const BlobsFilled = message(
 					case 3:
 						$failure = Failure.read(r)
 						break
+					case 4:
+						$stale = r.bool()
+						break
+					case 5:
+						$refresh = r.bool()
+						break
 					default:
 						r.skip()
 				}
 			}
 			r.leave()
-			return { info: $info, bytes: $bytes, failure: $failure }
+			return { info: $info, bytes: $bytes, failure: $failure, stale: $stale, refresh: $refresh }
 		},
 	},
 )
@@ -17892,6 +21307,63 @@ export const SearchAmong = message(
 )
 
 /**
+ * What the client's handles declare of their tables, so that a write of
+ * anybody's keeps their histories and an undo raises their versions: until
+ * the store closes, the last said of a table standing.
+ */
+export const SqlTrack = message(
+	'sql.Track',
+	{
+		handle: [1, uint],
+		tables: [2, list(SqlTracked)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.tables !== undefined) {
+				w.field(2)
+				w.array(v.tables.length)
+				for (const item0 of v.tables) {
+					SqlTracked.write(w, item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $tables: Read<typeof SqlTracked.fields>[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: Read<typeof SqlTracked.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(SqlTracked.read(r))
+						}
+						r.leave()
+						$tables = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { handle: $handle, tables: $tables }
+		},
+	},
+)
+
+/**
  * A setting's line of explain.
  */
 export const ConfigLine = message(
@@ -18131,7 +21603,7 @@ export const SearchFound = message(
 	'search.Found',
 	{
 		hits: [1, list(SearchHit)],
-		/** the text the search read in fact, when a word was read as another */
+		/** the text the search read in fact, when a word was misspelt */
 		corrected: [2, str],
 		/** the columns of a table's index's rows */
 		columns: [3, list(str)],
@@ -18577,3 +22049,194 @@ export const SearchManyFound = message(
 		},
 	},
 )
+
+/** How a method's stream goes: one answer, parts, a run handed over, or messages both ways. */
+export type Shape = 'call' | 'download' | 'handover' | 'exchange'
+
+/**
+ * Every method as the schema declares it: the message that asks it, the one
+ * the server sends back, its stream's shape, and whether it may change what a
+ * client wrote.
+ */
+export const declared = {
+	'backup.write': [BackupWrite, BackupPiece, 'download', true],
+	'blobs.open': [BlobsOpen, Handle, 'call', false],
+	'blobs.put': [BlobsWrite, BlobsWritten, 'call', true],
+	'blobs.upload': [BlobsWrite, BlobsWritten, 'exchange', true],
+	'blobs.get': [BlobsAt, BlobsGot, 'call', false],
+	'blobs.head': [BlobsAt, BlobsHead, 'call', false],
+	'blobs.delete': [BlobsDelete, Empty, 'call', true],
+	'blobs.copy': [BlobsMove, BlobsInfo, 'call', true],
+	'blobs.rename': [BlobsMove, BlobsInfo, 'call', true],
+	'blobs.expire': [BlobsExpire, BlobsFound, 'call', true],
+	'blobs.list': [BlobsList, BlobsPage, 'call', false],
+	'blobs.usage': [BlobsFolder, BlobsUsage, 'call', false],
+	'blobs.clear': [BlobsFolder, Empty, 'call', true],
+	'blobs.read': [BlobsRead, BlobsPiece, 'download', false],
+	'blobs.directory': [BlobsDirectory, Handle, 'call', false],
+	'blobs.scan': [BlobsFolder, BlobsScanned, 'call', true],
+	'blobs.changes': [BlobsSince, BlobsChanges, 'call', false],
+	'blobs.forget': [BlobsFolder, Empty, 'call', true],
+	'blobs.getOrCreate': [BlobsClaim, BlobsFilled, 'handover', true],
+	'blobs.setMaxSize': [BlobsSetMaxSize, Empty, 'call', true],
+	'blobs.trim': [BlobsTrim, BlobsTrimmed, 'call', true],
+	'blobs.reserve': [BlobsReserve, BlobsSlot, 'call', true],
+	'blobs.slot': [BlobsAt, BlobsSlotFound, 'call', false],
+	'blobs.commit': [BlobsSlotAt, BlobsInfo, 'call', true],
+	'blobs.cancel': [BlobsSlotAt, Empty, 'call', true],
+	'blobs.link': [BlobsLink, BlobsLinked, 'call', false],
+	'blobs.slotLink': [BlobsSlotAt, BlobsLinked, 'call', true],
+	'blobs.check': [BlobsSlotAt, BlobsFound, 'call', true],
+	'channels.publish': [ChannelsPublish, Empty, 'call', true],
+	'channels.subscribe': [ChannelsSubscribe, ChannelsBatch, 'download', false],
+	'channels.subscribers': [ChannelsBranch, ChannelsCount, 'call', false],
+	'config.open': [ConfigOpen, ConfigValue, 'call', false],
+	'config.follow': [Handle, ConfigValue, 'download', false],
+	'config.update': [ConfigUpdate, ConfigValue, 'call', true],
+	'config.reset': [ConfigReset, ConfigValue, 'call', true],
+	'config.load': [ConfigOpen, ConfigValue, 'call', false],
+	'jobs.queue.open': [JobsQueueOpen, Handle, 'call', false],
+	'jobs.schedule.open': [JobsScheduleOpen, Handle, 'call', true],
+	'jobs.add': [JobsCall, JobsChanged, 'call', true],
+	'jobs.set': [JobsCall, Empty, 'call', true],
+	'jobs.update': [JobsCall, JobsChanged, 'call', true],
+	'jobs.cancel': [JobsId, JobsChanged, 'call', true],
+	'jobs.get': [JobsId, JobsJob, 'call', false],
+	'jobs.list': [JobsList, JobsPage, 'call', false],
+	'jobs.work': [JobsWork, JobsHeld, 'exchange', true],
+	'jobs.step': [JobsStep, JobsKept, 'call', true],
+	'jobs.keep': [JobsStep, Empty, 'call', true],
+	'jobs.watch': [JobsId, JobsJob, 'download', false],
+	'jobs.tx': [JobsTx, JobsTxResults, 'call', true],
+	'jobs.counts': [Handle, JobsCounts, 'call', false],
+	'jobs.upsert': [JobsCall, JobsChanged, 'call', true],
+	'jobs.runNow': [Handle, Empty, 'call', true],
+	'jobs.gather': [JobsGather, JobsGathered, 'call', true],
+	'jobs.alert.open': [JobsAlertOpen, Handle, 'call', true],
+	'jobs.alert.get': [Handle, JobsAlert, 'call', false],
+	'jobs.await': [JobsAwait, JobsAwaited, 'call', false],
+	'jobs.answer': [JobsAnswerTo, JobsChanged, 'call', true],
+	'jobs.settle': [JobsSettle, JobsChanged, 'call', true],
+	'jobs.runs': [JobsRuns, JobsRunsPage, 'call', false],
+	'kv.bucket.open': [KvBucketOpen, Handle, 'call', false],
+	'kv.get': [KvCall, KvEntry, 'call', false],
+	'kv.has': [KvCall, KvFound, 'call', false],
+	'kv.set': [KvCall, KvWritten, 'call', true],
+	'kv.create': [KvCall, KvWritten, 'call', true],
+	'kv.take': [KvCall, KvEntry, 'call', true],
+	'kv.delete': [KvCall, KvFound, 'call', true],
+	'kv.expire': [KvCall, KvFound, 'call', true],
+	'kv.clear': [KvBranch, Empty, 'call', true],
+	'kv.list': [KvList, KvPage, 'call', false],
+	'kv.reseal': [KvBranch, KvResealed, 'call', true],
+	'kv.count': [KvBranch, KvCount, 'call', false],
+	'kv.counters.open': [KvCountersOpen, Handle, 'call', false],
+	'kv.counters.add': [KvCall, KvCount, 'call', true],
+	'kv.counters.get': [KvCall, KvCount, 'call', false],
+	'kv.counters.delete': [KvCall, KvFound, 'call', true],
+	'kv.counters.clear': [KvBranch, Empty, 'call', true],
+	'kv.rateLimit.open': [KvRateLimitOpen, Handle, 'call', false],
+	'kv.quota.open': [KvQuotaOpen, Handle, 'call', false],
+	'kv.allow': [KvCall, KvAllowance, 'call', true],
+	'kv.peek': [KvCall, KvAllowance, 'call', false],
+	'kv.reset': [KvCall, Empty, 'call', true],
+	'kv.refund': [KvCall, Empty, 'call', true],
+	'kv.pause': [KvCall, Empty, 'call', true],
+	'kv.charge': [KvCall, KvAllowance, 'call', true],
+	'kv.once.open': [KvOnceOpen, Handle, 'call', false],
+	'kv.once.run': [KvCall, KvAnswer, 'handover', true],
+	'kv.once.get': [KvCall, KvAnswer, 'call', false],
+	'kv.once.delete': [KvCall, KvFound, 'call', true],
+	'kv.once.claim': [KvCall, KvAnswer, 'call', true],
+	'kv.once.keep': [KvKept, Empty, 'call', true],
+	'kv.tx': [KvTx, KvTxResults, 'call', true],
+	'locks.hold': [LocksHold, LocksHeld, 'call', true],
+	'locks.renew': [LocksRenew, Empty, 'call', true],
+	'locks.release': [LocksLease, Empty, 'call', true],
+	'locks.state': [LocksStateAsked, LocksState, 'call', false],
+	'metrics.read': [MetricsQuery, MetricsRead, 'download', false],
+	'metrics.latest': [MetricsQuery, MetricsLatest, 'download', false],
+	'metrics.aggregate': [MetricsAggregateAsked, MetricsAggregates, 'download', false],
+	'metrics.explain': [MetricsAggregateAsked, MetricsPlan, 'call', false],
+	'metrics.names': [MetricsPageAsked, MetricsNamePage, 'call', false],
+	'metrics.labelNames': [MetricsPageAsked, MetricsTextPage, 'call', false],
+	'metrics.labelValues': [MetricsPageAsked, MetricsTextPage, 'call', false],
+	'metrics.description': [MetricsNameAsked, MetricsDescription, 'call', false],
+	'metrics.damaged': [Empty, MetricsDamages, 'call', false],
+	'metrics.ingest': [MetricsIngest, Empty, 'call', true],
+	'metrics.describe': [MetricsDescription, Empty, 'call', true],
+	'metrics.delete': [MetricsSeriesNamed, MetricsDeleted, 'call', true],
+	'metrics.flush': [Empty, Empty, 'call', true],
+	'metrics.instruments': [MetricsSession, MetricsAck, 'exchange', true],
+	'metrics.ingestPrometheus': [MetricsExposition, Empty, 'call', true],
+	'metrics.uploadPrometheus': [MetricsUpload, Empty, 'exchange', true],
+	'metrics.replace': [MetricsReplace, Empty, 'call', true],
+	'metrics.upload': [MetricsIngestUpload, Empty, 'exchange', true],
+	'metrics.compare': [MetricsCompareAsked, MetricsCompared, 'call', false],
+	'metrics.compareGroups': [MetricsCompareAsked, MetricsComparedGroups, 'download', false],
+	'records.open': [RecordsOpen, Handle, 'call', false],
+	'records.append': [RecordsAppend, RecordsAppended, 'call', true],
+	'records.list': [RecordsQuery, RecordsPage, 'call', false],
+	'records.count': [RecordsQuery, RecordsCount, 'call', false],
+	'records.top': [RecordsTopAsked, RecordsTops, 'call', false],
+	'records.aggregate': [RecordsAggregateAsked, RecordsRows, 'call', false],
+	'records.streams': [Empty, RecordsStreams, 'call', false],
+	'records.fieldNames': [RecordsFieldNamesAsked, RecordsNames, 'call', false],
+	'records.poll': [RecordsPollAsked, RecordsBatch, 'call', false],
+	'records.tail': [RecordsQuery, RecordsTailBatch, 'download', false],
+	'records.lines': [Handle, RecordsDropped, 'exchange', true],
+	'records.damaged': [Empty, RecordsDamages, 'call', false],
+	'records.drop': [RecordsDamage, Empty, 'call', true],
+	'records.fields': [RecordsFieldsAsked, RecordsStreamFields, 'call', false],
+	'records.largest': [RecordsLargestAsked, RecordsEvents, 'call', false],
+	'records.delete': [RecordsQuery, RecordsCount, 'call', true],
+	'records.sessions': [RecordsSessionsAsked, RecordsSessions, 'call', false],
+	'search.open': [SearchOpen, Handle, 'call', false],
+	'search.set': [SearchSet, Empty, 'call', true],
+	'search.setMany': [SearchSetMany, Empty, 'call', true],
+	'search.delete': [SearchKey, SearchDeleted, 'call', true],
+	'search.get': [SearchKey, SearchGot, 'call', false],
+	'search.search': [SearchQuery, SearchFound, 'call', false],
+	'search.status': [Handle, SearchStatus, 'call', false],
+	'search.dropIndex': [SearchName, SearchDropped, 'call', true],
+	'search.list': [Empty, SearchListed, 'call', false],
+	'search.searchMany': [SearchManyQuery, SearchManyFound, 'call', false],
+	'server.stop': [Empty, Empty, 'call', true],
+	'server.clock': [ServerClock, ServerClock, 'call', true],
+	'sql.open': [SqlOpen, Handle, 'call', false],
+	'sql.query': [SqlQuery, SqlRows, 'download', false],
+	'sql.exec': [SqlStatement, SqlDone, 'call', true],
+	'sql.batch': [SqlBatch, SqlBatched, 'call', true],
+	'sql.tx': [SqlTxOpen, SqlTxAnswer, 'exchange', true],
+	'sql.columns': [SqlStatement, SqlColumns, 'download', false],
+	'sql.describe': [SqlStatement, SqlDescribed, 'call', false],
+	'sql.mirror': [SqlMirror, SqlDiff, 'call', true],
+	'sql.begin': [SqlBegin, Handle, 'call', true],
+	'sql.add': [SqlAdd, Empty, 'call', true],
+	'sql.commit': [SqlRun, SqlDiff, 'download', true],
+	'sql.drop': [SqlRun, Empty, 'call', true],
+	'sql.reader': [SqlReader, Handle, 'call', false],
+	'sql.live.read': [SqlLive, SqlSeen, 'download', false],
+	'sql.live.current': [SqlLive, SqlCurrent, 'call', false],
+	'sql.live.changes': [SqlChanges, SqlChange, 'download', false],
+	'sql.live.expect': [SqlExpect, Empty, 'call', false],
+	'sql.log.open': [SqlLogOpen, Handle, 'call', false],
+	'sql.log.append': [SqlLogAppend, SqlLogAppended, 'call', true],
+	'sql.log.list': [SqlLogRead, SqlLogPage, 'call', false],
+	'sql.log.tail': [SqlLogRead, SqlLogPage, 'download', false],
+	'sql.log.compact': [SqlLogCompact, Empty, 'call', true],
+	'sql.log.drop': [SqlLogDrop, SqlDropped, 'call', true],
+	'sql.table.follow': [SqlTableFollow, Handle, 'call', false],
+	'sql.table.changes': [SqlTableRead, SqlTableChanges, 'call', false],
+	'sql.table.tail': [SqlTableRead, SqlTableChanges, 'download', false],
+	'sql.table.unfollow': [SqlTableUnfollow, SqlDropped, 'call', true],
+	'sql.log.delete': [SqlLogDelete, SqlDropped, 'call', true],
+	'sql.undoable': [SqlUndoable, SqlUndoId, 'call', true],
+	'sql.undo': [SqlUndo, SqlUndone, 'call', true],
+	'sql.preview': [Empty, SqlRowChanges, 'call', true],
+	'sql.track': [SqlTrack, Empty, 'call', false],
+	'sql.mirror.diff': [SqlMirror, SqlDiff, 'download', false],
+	'sql.mirror.part': [SqlMirrorPart, Empty, 'call', true],
+	'sql.fork': [SqlFork, Handle, 'call', true],
+	'sql.fork.drop': [SqlDropFork, Empty, 'call', true],
+} as const

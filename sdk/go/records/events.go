@@ -67,12 +67,6 @@ type Event struct {
 	SpanID string
 }
 
-// Page is a page of events, and where the next begins: "" on the last.
-type Page struct {
-	Events []Event
-	Next   string
-}
-
 // Top is one of a key's most frequent values, and how many events hold it.
 type Top struct {
 	// Value is the JSON value, its numbers a json.Number.
@@ -283,21 +277,24 @@ func hexInto(id []byte, text, what string) error {
 	return nil
 }
 
-// Events is a stream of events: written with Append, which returns once the
-// file holds them, and read back.
-type Events struct {
-	store  *core.Store
+// TxEvents is what a stream can do inside a transaction too, from In. Every
+// Events has its Append and its AppendMany.
+type TxEvents struct {
 	name   string
 	opener *core.Opener
 	via    core.Via
+	// err is why the stream cannot join the transaction it was taken into.
+	err error
+}
+
+// Events is a stream of events: written with Append, which returns once the
+// file holds them, and read back.
+type Events struct {
+	TxEvents
+	reads
 	// home is the database the stream was opened through, whose transactions
 	// and batches its appends join; nil for the store.
 	home core.Database
-	// inTx says the stream was taken into a database's transaction, where its
-	// appends go.
-	inTx bool
-	// err is why the stream cannot join the transaction it was taken into.
-	err error
 }
 
 // OpenEvents opens a stream of events on a store, or through a database: the
@@ -320,7 +317,7 @@ func OpenEvents(home tinystore.Home, stream string, opts ...Option) (*Events, er
 	for _, opt := range opts {
 		opt.open(&o)
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	if of.Database == nil {
 		return openEvents(of.Store, stream, o.keep)
 	}
@@ -338,7 +335,7 @@ func OpenEvents(home tinystore.Home, stream string, opts ...Option) (*Events, er
 		inDB.Database = &handle
 		return wire.Encode(&inDB), nil
 	})
-	return &Events{store: of.Store, name: stream, opener: opener, via: db.Via(), home: db}, nil
+	return eventsOn(of, stream, opener), nil
 }
 
 func openEvents(store *core.Store, stream string, kept *time.Duration) (*Events, error) {
@@ -347,7 +344,14 @@ func openEvents(store *core.Store, stream string, kept *time.Duration) (*Events,
 		return nil, err
 	}
 	opener := &core.Opener{Method: wire.MethodRecordsOpen, Body: wire.Encode(&message)}
-	return &Events{store: store, name: stream, opener: opener, via: core.ViaLink{Link: store.Link}}, nil
+	return eventsOn(core.HomeOf{Store: store}, stream, opener), nil
+}
+
+func eventsOn(of core.HomeOf, stream string, opener *core.Opener) *Events {
+	return &Events{
+		TxEvents: TxEvents{name: stream, opener: opener, via: of.Via()},
+		reads:    reads{store: of.Store, stream: opener}, home: of.Database,
+	}
 }
 
 // openMessage is a stream's open, as the store's own files take it.
@@ -367,16 +371,15 @@ func openMessage(stream string, kept *time.Duration) (wire.RecordsOpen, error) {
 }
 
 // Name is the stream's name.
-func (e *Events) Name() string { return e.name }
+func (e *TxEvents) Name() string { return e.name }
 
 // In is the stream inside a transaction of the database it was opened
 // through: an append there is kept with the transaction's rows and reaches
 // the stream once it commits, before db.Tx returns. A read goes through the
 // stream itself, and finds what committed.
-func (e *Events) In(tx tinystore.InTx) *Events {
-	in := *e
-	in.inTx = true
-	of := tx.CoreTx()
+func (e *Events) In(tx tinystore.InTx) *TxEvents {
+	in := e.TxEvents
+	of := core.TxIn(tx)
 	switch {
 	case of.Database != nil && e.home != nil && e.home == of.Database.Database():
 		in.via = of.Database.Via()
@@ -385,11 +388,11 @@ func (e *Events) In(tx tinystore.InTx) *Events {
 		if e.home != nil {
 			kept = e.home.Describe()
 		}
-		in.err = core.Errorf(core.Invalid, "events %s: kept in %s, outside this transaction of %s",
+		in.err = core.Mistake(core.ReasonTxOtherFile, "events %s: kept in %s, outside this transaction of %s",
 			e.name, kept, of.Database.Database().Describe())
 	default:
-		in.err = core.Errorf(core.Invalid,
-			"events %s: a stream's appends join a database's transaction, not the store's: open it through the database", e.name)
+		in.err = core.Mistake(core.ReasonTxOtherFile,
+			"events %s: a stream's appends join a database's transaction, not the store's", e.name)
 	}
 	return &in
 }
@@ -406,23 +409,17 @@ func (e *Events) Appending(name string, fields any, opts ...AppendOption) sqldb.
 		opt.append(&event)
 	}
 	written, err := newEvent(context.Background(), event, 0)
-	switch {
-	case e.err != nil:
-		err = e.err
-	case e.inTx:
-		err = core.Errorf(core.Invalid, "events %s: a stream taken into a transaction appends there, not in a batch", e.name)
-	}
 	body := func(handle uint64) []byte {
 		return wire.Encode(&wire.RecordsAppend{Handle: handle, Events: []wire.RecordsNewEvent{written}})
 	}
 	lent := core.Lent{Home: e.home, File: "records.db", What: "events " + e.name, Opener: e.opener, Method: wire.MethodRecordsAppend, Body: body, Err: err}
-	return sqldb.CoreLent(lent)
+	return core.Statements.Lent(lent).(sqldb.Statement)
 }
 
 // Append writes an event: fields any value JSON writes as an object, a Fields
 // or a struct. It returns once the event is written, and a read finds it at
 // once, and says whether it wrote it: false when the stream holds its ID.
-func (e *Events) Append(ctx context.Context, name string, fields any, opts ...AppendOption) (bool, error) {
+func (e *TxEvents) Append(ctx context.Context, name string, fields any, opts ...AppendOption) (bool, error) {
 	event := Event{Name: name, Fields: fields}
 	for _, opt := range opts {
 		if id, given := opt.(givenID); given && id == "" {
@@ -438,7 +435,7 @@ func (e *Events) Append(ctx context.Context, name string, fields any, opts ...Ap
 // it wrote: an event whose ID the stream holds, or an earlier event of the
 // list has, is nothing. A refused event names its place in the list and its
 // name.
-func (e *Events) AppendMany(ctx context.Context, events []Event) (int, error) {
+func (e *TxEvents) AppendMany(ctx context.Context, events []Event) (int, error) {
 	message := wire.RecordsAppend{Events: make([]wire.RecordsNewEvent, len(events))}
 	for place, event := range events {
 		written, err := newEvent(ctx, event, place)
@@ -452,7 +449,7 @@ func (e *Events) AppendMany(ctx context.Context, events []Event) (int, error) {
 }
 
 // appendWire sends an append and gives how many of its events it held.
-func (e *Events) appendWire(ctx context.Context, message wire.RecordsAppend) (int, error) {
+func (e *TxEvents) appendWire(ctx context.Context, message wire.RecordsAppend) (int, error) {
 	if e.err != nil {
 		return 0, e.err
 	}

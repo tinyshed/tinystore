@@ -11,11 +11,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tinystore::ErrorKind;
 use tinystore::mcp::{self, Server, Tool};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, wrong};
 use crate::help;
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -32,7 +32,7 @@ fn serve(asked: Asked) -> Done {
         Ok(()) => Ok(()),
         // an allow list that names no tool that writes: the flag is wrong
         Err(error) if error.kind() == ErrorKind::Invalid => Err(wrong(error.what())),
-        Err(error) => Err(failed(error)),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -43,6 +43,7 @@ fn server(dir: &Path, write: Option<&str>) -> Server {
     mcp::server("tinystore", env!("CARGO_PKG_VERSION"))
         .instructions(&format!("Read the TinyStore store in {}: {reads}.", dir.display()))
         .tool(status(dir))
+        .tool(sql_preview(dir))
         .tools(mcp::read_tools_in(dir))
         .tools(crate::mcp_writes::tools(dir))
         .allow(write)
@@ -59,11 +60,38 @@ fn status(dir: &Path) -> Tool {
     })
 }
 
+/// What a statement would change, which a person or an agent looks at before
+/// `sql_exec` is allowed: it runs and is rolled back, and so reads.
+fn sql_preview(dir: &Path) -> Tool {
+    let dir = dir.to_owned();
+    let does = "Every row an SQL statement that writes would change on one of the application's databases, as \
+                {table, key, op, before, after}: it runs and is rolled back, so nothing is written.";
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    let takes = json!({
+        "type": "object",
+        "properties": { "database": text("the database, as app"), "statement": text("one statement that writes") },
+        "required": ["database", "statement"],
+    });
+    Tool::reads("sql_preview", does, takes, move |given, _| {
+        let needed =
+            |key: &str| given.get(key).and_then(Value::as_str).ok_or_else(|| format!("it takes {key}, as text"));
+        let (database, statement) = (needed("database")?, needed("statement")?);
+        let changes = crate::sql::previewed(&dir, "mcp", database, statement).map_err(|refused| refused.to_string())?;
+        if changes.len() > MOST_CHANGES {
+            let found = changes.len();
+            return Err(format!("{found} rows would change, past the {MOST_CHANGES} a call answers: narrow it").into());
+        }
+        Ok(json!({ "changes": changes.iter().map(mcp::sql::change_json).collect::<Vec<_>>() }))
+    })
+}
+
+/// The changed rows a call answers, as `sql_query` answers rows.
+const MOST_CHANGES: usize = 200;
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
-    use serde_json::Value;
     use tinystore::{Options, Store};
 
     use super::*;
@@ -89,7 +117,7 @@ mod tests {
         assert_eq!(started["result"]["serverInfo"]["name"], "tinystore");
         assert!(answered(dir.path(), &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let listed = asked(dir.path(), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
-        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 9);
         let called = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": { "name": "kv_get", "arguments": { "bucket": "sessions", "key": "42" } } });
         let got = asked(dir.path(), called);
@@ -99,6 +127,30 @@ mod tests {
         let missing = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": { "name": "kv_get", "arguments": { "bucket": "sessions", "key": "7" } } });
         assert_eq!(asked(dir.path(), missing)["result"]["isError"], true);
+    }
+
+    // contract: SQL-66
+    #[test]
+    fn an_agent_sees_what_a_statement_would_change_before_it_may_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options { background: false, ..Options::default() }).unwrap();
+        let db = store.database("app").open().unwrap();
+        db.exec("create table tasks (id integer primary key, status text)").unwrap();
+        db.exec("insert into tasks values (1, 'open'), (2, 'done')").unwrap();
+        store.close().unwrap();
+        let preview = |statement: &str| {
+            let called = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "sql_preview",
+                "arguments": { "database": "app", "statement": statement } } });
+            asked(dir.path(), called)["result"].clone()
+        };
+        for _ in 0..2 {
+            let got = preview("update tasks set status = 'done'");
+            let value: Value = serde_json::from_str(got["content"][0]["text"].as_str().unwrap()).unwrap();
+            let change = json!({ "table": "tasks", "key": 1, "op": "update",
+                "before": { "status": "open" }, "after": { "status": "done" } });
+            assert_eq!(value["changes"], json!([change]), "the first wrote nothing");
+        }
+        assert_eq!(preview("update nowhere set status = 1")["isError"], true);
     }
 
     // contract: MCP-11

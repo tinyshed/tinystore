@@ -41,6 +41,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Your first store](handbook/start/first-store.md)
 - [One directory, many engines](handbook/start/directory.md)
 - [Rust with async](handbook/start/rust-async.md)
+- [Python without asyncio](handbook/start/python-sync.md)
 - [The chat we build](handbook/start/chat.md)
 
 ### Building the chat
@@ -87,6 +88,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 
 - [All engines](guides/README.md)
 - [Connecting](guides/connecting.md)
+- [Testing](guides/testing.md)
 - [Single-file builds](guides/single-file.md)
 
 ### SQL
@@ -97,8 +99,14 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Stopping a slow query](guides/sql/cancel.md)
 - [Tables and queries](guides/sql/tables.md)
 - [Deleted rows and versions](guides/sql/deleted-and-versions.md)
+- [Rows that somebody may see](guides/sql/visible.md)
 - [Rows that include rows](guides/sql/include.md)
 - [One read over several databases](guides/sql/several-databases.md)
+- [Live queries](guides/sql/live.md)
+- [Logs](guides/sql/logs.md)
+- [Changes of a table](guides/sql/changes.md)
+- [Undo and preview](guides/sql/undo.md)
+- [Forks](guides/sql/fork.md)
 - [Mirrors](guides/sql/mirror.md)
 - [Buckets and queues in a database](guides/sql/buckets-and-queues.md)
 - [FTS5 and R*Tree](guides/sql/fts5.md)
@@ -126,8 +134,10 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [Concurrency and rate](guides/jobs/concurrency.md)
 - [Watching a job](guides/jobs/watching.md)
 - [Steps](guides/jobs/steps.md)
+- [How a job ended](guides/jobs/outcomes.md)
+- [Wait for a person](guides/jobs/answers.md)
 - [Jobs in your database](guides/jobs/your-database.md)
-- [Testing](guides/jobs/testing.md)
+- [Testing jobs](guides/jobs/testing.md)
 
 ### Blobs
 
@@ -222,6 +232,9 @@ and the voice: .agents/skills/docs/SKILL.md.
 - [status and logs](guides/cli/status-and-logs.md)
 - [The console](guides/cli/console.md)
 - [kv, sql and schema](guides/cli/kv-sql-schema.md)
+- [rehearse](guides/cli/rehearse.md)
+- [types](guides/cli/types.md)
+- [agents](guides/cli/agents.md)
 - [jobs](guides/cli/jobs.md)
 - [files](guides/cli/files.md)
 - [channels](guides/cli/channels.md)
@@ -237,6 +250,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 ## Reference
 
 - [API reference](reference/api.md)
+- [Errors and their fixes](reference/errors.md)
 - [Wire protocol](wire.md)
 
 ## Releases

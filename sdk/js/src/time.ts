@@ -1,4 +1,4 @@
-import { InvalidError } from './errors.ts'
+import { InvalidError, mistake } from './errors.ts'
 
 /** A duration's units, largest first, in the order its text writes them. */
 type Units = ['w', 'd', 'h', 'm', 's', 'ms']
@@ -87,9 +87,7 @@ export function ms(d: Duration | string): number {
 		d.trim(),
 	)
 	if (parts === null || d.trim() === '') {
-		throw new InvalidError(
-			`the duration ${JSON.stringify(d)}; write it as 30d, 1h30m, 15m, 1s or 250ms`,
-		)
+		throw mistake('option/duration', `the duration ${JSON.stringify(d)}: no span with its unit`)
 	}
 	const [, w, days, h, m, s, milli] = parts
 	const total =

@@ -59,6 +59,7 @@ use super::oneshot::Answer;
 use super::run;
 use crate::config::{Env, Explained, File, IntoDeclaration, Snapshot};
 use crate::pool::Pool;
+use crate::race::Race;
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Result};
 
@@ -133,8 +134,8 @@ where
     /// Changes live settings as [`crate::config::Config::update`] does: kept
     /// in kv.db over every layer until they are reset, and seen by every
     /// handle of the config before the future answers. Another change made
-    /// meanwhile stays: `change` runs again on the settings it made, eight
-    /// tries at most.
+    /// meanwhile stays: `change` waits a moment, on no thread, and runs again
+    /// on the settings it made, as the blocking one does.
     ///
     /// `change` and the config's `validate` run in a poll, on the thread that
     /// polls the future, and the commit on the store's pool. The poll after
@@ -281,7 +282,8 @@ where
         };
     }
     let pool = alive(config.name(), pool)?;
-    for _ in 0..crate::config::Config::<T>::ATTEMPTS {
+    let mut race = Race::default();
+    loop {
         let Some(proposal) = config.proposal(if_version, &mut change)? else { return Ok(()) };
         let (submitting, elsewhere) = (config.clone(), run::lead_on(&pool));
         let what = format!("config {}: a change", config.name());
@@ -292,8 +294,11 @@ where
             Err(error) if error.kind() == ErrorKind::Conflict && if_version.is_none() => {}
             done => return done,
         }
+        let timer = Arc::clone(config.store()?.timer());
+        if !run::next_try(&mut race, timer, format!("config {}: a change", config.name())).await? {
+            return Err(config.raced());
+        }
     }
-    Err(config.raced())
 }
 
 /// Drops the changes kept at `path`, every change for an empty one, and

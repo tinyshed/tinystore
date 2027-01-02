@@ -182,7 +182,7 @@ func uploaded(ctx context.Context, stream *core.Stream, text []byte, piece int) 
 		}
 		stream.Cancel()
 		if lost {
-			return core.Wrap(core.OutcomeUnknown, err, "the connection was lost as the upload was written")
+			return core.MistakeFrom(core.ReasonStoreOutcomeUnknown, err, "the connection was lost as the upload was written")
 		}
 		return err
 	}
@@ -403,7 +403,7 @@ func (q Query) aggregate() (wire.MetricsAggregateAsked, error) {
 	return out, nil
 }
 
-func linkOf(store *tinystore.Store) *core.Link { return store.CoreHome().Store.Link }
+func linkOf(store *tinystore.Store) *core.Link { return core.HomeIn(store).Store.Link }
 
 // download runs a method whose answer comes in parts, and gives each part.
 func download(ctx context.Context, store *tinystore.Store, method uint16, body []byte) ([][]byte, error) {
@@ -420,7 +420,7 @@ func download(ctx context.Context, store *tinystore.Store, method uint16, body [
 // more. All walks it and every page after it. Without Limit it is the whole
 // answer.
 type SeriesPage struct {
-	Series []Series
+	Items []Series
 	// Next is where the page after it begins; empty on the last.
 	Next  string
 	store *tinystore.Store
@@ -432,7 +432,7 @@ type SeriesPage struct {
 func (p SeriesPage) All(ctx context.Context) iter.Seq2[Series, error] {
 	return func(yield func(Series, error) bool) {
 		for page := p; ; {
-			for _, series := range page.Series {
+			for _, series := range page.Items {
 				if !yield(series, nil) {
 					return
 				}
@@ -479,14 +479,14 @@ func Read(ctx context.Context, store *tinystore.Store, q Query) (SeriesPage, err
 		}
 		for _, piece := range read.Series {
 			samples := samplesOf(piece.Times, piece.Values)
-			if more && len(page.Series) > 0 {
-				last := &page.Series[len(page.Series)-1]
+			if more && len(page.Items) > 0 {
+				last := &page.Items[len(page.Items)-1]
 				last.Samples = append(last.Samples, samples...)
 			} else {
-				page.Series = append(page.Series, Series{Name: piece.Name, Kind: Kind(piece.Kind), Labels: piece.Labels, Samples: samples})
+				page.Items = append(page.Items, Series{Name: piece.Name, Kind: Kind(piece.Kind), Labels: piece.Labels, Samples: samples})
 			}
 			more = piece.More
-			page.Series[len(page.Series)-1].More = more
+			page.Items[len(page.Items)-1].More = more
 		}
 		if read.Next != nil {
 			page.Next = *read.Next
@@ -625,7 +625,7 @@ type Group struct {
 // there is more, walked as a SeriesPage is. A page ends between two whole
 // buckets of a group.
 type AggregatePage struct {
-	Groups []Group
+	Items []Group
 	// Next is where the page after it begins; empty on the last.
 	Next  string
 	store *tinystore.Store
@@ -639,7 +639,7 @@ func (p AggregatePage) All(ctx context.Context) iter.Seq2[Group, error] {
 	return func(yield func(Group, error) bool) {
 		var held *Group
 		for page := p; ; {
-			for _, group := range page.Groups {
+			for _, group := range page.Items {
 				if held != nil {
 					group.Buckets = slices.Concat(held.Buckets, group.Buckets)
 					held = nil
@@ -700,14 +700,14 @@ func Aggregate(ctx context.Context, store *tinystore.Store, q Query) (AggregateP
 			for i, bucket := range piece.Buckets {
 				buckets[i] = bucketOf(bucket)
 			}
-			if more && len(page.Groups) > 0 {
-				last := &page.Groups[len(page.Groups)-1]
+			if more && len(page.Items) > 0 {
+				last := &page.Items[len(page.Items)-1]
 				last.Buckets = append(last.Buckets, buckets...)
 			} else {
-				page.Groups = append(page.Groups, Group{Name: piece.Name, Labels: piece.Labels, Buckets: buckets})
+				page.Items = append(page.Items, Group{Name: piece.Name, Labels: piece.Labels, Buckets: buckets})
 			}
 			more = piece.More
-			page.Groups[len(page.Groups)-1].More = more
+			page.Items[len(page.Items)-1].More = more
 		}
 		if read.Next != nil {
 			page.Next = *read.Next
@@ -851,7 +851,7 @@ type ComparedGroup struct {
 // ComparePage is one page of CompareGroups: its groups, and Next while there
 // is more. All walks it and every page after it.
 type ComparePage struct {
-	Groups []ComparedGroup
+	Items []ComparedGroup
 	// Next is where the page after it begins; empty on the last.
 	Next       string
 	store      *tinystore.Store
@@ -861,7 +861,7 @@ type ComparePage struct {
 // All is the page's groups, then those of each page after it, read one page
 // at a time as the walk reaches the end of the one it holds.
 func (p ComparePage) All(ctx context.Context) iter.Seq2[ComparedGroup, error] {
-	return walk(ctx, p, func(page ComparePage) []ComparedGroup { return page.Groups }, func(page ComparePage) string { return page.Next },
+	return walk(ctx, p, func(page ComparePage) []ComparedGroup { return page.Items }, func(page ComparePage) string { return page.Next },
 		func(page ComparePage, after string) (ComparePage, error) {
 			c := page.comparison
 			c.After = after
@@ -891,7 +891,7 @@ func CompareGroups(ctx context.Context, store *tinystore.Store, c Comparison) (C
 		}
 		for _, each := range groups.Groups {
 			compared := Compared{Value: each.Value, Usual: each.Usual, Ratio: each.Ratio, Samples: int(each.Samples), Windows: int(each.Windows)}
-			page.Groups = append(page.Groups, ComparedGroup{Name: each.Name, Labels: each.Labels, Compared: compared})
+			page.Items = append(page.Items, ComparedGroup{Name: each.Name, Labels: each.Labels, Compared: compared})
 		}
 		if groups.Next != nil {
 			page.Next = *groups.Next

@@ -753,6 +753,40 @@ fn two_changes_of_different_settings_both_stay_and_if_version_refuses_a_change_m
     first.if_version(first.get().version()).update(|settings| *settings.limits.rps = 400).unwrap();
 }
 
+// contract: CFG-18
+#[test]
+fn fifty_changes_of_one_setting_at_once_are_all_kept() {
+    let f = fixture();
+    let config = open(&f, &[]);
+    let (before, start) = (*config.get().limits.rps, std::sync::Barrier::new(50));
+    std::thread::scope(|scope| {
+        for _ in 0..50 {
+            scope.spawn(|| {
+                start.wait();
+                config.update(|settings| *settings.limits.rps += 1).unwrap();
+            });
+        }
+    });
+    assert_eq!(*config.get().limits.rps, before + 50);
+}
+
+// contract: CFG-18
+#[test]
+fn a_change_another_comes_before_each_try_gives_up_as_a_conflict() {
+    let f = fixture();
+    let (config, other) = (open(&f, &[]), open(&f, &[]));
+    let mut runs = 0;
+    crate::race::give_up_early();
+    let error = refused(config.update(|settings| {
+        runs += 1;
+        other.update(|settings| *settings.limits.burst += 1).unwrap();
+        *settings.limits.rps += 1;
+    }));
+    assert_eq!((error.kind(), runs), (ErrorKind::Conflict, crate::race::LEAST_TRIES));
+    let said = "config app: other changes came first each time it was tried, for 30 seconds: conflict";
+    assert_eq!(error.to_string(), said);
+}
+
 type Seen = Arc<Mutex<Vec<(u32, Option<u32>)>>>;
 
 fn watched(config: &Config<Settings>) -> (Watching, Seen) {

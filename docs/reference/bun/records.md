@@ -149,16 +149,6 @@ type Deleted = Omit<Counted, 'search' | 'where'> & {
 
 A query of every event a delete takes out: one with a `where`, and no `search`.
 
-## Page
-
-```ts
-interface Page {
-    events: Event[]
-    /** the page after it; the last page has none */
-    next?: string
-}
-```
-
 ## Top
 
 ```ts
@@ -383,12 +373,120 @@ A head row or a segment that no longer reads, as `damaged` lists it and `drop` t
 ## Events
 
 ```ts
-class Events extends Reads {
+class Events {
     readonly stream: string
 }
 ```
 
 A stream of events: written with `append`, which waits for the file, and read back.
+
+### Events.list
+
+```ts
+list(query?: Query): Promise<Page<Event>>
+```
+
+One page: `{ items, next }`, its `limit` of events that match, fewer
+only on the last, which has no `next`.
+
+### Events.all
+
+```ts
+all(query?: Query): AsyncGenerator<Event>
+```
+
+Every event the query finds, a page after another.
+
+### Events.delete
+
+```ts
+delete(query: Deleted): Promise<number>
+```
+
+Deletes every event the query finds, of those appended before the
+call, and what the store keeps only for them: a context of their own,
+their keys and counts, the bytes they lay in. Answers how many it
+deleted. It cannot be undone, and run again it deletes what is left:
+no poll's cursor moves, and an event's id stays held until the
+stream's keep passes its time. A backup taken before it, and another
+node's store, keep the events.
+
+    await store.events().delete({ streams: ['activity'], where: { userId: 97516 } })
+
+### Events.count
+
+```ts
+count(query?: Counted): Promise<number>
+```
+
+How many events the query finds.
+
+### Events.top
+
+```ts
+top(key: string, query?: Counted & {
+        limit?: number
+    }): Promise<Top[]>
+```
+
+A key's most frequent values and how many events hold each: ten unless
+`limit` asks for more, at most 1000. The key is a field's or a
+context's, or `stream`, `name`, `level` or `message`.
+
+### Events.largest
+
+```ts
+largest(key: string, query?: Counted & {
+        limit?: number
+    }): Promise<Event[]>
+```
+
+The events whose value at `key` is a number, the largest first: ten
+unless `limit` asks for more, at most 1000. The key is a field's, else
+a context's; an event without a number there is passed over, and
+events of one number come in the order a list gives them.
+
+### Events.aggregate
+
+```ts
+aggregate(query?: Aggregate): Promise<Row[]>
+```
+
+A row for each span of `every` and each value of the keys of `by`, with its count.
+
+### Events.sessions
+
+```ts
+sessions(query: SessionsQuery): Promise<Session[]>
+```
+
+The events the query finds cut into sessions by a pause, in the order of
+their first events: the answer whole, not paged, its sessions and the
+events they keep held of the store's memory, which alone refuses it with
+`LimitError`.
+
+    await events.sessions({ since: '30d', by: 'userId', gap: '30m', max: '4h', firstSessions: 1, maxEvents: 50 })
+
+### Events.fieldNames
+
+```ts
+fieldNames(query?: Omit<Query, 'newest' | 'after'> & {
+        prefix?: string
+    }): Promise<string[]>
+```
+
+The keys the events hold, in fields and in context, sorted; `prefix` narrows them.
+
+### Events.tail
+
+```ts
+tail(query?: TailQuery): AsyncGenerator<TailBatch>
+```
+
+The events written from now on that the query finds, a batch as they
+are written: `{ events, missed }`. A reader slower than the writers
+skips what left the store's hold, and the batch after says how many.
+It ends when its loop is left, and when the server's store closes.
 
 ### Events.appending
 
@@ -414,14 +512,6 @@ they are written, and a read finds them at once. An event whose id the
 stream holds, or an earlier event of the list has, is written as
 nothing: one event answers whether it was written, a list how many of
 its events were. A refused event names its place in the list and its name.
-
-### Events.appendLines
-
-```ts
-appendLines(lines: readonly ConsoleLine[]): Promise<void>
-```
-
-A logger's lines, each an event of this stream.
 
 ### Events.lines
 
@@ -470,10 +560,118 @@ An event's append for a database's batch, from `events.appending`.
 ## AllEvents
 
 ```ts
-class AllEvents extends Reads {}
+class AllEvents {}
 ```
 
 Every stream's events, to read: `store.events()`.
+
+### AllEvents.list
+
+```ts
+list(query?: Query): Promise<Page<Event>>
+```
+
+One page: `{ items, next }`, its `limit` of events that match, fewer
+only on the last, which has no `next`.
+
+### AllEvents.all
+
+```ts
+all(query?: Query): AsyncGenerator<Event>
+```
+
+Every event the query finds, a page after another.
+
+### AllEvents.delete
+
+```ts
+delete(query: Deleted): Promise<number>
+```
+
+Deletes every event the query finds, of those appended before the
+call, and what the store keeps only for them: a context of their own,
+their keys and counts, the bytes they lay in. Answers how many it
+deleted. It cannot be undone, and run again it deletes what is left:
+no poll's cursor moves, and an event's id stays held until the
+stream's keep passes its time. A backup taken before it, and another
+node's store, keep the events.
+
+    await store.events().delete({ streams: ['activity'], where: { userId: 97516 } })
+
+### AllEvents.count
+
+```ts
+count(query?: Counted): Promise<number>
+```
+
+How many events the query finds.
+
+### AllEvents.top
+
+```ts
+top(key: string, query?: Counted & {
+        limit?: number
+    }): Promise<Top[]>
+```
+
+A key's most frequent values and how many events hold each: ten unless
+`limit` asks for more, at most 1000. The key is a field's or a
+context's, or `stream`, `name`, `level` or `message`.
+
+### AllEvents.largest
+
+```ts
+largest(key: string, query?: Counted & {
+        limit?: number
+    }): Promise<Event[]>
+```
+
+The events whose value at `key` is a number, the largest first: ten
+unless `limit` asks for more, at most 1000. The key is a field's, else
+a context's; an event without a number there is passed over, and
+events of one number come in the order a list gives them.
+
+### AllEvents.aggregate
+
+```ts
+aggregate(query?: Aggregate): Promise<Row[]>
+```
+
+A row for each span of `every` and each value of the keys of `by`, with its count.
+
+### AllEvents.sessions
+
+```ts
+sessions(query: SessionsQuery): Promise<Session[]>
+```
+
+The events the query finds cut into sessions by a pause, in the order of
+their first events: the answer whole, not paged, its sessions and the
+events they keep held of the store's memory, which alone refuses it with
+`LimitError`.
+
+    await events.sessions({ since: '30d', by: 'userId', gap: '30m', max: '4h', firstSessions: 1, maxEvents: 50 })
+
+### AllEvents.fieldNames
+
+```ts
+fieldNames(query?: Omit<Query, 'newest' | 'after'> & {
+        prefix?: string
+    }): Promise<string[]>
+```
+
+The keys the events hold, in fields and in context, sorted; `prefix` narrows them.
+
+### AllEvents.tail
+
+```ts
+tail(query?: TailQuery): AsyncGenerator<TailBatch>
+```
+
+The events written from now on that the query finds, a batch as they
+are written: `{ events, missed }`. A reader slower than the writers
+skips what left the store's hold, and the batch after says how many.
+It ends when its loop is left, and when the server's store closes.
 
 ### AllEvents.streams
 
@@ -818,4 +1016,34 @@ await withTrace({ traceId, spanId }, async () => {
 })
 ```
 
-<!-- Generated by `bun run reference` in web/ from sdk/js/src/records.ts, sdk/js/src/logger.ts, sdk/js/src/console.ts, sdk/js/src/trace.ts. Edit the doc comments there, not this file. -->
+## TraceCallsOptions
+
+```ts
+interface TraceCallsOptions {
+    /** the share of traces kept, 0.01 one in a hundred: the same ones in every process, picked by the trace's id */
+    sample?: number
+    /** keeps a trace whose calls took longer than this, from its first call to its last answer */
+    slowerThan?: Duration
+}
+```
+
+Which traces' calls a store keeps; a trace either takes is kept.
+
+## TraceCalls
+
+```ts
+interface TraceCalls {
+    /** how many calls there were, 0 for a trace nothing was kept of */
+    count: number
+    /** how long it took from its first call to its last answer, in milliseconds; the longest of them when several processes had a part */
+    took: number
+    /** the calls summed by what they are, the most repeated first */
+    calls: CallSum[]
+    /** the same as text, a line for each sum */
+    summary(): string
+}
+```
+
+The calls of one trace, as `store.calls` gives them.
+
+<!-- Generated by `bun run reference` in web/ from sdk/js/src/records.ts, sdk/js/src/logger.ts, sdk/js/src/console.ts, sdk/js/src/trace.ts, sdk/js/src/trace-calls.ts. Edit the doc comments there, not this file. -->

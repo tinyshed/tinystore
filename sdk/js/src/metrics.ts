@@ -6,21 +6,26 @@
 // a sample, so that every value's bits come back as they were written.
 
 import { type Connection, download, type Link, pieceOf } from './connection.ts'
-import { InvalidError, OutcomeUnknownError } from './errors.ts'
-import { refuseUnknown } from './fields.ts'
+import { InvalidError, mistake } from './errors.ts'
+import { type Page, paged } from './handles.ts'
 import {
 	Counter,
 	Gauge,
 	type GaugeFuncOptions,
+	gaugeFuncNames,
 	Histogram,
 	type HistogramOptions,
+	histogramNames,
 	type InstrumentOptions,
 	type Instruments,
+	instrumentNames,
 	type LabelValue,
 	labelsOf,
 	Timer,
 	type TimerOptions,
+	timerNames,
 } from './instruments.ts'
+import { checkOptions, named } from './options.ts'
 import { ConnectionLostError, type Stream } from './session.ts'
 import {
 	type Calendar,
@@ -134,6 +139,8 @@ export interface PrometheusOptions {
 	keep?: Duration | undefined
 }
 
+const prometheusNames = named<PrometheusOptions>({ labels: true, at: true, keep: true })
+
 /** A series as a read gives it: its samples as two columns. */
 export interface Series {
 	name: string
@@ -148,15 +155,11 @@ export interface Series {
 }
 
 /**
- * One page of a read: its series, and next while there is more. Walking it
+ * One page of a read: its series as `items`, and next while there is more. Walking it
  * with for await gives its series, then those of each page after it, one
  * page held at a time. Without limit it is the whole answer.
  */
-export interface SeriesPage extends AsyncIterable<Series> {
-	series: Series[]
-	/** where the page after it begins; absent on the last */
-	next?: string
-}
+export interface SeriesPage extends Page<Series>, AsyncIterable<Series> {}
 
 /** p and a rank: 'p95', 'p99.9'. The ranks offered are those asked most; any other is written the same way. */
 export type Percentile =
@@ -262,14 +265,10 @@ export interface ComparedGroup extends Compared {
 }
 
 /**
- * One page of compareGroups: its groups, and next while there is more,
+ * One page of compareGroups: its groups as `items`, and next while there is more,
  * walked as a SeriesPage is.
  */
-export interface ComparePage extends AsyncIterable<ComparedGroup> {
-	groups: ComparedGroup[]
-	/** where the page after it begins; absent on the last */
-	next?: string
-}
+export interface ComparePage extends Page<ComparedGroup>, AsyncIterable<ComparedGroup> {}
 
 /** What every bucket of an aggregate says of itself. */
 interface Spanned {
@@ -327,15 +326,12 @@ export interface Aggregate<O extends Op = Op, F extends boolean = false> {
 }
 
 /**
- * One page of an aggregate: its groups, and next while there is more,
+ * One page of an aggregate: its groups as `items`, and next while there is more,
  * walked as a SeriesPage is. A page ends between two whole buckets.
  */
 export interface AggregatePage<O extends Op = Op, F extends boolean = false>
-	extends AsyncIterable<Aggregate<O, F>> {
-	groups: Aggregate<O, F>[]
-	/** where the page after it begins; absent on the last */
-	next?: string
-}
+	extends Page<Aggregate<O, F>>,
+		AsyncIterable<Aggregate<O, F>> {}
 
 /** A series' newest sample in the range. */
 export interface Newest {
@@ -371,6 +367,8 @@ export interface PageOptions {
 	after?: string | undefined
 }
 
+const pageNames = named<PageOptions>({ prefix: true, limit: true, after: true })
+
 /** A name the store holds samples of. */
 export interface NameInfo {
 	name: string
@@ -382,22 +380,6 @@ export interface NameInfo {
 	/** its oldest sample, or where its keep begins while it holds samples from before */
 	retainedFrom: Date
 	newest: Date
-}
-
-export interface NamePage {
-	names: NameInfo[]
-	/** where the next page starts; none on the last */
-	next?: string
-}
-
-export interface LabelPage {
-	labels: string[]
-	next?: string
-}
-
-export interface ValuePage {
-	values: string[]
-	next?: string
 }
 
 /** A name's unit and help; empty ones remove them. */
@@ -486,6 +468,7 @@ export class Metrics {
 		text: string | Uint8Array,
 		options: PrometheusOptions = {},
 	): Promise<void> {
+		checkOptions('metrics ingestPrometheus', options, prometheusNames)
 		const labels: Labels = {}
 		for (const [label, value] of Object.entries(options.labels ?? {})) {
 			labels[label] = String(value)
@@ -550,14 +533,8 @@ export class Metrics {
 			}
 			more = piece.more === true
 		}
-		const next = parts.at(-1)?.next
-		const page: { series: Series[]; next?: string } =
-			next === undefined ? { series } : { series, next }
-		return walked(
-			page,
-			at => at.series,
-			after => this.read({ ...query, after }),
-		)
+		const page = paged(series, parts.at(-1)?.next, 'SeriesPage')
+		return walked(page, after => this.read({ ...query, after }))
 	}
 
 	/** The newest sample of each series the query finds, however many, when it has one in the range. */
@@ -606,12 +583,8 @@ export class Metrics {
 			}
 			more = piece.more === true
 		}
-		const next = parts.at(-1)?.next
-		const page: { groups: Aggregate<O, F>[]; next?: string } =
-			next === undefined ? { groups } : { groups, next }
 		return walked(
-			page,
-			at => at.groups,
+			paged(groups, parts.at(-1)?.next, 'AggregatePage'),
 			after => this.aggregate({ ...query, after }),
 			(group, rest) => ({
 				...group,
@@ -649,7 +622,7 @@ export class Metrics {
 	 * `{ name: 'moodle_call', op: 'p50', window: '15m', against: '7d', sameHour: true }`.
 	 */
 	async compare(query: CompareQuery): Promise<Compared> {
-		refuseUnknown('metrics compare', query, compareFields)
+		checkOptions('metrics compare', query, compareFields, 'field')
 		const answer = MetricsCompared.decode(
 			await this.#read('metrics.compare', MetricsCompareAsked.encode(compareOf('compare', query))),
 		)
@@ -664,7 +637,7 @@ export class Metrics {
 	 * series, for every op, a percentile too.
 	 */
 	async compareGroups(query: CompareGroupsQuery): Promise<ComparePage> {
-		refuseUnknown('metrics compareGroups', query, compareGroupsFields)
+		checkOptions('metrics compareGroups', query, compareGroupsFields, 'field')
 		const asked = {
 			...compareOf('compareGroups', query),
 			query: queryOf({
@@ -686,18 +659,12 @@ export class Metrics {
 				...comparedOf(group),
 			})),
 		)
-		const next = parts.at(-1)?.next
-		const page: { groups: ComparedGroup[]; next?: string } =
-			next === undefined ? { groups } : { groups, next }
-		return walked(
-			page,
-			at => at.groups,
-			after => this.compareGroups({ ...query, after }),
-		)
+		const page = paged(groups, parts.at(-1)?.next, 'ComparePage')
+		return walked(page, after => this.compareGroups({ ...query, after }))
 	}
 
 	/** A page of the names the store holds samples of, in the byte order of their text. */
-	async names(options: PageOptions = {}): Promise<NamePage> {
+	async names(options: PageOptions = {}): Promise<Page<NameInfo>> {
 		const answer = await this.#read('metrics.names', MetricsPageAsked.encode(pageOf(options)))
 		const page = MetricsNamePage.decode(answer)
 		const names = (page.names ?? []).map(name => ({
@@ -710,31 +677,26 @@ export class Metrics {
 			retainedFrom: new Date(name.retainedFrom ?? 0),
 			newest: new Date(name.newest ?? 0),
 		}))
-		return page.next === undefined ? { names } : { names, next: page.next }
+		return paged(names, page.next, 'NamePage')
 	}
 
 	/** A page of a name's label names, but the store's own. */
-	async labelNames(name: string, options: PageOptions = {}): Promise<LabelPage> {
-		const page = await this.#texts('metrics.labelNames', { ...pageOf(options), name })
-		return page.next === undefined
-			? { labels: page.texts }
-			: { labels: page.texts, next: page.next }
+	async labelNames(name: string, options: PageOptions = {}): Promise<Page<string>> {
+		return this.#texts('metrics.labelNames', { ...pageOf(options), name }, 'LabelPage')
 	}
 
 	/** A page of the values a label of a name's series holds. */
-	async labelValues(name: string, label: string, options: PageOptions = {}): Promise<ValuePage> {
-		const page = await this.#texts('metrics.labelValues', { ...pageOf(options), name, label })
-		return page.next === undefined
-			? { values: page.texts }
-			: { values: page.texts, next: page.next }
+	async labelValues(name: string, label: string, options: PageOptions = {}): Promise<Page<string>> {
+		return this.#texts('metrics.labelValues', { ...pageOf(options), name, label }, 'ValuePage')
 	}
 
 	async #texts(
 		method: 'metrics.labelNames' | 'metrics.labelValues',
 		asked: Parameters<typeof MetricsPageAsked.encode>[0],
-	): Promise<{ texts: string[]; next: string | undefined }> {
+		had: 'LabelPage' | 'ValuePage',
+	): Promise<Page<string>> {
 		const page = MetricsTextPage.decode(await this.#read(method, MetricsPageAsked.encode(asked)))
-		return { texts: page.texts ?? [], next: page.next }
+		return paged(page.texts ?? [], page.next, had)
 	}
 
 	/**
@@ -811,11 +773,13 @@ export class Metrics {
 	 * `counter<'route' | 'status'>(…)`, are the only ones `with` compiles with.
 	 */
 	counter<L extends string = string>(name: string, options: InstrumentOptions = {}): Counter<L> {
+		checkOptions(`metrics ${name}`, options, instrumentNames)
 		return new Counter(this.#instruments, this.#instruments.declare(name, 'counter', options), {})
 	}
 
 	/** A value that goes up and down: a queue's length, a temperature. */
 	gauge<L extends string = string>(name: string, options: InstrumentOptions = {}): Gauge<L> {
+		checkOptions(`metrics ${name}`, options, instrumentNames)
 		return new Gauge(this.#instruments, this.#instruments.declare(name, 'gauge', options), {})
 	}
 
@@ -833,17 +797,20 @@ export class Metrics {
 		read: () => number | Promise<number>,
 		options: GaugeFuncOptions = {},
 	): void {
+		checkOptions(`metrics ${name}`, options, gaugeFuncNames)
 		const { labels, ...told } = options
 		this.#instruments.reader(name, labelsOf(labels ?? {}, false), told, read)
 	}
 
 	/** How many things took how long: their count, sum and longest in milliseconds, and with buckets their spread. */
 	timer<L extends string = string>(name: string, options: TimerOptions = {}): Timer<L> {
+		checkOptions(`metrics ${name}`, options, timerNames)
 		return new Timer(this.#instruments, this.#instruments.declare(name, 'timer', options), {})
 	}
 
 	/** A timer of numbers that are not durations: a response's size in bytes. */
 	histogram<L extends string = string>(name: string, options: HistogramOptions = {}): Histogram<L> {
+		checkOptions(`metrics ${name}`, options, histogramNames)
 		return new Histogram(
 			this.#instruments,
 			this.#instruments.declare(name, 'histogram', options),
@@ -881,17 +848,16 @@ export class Metrics {
  * from the page after, so that the walk gives it once, whole (MET-28); a
  * read's series come in their parts, since a series is what pages bound.
  */
-function walked<P extends { next?: string }, T>(
-	page: P,
-	items: (page: P) => readonly T[],
-	readOn: (after: string) => Promise<P>,
+function walked<T>(
+	page: Page<T>,
+	readOn: (after: string) => Promise<Page<T>>,
 	join?: (item: T, rest: T) => T,
-): P & AsyncIterable<T> {
+): Page<T> & AsyncIterable<T> {
 	return Object.assign(page, {
 		async *[Symbol.asyncIterator](): AsyncGenerator<T> {
 			let held: T | undefined
 			for (let at = page; ; ) {
-				for (const part of items(at)) {
+				for (const part of at.items) {
 					const item = held === undefined || join === undefined ? part : join(held, part)
 					held = undefined
 					// only an item a walk joins says whether a page cut it
@@ -915,75 +881,78 @@ function walked<P extends { next?: string }, T>(
 }
 
 /** A query's fields, each once: a field added to Query and left out here does not compile. */
-const queryFields = Object.keys({
-	name: 0,
-	where: 0,
-	since: 0,
-	from: 0,
-	to: 0,
-	limit: 0,
-	after: 0,
-} satisfies Record<keyof Query, 0>)
+const queryFields = named<Query>({
+	name: true,
+	where: true,
+	since: true,
+	from: true,
+	to: true,
+	limit: true,
+	after: true,
+})
 
 /** An aggregate's fields, a query's among them. */
-const aggregateFields = Object.keys({
-	name: 0,
-	where: 0,
-	since: 0,
-	from: 0,
-	to: 0,
-	limit: 0,
-	after: 0,
-	every: 0,
-	calendar: 0,
-	timeZone: 0,
-	op: 0,
-	by: 0,
-	without: 0,
-	estimate: 0,
-	skipNaN: 0,
-	fill: 0,
-} satisfies Record<keyof AggregateQuery, 0>)
+const aggregateFields = named<AggregateQuery>({
+	name: true,
+	where: true,
+	since: true,
+	from: true,
+	to: true,
+	limit: true,
+	after: true,
+	every: true,
+	calendar: true,
+	timeZone: true,
+	op: true,
+	by: true,
+	without: true,
+	estimate: true,
+	skipNaN: true,
+	fill: true,
+})
 
 /** A comparison's fields. */
-const compareFields = Object.keys({
-	name: 0,
-	where: 0,
-	op: 0,
-	window: 0,
-	against: 0,
-	sameHour: 0,
-	estimate: 0,
-	skipNaN: 0,
-} satisfies Record<keyof CompareQuery, 0>)
+const compareFields = named<CompareQuery>({
+	name: true,
+	where: true,
+	op: true,
+	window: true,
+	against: true,
+	sameHour: true,
+	estimate: true,
+	skipNaN: true,
+})
 
 /** A comparison's fields, and those of a page of its groups. */
-const compareGroupsFields = Object.keys({
-	name: 0,
-	where: 0,
-	op: 0,
-	window: 0,
-	against: 0,
-	sameHour: 0,
-	estimate: 0,
-	skipNaN: 0,
-	by: 0,
-	without: 0,
-	limit: 0,
-	after: 0,
-} satisfies Record<keyof CompareGroupsQuery, 0>)
+const compareGroupsFields = named<CompareGroupsQuery>({
+	name: true,
+	where: true,
+	op: true,
+	window: true,
+	against: true,
+	sameHour: true,
+	estimate: true,
+	skipNaN: true,
+	by: true,
+	without: true,
+	limit: true,
+	after: true,
+})
 
 /**
  * Refuses a field a call's query does not take, naming it: an aggregate's on
  * a read or latest as an aggregate's, any other as no field of a query.
  */
-function checked(call: string, query: object, known: readonly string[]): void {
+function checked(call: string, query: object, known: typeof queryFields): void {
 	for (const [key, value] of Object.entries(query)) {
-		if (value !== undefined && !known.includes(key) && aggregateFields.includes(key)) {
-			throw new InvalidError(`metrics ${call}: \`${key}\` is an aggregate's, which ${call} is not`)
+		if (value !== undefined && !(key in known) && key in aggregateFields) {
+			throw mistake(
+				'option/unknown',
+				`metrics ${call}: \`${key}\` is an aggregate's, which ${call} is not`,
+			)
 		}
 	}
-	refuseUnknown(`metrics ${call}`, query, known)
+	checkOptions(`metrics ${call}`, query, known, 'field')
 }
 
 /** A query as the wire carries it; a condition given as undefined is refused, never left out. */
@@ -1080,6 +1049,7 @@ function aggregateOf(query: AggregateQuery): Parameters<typeof MetricsAggregateA
 }
 
 function pageOf(options: PageOptions): Parameters<typeof MetricsPageAsked.encode>[0] {
+	checkOptions('metrics names', options, pageNames)
 	return { prefix: options.prefix, limit: options.limit, after: options.after }
 }
 
@@ -1188,7 +1158,8 @@ async function uploaded(stream: Stream, text: Uint8Array, piece: number): Promis
 		}
 		stream.cancel()
 		if (err instanceof ConnectionLostError) {
-			throw new OutcomeUnknownError(
+			throw mistake(
+				'store/outcome-unknown',
 				`the connection was lost as the upload was written: ${err.message}`,
 			)
 		}

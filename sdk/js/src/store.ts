@@ -54,6 +54,7 @@ import {
 	valuesOf,
 } from './kv.ts'
 import {
+	type CalendarWindow,
 	Quota,
 	quotaOpen,
 	type Rate,
@@ -65,6 +66,7 @@ import { Lock, type LockOptions, Semaphore, type SemaphoreOptions } from './lock
 import { type Logger, sayOwn } from './logger.ts'
 import { Metrics } from './metrics.ts'
 import { Once, type OnceOptions, onceOpen } from './once.ts'
+import { checkOptions, named } from './options.ts'
 import {
 	AllEvents,
 	type Events,
@@ -77,7 +79,7 @@ import { bunRuntime } from './runtime/bun.ts'
 import { closeAtExit, closedBefore } from './runtime/exit.ts'
 import { nodeRuntime } from './runtime/node.ts'
 import { platformPackage } from './runtime/shared.ts'
-import type { Runtime, TlsOptions } from './runtime.ts'
+import { type Runtime, type TlsOptions, tlsNames } from './runtime.ts'
 import type { StandardSchemaV1 } from './schema.ts'
 import {
 	dropIndex,
@@ -91,6 +93,7 @@ import {
 	searchMany,
 } from './search.ts'
 import {
+	type AnyTables,
 	type Database,
 	type DatabaseOptions,
 	type DatabaseReader,
@@ -98,7 +101,11 @@ import {
 	openReader,
 } from './sql.ts'
 import { type Duration, ms, type Time, unixMs } from './time.ts'
+import type { CallTracer, TraceCalls, TraceCallsOptions } from './trace-calls.ts'
 import { runTx, type Tx } from './tx.ts'
+
+/** The names of `traceCalls`, here so that nothing of a trace is loaded when none is kept. */
+const traceNames = named<TraceCallsOptions>({ sample: true, slowerThan: true })
 
 export interface OpenOptions {
 	/**
@@ -195,6 +202,14 @@ export interface OpenOptions {
 	 *     const store = await open('./data', { embedded: true, node: { from: ['eu.internal:7444'] } })
 	 */
 	node?: NodeOptions | undefined
+	/**
+	 * Keeps the calls this program makes inside `withTrace`, for
+	 * `store.calls({ traceId })` to read: a statement's text and never its
+	 * values. `true` keeps every trace's, for development; `{ sample: 0.01,
+	 * slowerThan: '200ms' }` one trace in a hundred and every slow one. They
+	 * are kept seven days in the stream `tinystore_calls`. Off unless asked for.
+	 */
+	traceCalls?: boolean | TraceCallsOptions
 }
 
 /** What a store's node is: whom it copies, and where it serves. */
@@ -225,6 +240,37 @@ export interface NodeOptions {
 	insecure?: boolean | undefined
 }
 
+const nodeNames = named<NodeOptions>({
+	from: true,
+	serve: true,
+	files: true,
+	token: true,
+	tokenFile: true,
+	synchronous: true,
+	synchronousWith: true,
+	catalog: true,
+	advertise: true,
+	insecure: true,
+})
+/** What `open` takes, which a test's openers take beside their own. */
+export const openNames = named<OpenOptions>({
+	private: true,
+	embedded: true,
+	cli: true,
+	library: true,
+	maxSeries: true,
+	memory: true,
+	binary: true,
+	idle: true,
+	clock: true,
+	durability: true,
+	encryptionKeyFile: true,
+	olderEncryptionKeys: true,
+	selfMetrics: named<{ system: boolean }>({ system: true }),
+	node: nodeNames,
+	traceCalls: traceNames,
+})
+
 /** What a server is, as its WELCOME said it to this store's connection. */
 export interface Status {
 	/** its version: v0.1.0, or (devel) for one built from a checkout */
@@ -240,7 +286,17 @@ export interface ConnectOptions {
 	/** the token of a line of the server's tokens file, admin, data or read */
 	token: string
 	tls?: TlsOptions
+	/** keeps the calls this program makes inside `withTrace`, as `open`'s `traceCalls` does */
+	traceCalls?: boolean | TraceCallsOptions
 }
+
+const connectNames = named<ConnectOptions>({ token: true, tls: tlsNames, traceCalls: traceNames })
+
+/** A store's link, for the testing module, which watches its calls. */
+export let linkOf: (store: Store) => Link
+
+/** Has a store keep the calls of its traces. */
+let traced: (store: Store, tracer: CallTracer) => void
 
 /**
  * The store in a directory, as another process serves it. Close it once, as
@@ -259,7 +315,15 @@ export class Store implements AsyncDisposable {
 	readonly #workers = new Set<Worker>()
 	readonly #loggers = new Set<Logger>()
 	readonly #instruments: Instruments
+	#tracer: CallTracer | undefined
 	#closing = false
+
+	static {
+		linkOf = store => store.#link
+		traced = (store, tracer) => {
+			store.#tracer = tracer
+		}
+	}
 
 	constructor(link: Link) {
 		this.#link = link
@@ -334,10 +398,12 @@ export class Store implements AsyncDisposable {
 	}
 
 	/**
-	 * Uses by key in named windows, each counted from a key's first use, all
-	 * of them or none: `store.quota('ai', { daily: '100/1d', weekly: '300/7d' })`.
+	 * Uses by key in named windows, all of them or none, each counted from a
+	 * key's first use: `store.quota('ai', { daily: '100/1d', weekly: '300/7d' })`;
+	 * or in a local day, week or month:
+	 * `{ daily: { limit: 100, calendar: 'day', timeZone: 'Europe/Moscow' } }`.
 	 */
-	quota<W extends string>(name: string, windows: Record<W, Rate>): Quota<W> {
+	quota<W extends string>(name: string, windows: Record<W, Rate | CalendarWindow>): Quota<W> {
 		return new Quota<W>(this.#link, name, quotaOpen(name, windows), [])
 	}
 
@@ -431,9 +497,9 @@ export class Store implements AsyncDisposable {
 	 */
 	queue<S extends StandardSchemaV1>(
 		name: string,
-		options: QueueOptions & { schema: S },
+		options: QueueOptions<StandardSchemaV1.InferOutput<S>> & { schema: S },
 	): Queue<StandardSchemaV1.InferOutput<S>>
-	queue<T = unknown>(name: string, options?: QueueOptions): Queue<T>
+	queue<T = unknown>(name: string, options?: QueueOptions<T>): Queue<T>
 	queue(name: string, options: QueueOptions & { schema?: StandardSchemaV1 } = {}): Queue<unknown> {
 		return openQueue(this.#link, this.#workers, name, options)
 	}
@@ -476,8 +542,9 @@ export class Store implements AsyncDisposable {
 	 * Runs fn as one transaction over the handles it takes in with
 	 * `tx.with(handle)`, and gives back what fn returns. Reads go at once;
 	 * writes commit together when fn returns, after a check that nothing it
-	 * read has changed, and fn runs again when something did, five times at
-	 * most, so it does nothing else that must happen once.
+	 * read has changed, and fn runs again a moment later when something did, so
+	 * it does nothing else that must happen once. It throws ConflictError only
+	 * once other writes came first for 30 seconds.
 	 *
 	 *     await store.tx(async tx => {
 	 *       const left = (await tx.with(stock).get(sku)) ?? 0
@@ -517,6 +584,26 @@ export class Store implements AsyncDisposable {
 		this.#configs.set(key, { config, validate: options.validate })
 		config.catch(() => this.#configs.delete(key))
 		return config
+	}
+
+	/**
+	 * The calls made inside a trace, summed by what they are, of whichever
+	 * process made them: kept by a store opened with `traceCalls`, for seven
+	 * days. A trace nothing was kept of has a `count` of 0.
+	 *
+	 *     const seen = await store.calls({ traceId })
+	 *     console.log(seen.summary())
+	 *     // 51 calls, 14 ms
+	 *     //   ×50 sql.one app select title from pages where id = ?  (9 ms)
+	 *     //    ×1 sql.all app select id from pages  (1 ms)
+	 */
+	async calls(options: { traceId: string }): Promise<TraceCalls> {
+		checkOptions('calls', options, named<typeof options>({ traceId: true }))
+		const { traceId } = options
+		const { readCalls } = await import('./trace-calls.ts')
+		// what this program gathered is read at once, rather than once it settled
+		await this.#tracer?.flush(traceId.toLowerCase())
+		return readCalls(this.#link, traceId)
 	}
 
 	/**
@@ -579,9 +666,14 @@ export class Store implements AsyncDisposable {
 	 * opens as it is, an empty one when there is none.
 	 *
 	 *     const db = await store.database('app', { migrations: `${import.meta.dir}/migrations` })
+	 *     const db = await store.database('app', { migrations: { '0001_notes.sql': 'create table notes (…)' } })
+	 *
+	 * With the types `tinystore types` writes from the migrations,
+	 * `store.database<App>('app', { migrations })`, each of its tables has its
+	 * row's type by its name.
 	 */
-	database(name: string, options?: DatabaseOptions): Promise<Database> {
-		return openDatabase(this.#link, this.#workers, name, options)
+	database<Tables = AnyTables>(name: string, options?: DatabaseOptions): Promise<Database<Tables>> {
+		return openDatabase<Tables>(this.#link, this.#workers, name, options)
 	}
 
 	/**
@@ -600,7 +692,7 @@ export class Store implements AsyncDisposable {
 	 * once, beside the databases.
 	 */
 	reader(databases: readonly Database[]): DatabaseReader {
-		return openReader(this.#link, this.#workers, databases)
+		return openReader(this.#link, databases)
 	}
 
 	/**
@@ -630,6 +722,7 @@ export class Store implements AsyncDisposable {
 				),
 			),
 		)
+		await this.#tracer?.close()
 		await this.#link.close()
 	}
 
@@ -682,6 +775,7 @@ export async function openWith<S extends Store = Store>(
 	make: (link: Link) => S = link => new Store(link) as S,
 ): Promise<S> {
 	checkDirectory(dir)
+	checkOptions('open', options, openNames)
 	const binary = () => findBinary(runtime, options.binary)
 	const idle = options.idle === undefined ? undefined : ms(options.idle)
 	if (options.private === true && options.embedded === true) {
@@ -724,16 +818,37 @@ export async function openWith<S extends Store = Store>(
 				? privateChild(runtime, dir, binary, clock, started)
 				: sidecar(runtime, dir, binary, { idle, ...started })
 	const link = new Link(asking(dial, dir, durability))
-	await reached(link, `open ${dir}`)
 	const store = make(link)
+	await reached(link, `open ${dir}`)
+	await traceCallsOf(store, link, options.traceCalls)
 	closeAtExit(store, link)
 	return store
+}
+
+/** Starts keeping the calls of traces when asked; nothing of it is loaded, and no call looks at it, when not. */
+async function traceCallsOf(
+	store: Store,
+	link: Link,
+	asked: boolean | TraceCallsOptions | undefined,
+): Promise<void> {
+	if (asked === undefined || asked === false) {
+		return
+	}
+	try {
+		const { CallTracer } = await import('./trace-calls.ts')
+		traced(store, new CallTracer(link, asked))
+	} catch (err) {
+		await link.close()
+		throw err
+	}
 }
 
 export interface LoadOptions<V> extends Pick<ConfigOptions<V>, 'validate'> {
 	/** the core's library, as `open`'s `library` is */
 	library?: string | undefined
 }
+
+const loadNames = named<LoadOptions<unknown>>({ validate: true, library: true })
 
 /**
  * Reads a program's settings as `store.config` does, with no store: no
@@ -750,6 +865,7 @@ export async function loadConfig<D extends object>(
 	layers: readonly [D, ...NoInfer<Layer<D>>[]],
 	options: LoadOptions<Value<D>> = {},
 ): Promise<LoadedConfig<D>> {
+	checkOptions(`config ${name}`, options, loadNames)
 	const link = new Link(embedded(runtime, '', () => findLibrary(runtime, options.library)))
 	try {
 		return await loadedOn<D>(await link.connection(), name, layers, options.validate)
@@ -765,9 +881,11 @@ export async function loadConfig<D extends object>(
  * as open does.
  */
 export async function connect(url: string, options: ConnectOptions): Promise<Store> {
+	checkOptions(`connect ${url}`, options, connectNames)
 	const link = new Link(remote(runtime, url, options.token, options.tls))
 	await reached(link, `connect ${url}`)
 	const store = new Store(link)
+	await traceCallsOf(store, link, options.traceCalls)
 	closeAtExit(store, link)
 	return store
 }

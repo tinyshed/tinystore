@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 use super::history::Keeping;
 use super::mark::Unit;
 use super::values::Value;
-use super::{Direction, History, Mark, Sql, Table, Upsert};
+use super::{Direction, History, Joined, Mark, Sql, Table, Upsert};
 use crate::{ErrorKind, Options, Store, TestClock, sql};
 
 /// A row as the vectors give one: its columns in their order.
@@ -106,8 +106,8 @@ fn apply<'r>(query: Rows<'r>, step: &Json) -> Rows<'r> {
         "where" => conditions(argument).into_iter().fold(query, |query, piece| query.filter(piece)),
         "having" => conditions(argument).into_iter().fold(query, |query, piece| query.having(piece)),
         "select" => query.select(argument.as_str().unwrap()),
-        "join" => query.join(argument[0].as_str().unwrap(), on(&argument[1])),
-        "leftJoin" => query.left_join(argument[0].as_str().unwrap(), on(&argument[1])),
+        "join" => query.join(joined(&argument[0]), on(&argument[1])),
+        "leftJoin" => query.left_join(joined(&argument[0]), on(&argument[1])),
         "groupBy" => query.group_by(argument.as_array().unwrap().iter().map(|name| name.as_str().unwrap())),
         "orderBy" => {
             let direction = if argument[1] == "desc" { Direction::Desc } else { Direction::Asc };
@@ -121,12 +121,43 @@ fn apply<'r>(query: Rows<'r>, step: &Json) -> Rows<'r> {
         "limit" => query.limit(argument.as_u64().unwrap()),
         "offset" => query.offset(argument.as_u64().unwrap()),
         "include" => {
-            let table = Table::<Ordered>::recorded(argument[1]["table"].as_str().unwrap(), Arc::default());
+            let table = opened(&argument[1], &Arc::default());
             let included = argument[1]["steps"].as_array().unwrap().iter().fold((*table).clone(), apply);
             query.include(argument[0].as_str().unwrap(), &included)
         }
         other => panic!("no step {other}"),
     }
+}
+
+/// What a join step joins: a table by its name, or a handle.
+fn joined(given: &Json) -> Joined {
+    given.as_str().map_or_else(|| Joined::from(&opened(given, &Arc::default())), Joined::from)
+}
+
+/// A table as a vector's `table`, `options` and `asked` open it.
+fn opened(given: &Json, last: &Arc<Mutex<Option<Sql>>>) -> Table<'static, Ordered> {
+    let mut table = Table::<Ordered>::recorded(given["table"].as_str().unwrap(), Arc::clone(last));
+    if let Some(deleted) = given.pointer("/options/deleted") {
+        table = match deleted.as_str() {
+            Some(column) => table.deleted(column),
+            None => table.deleted(Mark::seconds(deleted["column"].as_str().unwrap())),
+        };
+    }
+    if let Some(column) = given.pointer("/options/version").and_then(Json::as_str) {
+        table = table.version(column);
+    }
+    if let Some(history) = given.pointer("/options/history") {
+        table = table.keep_history(history_of(history));
+    }
+    let Some(rule) = given.pointer("/options/visible") else { return table };
+    let table = table.visible(condition);
+    if given.get("asked").is_some_and(|asked| asked == "unscoped") { table.unscoped() } else { table.for_viewer(rule) }
+}
+
+/// Whether a vector reads a table with a rule for nobody, which in Rust does
+/// not compile.
+fn asks_nobody(vector: &Json) -> bool {
+    vector.to_string().contains(r#""asked":"nobody""#)
 }
 
 fn kept(value: &Value) -> Json {
@@ -192,22 +223,10 @@ fn ran(
 fn every_query_of_the_vectors_is_the_statement_every_sdk_writes() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/sql/queries.json");
     let vectors: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    for vector in vectors["queries"].as_array().unwrap() {
+    for vector in vectors["queries"].as_array().unwrap().iter().filter(|vector| !asks_nobody(vector)) {
         let name = vector["name"].as_str().unwrap();
         let last = Arc::new(Mutex::new(None));
-        let mut table = Table::<Ordered>::recorded(vector["table"].as_str().unwrap(), Arc::clone(&last));
-        if let Some(deleted) = vector.pointer("/options/deleted") {
-            table = match deleted.as_str() {
-                Some(column) => table.deleted(column),
-                None => table.deleted(Mark::seconds(deleted["column"].as_str().unwrap())),
-            };
-        }
-        if let Some(column) = vector.pointer("/options/version").and_then(Json::as_str) {
-            table = table.version(column);
-        }
-        if let Some(history) = vector.pointer("/options/history") {
-            table = table.keep_history(history_of(history));
-        }
+        let table = opened(vector, &last);
         let steps = vector.get("steps").and_then(Json::as_array).cloned().unwrap_or_default();
         let query = steps.iter().fold((*table).clone(), apply);
         let statement = ran(vector, &table, &query, &last).map(|()| last.lock().unwrap().take().unwrap());
@@ -428,7 +447,7 @@ fn a_page_reads_after_the_last_row_of_the_one_before_and_only_its_own_query() {
     let second = query.list(2, first.next.as_deref()).unwrap();
     let third = query.list(2, second.next.as_deref()).unwrap();
     let ids: Vec<String> =
-        [first.rows, second.rows, third.rows.clone()].concat().into_iter().map(|row| row.id).collect();
+        [first.items, second.items, third.items.clone()].concat().into_iter().map(|row| row.id).collect();
     assert_eq!(ids, ["p4", "p3", "p2", "p1", "p0"]);
     assert!(third.next.is_none());
     let other =
@@ -463,7 +482,7 @@ fn pages_by_an_order_rows_share_give_every_row_once_and_a_unique_order_skips_non
         let (mut ids, mut pages, mut after) = (Vec::new(), 0, None);
         loop {
             let page = query.list(limit, after.as_deref()).unwrap();
-            ids.extend(page.rows.iter().map(|order| order.id));
+            ids.extend(page.items.iter().map(|order| order.id));
             pages += 1;
             match page.next {
                 Some(next) => after = Some(next),
@@ -487,7 +506,7 @@ fn pages_by_an_order_rows_share_give_every_row_once_and_a_unique_order_skips_non
     let first = by_id.list(2, None).unwrap();
     db.exec("delete from orders where id = 2").unwrap();
     let second = by_id.list(2, first.next.as_deref()).unwrap();
-    assert_eq!(second.rows.iter().map(|order| order.id).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(second.items.iter().map(|order| order.id).collect::<Vec<_>>(), [3, 4]);
 }
 
 // contract: SQL-09
@@ -505,7 +524,7 @@ fn a_page_refuses_a_limit_or_an_offset_its_list_would_drop() {
         assert_eq!(error.kind(), ErrorKind::Invalid, "{error}");
         assert!(error.to_string().contains("takes its own limit"), "{error}");
     }
-    assert_eq!(by_id.list(2, None).unwrap().rows.len(), 2, "without them a page reads its own limit");
+    assert_eq!(by_id.list(2, None).unwrap().items.len(), 2, "without them a page reads its own limit");
 }
 
 #[test]
@@ -528,7 +547,7 @@ fn pages_read_on_past_a_null_and_an_infinity_in_their_order() {
         let mut after = None;
         loop {
             let page = query.list(2, after.as_deref()).unwrap();
-            ids.extend(page.rows.iter().map(|order| order.id));
+            ids.extend(page.items.iter().map(|order| order.id));
             match page.next {
                 Some(next) => after = Some(next),
                 None => return ids,
@@ -764,7 +783,7 @@ fn every_call_of_a_handle_with_a_deleted_column_passes_the_marked_rows_by_unless
 
     let by_id = tasks.order_by("id", Direction::Asc);
     assert_eq!(titles(by_id.all().unwrap()), ["a", "c"]);
-    assert_eq!(titles(by_id.list(10, None).unwrap().rows), ["a", "c"]);
+    assert_eq!(titles(by_id.list(10, None).unwrap().items), ["a", "c"]);
     assert_eq!(titles(by_id.each().unwrap().map(Result::unwrap).collect()), ["a", "c"]);
     assert_eq!(tasks.count().unwrap(), 2);
     assert!(!tasks.filter(sql::eq("id", &1)).explain().unwrap().is_empty());

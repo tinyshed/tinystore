@@ -133,7 +133,6 @@ pub(crate) struct Stepped {
     pub(crate) columns: Vec<String>,
     #[cfg_attr(not(feature = "wire"), expect(dead_code, reason = "the wire's answers read them"))]
     pub(crate) declared: Vec<Holds>,
-    #[cfg_attr(not(feature = "wire"), expect(dead_code, reason = "the wire's answers read them"))]
     pub(crate) rows: usize,
 }
 

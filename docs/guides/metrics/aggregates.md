@@ -6,7 +6,7 @@ dashboard draws: requests per minute by route, the p95 latency of each five
 minutes, the average queue depth of each hour.
 
 ```ts
-const { groups: traffic } = await store.metrics.aggregate({
+const { items: traffic } = await store.metrics.aggregate({
 	name: 'http_requests_total',
 	since: '24h',
 	every: '1h',
@@ -15,13 +15,13 @@ const { groups: traffic } = await store.metrics.aggregate({
 })
 // [{ name, labels: { route: '/notes' }, buckets: [{ at, value: 1840, samples: 240, resets: 0 }, …] }, …]
 
-const { groups: p95 } = await store.metrics.aggregate({ name: 'http_request_ms', since: '1h', every: '5m', op: 'p95' })
+const { items: p95 } = await store.metrics.aggregate({ name: 'http_request_ms', since: '1h', every: '5m', op: 'p95' })
 // [{ name, labels: {}, buckets: [{ at, lower: 25, upper: 50, samples: 3812 }, …] }]
 ```
 
 ```python
-traffic = (await store.metrics.aggregate(name="http_requests_total", since="24h", every="1h", op="increase", by=["route"])).groups
-p95 = (await store.metrics.aggregate(name="http_request_ms", since="1h", every="5m", op="p95")).groups
+traffic = (await store.metrics.aggregate(name="http_requests_total", since="24h", every="1h", op="increase", by=["route"])).items
+p95 = (await store.metrics.aggregate(name="http_request_ms", since="1h", every="5m", op="p95")).items
 ```
 
 ```go
@@ -38,8 +38,8 @@ let traffic = stats
     .since(Duration::from_hours(24))
     .every(Duration::from_hours(1))
     .by(&["route"])
-    .aggregate(Op::Increase)?.groups;
-let p95 = stats.query().name("http_request_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.groups;
+    .aggregate(Op::Increase)?.items;
+let p95 = stats.query().name("http_request_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.items;
 ```
 
 ## A total for a range
@@ -48,12 +48,12 @@ Without `every` the range is one bucket, so a total for the range is one
 call, one bucket a group:
 
 ```ts
-const { groups } = await store.metrics.aggregate({ name: 'calls', since: '30d', op: 'increase' })
+const { items: groups } = await store.metrics.aggregate({ name: 'calls', since: '30d', op: 'increase' })
 const calls = groups[0]?.buckets[0]?.value // calls in 30 days, with no buckets to sum
 ```
 
 ```python
-groups = (await store.metrics.aggregate(name="calls", since="30d", op="increase")).groups
+groups = (await store.metrics.aggregate(name="calls", since="30d", op="increase")).items
 calls = groups[0].buckets[0].value if groups else None
 ```
 
@@ -62,7 +62,7 @@ page, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "calls", Since: 3
 ```
 
 ```rust
-let groups = stats.query().name("calls").since(Duration::from_hours(30 * 24)).aggregate(Op::Increase)?.groups;
+let groups = stats.query().name("calls").since(Duration::from_hours(30 * 24)).aggregate(Op::Increase)?.items;
 ```
 
 ## Ops
@@ -106,11 +106,11 @@ Moscow counts its orders from its own midnight, which is 21:00 in UTC. Ask
 for buckets of the calendar instead, with the zone's IANA name:
 
 ```ts
-const { groups: days } = await store.metrics.aggregate({ name: 'orders', since: '30d', op: 'sum', calendar: 'day', timeZone: 'Europe/Moscow' })
+const { items: days } = await store.metrics.aggregate({ name: 'orders', since: '30d', op: 'sum', calendar: 'day', timeZone: 'Europe/Moscow' })
 ```
 
 ```python
-days = (await store.metrics.aggregate(name="orders", since="30d", op="sum", calendar="day", time_zone="Europe/Moscow")).groups
+days = (await store.metrics.aggregate(name="orders", since="30d", op="sum", calendar="day", time_zone="Europe/Moscow")).items
 ```
 
 ```go
@@ -124,7 +124,7 @@ let days = stats
     .name("orders")
     .since(Duration::from_hours(30 * 24))
     .calendar(Calendar::Day, "Europe/Moscow")
-    .aggregate(Op::Sum)?.groups;
+    .aggregate(Op::Sum)?.items;
 ```
 
 - `calendar` is `day`, `week` or `month`. A week begins on Monday, as ISO 8601
@@ -162,12 +162,12 @@ A chart of errors by hour wants every hour of the day, the ones without
 errors too. `fill` gives every bucket of the range:
 
 ```ts
-const { groups } = await store.metrics.aggregate({ name: 'errors_total', since: '1d', every: '1h', op: 'increase', fill: true })
+const { items: groups } = await store.metrics.aggregate({ name: 'errors_total', since: '1d', every: '1h', op: 'increase', fill: true })
 const hours = groups[0]?.buckets.map(hour => hour.value ?? 0) // 25 hours, an empty one drawn as 0
 ```
 
 ```python
-groups = (await store.metrics.aggregate(name="errors_total", since="1d", every="1h", op="increase", fill=True)).groups
+groups = (await store.metrics.aggregate(name="errors_total", since="1d", every="1h", op="increase", fill=True)).items
 hours = [hour.value or 0 for hour in groups[0].buckets]
 ```
 
@@ -178,7 +178,7 @@ page, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "errors_total", S
 
 ```rust
 let groups = stats.query().name("errors_total").since(Duration::from_hours(24)).every(Duration::from_hours(1))
-    .fill().aggregate(Op::Increase)?.groups;
+    .fill().aggregate(Op::Increase)?.items;
 let hours: Vec<f64> = groups[0].buckets.iter().map(|hour| hour.value.exact().unwrap_or(0.0)).collect();
 ```
 
@@ -212,12 +212,12 @@ with an invalid error, so a panel of scraped quantiles stays empty for as long
 as the range holds one. Pass `skipNaN` to skip those samples instead:
 
 ```ts
-const { groups } = await store.metrics.aggregate({ name: 'rpc_seconds', since: '1h', every: '1m', op: 'avg', by: ['quantile'], skipNaN: true })
+const { items: groups } = await store.metrics.aggregate({ name: 'rpc_seconds', since: '1h', every: '1m', op: 'avg', by: ['quantile'], skipNaN: true })
 // [{ labels: { quantile: '0.5' }, buckets: [{ at, value: 0.21, samples: 3, skipped: 1 }, …] }, …]
 ```
 
 ```python
-groups = (await store.metrics.aggregate(name="rpc_seconds", since="1h", every="1m", op="avg", by=["quantile"], skip_nan=True)).groups
+groups = (await store.metrics.aggregate(name="rpc_seconds", since="1h", every="1m", op="avg", by=["quantile"], skip_nan=True)).items
 ```
 
 ```go
@@ -233,7 +233,7 @@ let groups = stats
     .every(Duration::from_mins(1))
     .by(&["quantile"])
     .skip_nan()
-    .aggregate(Op::Avg)?.groups;
+    .aggregate(Op::Avg)?.items;
 ```
 
 - A NaN counts in no bucket's value or `samples`. Each bucket's `skipped`
@@ -302,11 +302,11 @@ over its cached and uncached calls together, ranked over both spreads'
 counts, which no weighting of two percentiles gives.
 
 ```ts
-const { groups: backlog } = await store.metrics.aggregate({ name: 'queue_depth', since: '1d', every: '1h', op: 'last' })
+const { items: backlog } = await store.metrics.aggregate({ name: 'queue_depth', since: '1d', every: '1h', op: 'last' })
 ```
 
 ```python
-backlog = (await store.metrics.aggregate(name="queue_depth", since="1d", every="1h", op="last")).groups
+backlog = (await store.metrics.aggregate(name="queue_depth", since="1d", every="1h", op="last")).items
 ```
 
 ```go
@@ -314,17 +314,17 @@ backlog, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "queue_depth",
 ```
 
 ```rust
-let backlog = stats.query().name("queue_depth").since(Duration::from_hours(24)).every(Duration::from_hours(1)).aggregate(Op::Last)?.groups;
+let backlog = stats.query().name("queue_depth").since(Duration::from_hours(24)).every(Duration::from_hours(1)).aggregate(Op::Last)?.items;
 ```
 
 ## A heatmap
 
 ```ts
-const { groups: heat } = await store.metrics.aggregate({ name: 'http_request_ms_bucket', since: '1h', every: '1m', op: 'increase', by: ['le'] })
+const { items: heat } = await store.metrics.aggregate({ name: 'http_request_ms_bucket', since: '1h', every: '1m', op: 'increase', by: ['le'] })
 ```
 
 ```python
-heat = (await store.metrics.aggregate(name="http_request_ms_bucket", since="1h", every="1m", op="increase", by=["le"])).groups
+heat = (await store.metrics.aggregate(name="http_request_ms_bucket", since="1h", every="1m", op="increase", by=["le"])).items
 ```
 
 ```go
@@ -333,7 +333,7 @@ heat, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "http_request_ms_
 ```
 
 ```rust
-let heat = stats.query().name("http_request_ms_bucket").since(Duration::from_hours(1)).every(Duration::from_mins(1)).by(&["le"]).aggregate(Op::Increase)?.groups;
+let heat = stats.query().name("http_request_ms_bucket").since(Duration::from_hours(1)).every(Duration::from_mins(1)).by(&["le"]).aggregate(Op::Increase)?.items;
 ```
 
 How many durations fell under each bound, each minute: a timer's buckets are

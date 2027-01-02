@@ -464,7 +464,7 @@ mod tests {
         audit.event("\x1b[31msignup\x1b[0m\x1b[2K\r").append(&fields).unwrap();
         let beside = Store::open_beside(dir.path()).unwrap();
         let page = beside.all_events().unwrap().list().streams(["audit"]).page().unwrap();
-        let (plain, painted) = printed(&page.events[0]);
+        let (plain, painted) = printed(&page.items[0]);
         // a value of several lines goes below the line, each of its lines indented
         let below = "\n    who: ann\n    12:00:00.000 INFO  api  admin signed in";
         let shown = r#"note="a b\u007f" reason="card \"declined\"" tint=ok z\u001b[2J=1"#;

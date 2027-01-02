@@ -2,7 +2,8 @@
 # Installs what tools/release.ts packed into empty projects, with nothing of
 # the repository's to find, and opens a store through its core and through a
 # private child from Node, Bun and Python: what a program that installs the
-# release meets first.
+# release meets first. `tinystore agents` then finds the skill each package
+# carries where its installer put it.
 #
 #     VERSION=v0.1.0 TARGET=linux-x64 sh tools/smoke.sh dist
 #
@@ -18,6 +19,12 @@ unset TINYSTORE_BIN TINYSTORE_LIBRARY TINYSTORE_ADDON
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# the skill of the package installed here, which AGENTS.md names by its path
+skill_of() {
+	"$1" agents .
+	grep "$2" AGENTS.md
+}
 sdk="$dist/npm/tinyshed-tinystore-$plain.tgz"
 platform="$dist/npm/tinyshed-tinystore-$TARGET-$plain.tgz"
 
@@ -66,6 +73,7 @@ if command -v node >/dev/null 2>&1; then
 	cp ../try.mjs .
 	node try.mjs
 	./node_modules/.bin/tinystore version
+	skill_of ./node_modules/.bin/tinystore 'node_modules/@tinyshed/tinystore/skills/tinystore/SKILL.md'
 else
 	echo "node: not here, not tried"
 fi
@@ -77,6 +85,7 @@ if command -v bun >/dev/null 2>&1; then
 	bun add "$sdk" "$platform"
 	cp ../try.mjs .
 	bun try.mjs
+	skill_of ./node_modules/.bin/tinystore 'node_modules/@tinyshed/tinystore/skills/tinystore/SKILL.md'
 else
 	echo "bun: not here, not tried"
 fi
@@ -87,6 +96,7 @@ if command -v uv >/dev/null 2>&1; then
 	uv pip install --python .venv --no-index --find-links "$dist/pypi" "tinyshed-tinystore==$python_version"
 	if [ -x .venv/Scripts/python.exe ]; then python=.venv/Scripts/python.exe; else python=.venv/bin/python; fi
 	"$python" -I ../try.py
+	skill_of "${python%/*}/tinystore" 'site-packages/tinystore/.agents/skills/tinystore/SKILL.md'
 else
 	echo "python: uv is not here, not tried"
 fi

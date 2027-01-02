@@ -37,9 +37,9 @@ fn a_line_is_printed_as_it_is_logged_and_kept_once_its_logger_flushes() {
     });
     assert_eq!(printed.lines().len(), 2);
     let api = f.events("api");
-    assert!(api.list().page().unwrap().events.is_empty(), "held till a flush");
+    assert!(api.list().page().unwrap().items.is_empty(), "held till a flush");
     log.flush();
-    let events = api.list().page().unwrap().events;
+    let events = api.list().page().unwrap().items;
     assert_eq!(names(&events), ["log", "log"]);
     let signed_in = &events[0];
     assert_eq!((signed_in.at, signed_in.level), (f.now(), Some(Level::INFO)));
@@ -68,7 +68,7 @@ fn a_full_buffer_drops_a_line_counts_it_and_a_flush_says_so_once_in_ten_minutes(
     f.pass(10 * MINUTE);
     log.flush();
     assert_eq!(said(), [notice, notice], "and said ten minutes on");
-    assert_eq!((log.dropped(), f.events("api").list().page().unwrap().events.len()), (4, 8));
+    assert_eq!((log.dropped(), f.events("api").list().page().unwrap().items.len()), (4, 8));
 }
 
 // contract: LOG-02
@@ -80,7 +80,7 @@ fn a_store_that_closes_keeps_what_its_loggers_held_and_drops_a_line_after() {
     let f = f.reopen();
     logged(&log, || tracing::info!("after the close"));
     assert_eq!(log.dropped(), 1);
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     let messages: Vec<Option<&str>> = events.iter().map(|event| event.message.as_deref()).collect();
     assert_eq!(messages, [Some("before the close")]);
     assert!(printed.lines().is_empty(), "a console turned off prints nothing, and the lines are kept");
@@ -94,7 +94,7 @@ fn the_stores_own_lines_are_printed_and_never_kept() {
     logged(&log, || tracing::warn!(target: "tinystore", work = "kv: maintenance", "background work failed"));
     log.flush();
     assert_eq!(printed.lines().len(), 1);
-    assert!(f.events("api").list().page().unwrap().events.is_empty());
+    assert!(f.events("api").list().page().unwrap().items.is_empty());
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn an_event_is_kept_with_its_name_and_neither_a_level_nor_a_message() {
     let log = logger(&f, &printed).layer().unwrap();
     log.event("signup", &json!({ "plan": "pro" }));
     log.flush();
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     assert_eq!(names(&events), ["signup"]);
     assert_eq!((events[0].level, events[0].message.as_deref()), (None, None));
     assert_eq!(events[0].fields.json("plan"), Some(r#""pro""#));
@@ -120,7 +120,7 @@ fn a_line_the_file_refuses_is_dropped_and_counted_and_the_rest_are_kept() {
     });
     log.flush();
     assert_eq!(log.dropped(), 1);
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     assert_eq!(events.iter().map(|event| event.message.as_deref()).collect::<Vec<_>>(), [Some("kept")]);
 }
 
@@ -143,7 +143,7 @@ fn half_a_buffer_wakes_the_flush_before_its_second() {
     let api = store.events("api").open().unwrap();
     let logged_at = Instant::now();
     logged(&log, || tracing::info!("one of two"));
-    while api.list().page().unwrap().events.is_empty() {
+    while api.list().page().unwrap().items.is_empty() {
         // the flush runs every second: far sooner, it was woken
         assert!(logged_at.elapsed() < Duration::from_millis(800), "not written before the flush's second");
         std::thread::sleep(Duration::from_millis(5));
@@ -161,7 +161,7 @@ fn a_secret_is_hidden_where_it_prints_and_where_it_is_kept() {
         tracing::info!(password = "hunter2", user = 42, "signed in");
     });
     log.flush();
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     let hidden = Some(r#""[redacted]""#);
     assert_eq!((events[0].fields.json("password"), events[0].context.json("api_key")), (hidden, hidden));
     assert_eq!(events[0].fields.json("user"), Some("42"));
@@ -187,10 +187,10 @@ fn a_key_an_inner_span_gives_again_replaces_the_outer_ones_where_it_prints_is_ke
         [r#"{"level":"INFO","stream":"api","msg":"request completed","component":"access","user":7,"status":200}"#]
     );
     let api = f.events("api");
-    let events = api.list().page().unwrap().events;
+    let events = api.list().page().unwrap().items;
     assert_eq!(events[0].context.iter().collect::<Vec<_>>(), [("component", r#""access""#), ("user", "7")]);
-    assert_eq!(api.list().filter("component", "access").page().unwrap().events.len(), 1);
-    assert!(api.list().filter("component", "http").page().unwrap().events.is_empty());
+    assert_eq!(api.list().filter("component", "access").page().unwrap().items.len(), 1);
+    assert!(api.list().filter("component", "http").page().unwrap().items.is_empty());
 }
 
 // contract: LOG-02
@@ -201,7 +201,7 @@ fn a_logger_dropped_with_lines_waiting_loses_none_of_them() {
     logged(&log, || tracing::info!("held when its logger went"));
     drop(log);
     f.records().flush_held(false).unwrap();
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     assert_eq!(
         events.iter().map(|event| event.message.as_deref()).collect::<Vec<_>>(),
         [Some("held when its logger went")]
@@ -219,7 +219,7 @@ fn printed_messages(printed: &Printed) -> Vec<String> {
 
 /// The messages kept in `api`, in order; an event's name in place of a message.
 fn kept_messages(f: &Fixture) -> Vec<String> {
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     events.into_iter().map(|event| event.message.unwrap_or(event.name)).collect()
 }
 
@@ -296,7 +296,7 @@ fn a_console_below_the_store_prints_more_and_the_kept_line_carries_only_the_span
             r#"{"level":"INFO","stream":"api","msg":"signed in","request_id":7,"step":1}"#,
         ]
     );
-    let events = f.events("api").list().page().unwrap().events;
+    let events = f.events("api").list().page().unwrap().items;
     assert_eq!(kept_messages(&f), ["signed in"]);
     assert_eq!((events[0].context.json("request_id"), events[0].context.json("step")), (Some("7"), None));
 }

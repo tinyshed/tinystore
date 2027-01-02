@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"tinyshed.org/tinystore"
 	"tinyshed.org/tinystore/internal/core"
 	"tinyshed.org/tinystore/internal/wire"
 )
@@ -45,12 +46,6 @@ type Order struct {
 // Set is the columns an update sets: values, or pieces of SQL.
 type Set map[string]any
 
-// Page is a page of a query's rows, and the cursor that reads the next: "" when no row follows.
-type Page[T any] struct {
-	Rows []T
-	Next string
-}
-
 type kept struct {
 	piece Piece
 	bare  bool
@@ -71,7 +66,7 @@ type included struct {
 type parts struct {
 	table, alias string
 	selected     *Piece
-	joins        []Piece
+	joins        []join
 	conditions   []kept
 	groups       []string
 	having       []kept
@@ -86,7 +81,9 @@ type parts struct {
 	sees    sees
 	// history is what the table's edits keep of the rows they change.
 	history *wire.SqlHistory
-	err     error
+	// rule shows the rows somebody may see, of a table with a rule asked for them.
+	rule *kept
+	err  error
 }
 
 // sees is which rows a table with a deleted column shows: the live ones,
@@ -101,7 +98,7 @@ const (
 
 func (p parts) with(change func(*parts)) parts {
 	next := p
-	next.joins = append([]Piece{}, p.joins...)
+	next.joins = append([]join{}, p.joins...)
 	next.conditions = append([]kept{}, p.conditions...)
 	next.groups = append([]string{}, p.groups...)
 	next.having = append([]kept{}, p.having...)
@@ -197,8 +194,10 @@ func (v versionOption) table(o *tableOptions) { o.version = string(v) }
 //
 // An Update, a Delete that marks, a Restore and an upsert's update keep the
 // rows they change in the same write, both or neither, and a row deleted for
-// good takes its history with it. SQL by hand, a batch and a mirror keep
-// nothing.
+// good takes its history with it. Once the table is opened so, SQL by hand, a
+// batch, a mirror and a trigger of this store keep the rows they change too: a
+// write that leaves the version as it was has it raised, and one that does not
+// set By leaves it null where it may be.
 type History struct {
 	// Table is the table a migration made for them: every column of the
 	// table it is the history of, changed_at, an integer, and the primary key
@@ -286,6 +285,9 @@ func OpenTable[T any](r Runner, name string, opts ...TableOption) *Table[T] {
 			p.fail(err)
 		}
 	}
+	if p.err == nil && o.version != "" {
+		r.track(wire.SqlTracked{Table: p.table, Version: o.version, History: p.history})
+	}
 	return &Table[T]{&Query[T]{r, p, o.version}, p.table}
 }
 
@@ -329,12 +331,14 @@ func keptOf(c Condition) []kept {
 			out[i] = kept{equal(name, v[name]), true}
 		}
 		return out
-	case Piece:
-		v = checked(v)
-		return []kept{{v, v.bare || grouped(v.text)}}
 	}
+	return []kept{oneOf(c)}
+}
+
+// oneOf is a condition as one piece an and joins.
+func oneOf(c Condition) kept {
 	piece := checked(c.condition())
-	return []kept{{piece, piece.bare || grouped(piece.text)}}
+	return kept{piece, piece.bare || grouped(piece.text)}
 }
 
 // Select is a query's columns, as SQL text, and the type of the row they make.
@@ -379,13 +383,17 @@ func (q *Query[T]) Include(name string, query queried) *Query[T] {
 	})
 }
 
-// Join joins a table, "users as u", on a condition as SQL text or a piece of SQL.
-func (q *Query[T]) Join(table string, on any) *Query[T] { return q.joined("join", table, on) }
+// Join joins a table on a condition as SQL text or a piece of SQL: by its
+// name, "users as u", which reads every row of it, or by its handle,
+// pages.For(viewer), which reads the rows the handle shows. A table with a
+// rule of who sees its rows is joined by its handle, and is Invalid by its
+// name.
+func (q *Query[T]) Join(table any, on any) *Query[T] { return q.joined("join", table, on) }
 
 // LeftJoin joins a table whose columns may be NULL where no row of it meets the condition.
-func (q *Query[T]) LeftJoin(table string, on any) *Query[T] { return q.joined("left join", table, on) }
+func (q *Query[T]) LeftJoin(table any, on any) *Query[T] { return q.joined("left join", table, on) }
 
-func (q *Query[T]) joined(kind, table string, on any) *Query[T] {
+func (q *Query[T]) joined(kind string, table any, on any) *Query[T] {
 	var condition Piece
 	switch v := on.(type) {
 	case string:
@@ -397,22 +405,11 @@ func (q *Query[T]) joined(kind, table string, on any) *Query[T] {
 	}
 	condition = checked(condition)
 	return q.with(func(p *parts) {
-		ref, err := quotedTable(table)
-		p.fail(err)
+		joined := joinedTable(q.runner, table)
+		p.fail(joined.err)
 		p.fail(condition.err)
-		p.joins = append(p.joins, Piece{text: kind + " " + ref + " on " + condition.text, values: condition.values})
+		p.joins = append(p.joins, join{kind, joined, condition})
 	})
-}
-
-func quotedTable(text string) (string, error) {
-	matched := tableRef.FindStringSubmatch(text)
-	if matched == nil {
-		return "", core.Errorf(core.Invalid, "the table %q: a table is its name, and an alias after as", text)
-	}
-	if matched[2] == "" {
-		return mustIdent(matched[1]), nil
-	}
-	return mustIdent(matched[1]) + " as " + mustIdent(matched[2]), nil
 }
 
 // GroupBy groups the rows by columns, quoted as names.
@@ -596,7 +593,7 @@ func (a afterOption) list(o *listOptions) { o.after = string(a) }
 // column rows share still gives every row once, as long as none of those rows
 // is written between the pages. Next reads the next page, and only of this
 // query; it is "" when no row follows the page.
-func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error) {
+func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[T], error) {
 	o := listOptions{limit: 100}
 	for _, opt := range opts {
 		opt.list(&o)
@@ -604,21 +601,21 @@ func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error
 	order := q.parts.order
 	for _, each := range order {
 		if each.column == "" {
-			return Page[T]{}, core.Errorf(core.Invalid, "a page is read by the query's order, of columns by their names: OrderBy first")
+			return tinystore.Page[T]{}, core.Errorf(core.Invalid, "a page is read by the query's order, of columns by their names: OrderBy first")
 		}
 	}
 	if len(order) == 0 {
-		return Page[T]{}, core.Errorf(core.Invalid, "a page is read by the query's order, of columns by their names: OrderBy first")
+		return tinystore.Page[T]{}, core.Errorf(core.Invalid, "a page is read by the query's order, of columns by their names: OrderBy first")
 	}
 	// A page reads its limit's rows after its cursor: the query's own Limit or
 	// Offset would be dropped, and Limit(100) page through every row.
 	if q.parts.limit != nil || q.parts.offset != nil {
-		return Page[T]{}, core.Errorf(core.Invalid, "List after a limit or an offset: List pages the rows itself and takes its own limit")
+		return tinystore.Page[T]{}, core.Errorf(core.Invalid, "List after a limit or an offset: List pages the rows itself and takes its own limit")
 	}
 	if o.limit < 0 {
-		return Page[T]{}, core.Errorf(core.Invalid, "a page limit of %d: a whole number", o.limit)
+		return tinystore.Page[T]{}, core.Errorf(core.Invalid, "a page limit of %d: a whole number", o.limit)
 	}
-	digest := digestOf(render(q.parts))
+	digest := digestOf(render(q.parts.withoutRules()))
 	// One row more than the page's: whether it shares the last row's order
 	// says where the next page starts.
 	limit := o.limit
@@ -630,7 +627,7 @@ func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error
 	if o.after != "" {
 		read, err := cursorOf(o.after, digest)
 		if err != nil {
-			return Page[T]{}, err
+			return tinystore.Page[T]{}, err
 		}
 		after = &read
 		keyset := keysetOf(order, read.values, read.given > 0)
@@ -642,23 +639,23 @@ func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error
 	}
 	got, err := q.runner.rows(ctx, render(paged), "all")
 	if err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[T]{}, err
 	}
 	next, err := nextOf(got, order, o.limit, after)
 	if err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[T]{}, err
 	}
 	if int64(len(got.rows)) > o.limit {
 		got.rows = got.rows[:o.limit]
 	}
 	rows, err := q.read(got)
 	if err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[T]{}, err
 	}
 	if next == nil {
-		return Page[T]{Rows: rows}, nil
+		return tinystore.Page[T]{Items: rows}, nil
 	}
-	return Page[T]{rows, cursorText(*next, digest)}, nil
+	return tinystore.Page[T]{Items: rows, Next: cursorText(*next, digest)}, nil
 }
 
 // cursor is where a page ends: its last row's order values. When the row
@@ -843,7 +840,7 @@ func (q *Query[T]) Delete(ctx context.Context, opts ...EditOption) (Result, erro
 		if ifVersion != nil {
 			return Result{}, q.refusal("IfVersion on a delete is a mark's: open the table with a deleted column")
 		}
-		return q.deleteForGood(ctx, q.parts.conditions)
+		return q.deleteForGood(ctx)
 	}
 	mark := assigned{texts: []string{mustIdent(q.parts.deleted) + " = ?"}, now: q.parts.unit}
 	return q.edit(ctx, mark, seesLive, ifVersion)
@@ -888,13 +885,13 @@ func (q *Query[T]) Purge(ctx context.Context) (Result, error) {
 	if q.parts.sees == seesLive {
 		return Result{}, q.refusal("a purge deletes for good, and only what DeletedOnly or WithDeleted shows: ask one first")
 	}
-	return q.deleteForGood(ctx, withMark(q.parts.conditions, markOf(q.parts, q.parts.sees, "")))
+	return q.deleteForGood(ctx)
 }
 
-// deleteForGood deletes the rows the conditions match from the file, their
-// history with them.
-func (q *Query[T]) deleteForGood(ctx context.Context, conditions []kept) (Result, error) {
-	where := conditionsText(conditions)
+// deleteForGood deletes the rows the conditions match, of those the query
+// shows, from the file, their history with them.
+func (q *Query[T]) deleteForGood(ctx context.Context) (Result, error) {
+	where := conditionsText(q.parts.keptTo(q.parts.sees))
 	statement := Piece{text: "delete from " + mustIdent(q.parts.table) + " where " + where.text, values: where.values, err: where.err}
 	return q.runner.exec(ctx, q.keeping(statement, false))
 }
@@ -938,7 +935,7 @@ func (q *Query[T]) edit(ctx context.Context, set assigned, s sees, ifVersion *in
 		sets = append(sets, version+" = "+version+" + 1")
 	}
 	table := mustIdent(q.parts.table)
-	named := withMark(q.parts.conditions, markOf(q.parts, s, ""))
+	named := q.parts.keptTo(s)
 	updating := func(conditions []kept) Piece {
 		where := conditionsText(conditions)
 		text := "update " + table + " set " + strings.Join(sets, ", ") + " where " + where.text
@@ -998,14 +995,6 @@ func (q *Query[T]) refusal(why string) error {
 	return core.Errorf(core.Invalid, "%s: table %s: %s", q.runner.describeIt(), q.parts.table, why)
 }
 
-// withMark is a query's conditions, and the deleted column's condition last.
-func withMark(conditions []kept, mark *kept) []kept {
-	if mark == nil {
-		return conditions
-	}
-	return append(append([]kept{}, conditions...), *mark)
-}
-
 // markOf is the condition that shows the rows s asks for of a table with a
 // deleted column, its column named by owner, a read's alias; nil on a table
 // without one, or for every row.
@@ -1034,17 +1023,14 @@ func (q *Query[T]) refuseEveryRow(what string) error {
 		some = some || each.piece.text != "1"
 	}
 	if !some {
-		return core.Errorf(core.Invalid, "%s without a condition: every row is said in SQL, delete from ...", what)
+		return core.Mistake(core.ReasonSqlNoCondition, "%s without a condition", what)
 	}
 	if len(q.parts.joins) > 0 {
 		return core.Errorf(core.Invalid, "%s of a join: write it in SQL", what)
 	}
 	// SQLite's update and delete take none of these: Limit(10).Delete(ctx)
 	// would delete every row the conditions match.
-	p := q.parts
-	shaped := p.limit != nil || p.offset != nil || len(p.order) > 0 || len(p.groups) > 0 ||
-		len(p.having) > 0 || p.selected != nil || len(p.includes) > 0
-	if shaped {
+	if q.parts.isShaped() {
 		return core.Errorf(core.Invalid, "%s with a limit, offset, order, group, select or include: narrow it by conditions, or write it in SQL", what)
 	}
 	return nil
@@ -1394,17 +1380,16 @@ func render(p parts) Piece {
 	if p.err != nil {
 		return Piece{err: p.err}
 	}
-	source := sourceText(p)
 	columns := columnsText(p)
 	if columns.err != nil {
 		return columns
 	}
-	text := "select " + columns.text + " from " + source
-	values := columns.values
-	for _, join := range p.joins {
-		text += " " + join.text
-		values = append(values, join.values...)
+	sources := sourcesText(p)
+	if sources.err != nil {
+		return sources
 	}
+	text := "select " + columns.text + " from " + sources.text
+	values := append(columns.values, sources.values...)
 	filters := filtersText(p)
 	if filters.err != nil {
 		return filters
@@ -1415,13 +1400,31 @@ func render(p parts) Piece {
 	return Piece{text: text, values: values}
 }
 
-// sourceText is the table a query reads, as its alias names it.
-func sourceText(p parts) string {
-	source := mustIdent(p.table)
-	if p.alias != "" {
-		source += " as " + mustIdent(p.alias)
+// namesItsTable is whether a read names its own table's columns by an owner:
+// under an alias, or beside a join's of the same names.
+func (p parts) namesItsTable() bool { return p.alias != "" || len(p.joins) > 0 }
+
+// sourcesText is what a query reads: its table, as its alias names it, and
+// the tables it joins.
+func sourcesText(p parts) Piece {
+	var rule []kept
+	if p.rule != nil && p.namesItsTable() {
+		rule = []kept{*p.rule}
 	}
-	return source
+	source := sourceOf(p, rule)
+	if source.err != nil {
+		return source
+	}
+	text, values := source.text, append([]any{}, source.values...)
+	for _, each := range p.joins {
+		joined := sourceOf(each.table, each.table.shown(each.table.sees))
+		if joined.err != nil {
+			return joined
+		}
+		text += " " + each.kind + " " + joined.text + " on " + each.on.text
+		values = append(append(values, joined.values...), each.on.values...)
+	}
+	return Piece{text: text, values: values}
 }
 
 // columnsText is what a query selects: the columns it chose or its table's
@@ -1434,11 +1437,7 @@ func columnsText(p parts) Piece {
 		columns = p.selected.text
 		values = append(values, p.selected.values...)
 	case len(p.joins) > 0 || len(p.includes) > 0:
-		name := p.alias
-		if name == "" {
-			name = p.table
-		}
-		columns = mustIdent(name) + ".*"
+		columns = mustIdent(p.readName()) + ".*"
 	}
 	for _, each := range p.includes {
 		listed := includedText(each)
@@ -1455,12 +1454,14 @@ func columnsText(p parts) Piece {
 func filtersText(p parts) Piece {
 	var text string
 	var values []any
-	// a join's columns of the same name would make the bare deleted column ambiguous
-	owner := p.alias
-	if owner == "" && len(p.joins) > 0 {
-		owner = p.table
+	conditions := p.keptTo(p.sees)
+	if p.namesItsTable() {
+		// a join's columns of the same name would make the bare column ambiguous
+		conditions = append([]kept{}, p.conditions...)
+		if mark := markOf(p, p.sees, p.readName()); mark != nil {
+			conditions = append(conditions, *mark)
+		}
 	}
-	conditions := withMark(p.conditions, markOf(p, p.sees, owner))
 	if len(conditions) > 0 {
 		where := conditionsText(conditions)
 		if where.err != nil {
@@ -1654,7 +1655,7 @@ func cursorText(at cursor, digest string) string {
 }
 
 func cursorOf(text, digest string) (cursor, error) {
-	notOne := core.Errorf(core.Invalid, "a cursor that is not one: pass the Next of a page")
+	notOne := core.Mistake(core.ReasonPageWrongCursor, "a cursor that is not one")
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(text, "="))
 	var read struct {
 		Q string          `json:"q"`
@@ -1667,7 +1668,7 @@ func cursorOf(text, digest string) (cursor, error) {
 		return cursor{}, notOne
 	}
 	if read.Q != digest || read.V == nil {
-		return cursor{}, core.Errorf(core.Invalid, "a cursor of another query: a page's Next reads only the query that made it")
+		return cursor{}, core.Mistake(core.ReasonPageWrongCursor, "a cursor of another query")
 	}
 	var given int64
 	if read.G != nil {
@@ -1688,7 +1689,7 @@ func cursorValuesOf(items []any) ([]any, error) {
 			if r, ok := item["r"]; ok {
 				f, err := strconv.ParseFloat(fmt.Sprint(r), 64)
 				if err != nil {
-					return nil, core.Errorf(core.Invalid, "a cursor that is not one: pass the Next of a page")
+					return nil, core.Mistake(core.ReasonPageWrongCursor, "a cursor that is not one")
 				}
 				out[i] = f
 				continue
@@ -1840,9 +1841,16 @@ func (t *Table[T]) upsert(ctx context.Context, rows []any, want string, opts []U
 	}
 	text := insert.text + " on conflict (" + strings.Join(keys, ", ") + ") do update set " + strings.Join(sets, ", ")
 	values := insert.values
+	// in an upsert's update, a column is the row's that holds the key
+	var conditions []kept
 	if o.where != nil {
-		// in an upsert's update, a column is the row's that holds the key
-		condition := checked(o.where.condition())
+		conditions = append(conditions, oneOf(o.where))
+	}
+	if t.parts.rule != nil {
+		conditions = append(conditions, *t.parts.rule)
+	}
+	if len(conditions) > 0 {
+		condition := conditionsText(conditions)
 		if condition.err != nil {
 			return Result{}, condition.err
 		}
@@ -1890,8 +1898,8 @@ func (t *Table[T]) History(ctx context.Context, key ...any) ([]Past[T], error) {
 	for i, column := range columns {
 		row[i] = wholeIdent(column) + " = ?"
 	}
-	text := "select * from " + wholeIdent(history.History) + " where " + strings.Join(row, " and ") + " order by " + wholeIdent(history.Version) + " desc"
-	got, err := t.runner.rows(ctx, Piece{text: text, values: values}, "all")
+	named := Piece{text: strings.Join(row, " and "), values: values}
+	got, err := t.runner.rows(ctx, pastOf(t.parts, history, named), "all")
 	if err != nil {
 		return nil, err
 	}

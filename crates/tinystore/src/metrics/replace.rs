@@ -59,7 +59,7 @@ use crate::compress::frame::Zstd;
 use crate::memory::PATIENCE;
 use crate::sqlite::{Tx, sql_error};
 use crate::sync::lock;
-use crate::{Error, ErrorKind, Reservation, Result, unix_millis};
+use crate::{Error, ErrorKind, Reservation, Result, reasons, unix_millis};
 
 /// What a replace holds of the store's memory for each sample it decodes,
 /// beside the bytes it copied, as a read does.
@@ -286,11 +286,11 @@ fn within_keep(stretch: Stretch, keep: Duration, now: i64) -> Result<()> {
     let (cutoff, horizon) = (now.saturating_sub(millis(keep)), now.saturating_add(millis(AHEAD)));
     if stretch.from < cutoff {
         let why = format!("a range from {}, older than its name keeps", rfc3339(stretch.from));
-        return Err(Error::new(ErrorKind::TooOld, why));
+        return Err(reasons::TIME_TOO_OLD.error(why));
     }
     if stretch.to - 1 > horizon {
         let why = format!("a range to {}, more than ten minutes ahead of the store's clock", rfc3339(stretch.to));
-        return Err(Error::new(ErrorKind::TooNew, why));
+        return Err(reasons::TIME_TOO_NEW.error(why));
     }
     Ok(())
 }

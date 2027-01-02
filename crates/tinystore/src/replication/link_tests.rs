@@ -364,6 +364,17 @@ fn a_write_on_a_copy_two_links_away_commits_at_its_home_and_reads_back_at_once()
     .unwrap();
     let count: i64 = home_db.scalar(crate::sql!("select count(*) from notes")).unwrap();
     assert_eq!(count, 3);
+    let undo = home_db.tx(|tx| -> crate::Result<String> {
+        let undo = tx.undoable(Duration::from_secs(60))?;
+        tx.exec("delete from notes where body in ('a', 'b')")?;
+        Ok(undo)
+    });
+    let undo = undo.unwrap();
+    home_db.exec("insert into notes (id, body) values (30, 'b')").unwrap(); // its unique value is taken
+    let back = db.undo(&undo).unwrap();
+    assert_eq!((back.undone, back.skipped.len(), back.redo.is_some()), (1, 1, true), "{back:?}");
+    assert_eq!(db.scalar::<i64>("select count(*) from notes where body = 'a'").unwrap(), 1, "the copy holds it");
+    assert_eq!(db.undo_if_unchanged("never").unwrap_err().kind(), crate::ErrorKind::NotFound);
     home_db.queue::<String>("indexing").open().unwrap();
     caught_up(&home, &far, &["sql/app.db"]);
     let indexing = db.queue::<String>("indexing").open().unwrap();
@@ -373,6 +384,43 @@ fn a_write_on_a_copy_two_links_away_commits_at_its_home_and_reads_back_at_once()
     caught_up(&home, &far, &["kv.db", "sql/app.db"]);
     far.close().unwrap();
     between.close().unwrap();
+    home.close().unwrap();
+}
+
+// contract: SQL-75
+#[test]
+fn a_log_on_a_copy_is_written_at_its_home_and_followed_on_the_copy() {
+    use crate::sql::{TableTailed, Tailed};
+    let (home_dir, copy_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (home, address) = serving(home_dir.path());
+    let migrations = [("0001_notes.sql", "create table notes (id integer primary key, body text)")];
+    let home_db = home.database("app").migrations(migrations).open().unwrap();
+    let copy = node_with(copy_dir.path(), Node { from: vec![address], ..Node::default() });
+    let db = copy.database("app").migrations(migrations).open().unwrap();
+    let (edits, notes) = (db.log::<i64>("edits").open().unwrap(), db.changes("notes").open().unwrap());
+    let mut tail = edits.tail(7, 0).unwrap();
+    assert_eq!(edits.append(7, &1).unwrap(), 1);
+    assert_eq!(edits.append_if_seq(7, &1, 0).unwrap_err().kind(), crate::ErrorKind::Conflict);
+    assert_eq!(home_db.log::<i64>("edits").open().unwrap().append(7, &2).unwrap(), 2);
+    for expected in [1, 2] {
+        let next = tail.next_within(WITHIN).unwrap();
+        assert!(matches!(next, Some(Tailed::Entry(entry)) if entry.value == expected), "{expected}");
+    }
+    let sum = |state: Option<i64>, entries: Vec<crate::sql::Entry<i64>>| -> crate::Result<i64> {
+        Ok(state.unwrap_or(0) + entries.iter().map(|entry| entry.value).sum::<i64>())
+    };
+    assert_eq!(edits.compact(7, sum).unwrap().state, Some(3));
+    assert_eq!(edits.list(7, 10, 0).unwrap().reset.unwrap().state, Some(3), "read on the copy");
+    assert!(edits.list(7, 10, 9).unwrap().reset.is_none(), "a number the copy may not hold yet");
+
+    let mut changes = notes.tail(0).unwrap();
+    home_db.exec("insert into notes values (1, 'a')").unwrap();
+    let change = changes.next_within(WITHIN).unwrap();
+    assert!(matches!(change, Some(TableTailed::Change(change)) if change.key.get::<i64>().unwrap() == 1));
+    assert!(edits.delete(7).unwrap(), "at the home, and read on the copy");
+    assert_eq!(edits.list(7, 10, 0).unwrap().reset.unwrap().state, None);
+    assert!(db.drop_log("edits").unwrap());
+    copy.close().unwrap();
     home.close().unwrap();
 }
 
@@ -996,6 +1044,41 @@ fn a_copy_s_rate_limits_and_quotas_are_decided_at_their_home() {
     home.close().unwrap();
 }
 
+// contract: KV-22, KV-23, KV-24
+#[test]
+fn a_copy_s_pauses_charges_and_calendar_windows_are_its_home_s() {
+    let (home_dir, copy_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (home, address) = serving(home_dir.path());
+    home.bucket::<String>("warm").open().unwrap().set("up", &"kv.db made".to_owned()).unwrap();
+    let copy = node_with(copy_dir.path(), Node { from: vec![address], ..Node::default() });
+
+    let hour = Duration::from_secs(3600);
+    let limit = copy.rate_limit("remote").rate(20, Duration::from_secs(1)).open().unwrap();
+    let home_limit = home.rate_limit("remote").rate(20, Duration::from_secs(1)).open().unwrap();
+    let until = std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+    limit.pause("account-1", until).unwrap();
+    for answer in [limit.peek("account-1"), limit.allow("account-1"), home_limit.allow("account-1")] {
+        let answer = answer.unwrap();
+        assert_eq!((answer.ok, answer.retry_at), (false, Some(until)), "on every node");
+    }
+    limit.reset("account-1").unwrap();
+    assert!(home_limit.allow("account-1").unwrap().ok);
+    home_limit.pause("account-1", hour).unwrap();
+    assert!(!limit.allow("account-1").unwrap().ok);
+
+    let tokens = |store: &Store| {
+        let quota = store.quota("tokens").window("hour", 1000, hour);
+        quota.calendar("monthly", 20_000, crate::Calendar::Month, "Europe/Moscow").open().unwrap()
+    };
+    let charged = tokens(&copy).charge("team-1", 1200).unwrap();
+    assert!(!charged.ok);
+    assert_eq!(charged.window("monthly").unwrap().used, 1200);
+    assert_eq!(tokens(&home).peek("team-1").unwrap(), charged, "counted at the home, in the zone's month");
+    assert!(!tokens(&copy).allow("team-1").unwrap().ok);
+    copy.close().unwrap();
+    home.close().unwrap();
+}
+
 // contract: REPL-06
 #[test]
 fn a_bucket_and_a_queue_kept_in_a_database_s_file_pass_a_copy_s_writes_to_its_home() {
@@ -1049,6 +1132,39 @@ fn a_schedule_a_copy_opens_is_kept_and_run_at_its_home() {
     assert_eq!(refused.kind(), crate::ErrorKind::Unavailable, "a copy's worker takes no job: {refused}");
     assert!(report.cancel().unwrap());
     assert!(home_report.get().unwrap().is_none(), "the cancel reached its home");
+    copy.close().unwrap();
+    home.close().unwrap();
+}
+
+// contract: JOB-29, JOB-32, JOB-33
+#[test]
+fn an_answer_and_a_settlement_on_a_copy_reach_the_job_at_its_home() {
+    use crate::jobs::{Found, Run, State};
+    let (home_dir, copy_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (home, address) = serving(home_dir.path());
+    let day = Duration::from_secs(86_400);
+    let refunds = home.queue::<i64>("refunds").open().unwrap();
+    refunds.id("asks").add(&1).unwrap();
+    refunds.id("lost").add(&2).unwrap();
+    let work = |cents: i64, run: &Run| match cents {
+        1 => run.wait_for::<bool>("approval", day).and_then(|told| run.done_with(&told)),
+        _ => Err(crate::Error::internal("socket closed")),
+    };
+    refunds.check_unknown().run_due(work).unwrap();
+    let copy = node_with(copy_dir.path(), Node { from: vec![address], ..Node::default() });
+    let on_copy = copy.queue::<i64>("refunds").open().unwrap();
+    assert!(on_copy.answer("asks", "approval", &true).unwrap());
+    assert!(!on_copy.answer("asks", "approval", &false).unwrap(), "the first answer counts on every node");
+    assert!(on_copy.settle("lost", Found::done(42).unwrap()).unwrap());
+    let kept = on_copy.get("lost").unwrap().expect("a result is kept where no queue says for how long");
+    assert_eq!((kept.state, kept.result), (State::Done, Some(serde_json::json!(42))));
+    refunds.check_unknown().run_due(work).unwrap();
+    for (id, result) in [("asks", serde_json::json!(true)), ("lost", serde_json::json!(42))] {
+        let job = refunds.get(id).unwrap().unwrap();
+        assert_eq!((job.state, job.result), (State::Done, Some(result)), "{id}");
+    }
+    let gone = on_copy.answer("none", "approval", &true).unwrap_err();
+    assert_eq!(gone.kind(), crate::ErrorKind::NotFound, "{gone}");
     copy.close().unwrap();
     home.close().unwrap();
 }

@@ -187,7 +187,7 @@ impl Reading<'_> {
 /// the writer's to say. Nor does it open a stream the store does not hold.
 fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: RecordsOpen, read_only: bool) -> Answered {
     if asked.keep.is_some() && read_only {
-        return Err(Failure::permission("a read connection gives a stream no keep"));
+        return Err(Failure::read_only("a read connection gives a stream no keep"));
     }
     if read_only {
         // the database's handle is checked, and its stream is the store's
@@ -283,7 +283,7 @@ fn new_event(place: usize, asked: RecordsNewEvent) -> Result<NewEvent, Failure> 
 
 fn list(reading: &Reading<'_>, asked: &RecordsQuery) -> Answered {
     let page = query(reading, asked)?.page()?;
-    Ok(RecordsPage { events: page.events.into_iter().map(event_of).collect(), next: page.next }.encode())
+    Ok(RecordsPage { events: page.items.into_iter().map(event_of).collect(), next: page.next }.encode())
 }
 
 fn count(reading: &Reading<'_>, asked: &RecordsQuery) -> Answered {

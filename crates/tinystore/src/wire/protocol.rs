@@ -191,6 +191,8 @@ pub(crate) struct BlobsOpen {
     pub(crate) max_folder_size: Option<u64>,
     /// Keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set.
     pub(crate) s3: Option<BlobsS3>,
+    /// How many getOrCreates of the set run their function at once for this handle, every client's counted.
+    pub(crate) builds: Option<BlobsBuilds>,
 }
 
 #[cfg(feature = "blobs")]
@@ -211,6 +213,7 @@ impl Message for BlobsOpen {
                 7 => message.when_full = Some(codec::str(r, "whenFull")?),
                 8 => message.max_folder_size = Some(codec::uint(r, "maxFolderSize")?),
                 9 => message.s3 = Some(BlobsS3::read(r)?),
+                10 => message.builds = Some(BlobsBuilds::read(r)?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -255,6 +258,10 @@ impl Message for BlobsOpen {
             map.field(out, 9);
             codec::write_message(out, s3);
         }
+        if let Some(builds) = &self.builds {
+            map.field(out, 10);
+            codec::write_message(out, builds);
+        }
         map.close(out);
     }
 
@@ -269,6 +276,7 @@ impl Message for BlobsOpen {
             + self.when_full.as_ref().map_or(0, |when_full| 1 + 5 + when_full.len())
             + self.max_folder_size.map_or(0, |_| 10)
             + self.s3.as_ref().map_or(0, |s3| 1 + s3.size())
+            + self.builds.as_ref().map_or(0, |builds| 1 + builds.size())
     }
 
     fn is_zero(&self) -> bool {
@@ -281,6 +289,61 @@ impl Message for BlobsOpen {
             && self.when_full.is_none()
             && self.max_folder_size.is_none()
             && self.s3.is_none()
+            && self.builds.is_none()
+    }
+}
+
+/// The bound of a set's builds: a getOrCreate past it waits for its turn, and
+/// one past maxWaiting fails limit at once. One that waits for another's run of
+/// its path is no build.
+#[cfg(feature = "blobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlobsBuilds {
+    /// One at least.
+    pub(crate) concurrency: u64,
+    /// Any number when absent.
+    pub(crate) max_waiting: Option<u64>,
+}
+
+#[cfg(feature = "blobs")]
+impl Message for BlobsBuilds {
+    const NAME: &'static str = "blobs.Builds";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.concurrency = codec::uint(r, "concurrency")?,
+                2 => message.max_waiting = Some(codec::uint(r, "maxWaiting")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.concurrency != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.concurrency);
+        }
+        if let Some(max_waiting) = &self.max_waiting {
+            map.field(out, 2);
+            codec::write_uint(out, max_waiting);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + self.max_waiting.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.concurrency == 0
+            && self.max_waiting.is_none()
     }
 }
 
@@ -302,6 +365,8 @@ pub(crate) struct BlobsS3 {
     pub(crate) keep: Option<u64>,
     /// Takes the prefix over from the store that wrote it first.
     pub(crate) adopt: bool,
+    /// Path, https://host/bucket/key, or virtual, https://bucket.host/key; path when absent.
+    pub(crate) addressing: Option<String>,
 }
 
 #[cfg(feature = "blobs")]
@@ -321,6 +386,7 @@ impl Message for BlobsS3 {
                 6 => message.secret_key = codec::str(r, "secretKey")?,
                 7 => message.keep = Some(codec::uint(r, "keep")?),
                 8 => message.adopt = codec::bool(r, "adopt")?,
+                9 => message.addressing = Some(codec::str(r, "addressing")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -361,6 +427,10 @@ impl Message for BlobsS3 {
             map.field(out, 8);
             codec::write_bool(out, &self.adopt);
         }
+        if let Some(addressing) = &self.addressing {
+            map.field(out, 9);
+            codec::write_str(out, addressing);
+        }
         map.close(out);
     }
 
@@ -374,6 +444,7 @@ impl Message for BlobsS3 {
             + 1 + 5 + self.secret_key.len()
             + self.keep.map_or(0, |_| 10)
             + 2
+            + self.addressing.as_ref().map_or(0, |addressing| 1 + 5 + addressing.len())
     }
 
     fn is_zero(&self) -> bool {
@@ -385,6 +456,7 @@ impl Message for BlobsS3 {
             && self.secret_key.is_empty()
             && self.keep.is_none()
             && !self.adopt
+            && self.addressing.is_none()
     }
 }
 
@@ -564,6 +636,8 @@ pub(crate) struct BlobsWrite {
     pub(crate) fill: Option<u64>,
     /// The id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill.
     pub(crate) slot: Option<u64>,
+    /// Beside fill, a put's alone: the bytes go to the getOrCreates that waited for the run, as it ends, and are written nowhere; info is what they carry.
+    pub(crate) uncached: bool,
 }
 
 #[cfg(feature = "blobs")]
@@ -587,6 +661,7 @@ impl Message for BlobsWrite {
                 10 => message.bytes = codec::bin(r, "bytes")?,
                 11 => message.fill = Some(codec::uint(r, "fill")?),
                 12 => message.slot = Some(codec::uint(r, "slot")?),
+                13 => message.uncached = codec::bool(r, "uncached")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -643,6 +718,10 @@ impl Message for BlobsWrite {
             map.field(out, 12);
             codec::write_uint(out, slot);
         }
+        if self.uncached {
+            map.field(out, 13);
+            codec::write_bool(out, &self.uncached);
+        }
         map.close(out);
     }
 
@@ -660,6 +739,7 @@ impl Message for BlobsWrite {
             + 1 + 5 + self.bytes.len()
             + self.fill.map_or(0, |_| 10)
             + self.slot.map_or(0, |_| 10)
+            + 2
     }
 
     fn is_zero(&self) -> bool {
@@ -675,6 +755,7 @@ impl Message for BlobsWrite {
             && self.bytes.is_empty()
             && self.fill.is_none()
             && self.slot.is_none()
+            && !self.uncached
     }
 }
 
@@ -2383,8 +2464,14 @@ pub(crate) struct BlobsClaim {
     pub(crate) handle: u64,
     pub(crate) folder: Vec<String>,
     pub(crate) path: String,
-    /// How long the server renews the claim while the run goes; 10 minutes when absent. Milliseconds.
+    /// How long the run holds the path; 10 minutes when absent. Milliseconds.
     pub(crate) timeout: Option<u64>,
+    /// The JSON the file is made from: a file made from another, or from nothing the server knows, is made again.
+    pub(crate) input: Option<Vec<u8>>,
+    /// Answers a file made from another input at once, stale; never without input.
+    pub(crate) serve_stale: bool,
+    /// How long the run's failure answers the getOrCreates of its input, which build nothing until then. Milliseconds.
+    pub(crate) backoff: Option<u64>,
 }
 
 #[cfg(feature = "blobs")]
@@ -2400,6 +2487,9 @@ impl Message for BlobsClaim {
                 2 => message.folder = codec::list(r, "folder", codec::str)?,
                 3 => message.path = codec::str(r, "path")?,
                 4 => message.timeout = Some(codec::uint(r, "timeout")?),
+                5 => message.input = Some(codec::bin(r, "input")?),
+                6 => message.serve_stale = codec::bool(r, "serveStale")?,
+                7 => message.backoff = Some(codec::uint(r, "backoff")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -2424,6 +2514,18 @@ impl Message for BlobsClaim {
             map.field(out, 4);
             codec::write_uint(out, timeout);
         }
+        if let Some(input) = &self.input {
+            map.field(out, 5);
+            codec::write_bin(out, input);
+        }
+        if self.serve_stale {
+            map.field(out, 6);
+            codec::write_bool(out, &self.serve_stale);
+        }
+        if let Some(backoff) = &self.backoff {
+            map.field(out, 7);
+            codec::write_uint(out, backoff);
+        }
         map.close(out);
     }
 
@@ -2433,6 +2535,9 @@ impl Message for BlobsClaim {
             + 1 + codec::list_size(&self.folder, |item| 5 + item.len())
             + 1 + 5 + self.path.len()
             + self.timeout.map_or(0, |_| 10)
+            + self.input.as_ref().map_or(0, |input| 1 + 5 + input.len())
+            + 2
+            + self.backoff.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -2440,6 +2545,9 @@ impl Message for BlobsClaim {
             && self.folder.is_empty()
             && self.path.is_empty()
             && self.timeout.is_none()
+            && self.input.is_none()
+            && !self.serve_stale
+            && self.backoff.is_none()
     }
 }
 
@@ -2456,6 +2564,10 @@ pub(crate) struct BlobsFilled {
     pub(crate) info: Option<BlobsInfo>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) failure: Option<Failure>,
+    /// The file was made from another input, and a new one is to be made.
+    pub(crate) stale: bool,
+    /// The client makes the new one in the background.
+    pub(crate) refresh: bool,
 }
 
 #[cfg(feature = "blobs")]
@@ -2470,6 +2582,8 @@ impl Message for BlobsFilled {
                 1 => message.info = Some(BlobsInfo::read(r)?),
                 2 => message.bytes = codec::bin(r, "bytes")?,
                 3 => message.failure = Some(Failure::read(r)?),
+                4 => message.stale = codec::bool(r, "stale")?,
+                5 => message.refresh = codec::bool(r, "refresh")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -2490,6 +2604,14 @@ impl Message for BlobsFilled {
             map.field(out, 3);
             codec::write_message(out, failure);
         }
+        if self.stale {
+            map.field(out, 4);
+            codec::write_bool(out, &self.stale);
+        }
+        if self.refresh {
+            map.field(out, 5);
+            codec::write_bool(out, &self.refresh);
+        }
         map.close(out);
     }
 
@@ -2498,12 +2620,16 @@ impl Message for BlobsFilled {
             + self.info.as_ref().map_or(0, |info| 1 + info.size())
             + 1 + 5 + self.bytes.len()
             + self.failure.as_ref().map_or(0, |failure| 1 + failure.size())
+            + 2
+            + 2
     }
 
     fn is_zero(&self) -> bool {
         self.info.is_none()
             && self.bytes.is_empty()
             && self.failure.is_none()
+            && !self.stale
+            && !self.refresh
     }
 }
 
@@ -4251,6 +4377,12 @@ pub(crate) struct JobsQueueOpen {
     pub(crate) dedupe_calendar: Option<JobsCalendar>,
     /// Hours in which the queue's jobs do not run.
     pub(crate) quiet: Option<JobsQuiet>,
+    /// A queue's handle, one kept in the same file: a job that failed for good is added to it, in that commit.
+    pub(crate) failed_to: Option<u64>,
+    /// How long a done job with an id is kept to be read, its id free: when absent an hour with a result, not at all without; 0 not at all. Milliseconds.
+    pub(crate) keep_done: Option<u64>,
+    /// How long a run is kept, for jobs.runs: not at all when absent. Milliseconds.
+    pub(crate) keep_runs: Option<u64>,
 }
 
 #[cfg(feature = "jobs")]
@@ -4275,6 +4407,9 @@ impl Message for JobsQueueOpen {
                 11 => message.group_rate = Some(JobsRate::read(r)?),
                 12 => message.dedupe_calendar = Some(JobsCalendar::read(r)?),
                 13 => message.quiet = Some(JobsQuiet::read(r)?),
+                14 => message.failed_to = Some(codec::uint(r, "failedTo")?),
+                15 => message.keep_done = Some(codec::uint(r, "keepDone")?),
+                16 => message.keep_runs = Some(codec::uint(r, "keepRuns")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -4335,6 +4470,18 @@ impl Message for JobsQueueOpen {
             map.field(out, 13);
             codec::write_message(out, quiet);
         }
+        if let Some(failed_to) = &self.failed_to {
+            map.field(out, 14);
+            codec::write_uint(out, failed_to);
+        }
+        if let Some(keep_done) = &self.keep_done {
+            map.field(out, 15);
+            codec::write_uint(out, keep_done);
+        }
+        if let Some(keep_runs) = &self.keep_runs {
+            map.field(out, 16);
+            codec::write_uint(out, keep_runs);
+        }
         map.close(out);
     }
 
@@ -4353,6 +4500,9 @@ impl Message for JobsQueueOpen {
             + self.group_rate.as_ref().map_or(0, |group_rate| 1 + group_rate.size())
             + self.dedupe_calendar.as_ref().map_or(0, |dedupe_calendar| 1 + dedupe_calendar.size())
             + self.quiet.as_ref().map_or(0, |quiet| 1 + quiet.size())
+            + self.failed_to.map_or(0, |_| 10)
+            + self.keep_done.map_or(0, |_| 10)
+            + self.keep_runs.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -4369,6 +4519,9 @@ impl Message for JobsQueueOpen {
             && self.group_rate.is_none()
             && self.dedupe_calendar.is_none()
             && self.quiet.is_none()
+            && self.failed_to.is_none()
+            && self.keep_done.is_none()
+            && self.keep_runs.is_none()
     }
 }
 
@@ -4388,6 +4541,8 @@ pub(crate) struct JobsScheduleOpen {
     pub(crate) backoff: Option<JobsBackoff>,
     /// Milliseconds.
     pub(crate) timeout: Option<u64>,
+    /// How long a run is kept, for jobs.runs: not at all when absent. Milliseconds.
+    pub(crate) keep_runs: Option<u64>,
 }
 
 #[cfg(feature = "jobs")]
@@ -4406,6 +4561,7 @@ impl Message for JobsScheduleOpen {
                 5 => message.attempts = Some(codec::uint(r, "attempts")?),
                 6 => message.backoff = Some(JobsBackoff::read(r)?),
                 7 => message.timeout = Some(codec::uint(r, "timeout")?),
+                8 => message.keep_runs = Some(codec::uint(r, "keepRuns")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -4442,6 +4598,10 @@ impl Message for JobsScheduleOpen {
             map.field(out, 7);
             codec::write_uint(out, timeout);
         }
+        if let Some(keep_runs) = &self.keep_runs {
+            map.field(out, 8);
+            codec::write_uint(out, keep_runs);
+        }
         map.close(out);
     }
 
@@ -4454,6 +4614,7 @@ impl Message for JobsScheduleOpen {
             + self.attempts.map_or(0, |_| 10)
             + self.backoff.as_ref().map_or(0, |backoff| 1 + backoff.size())
             + self.timeout.map_or(0, |_| 10)
+            + self.keep_runs.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -4464,6 +4625,7 @@ impl Message for JobsScheduleOpen {
             && self.attempts.is_none()
             && self.backoff.is_none()
             && self.timeout.is_none()
+            && self.keep_runs.is_none()
     }
 }
 
@@ -5076,9 +5238,9 @@ pub(crate) struct JobsJob {
     pub(crate) found: bool,
     pub(crate) id: Option<String>,
     pub(crate) value: Option<String>,
-    /// Scheduled, waiting, running, done, failed or cancelled.
+    /// Scheduled, waiting, running, blocked, unknown, done, failed or cancelled.
     pub(crate) state: String,
-    /// When it runs next; for one done or failed, when its last run was for. Unix milliseconds.
+    /// When it runs next; for one done or failed, when its last run was for; for one blocked, when its wait is over. Unix milliseconds.
     pub(crate) at: Option<i64>,
     pub(crate) attempt: u64,
     /// The jobs that run before a waiting one: exactly up to 10,000.
@@ -5100,6 +5262,14 @@ pub(crate) struct JobsJob {
     pub(crate) expires_at: Option<i64>,
     /// Ahead stopped counting at 10,000, more being there.
     pub(crate) ahead_at_least: bool,
+    /// What a done job's last run answered.
+    pub(crate) result: Option<String>,
+    /// The name of the answer a blocked job waits for.
+    pub(crate) waits_for: Option<String>,
+    /// The last run of a job that repeats that went well. Unix milliseconds.
+    pub(crate) success_started_at: Option<i64>,
+    /// Unix milliseconds.
+    pub(crate) success_ended_at: Option<i64>,
 }
 
 #[cfg(feature = "jobs")]
@@ -5128,6 +5298,10 @@ impl Message for JobsJob {
                 15 => message.failure = Some(Failure::read(r)?),
                 16 => message.expires_at = Some(codec::int(r, "expiresAt")?),
                 17 => message.ahead_at_least = codec::bool(r, "aheadAtLeast")?,
+                18 => message.result = Some(codec::str(r, "result")?),
+                19 => message.waits_for = Some(codec::str(r, "waitsFor")?),
+                20 => message.success_started_at = Some(codec::int(r, "successStartedAt")?),
+                21 => message.success_ended_at = Some(codec::int(r, "successEndedAt")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -5204,6 +5378,22 @@ impl Message for JobsJob {
             map.field(out, 17);
             codec::write_bool(out, &self.ahead_at_least);
         }
+        if let Some(result) = &self.result {
+            map.field(out, 18);
+            codec::write_str(out, result);
+        }
+        if let Some(waits_for) = &self.waits_for {
+            map.field(out, 19);
+            codec::write_str(out, waits_for);
+        }
+        if let Some(success_started_at) = &self.success_started_at {
+            map.field(out, 20);
+            codec::write_int(out, success_started_at);
+        }
+        if let Some(success_ended_at) = &self.success_ended_at {
+            map.field(out, 21);
+            codec::write_int(out, success_ended_at);
+        }
         map.close(out);
     }
 
@@ -5226,6 +5416,10 @@ impl Message for JobsJob {
             + self.failure.as_ref().map_or(0, |failure| 1 + failure.size())
             + self.expires_at.map_or(0, |_| 10)
             + 2
+            + self.result.as_ref().map_or(0, |result| 1 + 5 + result.len())
+            + self.waits_for.as_ref().map_or(0, |waits_for| 1 + 5 + waits_for.len())
+            + self.success_started_at.map_or(0, |_| 10)
+            + self.success_ended_at.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -5246,6 +5440,10 @@ impl Message for JobsJob {
             && self.failure.is_none()
             && self.expires_at.is_none()
             && !self.ahead_at_least
+            && self.result.is_none()
+            && self.waits_for.is_none()
+            && self.success_started_at.is_none()
+            && self.success_ended_at.is_none()
     }
 }
 
@@ -5258,7 +5456,7 @@ impl Message for JobsJob {
 pub(crate) struct JobsList {
     pub(crate) handle: u64,
     pub(crate) prefix: Option<String>,
-    /// Scheduled, waiting, running or failed.
+    /// Scheduled, waiting, running, blocked, unknown, done or failed.
     pub(crate) state: Option<String>,
     /// The page before's next.
     pub(crate) after: Option<String>,
@@ -5399,6 +5597,10 @@ pub(crate) struct JobsCounts {
     pub(crate) running: u64,
     /// Kept for the queue's keep.
     pub(crate) failed: u64,
+    /// Waiting for an answer.
+    pub(crate) blocked: u64,
+    /// Ended without an answer, and not settled yet.
+    pub(crate) unknown: u64,
 }
 
 #[cfg(feature = "jobs")]
@@ -5414,6 +5616,8 @@ impl Message for JobsCounts {
                 2 => message.waiting = codec::uint(r, "waiting")?,
                 3 => message.running = codec::uint(r, "running")?,
                 4 => message.failed = codec::uint(r, "failed")?,
+                5 => message.blocked = codec::uint(r, "blocked")?,
+                6 => message.unknown = codec::uint(r, "unknown")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -5438,11 +5642,21 @@ impl Message for JobsCounts {
             map.field(out, 4);
             codec::write_uint(out, &self.failed);
         }
+        if self.blocked != 0 {
+            map.field(out, 5);
+            codec::write_uint(out, &self.blocked);
+        }
+        if self.unknown != 0 {
+            map.field(out, 6);
+            codec::write_uint(out, &self.unknown);
+        }
         map.close(out);
     }
 
     fn size(&self) -> usize {
         3
+            + 10
+            + 10
             + 10
             + 10
             + 10
@@ -5454,6 +5668,8 @@ impl Message for JobsCounts {
             && self.waiting == 0
             && self.running == 0
             && self.failed == 0
+            && self.blocked == 0
+            && self.unknown == 0
     }
 }
 
@@ -5471,6 +5687,8 @@ pub(crate) struct JobsWork {
     pub(crate) concurrency: Option<u64>,
     /// RunDue: the server ends the stream once no job is due and none is held.
     pub(crate) until_idle: bool,
+    /// A job whose last run ended without an answer: ask, its held job asks the client's check first; unknown, it is left unknown; run again when absent.
+    pub(crate) check: Option<String>,
 }
 
 #[cfg(feature = "jobs")]
@@ -5485,6 +5703,7 @@ impl Message for JobsWork {
                 1 => message.handle = codec::uint(r, "handle")?,
                 2 => message.concurrency = Some(codec::uint(r, "concurrency")?),
                 3 => message.until_idle = codec::bool(r, "untilIdle")?,
+                4 => message.check = Some(codec::str(r, "check")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -5505,6 +5724,10 @@ impl Message for JobsWork {
             map.field(out, 3);
             codec::write_bool(out, &self.until_idle);
         }
+        if let Some(check) = &self.check {
+            map.field(out, 4);
+            codec::write_str(out, check);
+        }
         map.close(out);
     }
 
@@ -5513,12 +5736,14 @@ impl Message for JobsWork {
             + 10
             + self.concurrency.map_or(0, |_| 10)
             + 2
+            + self.check.as_ref().map_or(0, |check| 1 + 5 + check.len())
     }
 
     fn is_zero(&self) -> bool {
         self.handle == 0
             && self.concurrency.is_none()
             && !self.until_idle
+            && self.check.is_none()
     }
 }
 
@@ -5537,6 +5762,12 @@ pub(crate) struct JobsHeld {
     pub(crate) attempt: u64,
     pub(crate) group: Option<String>,
     pub(crate) cancelled: bool,
+    /// A run that fails now fails its job for good.
+    pub(crate) last_attempt: bool,
+    /// Its last run ended without an answer: ask the check before the handler.
+    pub(crate) ask: bool,
+    /// With ask: no attempt is left, and the handler does not run.
+    pub(crate) spent: bool,
 }
 
 #[cfg(feature = "jobs")]
@@ -5555,6 +5786,9 @@ impl Message for JobsHeld {
                 5 => message.attempt = codec::uint(r, "attempt")?,
                 6 => message.group = Some(codec::str(r, "group")?),
                 7 => message.cancelled = codec::bool(r, "cancelled")?,
+                8 => message.last_attempt = codec::bool(r, "lastAttempt")?,
+                9 => message.ask = codec::bool(r, "ask")?,
+                10 => message.spent = codec::bool(r, "spent")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -5591,6 +5825,18 @@ impl Message for JobsHeld {
             map.field(out, 7);
             codec::write_bool(out, &self.cancelled);
         }
+        if self.last_attempt {
+            map.field(out, 8);
+            codec::write_bool(out, &self.last_attempt);
+        }
+        if self.ask {
+            map.field(out, 9);
+            codec::write_bool(out, &self.ask);
+        }
+        if self.spent {
+            map.field(out, 10);
+            codec::write_bool(out, &self.spent);
+        }
         map.close(out);
     }
 
@@ -5603,6 +5849,9 @@ impl Message for JobsHeld {
             + 10
             + self.group.as_ref().map_or(0, |group| 1 + 5 + group.len())
             + 2
+            + 2
+            + 2
+            + 2
     }
 
     fn is_zero(&self) -> bool {
@@ -5613,6 +5862,9 @@ impl Message for JobsHeld {
             && self.attempt == 0
             && self.group.is_none()
             && !self.cancelled
+            && !self.last_attempt
+            && !self.ask
+            && !self.spent
     }
 }
 
@@ -5623,7 +5875,7 @@ impl Message for JobsHeld {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct JobsAnswer {
     pub(crate) run: u64,
-    /// Done, retry, snooze, fail, back, progress or stop.
+    /// Done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop.
     pub(crate) how: String,
     /// When a retry or a snooze runs again; a retry without one waits its backoff. Unix milliseconds.
     pub(crate) at: Option<i64>,
@@ -5635,6 +5887,14 @@ pub(crate) struct JobsAnswer {
     pub(crate) delay: Option<u64>,
     /// With done, an alert's: whether its condition holds, which an alert's done says and no other's.
     pub(crate) holds: Option<bool>,
+    /// With done: what came of the job, 1 MiB at most.
+    pub(crate) result: Option<String>,
+    /// With retry: the run ended without an answer, as a throw does, and nobody knows what it did.
+    pub(crate) unanswered: bool,
+    /// With wait: the answer the job waits for.
+    pub(crate) name: Option<String>,
+    /// With wait: for how long from its first wait; without an end when absent. Milliseconds.
+    pub(crate) timeout: Option<u64>,
 }
 
 #[cfg(feature = "jobs")]
@@ -5653,6 +5913,10 @@ impl Message for JobsAnswer {
                 5 => message.progress = Some(codec::str(r, "progress")?),
                 6 => message.delay = Some(codec::uint(r, "delay")?),
                 7 => message.holds = Some(codec::bool(r, "holds")?),
+                8 => message.result = Some(codec::str(r, "result")?),
+                9 => message.unanswered = codec::bool(r, "unanswered")?,
+                10 => message.name = Some(codec::str(r, "name")?),
+                11 => message.timeout = Some(codec::uint(r, "timeout")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -5689,6 +5953,22 @@ impl Message for JobsAnswer {
             map.field(out, 7);
             codec::write_bool(out, holds);
         }
+        if let Some(result) = &self.result {
+            map.field(out, 8);
+            codec::write_str(out, result);
+        }
+        if self.unanswered {
+            map.field(out, 9);
+            codec::write_bool(out, &self.unanswered);
+        }
+        if let Some(name) = &self.name {
+            map.field(out, 10);
+            codec::write_str(out, name);
+        }
+        if let Some(timeout) = &self.timeout {
+            map.field(out, 11);
+            codec::write_uint(out, timeout);
+        }
         map.close(out);
     }
 
@@ -5701,6 +5981,10 @@ impl Message for JobsAnswer {
             + self.progress.as_ref().map_or(0, |progress| 1 + 5 + progress.len())
             + self.delay.map_or(0, |_| 10)
             + self.holds.map_or(0, |_| 2)
+            + self.result.as_ref().map_or(0, |result| 1 + 5 + result.len())
+            + 2
+            + self.name.as_ref().map_or(0, |name| 1 + 5 + name.len())
+            + self.timeout.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -5711,6 +5995,10 @@ impl Message for JobsAnswer {
             && self.progress.is_none()
             && self.delay.is_none()
             && self.holds.is_none()
+            && self.result.is_none()
+            && !self.unanswered
+            && self.name.is_none()
+            && self.timeout.is_none()
     }
 }
 
@@ -5821,6 +6109,471 @@ impl Message for JobsKept {
     fn is_zero(&self) -> bool {
         !self.found
             && self.answer.is_none()
+    }
+}
+
+/// Looks for the answer a held job's run waits for.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsAwait {
+    pub(crate) run: u64,
+    /// 1 to 256 bytes.
+    pub(crate) name: String,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsAwait {
+    const NAME: &'static str = "jobs.Await";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.run = codec::uint(r, "run")?,
+                2 => message.name = codec::str(r, "name")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.run != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.run);
+        }
+        if !self.name.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.name);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.name.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.run == 0
+            && self.name.is_empty()
+    }
+}
+
+/// What a run that comes to a wait finds: the answer; or the wait over, without
+/// one; or neither, and the client ends the run with how wait.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsAwaited {
+    pub(crate) found: bool,
+    pub(crate) answer: Option<String>,
+    pub(crate) over: bool,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsAwaited {
+    const NAME: &'static str = "jobs.Awaited";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.found = codec::bool(r, "found")?,
+                2 => message.answer = Some(codec::str(r, "answer")?),
+                3 => message.over = codec::bool(r, "over")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.found {
+            map.field(out, 1);
+            codec::write_bool(out, &self.found);
+        }
+        if let Some(answer) = &self.answer {
+            map.field(out, 2);
+            codec::write_str(out, answer);
+        }
+        if self.over {
+            map.field(out, 3);
+            codec::write_bool(out, &self.over);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 2
+            + self.answer.as_ref().map_or(0, |answer| 1 + 5 + answer.len())
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        !self.found
+            && self.answer.is_none()
+            && !self.over
+    }
+}
+
+/// An answer given to the job under an id, which its run waits for by name.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsAnswerTo {
+    pub(crate) handle: u64,
+    pub(crate) id: String,
+    /// 1 to 256 bytes.
+    pub(crate) name: String,
+    /// 1 MiB at most.
+    pub(crate) answer: String,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsAnswerTo {
+    const NAME: &'static str = "jobs.AnswerTo";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.id = codec::str(r, "id")?,
+                3 => message.name = codec::str(r, "name")?,
+                4 => message.answer = codec::str(r, "answer")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.id.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.id);
+        }
+        if !self.name.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.name);
+        }
+        if !self.answer.is_empty() {
+            map.field(out, 4);
+            codec::write_str(out, &self.answer);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.id.len()
+            + 1 + 5 + self.name.len()
+            + 1 + 5 + self.answer.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.id.is_empty()
+            && self.name.is_empty()
+            && self.answer.is_empty()
+    }
+}
+
+/// What a person says of a job in the state unknown: done, with a result, or
+/// not done, after which it runs again or, with no attempt left, fails.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsSettle {
+    pub(crate) handle: u64,
+    pub(crate) id: String,
+    pub(crate) done: bool,
+    /// With done alone.
+    pub(crate) result: Option<String>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsSettle {
+    const NAME: &'static str = "jobs.Settle";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.id = codec::str(r, "id")?,
+                3 => message.done = codec::bool(r, "done")?,
+                4 => message.result = Some(codec::str(r, "result")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.id.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.id);
+        }
+        if self.done {
+            map.field(out, 3);
+            codec::write_bool(out, &self.done);
+        }
+        if let Some(result) = &self.result {
+            map.field(out, 4);
+            codec::write_str(out, result);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.id.len()
+            + 2
+            + self.result.as_ref().map_or(0, |result| 1 + 5 + result.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.id.is_empty()
+            && !self.done
+            && self.result.is_none()
+    }
+}
+
+/// The runs of a queue or a schedule that keeps them, the last started first.
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsRuns {
+    pub(crate) handle: u64,
+    /// One job's.
+    pub(crate) id: Option<String>,
+    /// The page before's next.
+    pub(crate) after: Option<String>,
+    /// 100 when absent, 1000 at most.
+    pub(crate) limit: Option<u64>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsRuns {
+    const NAME: &'static str = "jobs.Runs";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.id = Some(codec::str(r, "id")?),
+                3 => message.after = Some(codec::str(r, "after")?),
+                4 => message.limit = Some(codec::uint(r, "limit")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if let Some(id) = &self.id {
+            map.field(out, 2);
+            codec::write_str(out, id);
+        }
+        if let Some(after) = &self.after {
+            map.field(out, 3);
+            codec::write_str(out, after);
+        }
+        if let Some(limit) = &self.limit {
+            map.field(out, 4);
+            codec::write_uint(out, limit);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + self.id.as_ref().map_or(0, |id| 1 + 5 + id.len())
+            + self.after.as_ref().map_or(0, |after| 1 + 5 + after.len())
+            + self.limit.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.id.is_none()
+            && self.after.is_none()
+            && self.limit.is_none()
+    }
+}
+
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsPastRun {
+    pub(crate) id: Option<String>,
+    /// When it was due. Unix milliseconds.
+    pub(crate) at: i64,
+    pub(crate) attempt: u64,
+    /// Unix milliseconds.
+    pub(crate) started_at: i64,
+    /// Absent while it runs. Unix milliseconds.
+    pub(crate) ended_at: Option<i64>,
+    /// Running, done, failed, retried, snoozed, blocked, unknown, died or cancelled.
+    pub(crate) outcome: String,
+    pub(crate) error: Option<String>,
+    pub(crate) result: Option<String>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsPastRun {
+    const NAME: &'static str = "jobs.PastRun";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.id = Some(codec::str(r, "id")?),
+                2 => message.at = codec::int(r, "at")?,
+                3 => message.attempt = codec::uint(r, "attempt")?,
+                4 => message.started_at = codec::int(r, "startedAt")?,
+                5 => message.ended_at = Some(codec::int(r, "endedAt")?),
+                6 => message.outcome = codec::str(r, "outcome")?,
+                7 => message.error = Some(codec::str(r, "error")?),
+                8 => message.result = Some(codec::str(r, "result")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if let Some(id) = &self.id {
+            map.field(out, 1);
+            codec::write_str(out, id);
+        }
+        if self.at != 0 {
+            map.field(out, 2);
+            codec::write_int(out, &self.at);
+        }
+        if self.attempt != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.attempt);
+        }
+        if self.started_at != 0 {
+            map.field(out, 4);
+            codec::write_int(out, &self.started_at);
+        }
+        if let Some(ended_at) = &self.ended_at {
+            map.field(out, 5);
+            codec::write_int(out, ended_at);
+        }
+        if !self.outcome.is_empty() {
+            map.field(out, 6);
+            codec::write_str(out, &self.outcome);
+        }
+        if let Some(error) = &self.error {
+            map.field(out, 7);
+            codec::write_str(out, error);
+        }
+        if let Some(result) = &self.result {
+            map.field(out, 8);
+            codec::write_str(out, result);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + self.id.as_ref().map_or(0, |id| 1 + 5 + id.len())
+            + 10
+            + 10
+            + 10
+            + self.ended_at.map_or(0, |_| 10)
+            + 1 + 5 + self.outcome.len()
+            + self.error.as_ref().map_or(0, |error| 1 + 5 + error.len())
+            + self.result.as_ref().map_or(0, |result| 1 + 5 + result.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.id.is_none()
+            && self.at == 0
+            && self.attempt == 0
+            && self.started_at == 0
+            && self.ended_at.is_none()
+            && self.outcome.is_empty()
+            && self.error.is_none()
+            && self.result.is_none()
+    }
+}
+
+#[cfg(feature = "jobs")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JobsRunsPage {
+    pub(crate) runs: Vec<JobsPastRun>,
+    pub(crate) next: Option<String>,
+}
+
+#[cfg(feature = "jobs")]
+impl Message for JobsRunsPage {
+    const NAME: &'static str = "jobs.RunsPage";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.runs = codec::list(r, "runs", codec::message::<JobsPastRun>)?,
+                2 => message.next = Some(codec::str(r, "next")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.runs.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.runs, codec::write_message);
+        }
+        if let Some(next) = &self.next {
+            map.field(out, 2);
+            codec::write_str(out, next);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.runs, codec::message_size)
+            + self.next.as_ref().map_or(0, |next| 1 + 5 + next.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.runs.is_empty()
+            && self.next.is_none()
     }
 }
 
@@ -6060,14 +6813,16 @@ pub(crate) struct KvCall {
     pub(crate) key: String,
     /// What a set or a create writes.
     pub(crate) value: Option<Row>,
-    /// The expiry a write gives, from now. Milliseconds.
+    /// The expiry a write gives, or how long a pause lasts, from now. Milliseconds.
     pub(crate) ttl: Option<u64>,
-    /// The expiry a write gives, as a time. Unix milliseconds.
+    /// The expiry a write gives, or when a pause ends, as a time; a pause takes one of the two. Unix milliseconds.
     pub(crate) expires_at: Option<i64>,
     /// The version the key must still be at.
     pub(crate) if_version: Option<Vec<u8>>,
-    /// What a counter adds; the requests or uses a limit is asked for, 1 when absent.
+    /// What a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent.
     pub(crate) n: Option<i64>,
+    /// The JSON a once's answer is made from: one made from another is a conflict, kept or still being made.
+    pub(crate) input: Option<Vec<u8>>,
 }
 
 #[cfg(feature = "kv")]
@@ -6087,6 +6842,7 @@ impl Message for KvCall {
                 6 => message.expires_at = Some(codec::int(r, "expiresAt")?),
                 7 => message.if_version = Some(codec::bin(r, "ifVersion")?),
                 8 => message.n = Some(codec::int(r, "n")?),
+                9 => message.input = Some(codec::bin(r, "input")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -6127,6 +6883,10 @@ impl Message for KvCall {
             map.field(out, 8);
             codec::write_int(out, n);
         }
+        if let Some(input) = &self.input {
+            map.field(out, 9);
+            codec::write_bin(out, input);
+        }
         map.close(out);
     }
 
@@ -6140,6 +6900,7 @@ impl Message for KvCall {
             + self.expires_at.map_or(0, |_| 10)
             + self.if_version.as_ref().map_or(0, |if_version| 1 + 5 + if_version.len())
             + self.n.map_or(0, |_| 10)
+            + self.input.as_ref().map_or(0, |input| 1 + 5 + input.len())
     }
 
     fn is_zero(&self) -> bool {
@@ -6151,6 +6912,7 @@ impl Message for KvCall {
             && self.expires_at.is_none()
             && self.if_version.is_none()
             && self.n.is_none()
+            && self.input.is_none()
     }
 }
 
@@ -6714,15 +7476,20 @@ impl Message for KvRateLimitOpen {
     }
 }
 
-/// One window of a quota: a key may use up to limit every per from its first use.
+/// One window of a quota: a key may use up to limit every per from its first
+/// use, or every local day, week or month of a time zone.
 #[cfg(feature = "kv")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct KvWindow {
     /// [a-z][a-z0-9_]{0,31}.
     pub(crate) name: String,
     pub(crate) limit: u64,
-    /// Milliseconds.
+    /// 0 beside a calendar. Milliseconds.
     pub(crate) per: u64,
+    /// Day, week or month, in the place of per; with timeZone.
+    pub(crate) calendar: Option<String>,
+    /// An IANA name, Europe/Moscow.
+    pub(crate) time_zone: Option<String>,
 }
 
 #[cfg(feature = "kv")]
@@ -6737,6 +7504,8 @@ impl Message for KvWindow {
                 1 => message.name = codec::str(r, "name")?,
                 2 => message.limit = codec::uint(r, "limit")?,
                 3 => message.per = codec::uint(r, "per")?,
+                4 => message.calendar = Some(codec::str(r, "calendar")?),
+                5 => message.time_zone = Some(codec::str(r, "timeZone")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -6757,6 +7526,14 @@ impl Message for KvWindow {
             map.field(out, 3);
             codec::write_uint(out, &self.per);
         }
+        if let Some(calendar) = &self.calendar {
+            map.field(out, 4);
+            codec::write_str(out, calendar);
+        }
+        if let Some(time_zone) = &self.time_zone {
+            map.field(out, 5);
+            codec::write_str(out, time_zone);
+        }
         map.close(out);
     }
 
@@ -6765,12 +7542,16 @@ impl Message for KvWindow {
             + 1 + 5 + self.name.len()
             + 10
             + 10
+            + self.calendar.as_ref().map_or(0, |calendar| 1 + 5 + calendar.len())
+            + self.time_zone.as_ref().map_or(0, |time_zone| 1 + 5 + time_zone.len())
     }
 
     fn is_zero(&self) -> bool {
         self.name.is_empty()
             && self.limit == 0
             && self.per == 0
+            && self.calendar.is_none()
+            && self.time_zone.is_none()
     }
 }
 
@@ -6832,7 +7613,7 @@ pub(crate) struct KvWindowUse {
     pub(crate) used: u64,
     pub(crate) limit: u64,
     pub(crate) left: u64,
-    /// Absent for a window not started. Unix milliseconds.
+    /// Absent for a span not started. Unix milliseconds.
     pub(crate) resets_at: Option<i64>,
 }
 
@@ -6983,6 +7764,8 @@ pub(crate) struct KvOnceOpen {
     pub(crate) aged: bool,
     /// Its answers are sealed with the server's encryption key; a read connection opens none.
     pub(crate) encrypted: bool,
+    /// A database's handle: the answers live in its file, and join its transactions; kv.db when absent.
+    pub(crate) database: Option<u64>,
 }
 
 #[cfg(feature = "kv")]
@@ -6999,6 +7782,7 @@ impl Message for KvOnceOpen {
                 3 => message.fresh = Some(codec::uint(r, "fresh")?),
                 4 => message.aged = codec::bool(r, "aged")?,
                 5 => message.encrypted = codec::bool(r, "encrypted")?,
+                6 => message.database = Some(codec::uint(r, "database")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -7027,6 +7811,10 @@ impl Message for KvOnceOpen {
             map.field(out, 5);
             codec::write_bool(out, &self.encrypted);
         }
+        if let Some(database) = &self.database {
+            map.field(out, 6);
+            codec::write_uint(out, database);
+        }
         map.close(out);
     }
 
@@ -7037,6 +7825,7 @@ impl Message for KvOnceOpen {
             + self.fresh.map_or(0, |_| 10)
             + 2
             + 2
+            + self.database.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -7045,6 +7834,7 @@ impl Message for KvOnceOpen {
             && self.fresh.is_none()
             && !self.aged
             && !self.encrypted
+            && self.database.is_none()
     }
 }
 
@@ -7127,6 +7917,82 @@ impl Message for KvAnswer {
             && self.age.is_none()
             && !self.stale
             && !self.refresh
+    }
+}
+
+/// The end of a run a database's transaction claimed: what it answered, kept in
+/// the transaction's commit, or not found when its function failed, which lets
+/// the transaction run the key again.
+#[cfg(feature = "kv")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct KvKept {
+    pub(crate) handle: u64,
+    pub(crate) under: Vec<String>,
+    pub(crate) key: String,
+    pub(crate) found: bool,
+    pub(crate) value: Option<Row>,
+}
+
+#[cfg(feature = "kv")]
+impl Message for KvKept {
+    const NAME: &'static str = "kv.Kept";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.under = codec::list(r, "under", codec::key)?,
+                3 => message.key = codec::key(r, "key")?,
+                4 => message.found = codec::bool(r, "found")?,
+                5 => message.value = Some(codec::row(r, "value")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.under.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.under, codec::write_str);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.key);
+        }
+        if self.found {
+            map.field(out, 4);
+            codec::write_bool(out, &self.found);
+        }
+        if let Some(value) = &self.value {
+            map.field(out, 5);
+            codec::write_row(out, value);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.under, |item| 5 + item.len())
+            + 1 + 5 + self.key.len()
+            + 2
+            + self.value.as_ref().map_or(0, |value| 1 + codec::row_size(value))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.under.is_empty()
+            && self.key.is_empty()
+            && !self.found
+            && self.value.is_none()
     }
 }
 
@@ -14160,8 +15026,8 @@ impl Message for SearchMark {
 /// Where a search's word matched a hit: a range of a field's text, or of a
 /// string of a field that holds a list, counted in the unit the query asked:
 /// bytes of UTF-8, units of UTF-16 or code points. The whole word for a word
-/// found as written, by its stem or once corrected; the letters typed for a
-/// word a prefix began.
+/// found as written, by its stem, in another form or once corrected; the
+/// letters typed for a word a prefix began.
 #[cfg(feature = "search")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SearchMatch {
@@ -14242,7 +15108,7 @@ impl Message for SearchMatch {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SearchFound {
     pub(crate) hits: Vec<SearchHit>,
-    /// The text the search read in fact, when a word was read as another.
+    /// The text the search read in fact, when a word was misspelt.
     pub(crate) corrected: Option<String>,
     /// The columns of a table's index's rows.
     pub(crate) columns: Option<Vec<String>>,
@@ -15055,6 +15921,10 @@ pub(crate) struct SqlOpen {
     pub(crate) durability: Option<String>,
     /// False: no backup takes it, nor any node; true when absent.
     pub(crate) backup: Option<bool>,
+    /// A fork a client made, opened again after its connection was lost: one that is gone is not_found rather than made.
+    pub(crate) fork: bool,
+    /// A copy of the file is kept from before migrations that shipped are applied, and of those the newest so many; none when absent.
+    pub(crate) migration_copies: Option<u64>,
 }
 
 #[cfg(feature = "sql")]
@@ -15070,6 +15940,8 @@ impl Message for SqlOpen {
                 2 => message.migrations = Some(codec::list(r, "migrations", codec::message::<SqlMigration>)?),
                 3 => message.durability = Some(codec::str(r, "durability")?),
                 4 => message.backup = Some(codec::bool(r, "backup")?),
+                5 => message.fork = codec::bool(r, "fork")?,
+                6 => message.migration_copies = Some(codec::uint(r, "migrationCopies")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -15094,6 +15966,14 @@ impl Message for SqlOpen {
             map.field(out, 4);
             codec::write_bool(out, backup);
         }
+        if self.fork {
+            map.field(out, 5);
+            codec::write_bool(out, &self.fork);
+        }
+        if let Some(migration_copies) = &self.migration_copies {
+            map.field(out, 6);
+            codec::write_uint(out, migration_copies);
+        }
         map.close(out);
     }
 
@@ -15103,6 +15983,8 @@ impl Message for SqlOpen {
             + self.migrations.as_ref().map_or(0, |migrations| 1 + codec::list_size(migrations, codec::message_size))
             + self.durability.as_ref().map_or(0, |durability| 1 + 5 + durability.len())
             + self.backup.map_or(0, |_| 2)
+            + 2
+            + self.migration_copies.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -15110,6 +15992,8 @@ impl Message for SqlOpen {
             && self.migrations.is_none()
             && self.durability.is_none()
             && self.backup.is_none()
+            && !self.fork
+            && self.migration_copies.is_none()
     }
 }
 
@@ -15893,6 +16777,8 @@ impl Message for SqlBatched {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SqlTxOpen {
     pub(crate) handle: u64,
+    /// Never commits, whatever its last DATA says: sql.preview tells what its calls changed.
+    pub(crate) preview: bool,
 }
 
 #[cfg(feature = "sql")]
@@ -15905,6 +16791,7 @@ impl Message for SqlTxOpen {
         for _ in 0..codec::fields(r, Self::NAME)? {
             match codec::field(r, Self::NAME, &mut seen)? {
                 1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.preview = codec::bool(r, "preview")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -15917,16 +16804,22 @@ impl Message for SqlTxOpen {
             map.field(out, 1);
             codec::write_uint(out, &self.handle);
         }
+        if self.preview {
+            map.field(out, 2);
+            codec::write_bool(out, &self.preview);
+        }
         map.close(out);
     }
 
     fn size(&self) -> usize {
         3
             + 10
+            + 2
     }
 
     fn is_zero(&self) -> bool {
         self.handle == 0
+            && !self.preview
     }
 }
 
@@ -16059,7 +16952,7 @@ pub(crate) struct SqlTxAnswer {
     pub(crate) failure: Option<Failure>,
     /// What a method answered, as its own answer.
     pub(crate) body: Option<Vec<u8>>,
-    /// Rows of the same call follow in the next answer.
+    /// More of the same call's rows, or of a mirror's difference, follow in the next answer.
     pub(crate) more: bool,
 }
 
@@ -16126,14 +17019,21 @@ impl Message for SqlTxAnswer {
     }
 }
 
-/// A column a statement answers, without its rows: its name, and the type its
-/// table declares for it where it is a table's own column, as SQLite keeps it.
+/// A column a statement answers, without its rows: its name, the type its table
+/// declares for it where it is a table's own column, as SQLite keeps it, which
+/// table and column that is, and whether a row may hold null there.
 #[cfg(feature = "sql")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SqlDescribedColumn {
     pub(crate) name: String,
     /// Absent for an expression.
     pub(crate) declared: Option<String>,
+    /// False: no row holds null there; absent where the statement does not tell, and from a server older than the field.
+    pub(crate) nullable: Option<bool>,
+    /// The table whose own column it is, through any view or subquery; absent for an expression.
+    pub(crate) table: Option<String>,
+    /// The column of that table, whatever the statement calls it.
+    pub(crate) column: Option<String>,
 }
 
 #[cfg(feature = "sql")]
@@ -16147,6 +17047,9 @@ impl Message for SqlDescribedColumn {
             match codec::field(r, Self::NAME, &mut seen)? {
                 1 => message.name = codec::str(r, "name")?,
                 2 => message.declared = Some(codec::str(r, "declared")?),
+                3 => message.nullable = Some(codec::bool(r, "nullable")?),
+                4 => message.table = Some(codec::str(r, "table")?),
+                5 => message.column = Some(codec::str(r, "column")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -16163,6 +17066,18 @@ impl Message for SqlDescribedColumn {
             map.field(out, 2);
             codec::write_str(out, declared);
         }
+        if let Some(nullable) = &self.nullable {
+            map.field(out, 3);
+            codec::write_bool(out, nullable);
+        }
+        if let Some(table) = &self.table {
+            map.field(out, 4);
+            codec::write_str(out, table);
+        }
+        if let Some(column) = &self.column {
+            map.field(out, 5);
+            codec::write_str(out, column);
+        }
         map.close(out);
     }
 
@@ -16170,11 +17085,17 @@ impl Message for SqlDescribedColumn {
         3
             + 1 + 5 + self.name.len()
             + self.declared.as_ref().map_or(0, |declared| 1 + 5 + declared.len())
+            + self.nullable.map_or(0, |_| 2)
+            + self.table.as_ref().map_or(0, |table| 1 + 5 + table.len())
+            + self.column.as_ref().map_or(0, |column| 1 + 5 + column.len())
     }
 
     fn is_zero(&self) -> bool {
         self.name.is_empty()
             && self.declared.is_none()
+            && self.nullable.is_none()
+            && self.table.is_none()
+            && self.column.is_none()
     }
 }
 
@@ -16225,7 +17146,9 @@ impl Message for SqlDescribed {
 /// makes the scope, the rows whose columns hold its values, what the list
 /// lists, and upsert writes what the list adds and changes. The table's key,
 /// the columns that name a row at the source, is covered by a unique index or
-/// its primary key. A row the same as held is not written.
+/// its primary key. A row the same as held is not written. Inside a
+/// transaction, as a call of sql.TxCall, it is the transaction's own, and its
+/// handle is not read.
 #[cfg(feature = "sql")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SqlMirror {
@@ -16248,6 +17171,12 @@ pub(crate) struct SqlMirror {
     pub(crate) min_kept: Option<f64>,
     /// S or ms: the unit gone marks the store's time in; ms when absent.
     pub(crate) gone_unit: Option<String>,
+    /// Replace: the tag of the one difference it may write; another is a conflict, and nothing written.
+    pub(crate) if_same: Option<String>,
+    /// Upsert: the keys of rows to mark gone in the same write, each its values in the key's order.
+    pub(crate) gone_keys: Option<Vec<Vec<Cell>>>,
+    /// Inside a transaction: the number of the parts sent before it, whose rows and keys come before its own.
+    pub(crate) parts: Option<u64>,
 }
 
 #[cfg(feature = "sql")]
@@ -16270,6 +17199,9 @@ impl Message for SqlMirror {
                 9 => message.rows = SqlRows::read(r)?,
                 10 => message.min_kept = Some(codec::float(r, "minKept")?),
                 11 => message.gone_unit = Some(codec::str(r, "goneUnit")?),
+                12 => message.if_same = Some(codec::str(r, "ifSame")?),
+                13 => message.gone_keys = Some(codec::list(r, "goneKeys", |r, name| codec::list(r, name, codec::cell))?),
+                14 => message.parts = Some(codec::uint(r, "parts")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -16322,6 +17254,18 @@ impl Message for SqlMirror {
             map.field(out, 11);
             codec::write_str(out, gone_unit);
         }
+        if let Some(if_same) = &self.if_same {
+            map.field(out, 12);
+            codec::write_str(out, if_same);
+        }
+        if let Some(gone_keys) = &self.gone_keys {
+            map.field(out, 13);
+            codec::write_list(out, gone_keys, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        if let Some(parts) = &self.parts {
+            map.field(out, 14);
+            codec::write_uint(out, parts);
+        }
         map.close(out);
     }
 
@@ -16338,6 +17282,9 @@ impl Message for SqlMirror {
             + 1 + self.rows.size()
             + self.min_kept.map_or(0, |_| 10)
             + self.gone_unit.as_ref().map_or(0, |gone_unit| 1 + 5 + gone_unit.len())
+            + self.if_same.as_ref().map_or(0, |if_same| 1 + 5 + if_same.len())
+            + self.gone_keys.as_ref().map_or(0, |gone_keys| 1 + codec::list_size(gone_keys, |item| codec::list_size(item, codec::cell_size)))
+            + self.parts.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -16352,12 +17299,18 @@ impl Message for SqlMirror {
             && self.rows.is_zero()
             && self.min_kept.is_none()
             && self.gone_unit.is_none()
+            && self.if_same.is_none()
+            && self.gone_keys.is_none()
+            && self.parts.is_none()
     }
 }
 
 /// What a mirror's call changed, each row by columns: the list's, or the
 /// table's when the list names none. A changed row is before as it was held
 /// and after as the list gave it, in the same order; suspect wrote nothing.
+/// The last of added, as many as returned has, were held marked gone, as
+/// returned has them, in the same order. The tag digests the difference, the
+/// same for the same one in every language; in parts, the last has it.
 #[cfg(feature = "sql")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SqlDiff {
@@ -16368,6 +17321,8 @@ pub(crate) struct SqlDiff {
     pub(crate) gone: Vec<Vec<Cell>>,
     pub(crate) same: u64,
     pub(crate) suspect: bool,
+    pub(crate) returned: Vec<Vec<Cell>>,
+    pub(crate) tag: String,
 }
 
 #[cfg(feature = "sql")]
@@ -16386,6 +17341,8 @@ impl Message for SqlDiff {
                 5 => message.gone = codec::list(r, "gone", |r, name| codec::list(r, name, codec::cell))?,
                 6 => message.same = codec::uint(r, "same")?,
                 7 => message.suspect = codec::bool(r, "suspect")?,
+                8 => message.returned = codec::list(r, "returned", |r, name| codec::list(r, name, codec::cell))?,
+                9 => message.tag = codec::str(r, "tag")?,
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -16422,6 +17379,14 @@ impl Message for SqlDiff {
             map.field(out, 7);
             codec::write_bool(out, &self.suspect);
         }
+        if !self.returned.is_empty() {
+            map.field(out, 8);
+            codec::write_list(out, &self.returned, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        if !self.tag.is_empty() {
+            map.field(out, 9);
+            codec::write_str(out, &self.tag);
+        }
         map.close(out);
     }
 
@@ -16434,6 +17399,8 @@ impl Message for SqlDiff {
             + 1 + codec::list_size(&self.gone, |item| codec::list_size(item, codec::cell_size))
             + 10
             + 2
+            + 1 + codec::list_size(&self.returned, |item| codec::list_size(item, codec::cell_size))
+            + 1 + 5 + self.tag.len()
     }
 
     fn is_zero(&self) -> bool {
@@ -16444,6 +17411,8 @@ impl Message for SqlDiff {
             && self.gone.is_empty()
             && self.same == 0
             && !self.suspect
+            && self.returned.is_empty()
+            && self.tag.is_empty()
     }
 }
 
@@ -16472,6 +17441,8 @@ pub(crate) struct SqlBegin {
     pub(crate) scope_values: Option<Vec<Cell>>,
     /// The commit writes nothing, and answers suspect, when fewer than this fraction would stay live.
     pub(crate) min_kept: Option<f64>,
+    /// As sql.Mirror's: the commit is a conflict when its difference is another.
+    pub(crate) if_same: Option<String>,
 }
 
 #[cfg(feature = "sql")]
@@ -16492,6 +17463,7 @@ impl Message for SqlBegin {
                 7 => message.scope = Some(codec::list(r, "scope", codec::str)?),
                 8 => message.scope_values = Some(codec::list(r, "scopeValues", codec::cell)?),
                 9 => message.min_kept = Some(codec::float(r, "minKept")?),
+                10 => message.if_same = Some(codec::str(r, "ifSame")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -16536,6 +17508,10 @@ impl Message for SqlBegin {
             map.field(out, 9);
             codec::write_float(out, min_kept);
         }
+        if let Some(if_same) = &self.if_same {
+            map.field(out, 10);
+            codec::write_str(out, if_same);
+        }
         map.close(out);
     }
 
@@ -16550,6 +17526,7 @@ impl Message for SqlBegin {
             + self.scope.as_ref().map_or(0, |scope| 1 + codec::list_size(scope, |item| 5 + item.len()))
             + self.scope_values.as_ref().map_or(0, |scope_values| 1 + codec::list_size(scope_values, codec::cell_size))
             + self.min_kept.map_or(0, |_| 10)
+            + self.if_same.as_ref().map_or(0, |if_same| 1 + 5 + if_same.len())
     }
 
     fn is_zero(&self) -> bool {
@@ -16562,6 +17539,7 @@ impl Message for SqlBegin {
             && self.scope.is_none()
             && self.scope_values.is_none()
             && self.min_kept.is_none()
+            && self.if_same.is_none()
     }
 }
 
@@ -16656,6 +17634,2054 @@ impl Message for SqlRun {
 
     fn is_zero(&self) -> bool {
         self.run == 0
+    }
+}
+
+/// A live query: a query whose answer is asked about later. A tag is a digest
+/// of an answer's columns, rows and order, as text, the same for the same
+/// answer on every platform and in every process.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLive {
+    pub(crate) handle: u64,
+    pub(crate) text: String,
+    pub(crate) values: Vec<Cell>,
+    /// With sql.live.current: the tag asked about.
+    pub(crate) tag: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLive {
+    const NAME: &'static str = "sql.Live";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.text = codec::str(r, "text")?,
+                3 => message.values = codec::list(r, "values", codec::cell)?,
+                4 => message.tag = codec::str(r, "tag")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.text.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.text);
+        }
+        if !self.values.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.values, codec::write_cell);
+        }
+        if !self.tag.is_empty() {
+            map.field(out, 4);
+            codec::write_str(out, &self.tag);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.text.len()
+            + 1 + codec::list_size(&self.values, codec::cell_size)
+            + 1 + 5 + self.tag.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.text.is_empty()
+            && self.values.is_empty()
+            && self.tag.is_empty()
+    }
+}
+
+/// A part of a live query's answer, and, in the last, its tag.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlSeen {
+    pub(crate) rows: SqlRows,
+    pub(crate) tag: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlSeen {
+    const NAME: &'static str = "sql.Seen";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.rows = SqlRows::read(r)?,
+                2 => message.tag = codec::str(r, "tag")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.rows.is_zero() {
+            map.field(out, 1);
+            codec::write_message(out, &self.rows);
+        }
+        if !self.tag.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.tag);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + self.rows.size()
+            + 1 + 5 + self.tag.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.rows.is_zero()
+            && self.tag.is_empty()
+    }
+}
+
+/// Whether a live query's answer is the one of the tag asked about.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlCurrent {
+    pub(crate) same: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlCurrent {
+    const NAME: &'static str = "sql.Current";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.same = codec::bool(r, "same")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.same {
+            map.field(out, 1);
+            codec::write_bool(out, &self.same);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        !self.same
+    }
+}
+
+/// A live query's changes, its rows told apart by the columns key names, or by
+/// the primary key of table. With since, the tag of the answer the client
+/// holds, nothing comes first while that is the answer still.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlChanges {
+    pub(crate) handle: u64,
+    pub(crate) text: String,
+    pub(crate) values: Vec<Cell>,
+    pub(crate) key: Vec<String>,
+    /// Without key: the table whose primary key it is.
+    pub(crate) table: String,
+    pub(crate) since: Option<String>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlChanges {
+    const NAME: &'static str = "sql.Changes";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.text = codec::str(r, "text")?,
+                3 => message.values = codec::list(r, "values", codec::cell)?,
+                4 => message.key = codec::list(r, "key", codec::str)?,
+                5 => message.table = codec::str(r, "table")?,
+                6 => message.since = Some(codec::str(r, "since")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.text.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.text);
+        }
+        if !self.values.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.values, codec::write_cell);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 4);
+            codec::write_list(out, &self.key, codec::write_str);
+        }
+        if !self.table.is_empty() {
+            map.field(out, 5);
+            codec::write_str(out, &self.table);
+        }
+        if let Some(since) = &self.since {
+            map.field(out, 6);
+            codec::write_str(out, since);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.text.len()
+            + 1 + codec::list_size(&self.values, codec::cell_size)
+            + 1 + codec::list_size(&self.key, |item| 5 + item.len())
+            + 1 + 5 + self.table.len()
+            + self.since.as_ref().map_or(0, |since| 1 + 5 + since.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.text.is_empty()
+            && self.values.is_empty()
+            && self.key.is_empty()
+            && self.table.is_empty()
+            && self.since.is_none()
+    }
+}
+
+/// What moved of an answer since the change before: the rows added and
+/// changed as they are now, and the keys of those gone, each key's values in
+/// the key's order. With reset, added is the whole answer, and what the client
+/// held is to be forgotten. A change past one message goes in parts, each but
+/// the last with more; only the first names the columns, and only the last
+/// has the tag.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlChange {
+    pub(crate) columns: Vec<String>,
+    pub(crate) added: Vec<Vec<Cell>>,
+    pub(crate) changed: Vec<Vec<Cell>>,
+    pub(crate) gone: Vec<Vec<Cell>>,
+    pub(crate) reset: bool,
+    pub(crate) tag: String,
+    pub(crate) more: bool,
+    /// In the first part: the columns whose values gone holds.
+    pub(crate) key: Vec<String>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlChange {
+    const NAME: &'static str = "sql.Change";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.columns = codec::list(r, "columns", codec::str)?,
+                2 => message.added = codec::list(r, "added", |r, name| codec::list(r, name, codec::cell))?,
+                3 => message.changed = codec::list(r, "changed", |r, name| codec::list(r, name, codec::cell))?,
+                4 => message.gone = codec::list(r, "gone", |r, name| codec::list(r, name, codec::cell))?,
+                5 => message.reset = codec::bool(r, "reset")?,
+                6 => message.tag = codec::str(r, "tag")?,
+                7 => message.more = codec::bool(r, "more")?,
+                8 => message.key = codec::list(r, "key", codec::str)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.columns.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.columns, codec::write_str);
+        }
+        if !self.added.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.added, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        if !self.changed.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.changed, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        if !self.gone.is_empty() {
+            map.field(out, 4);
+            codec::write_list(out, &self.gone, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        if self.reset {
+            map.field(out, 5);
+            codec::write_bool(out, &self.reset);
+        }
+        if !self.tag.is_empty() {
+            map.field(out, 6);
+            codec::write_str(out, &self.tag);
+        }
+        if self.more {
+            map.field(out, 7);
+            codec::write_bool(out, &self.more);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 8);
+            codec::write_list(out, &self.key, codec::write_str);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.columns, |item| 5 + item.len())
+            + 1 + codec::list_size(&self.added, |item| codec::list_size(item, codec::cell_size))
+            + 1 + codec::list_size(&self.changed, |item| codec::list_size(item, codec::cell_size))
+            + 1 + codec::list_size(&self.gone, |item| codec::list_size(item, codec::cell_size))
+            + 2
+            + 1 + 5 + self.tag.len()
+            + 2
+            + 1 + codec::list_size(&self.key, |item| 5 + item.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.columns.is_empty()
+            && self.added.is_empty()
+            && self.changed.is_empty()
+            && self.gone.is_empty()
+            && !self.reset
+            && self.tag.is_empty()
+            && !self.more
+            && self.key.is_empty()
+    }
+}
+
+/// What a transaction expects of a live query: that its answer, read inside
+/// the transaction, is the one of this tag still.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlExpect {
+    pub(crate) text: String,
+    pub(crate) values: Vec<Cell>,
+    pub(crate) tag: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlExpect {
+    const NAME: &'static str = "sql.Expect";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.text = codec::str(r, "text")?,
+                2 => message.values = codec::list(r, "values", codec::cell)?,
+                3 => message.tag = codec::str(r, "tag")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.text.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.text);
+        }
+        if !self.values.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.values, codec::write_cell);
+        }
+        if !self.tag.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.tag);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.text.len()
+            + 1 + codec::list_size(&self.values, codec::cell_size)
+            + 1 + 5 + self.tag.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.text.is_empty()
+            && self.values.is_empty()
+            && self.tag.is_empty()
+    }
+}
+
+/// Opens a log of the database's, made the first time: entries appended under a
+/// key, each key numbering its own from 1. A connection that only reads makes
+/// none, and is refused one the file does not hold.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogOpen {
+    pub(crate) handle: u64,
+    /// [a-z0-9][a-z0-9_-]{0,63}.
+    pub(crate) log: String,
+    /// How long the log keeps an entry, its own, kept in the file; absent changes nothing. Milliseconds.
+    pub(crate) keep: Option<u64>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogOpen {
+    const NAME: &'static str = "sql.LogOpen";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.log = codec::str(r, "log")?,
+                3 => message.keep = Some(codec::uint(r, "keep")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.log.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.log);
+        }
+        if let Some(keep) = &self.keep {
+            map.field(out, 3);
+            codec::write_uint(out, keep);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.log.len()
+            + self.keep.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.log.is_empty()
+            && self.keep.is_none()
+    }
+}
+
+/// Appends a value under a key. Inside a transaction, as a call of sql.TxCall,
+/// it commits with the rows.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogAppend {
+    /// The handle its open answered.
+    pub(crate) log: u64,
+    pub(crate) key: String,
+    /// Its JSON as str, or bytes as bin; always there, no bytes being a value too.
+    pub(crate) value: Option<Cell>,
+    /// Only while the key's newest entry has this number, 0 for none: a conflict otherwise.
+    pub(crate) if_seq: Option<u64>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogAppend {
+    const NAME: &'static str = "sql.LogAppend";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.log = codec::uint(r, "log")?,
+                2 => message.key = codec::str(r, "key")?,
+                3 => message.value = Some(codec::cell(r, "value")?),
+                4 => message.if_seq = Some(codec::uint(r, "ifSeq")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.log != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.log);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.key);
+        }
+        if let Some(value) = &self.value {
+            map.field(out, 3);
+            codec::write_cell(out, value);
+        }
+        if let Some(if_seq) = &self.if_seq {
+            map.field(out, 4);
+            codec::write_uint(out, if_seq);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.key.len()
+            + self.value.as_ref().map_or(0, |value| 1 + codec::cell_size(value))
+            + self.if_seq.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.log == 0
+            && self.key.is_empty()
+            && self.value.is_none()
+            && self.if_seq.is_none()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogAppended {
+    /// The entry's number, the next of its key.
+    pub(crate) seq: u64,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogAppended {
+    const NAME: &'static str = "sql.LogAppended";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.seq = codec::uint(r, "seq")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.seq != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.seq);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.seq == 0
+    }
+}
+
+/// The entries of a key after a number, 0 for the first.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogRead {
+    pub(crate) log: u64,
+    pub(crate) key: String,
+    pub(crate) after: u64,
+    /// Sql.log.list: the entries at most, 1000 or past the first a megabyte whatever it says.
+    pub(crate) limit: u64,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogRead {
+    const NAME: &'static str = "sql.LogRead";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.log = codec::uint(r, "log")?,
+                2 => message.key = codec::str(r, "key")?,
+                3 => message.after = codec::uint(r, "after")?,
+                4 => message.limit = codec::uint(r, "limit")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.log != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.log);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.key);
+        }
+        if self.after != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.after);
+        }
+        if self.limit != 0 {
+            map.field(out, 4);
+            codec::write_uint(out, &self.limit);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.key.len()
+            + 10
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.log == 0
+            && self.key.is_empty()
+            && self.after == 0
+            && self.limit == 0
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogEntry {
+    pub(crate) seq: u64,
+    /// Unix milliseconds.
+    pub(crate) at: i64,
+    pub(crate) value: Option<Cell>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogEntry {
+    const NAME: &'static str = "sql.LogEntry";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.seq = codec::uint(r, "seq")?,
+                2 => message.at = codec::int(r, "at")?,
+                3 => message.value = Some(codec::cell(r, "value")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.seq != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.seq);
+        }
+        if self.at != 0 {
+            map.field(out, 2);
+            codec::write_int(out, &self.at);
+        }
+        if let Some(value) = &self.value {
+            map.field(out, 3);
+            codec::write_cell(out, value);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 10
+            + self.value.as_ref().map_or(0, |value| 1 + codec::cell_size(value))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.seq == 0
+            && self.at == 0
+            && self.value.is_none()
+    }
+}
+
+/// What stands for the entries a log has no more: those after seq follow.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogReset {
+    pub(crate) seq: u64,
+    /// What they were compacted to; absent where they were dropped, or none were there.
+    pub(crate) state: Option<Vec<u8>>,
+    /// The state is bytes; its JSON as UTF-8 when not.
+    pub(crate) bytes: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogReset {
+    const NAME: &'static str = "sql.LogReset";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.seq = codec::uint(r, "seq")?,
+                2 => message.state = Some(codec::bin(r, "state")?),
+                3 => message.bytes = codec::bool(r, "bytes")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.seq != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.seq);
+        }
+        if let Some(state) = &self.state {
+            map.field(out, 2);
+            codec::write_bin(out, state);
+        }
+        if self.bytes {
+            map.field(out, 3);
+            codec::write_bool(out, &self.bytes);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + self.state.as_ref().map_or(0, |state| 1 + 5 + state.len())
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        self.seq == 0
+            && self.state.is_none()
+            && !self.bytes
+    }
+}
+
+/// Entries of a key in their order. A reset comes before them, where what was
+/// asked for is not all there. A tail gives a state past one message in parts,
+/// each but the last with more, the last with the entries.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogPage {
+    pub(crate) entries: Vec<SqlLogEntry>,
+    /// Sql.log.list: the next page's after; absent once this holds the newest.
+    pub(crate) next: Option<u64>,
+    /// The number of the key's newest entry; 0 before the first.
+    pub(crate) newest: u64,
+    pub(crate) reset: Option<SqlLogReset>,
+    pub(crate) more: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogPage {
+    const NAME: &'static str = "sql.LogPage";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.entries = codec::list(r, "entries", codec::message::<SqlLogEntry>)?,
+                2 => message.next = Some(codec::uint(r, "next")?),
+                3 => message.newest = codec::uint(r, "newest")?,
+                4 => message.reset = Some(SqlLogReset::read(r)?),
+                5 => message.more = codec::bool(r, "more")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.entries.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.entries, codec::write_message);
+        }
+        if let Some(next) = &self.next {
+            map.field(out, 2);
+            codec::write_uint(out, next);
+        }
+        if self.newest != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.newest);
+        }
+        if let Some(reset) = &self.reset {
+            map.field(out, 4);
+            codec::write_message(out, reset);
+        }
+        if self.more {
+            map.field(out, 5);
+            codec::write_bool(out, &self.more);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.entries, codec::message_size)
+            + self.next.map_or(0, |_| 10)
+            + 10
+            + self.reset.as_ref().map_or(0, |reset| 1 + reset.size())
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        self.entries.is_empty()
+            && self.next.is_none()
+            && self.newest == 0
+            && self.reset.is_none()
+            && !self.more
+    }
+}
+
+/// Puts a state in the place of the entries it was made of: a conflict when
+/// the key was compacted since they were read.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogCompact {
+    pub(crate) log: u64,
+    pub(crate) key: String,
+    /// The seq of the reset the entries were read with, 0 without one.
+    pub(crate) began: u64,
+    /// The last entry the state holds.
+    pub(crate) through: u64,
+    /// As an entry's value.
+    pub(crate) state: Option<Cell>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogCompact {
+    const NAME: &'static str = "sql.LogCompact";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.log = codec::uint(r, "log")?,
+                2 => message.key = codec::str(r, "key")?,
+                3 => message.began = codec::uint(r, "began")?,
+                4 => message.through = codec::uint(r, "through")?,
+                5 => message.state = Some(codec::cell(r, "state")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.log != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.log);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.key);
+        }
+        if self.began != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.began);
+        }
+        if self.through != 0 {
+            map.field(out, 4);
+            codec::write_uint(out, &self.through);
+        }
+        if let Some(state) = &self.state {
+            map.field(out, 5);
+            codec::write_cell(out, state);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.key.len()
+            + 10
+            + 10
+            + self.state.as_ref().map_or(0, |state| 1 + codec::cell_size(state))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.log == 0
+            && self.key.is_empty()
+            && self.began == 0
+            && self.through == 0
+            && self.state.is_none()
+    }
+}
+
+/// Deletes every entry of a key and its state in one commit. Inside a
+/// transaction, as a call of sql.TxCall, it commits with the rows.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogDelete {
+    pub(crate) log: u64,
+    pub(crate) key: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogDelete {
+    const NAME: &'static str = "sql.LogDelete";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.log = codec::uint(r, "log")?,
+                2 => message.key = codec::str(r, "key")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.log != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.log);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.key);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.key.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.log == 0
+            && self.key.is_empty()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlLogDrop {
+    pub(crate) handle: u64,
+    pub(crate) log: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlLogDrop {
+    const NAME: &'static str = "sql.LogDrop";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.log = codec::str(r, "log")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.log.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.log);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.log.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.log.is_empty()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlDropped {
+    /// Whether there was one.
+    pub(crate) dropped: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlDropped {
+    const NAME: &'static str = "sql.Dropped";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.dropped = codec::bool(r, "dropped")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.dropped {
+            map.field(out, 1);
+            codec::write_bool(out, &self.dropped);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        !self.dropped
+    }
+}
+
+/// Follows a table, and reads its changes: a log its own triggers write.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTableFollow {
+    pub(crate) handle: u64,
+    pub(crate) table: String,
+    /// As a log's. Milliseconds.
+    pub(crate) keep: Option<u64>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTableFollow {
+    const NAME: &'static str = "sql.TableFollow";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.table = codec::str(r, "table")?,
+                3 => message.keep = Some(codec::uint(r, "keep")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.table.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.table);
+        }
+        if let Some(keep) = &self.keep {
+            map.field(out, 3);
+            codec::write_uint(out, keep);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.table.len()
+            + self.keep.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.table.is_empty()
+            && self.keep.is_none()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTableRead {
+    /// The handle its follow answered.
+    pub(crate) changes: u64,
+    pub(crate) after: u64,
+    /// As sql.LogRead's.
+    pub(crate) limit: u64,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTableRead {
+    const NAME: &'static str = "sql.TableRead";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.changes = codec::uint(r, "changes")?,
+                2 => message.after = codec::uint(r, "after")?,
+                3 => message.limit = codec::uint(r, "limit")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.changes != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.changes);
+        }
+        if self.after != 0 {
+            map.field(out, 2);
+            codec::write_uint(out, &self.after);
+        }
+        if self.limit != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.limit);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 10
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.changes == 0
+            && self.after == 0
+            && self.limit == 0
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTableChange {
+    pub(crate) seq: u64,
+    /// Insert, update or delete.
+    pub(crate) op: String,
+    /// The row's primary key's values, in the key's order.
+    pub(crate) key: Vec<Cell>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTableChange {
+    const NAME: &'static str = "sql.TableChange";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.seq = codec::uint(r, "seq")?,
+                2 => message.op = codec::str(r, "op")?,
+                3 => message.key = codec::list(r, "key", codec::cell)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.seq != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.seq);
+        }
+        if !self.op.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.op);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.key, codec::write_cell);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.op.len()
+            + 1 + codec::list_size(&self.key, codec::cell_size)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.seq == 0
+            && self.op.is_empty()
+            && self.key.is_empty()
+    }
+}
+
+/// A table's changes in their order. With reset, those asked for are not all
+/// there, and these come after the number it gives.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTableChanges {
+    pub(crate) changes: Vec<SqlTableChange>,
+    pub(crate) next: Option<u64>,
+    pub(crate) newest: u64,
+    pub(crate) reset: Option<u64>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTableChanges {
+    const NAME: &'static str = "sql.TableChanges";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.changes = codec::list(r, "changes", codec::message::<SqlTableChange>)?,
+                2 => message.next = Some(codec::uint(r, "next")?),
+                3 => message.newest = codec::uint(r, "newest")?,
+                4 => message.reset = Some(codec::uint(r, "reset")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.changes.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.changes, codec::write_message);
+        }
+        if let Some(next) = &self.next {
+            map.field(out, 2);
+            codec::write_uint(out, next);
+        }
+        if self.newest != 0 {
+            map.field(out, 3);
+            codec::write_uint(out, &self.newest);
+        }
+        if let Some(reset) = &self.reset {
+            map.field(out, 4);
+            codec::write_uint(out, reset);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.changes, codec::message_size)
+            + self.next.map_or(0, |_| 10)
+            + 10
+            + self.reset.map_or(0, |_| 10)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.changes.is_empty()
+            && self.next.is_none()
+            && self.newest == 0
+            && self.reset.is_none()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTableUnfollow {
+    pub(crate) handle: u64,
+    pub(crate) table: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTableUnfollow {
+    const NAME: &'static str = "sql.TableUnfollow";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.table = codec::str(r, "table")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.table.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.table);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.table.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.table.is_empty()
+    }
+}
+
+/// Has everything the transaction changes from here on be taken back for as
+/// long as keep says. A call of sql.TxCall alone; asked twice in a
+/// transaction, it answers the same id, kept for the longer of the two.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlUndoable {
+    /// Milliseconds.
+    pub(crate) keep: u64,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlUndoable {
+    const NAME: &'static str = "sql.Undoable";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.keep = codec::uint(r, "keep")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.keep != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.keep);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.keep == 0
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlUndoId {
+    /// What sql.undo takes.
+    pub(crate) undo: String,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlUndoId {
+    const NAME: &'static str = "sql.UndoId";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.undo = codec::str(r, "undo")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.undo.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.undo);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.undo.len()
+    }
+
+    fn is_zero(&self) -> bool {
+        self.undo.is_empty()
+    }
+}
+
+/// Takes back what a transaction changed, in a transaction of its own: a
+/// column goes back if it still holds what the transaction left there, a row it
+/// inserted goes if nobody touched it, and one it deleted comes back. An id
+/// whose time ran out is not_found.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlUndo {
+    pub(crate) handle: u64,
+    pub(crate) undo: String,
+    /// All of it or none: a conflict when anything was changed since.
+    pub(crate) if_unchanged: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlUndo {
+    const NAME: &'static str = "sql.Undo";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.undo = codec::str(r, "undo")?,
+                3 => message.if_unchanged = codec::bool(r, "ifUnchanged")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.undo.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.undo);
+        }
+        if self.if_unchanged {
+            map.field(out, 3);
+            codec::write_bool(out, &self.if_unchanged);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.undo.len()
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.undo.is_empty()
+            && !self.if_unchanged
+    }
+}
+
+/// A row that stayed, in whole or in the columns somebody changed since.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlSkipped {
+    pub(crate) table: String,
+    /// Its primary key's values in the key's order, or its rowid.
+    pub(crate) key: Vec<Cell>,
+    /// None when the row as a whole cannot go back.
+    pub(crate) columns: Vec<String>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlSkipped {
+    const NAME: &'static str = "sql.Skipped";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.table = codec::str(r, "table")?,
+                2 => message.key = codec::list(r, "key", codec::cell)?,
+                3 => message.columns = codec::list(r, "columns", codec::str)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.table.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.table);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.key, codec::write_cell);
+        }
+        if !self.columns.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.columns, codec::write_str);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.table.len()
+            + 1 + codec::list_size(&self.key, codec::cell_size)
+            + 1 + codec::list_size(&self.columns, |item| 5 + item.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.table.is_empty()
+            && self.key.is_empty()
+            && self.columns.is_empty()
+    }
+}
+
+/// What an undo took back: nothing, and no redo, at the second of one id.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlUndone {
+    /// The rows that went back.
+    pub(crate) undone: u64,
+    pub(crate) skipped: Vec<SqlSkipped>,
+    /// Takes this undo back; absent when it changed nothing.
+    pub(crate) redo: Option<String>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlUndone {
+    const NAME: &'static str = "sql.Undone";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.undone = codec::uint(r, "undone")?,
+                2 => message.skipped = codec::list(r, "skipped", codec::message::<SqlSkipped>)?,
+                3 => message.redo = Some(codec::str(r, "redo")?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.undone != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.undone);
+        }
+        if !self.skipped.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.skipped, codec::write_message);
+        }
+        if let Some(redo) = &self.redo {
+            map.field(out, 3);
+            codec::write_str(out, redo);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.skipped, codec::message_size)
+            + self.redo.as_ref().map_or(0, |redo| 1 + 5 + redo.len())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.undone == 0
+            && self.skipped.is_empty()
+            && self.redo.is_none()
+    }
+}
+
+/// What a transaction did to a row: insert, update or delete in op, with the
+/// columns an update changed, or the whole row. A row that ended as it began
+/// is not among them.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlRowChange {
+    pub(crate) table: String,
+    pub(crate) key: Vec<Cell>,
+    /// Insert, update or delete.
+    pub(crate) op: String,
+    pub(crate) columns: Vec<String>,
+    /// Absent for an insert.
+    pub(crate) before: Option<Vec<Cell>>,
+    /// Absent for a delete.
+    pub(crate) after: Option<Vec<Cell>>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlRowChange {
+    const NAME: &'static str = "sql.RowChange";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.table = codec::str(r, "table")?,
+                2 => message.key = codec::list(r, "key", codec::cell)?,
+                3 => message.op = codec::str(r, "op")?,
+                4 => message.columns = codec::list(r, "columns", codec::str)?,
+                5 => message.before = Some(codec::list(r, "before", codec::cell)?),
+                6 => message.after = Some(codec::list(r, "after", codec::cell)?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.table.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.table);
+        }
+        if !self.key.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.key, codec::write_cell);
+        }
+        if !self.op.is_empty() {
+            map.field(out, 3);
+            codec::write_str(out, &self.op);
+        }
+        if !self.columns.is_empty() {
+            map.field(out, 4);
+            codec::write_list(out, &self.columns, codec::write_str);
+        }
+        if let Some(before) = &self.before {
+            map.field(out, 5);
+            codec::write_list(out, before, codec::write_cell);
+        }
+        if let Some(after) = &self.after {
+            map.field(out, 6);
+            codec::write_list(out, after, codec::write_cell);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.table.len()
+            + 1 + codec::list_size(&self.key, codec::cell_size)
+            + 1 + 5 + self.op.len()
+            + 1 + codec::list_size(&self.columns, |item| 5 + item.len())
+            + self.before.as_ref().map_or(0, |before| 1 + codec::list_size(before, codec::cell_size))
+            + self.after.as_ref().map_or(0, |after| 1 + codec::list_size(after, codec::cell_size))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.table.is_empty()
+            && self.key.is_empty()
+            && self.op.is_empty()
+            && self.columns.is_empty()
+            && self.before.is_none()
+            && self.after.is_none()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlRowChanges {
+    pub(crate) changes: Vec<SqlRowChange>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlRowChanges {
+    const NAME: &'static str = "sql.RowChanges";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.changes = codec::list(r, "changes", codec::message::<SqlRowChange>)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.changes.is_empty() {
+            map.field(out, 1);
+            codec::write_list(out, &self.changes, codec::write_message);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + codec::list_size(&self.changes, codec::message_size)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.changes.is_empty()
+    }
+}
+
+/// What the client's handles declare of their tables, so that a write of
+/// anybody's keeps their histories and an undo raises their versions: until
+/// the store closes, the last said of a table standing.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTrack {
+    pub(crate) handle: u64,
+    pub(crate) tables: Vec<SqlTracked>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTrack {
+    const NAME: &'static str = "sql.Track";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.tables = codec::list(r, "tables", codec::message::<SqlTracked>)?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.tables.is_empty() {
+            map.field(out, 2);
+            codec::write_list(out, &self.tables, codec::write_message);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + codec::list_size(&self.tables, codec::message_size)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.tables.is_empty()
+    }
+}
+
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlTracked {
+    pub(crate) table: String,
+    /// Its version column.
+    pub(crate) version: String,
+    pub(crate) history: Option<SqlHistory>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlTracked {
+    const NAME: &'static str = "sql.Tracked";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.table = codec::str(r, "table")?,
+                2 => message.version = codec::str(r, "version")?,
+                3 => message.history = Some(SqlHistory::read(r)?),
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if !self.table.is_empty() {
+            map.field(out, 1);
+            codec::write_str(out, &self.table);
+        }
+        if !self.version.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.version);
+        }
+        if let Some(history) = &self.history {
+            map.field(out, 3);
+            codec::write_message(out, history);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 1 + 5 + self.table.len()
+            + 1 + 5 + self.version.len()
+            + self.history.as_ref().map_or(0, |history| 1 + history.size())
+    }
+
+    fn is_zero(&self) -> bool {
+        self.table.is_empty()
+            && self.version.is_empty()
+            && self.history.is_none()
+    }
+}
+
+/// A part of the list of a mirror's call inside a transaction, which one
+/// message does not carry: its rows, of the first part's columns, and its keys
+/// to mark gone. The sql.mirror or sql.mirror.diff that names parts by the
+/// same number takes them, and ends them; a part that fails ends them too.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlMirrorPart {
+    /// A number of the client's own, one a call.
+    pub(crate) parts: u64,
+    pub(crate) rows: SqlRows,
+    pub(crate) gone_keys: Vec<Vec<Cell>>,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlMirrorPart {
+    const NAME: &'static str = "sql.MirrorPart";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.parts = codec::uint(r, "parts")?,
+                2 => message.rows = SqlRows::read(r)?,
+                3 => message.gone_keys = codec::list(r, "goneKeys", |r, name| codec::list(r, name, codec::cell))?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.parts != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.parts);
+        }
+        if !self.rows.is_zero() {
+            map.field(out, 2);
+            codec::write_message(out, &self.rows);
+        }
+        if !self.gone_keys.is_empty() {
+            map.field(out, 3);
+            codec::write_list(out, &self.gone_keys, |out, items| codec::write_list(out, items, codec::write_cell));
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + self.rows.size()
+            + 1 + codec::list_size(&self.gone_keys, |item| codec::list_size(item, codec::cell_size))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.parts == 0
+            && self.rows.is_zero()
+            && self.gone_keys.is_empty()
+    }
+}
+
+/// Copies a database whole, as it stands at one moment, under a name the store
+/// does not hold, conflict otherwise, and opens the copy. It lies in local/,
+/// in no backup and no node's to copy, unless backup says; its queues' workers
+/// take no job unless runJobs does.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlFork {
+    pub(crate) handle: u64,
+    pub(crate) name: String,
+    /// The store removes it once it is this old; kept until dropped when absent. Milliseconds.
+    pub(crate) ttl: Option<u64>,
+    pub(crate) backup: bool,
+    pub(crate) run_jobs: bool,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlFork {
+    const NAME: &'static str = "sql.Fork";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                2 => message.name = codec::str(r, "name")?,
+                3 => message.ttl = Some(codec::uint(r, "ttl")?),
+                4 => message.backup = codec::bool(r, "backup")?,
+                5 => message.run_jobs = codec::bool(r, "runJobs")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        if !self.name.is_empty() {
+            map.field(out, 2);
+            codec::write_str(out, &self.name);
+        }
+        if let Some(ttl) = &self.ttl {
+            map.field(out, 3);
+            codec::write_uint(out, ttl);
+        }
+        if self.backup {
+            map.field(out, 4);
+            codec::write_bool(out, &self.backup);
+        }
+        if self.run_jobs {
+            map.field(out, 5);
+            codec::write_bool(out, &self.run_jobs);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+            + 1 + 5 + self.name.len()
+            + self.ttl.map_or(0, |_| 10)
+            + 2
+            + 2
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
+            && self.name.is_empty()
+            && self.ttl.is_none()
+            && !self.backup
+            && !self.run_jobs
+    }
+}
+
+/// A fork, by its handle: any other database is invalid, and stays.
+#[cfg(feature = "sql")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SqlDropFork {
+    pub(crate) handle: u64,
+}
+
+#[cfg(feature = "sql")]
+impl Message for SqlDropFork {
+    const NAME: &'static str = "sql.DropFork";
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, Failure> {
+        let mut message = Self::default();
+        let mut seen = 0;
+        for _ in 0..codec::fields(r, Self::NAME)? {
+            match codec::field(r, Self::NAME, &mut seen)? {
+                1 => message.handle = codec::uint(r, "handle")?,
+                number => return Err(codec::unknown(number, Self::NAME)),
+            }
+        }
+        Ok(message)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let mut map = Map::open(out);
+        if self.handle != 0 {
+            map.field(out, 1);
+            codec::write_uint(out, &self.handle);
+        }
+        map.close(out);
+    }
+
+    fn size(&self) -> usize {
+        3
+            + 10
+    }
+
+    fn is_zero(&self) -> bool {
+        self.handle == 0
     }
 }
 
@@ -16792,6 +19818,17 @@ pub(crate) mod method {
     pub(crate) const JOBS_ALERT_OPEN: u16 = 0x0212;
     #[cfg(feature = "jobs")]
     pub(crate) const JOBS_ALERT_GET: u16 = 0x0213;
+    /// A run that waits for an answer, and the answer given to its job: changed is
+    /// whether this answer is the one the job gets. A job that is gone is not_found.
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_AWAIT: u16 = 0x0220;
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_ANSWER: u16 = 0x0221;
+    /// Settles a job in the state unknown: changed is whether it was.
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_SETTLE: u16 = 0x0222;
+    #[cfg(feature = "jobs")]
+    pub(crate) const JOBS_RUNS: u16 = 0x0223;
     #[cfg(feature = "kv")]
     pub(crate) const KV_BUCKET_OPEN: u16 = 0x0101;
     #[cfg(feature = "kv")]
@@ -16838,6 +19875,14 @@ pub(crate) mod method {
     pub(crate) const KV_RESET: u16 = 0x0124;
     #[cfg(feature = "kv")]
     pub(crate) const KV_REFUND: u16 = 0x0125;
+    /// Lets no request of a rate limit's key through until expiresAt, or for ttl
+    /// from now; on disk as it answers. A shorter pause changes nothing.
+    #[cfg(feature = "kv")]
+    pub(crate) const KV_PAUSE: u16 = 0x0126;
+    /// Counts n uses in every window of a quota's key, past their limits too, and
+    /// answers how the key stands after it.
+    #[cfg(feature = "kv")]
+    pub(crate) const KV_CHARGE: u16 = 0x0127;
     #[cfg(feature = "kv")]
     pub(crate) const KV_ONCE_OPEN: u16 = 0x0130;
     #[cfg(feature = "kv")]
@@ -16846,6 +19891,13 @@ pub(crate) mod method {
     pub(crate) const KV_ONCE_GET: u16 = 0x0132;
     #[cfg(feature = "kv")]
     pub(crate) const KV_ONCE_DELETE: u16 = 0x0133;
+    /// Inside a transaction of the database that keeps the answers, as get and
+    /// delete are too: the answer kept, or not found, and the run is the client's
+    /// until the transaction ends.
+    #[cfg(feature = "kv")]
+    pub(crate) const KV_ONCE_CLAIM: u16 = 0x0135;
+    #[cfg(feature = "kv")]
+    pub(crate) const KV_ONCE_KEEP: u16 = 0x0136;
     #[cfg(feature = "kv")]
     pub(crate) const KV_TX: u16 = 0x0140;
     /// Answers once the key is held, or held past the wait, `in_use`; a CANCEL
@@ -16995,6 +20047,68 @@ pub(crate) mod method {
     pub(crate) const SQL_DROP: u16 = 0x030c;
     #[cfg(feature = "sql")]
     pub(crate) const SQL_READER: u16 = 0x030d;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LIVE_READ: u16 = 0x0320;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LIVE_CURRENT: u16 = 0x0321;
+    /// One change after another, as commits make them, until the client cancels or
+    /// the store closes. The next is computed only once the client gave back the
+    /// credit the last one took: a client gives a change's last part back when its
+    /// program asks for the next, so that a slow one is sent fewer and larger.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LIVE_CHANGES: u16 = 0x0322;
+    /// Inside a transaction alone, as a call of sql.TxCall: a conflict when the
+    /// answer is another, and the transaction stays as it was.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LIVE_EXPECT: u16 = 0x0323;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_OPEN: u16 = 0x0330;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_APPEND: u16 = 0x0331;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_LIST: u16 = 0x0332;
+    /// The entries after a number and then each as its commit makes it, until the
+    /// client cancels or the store closes. The next page is read only once the
+    /// client gave back the credit the last one took.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_TAIL: u16 = 0x0333;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_COMPACT: u16 = 0x0334;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_DROP: u16 = 0x0335;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_TABLE_FOLLOW: u16 = 0x0336;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_TABLE_CHANGES: u16 = 0x0337;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_TABLE_TAIL: u16 = 0x0338;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_TABLE_UNFOLLOW: u16 = 0x0339;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_LOG_DELETE: u16 = 0x033a;
+    /// Inside a transaction alone, as a call of sql.TxCall.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_UNDOABLE: u16 = 0x0340;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_UNDO: u16 = 0x0341;
+    /// Inside a transaction opened with preview alone, as a call of sql.TxCall:
+    /// every row changed so far, in as many answers as they take.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_PREVIEW: u16 = 0x0342;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_TRACK: u16 = 0x0343;
+    /// What a replace would change, nothing written: its difference in parts, each
+    /// within the client's credit. Inside a transaction, a call of sql.TxCall too.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_MIRROR_DIFF: u16 = 0x0350;
+    /// Inside a transaction alone, as a call of sql.TxCall.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_MIRROR_PART: u16 = 0x0351;
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_FORK: u16 = 0x0360;
+    /// Removes a fork at once: every handle of it is closed from then on.
+    #[cfg(feature = "sql")]
+    pub(crate) const SQL_FORK_DROP: u16 = 0x0361;
 
     /// Who may call a method: the word its schema line starts with.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17117,6 +20231,14 @@ pub(crate) mod method {
             JOBS_ALERT_OPEN => Some(Access::Write),
             #[cfg(feature = "jobs")]
             JOBS_ALERT_GET => Some(Access::Read),
+            #[cfg(feature = "jobs")]
+            JOBS_AWAIT => Some(Access::Read),
+            #[cfg(feature = "jobs")]
+            JOBS_ANSWER => Some(Access::Write),
+            #[cfg(feature = "jobs")]
+            JOBS_SETTLE => Some(Access::Write),
+            #[cfg(feature = "jobs")]
+            JOBS_RUNS => Some(Access::Read),
             #[cfg(feature = "kv")]
             KV_BUCKET_OPEN => Some(Access::Read),
             #[cfg(feature = "kv")]
@@ -17164,6 +20286,10 @@ pub(crate) mod method {
             #[cfg(feature = "kv")]
             KV_REFUND => Some(Access::Write),
             #[cfg(feature = "kv")]
+            KV_PAUSE => Some(Access::Write),
+            #[cfg(feature = "kv")]
+            KV_CHARGE => Some(Access::Write),
+            #[cfg(feature = "kv")]
             KV_ONCE_OPEN => Some(Access::Read),
             #[cfg(feature = "kv")]
             KV_ONCE_RUN => Some(Access::Write),
@@ -17171,6 +20297,10 @@ pub(crate) mod method {
             KV_ONCE_GET => Some(Access::Read),
             #[cfg(feature = "kv")]
             KV_ONCE_DELETE => Some(Access::Write),
+            #[cfg(feature = "kv")]
+            KV_ONCE_CLAIM => Some(Access::Write),
+            #[cfg(feature = "kv")]
+            KV_ONCE_KEEP => Some(Access::Write),
             #[cfg(feature = "kv")]
             KV_TX => Some(Access::Write),
             #[cfg(feature = "locks")]
@@ -17303,6 +20433,52 @@ pub(crate) mod method {
             SQL_DROP => Some(Access::Write),
             #[cfg(feature = "sql")]
             SQL_READER => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LIVE_READ => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LIVE_CURRENT => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LIVE_CHANGES => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LIVE_EXPECT => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LOG_OPEN => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LOG_APPEND => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_LOG_LIST => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LOG_TAIL => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_LOG_COMPACT => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_LOG_DROP => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_TABLE_FOLLOW => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_TABLE_CHANGES => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_TABLE_TAIL => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_TABLE_UNFOLLOW => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_LOG_DELETE => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_UNDOABLE => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_UNDO => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_PREVIEW => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_TRACK => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_MIRROR_DIFF => Some(Access::Read),
+            #[cfg(feature = "sql")]
+            SQL_MIRROR_PART => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_FORK => Some(Access::Write),
+            #[cfg(feature = "sql")]
+            SQL_FORK_DROP => Some(Access::Write),
             _ => None,
         }
     }
@@ -17422,6 +20598,14 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("jobs.alert.open", 0x0212, "call"),
     #[cfg(feature = "jobs")]
     ("jobs.alert.get", 0x0213, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.await", 0x0220, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.answer", 0x0221, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.settle", 0x0222, "call"),
+    #[cfg(feature = "jobs")]
+    ("jobs.runs", 0x0223, "call"),
     #[cfg(feature = "kv")]
     ("kv.bucket.open", 0x0101, "call"),
     #[cfg(feature = "kv")]
@@ -17469,6 +20653,10 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     #[cfg(feature = "kv")]
     ("kv.refund", 0x0125, "call"),
     #[cfg(feature = "kv")]
+    ("kv.pause", 0x0126, "call"),
+    #[cfg(feature = "kv")]
+    ("kv.charge", 0x0127, "call"),
+    #[cfg(feature = "kv")]
     ("kv.once.open", 0x0130, "call"),
     #[cfg(feature = "kv")]
     ("kv.once.run", 0x0131, "handover"),
@@ -17476,6 +20664,10 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("kv.once.get", 0x0132, "call"),
     #[cfg(feature = "kv")]
     ("kv.once.delete", 0x0133, "call"),
+    #[cfg(feature = "kv")]
+    ("kv.once.claim", 0x0135, "call"),
+    #[cfg(feature = "kv")]
+    ("kv.once.keep", 0x0136, "call"),
     #[cfg(feature = "kv")]
     ("kv.tx", 0x0140, "call"),
     #[cfg(feature = "locks")]
@@ -17608,6 +20800,52 @@ pub(crate) const METHODS: &[(&str, u16, &str)] = &[
     ("sql.drop", 0x030c, "call"),
     #[cfg(feature = "sql")]
     ("sql.reader", 0x030d, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.live.read", 0x0320, "download"),
+    #[cfg(feature = "sql")]
+    ("sql.live.current", 0x0321, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.live.changes", 0x0322, "download"),
+    #[cfg(feature = "sql")]
+    ("sql.live.expect", 0x0323, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.open", 0x0330, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.append", 0x0331, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.list", 0x0332, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.tail", 0x0333, "download"),
+    #[cfg(feature = "sql")]
+    ("sql.log.compact", 0x0334, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.drop", 0x0335, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.table.follow", 0x0336, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.table.changes", 0x0337, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.table.tail", 0x0338, "download"),
+    #[cfg(feature = "sql")]
+    ("sql.table.unfollow", 0x0339, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.log.delete", 0x033a, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.undoable", 0x0340, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.undo", 0x0341, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.preview", 0x0342, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.track", 0x0343, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.mirror.diff", 0x0350, "download"),
+    #[cfg(feature = "sql")]
+    ("sql.mirror.part", 0x0351, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.fork", 0x0360, "call"),
+    #[cfg(feature = "sql")]
+    ("sql.fork.drop", 0x0361, "call"),
 ];
 
 /// A body of the message `name` read and written again, and the size the message
@@ -17624,6 +20862,8 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "backup.Written" => BackupWritten::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.Open" => BlobsOpen::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "blobs")]
+        "blobs.Builds" => BlobsBuilds::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
         "blobs.S3" => BlobsS3::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "blobs")]
@@ -17770,6 +21010,20 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         #[cfg(feature = "jobs")]
         "jobs.Kept" => JobsKept::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "jobs")]
+        "jobs.Await" => JobsAwait::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.Awaited" => JobsAwaited::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.AnswerTo" => JobsAnswerTo::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.Settle" => JobsSettle::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.Runs" => JobsRuns::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.PastRun" => JobsPastRun::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
+        "jobs.RunsPage" => JobsRunsPage::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "jobs")]
         "jobs.Op" => JobsOp::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "jobs")]
         "jobs.Tx" => JobsTx::decode(body).map(|message| (message.encode(), message.size())),
@@ -17811,6 +21065,8 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "kv.OnceOpen" => KvOnceOpen::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "kv")]
         "kv.Answer" => KvAnswer::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "kv")]
+        "kv.Kept" => KvKept::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "kv")]
         "kv.Check" => KvCheck::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "kv")]
@@ -18096,6 +21352,74 @@ pub(crate) fn rewrite(name: &str, body: &[u8]) -> Option<Result<(Vec<u8>, usize)
         "sql.Add" => SqlAdd::decode(body).map(|message| (message.encode(), message.size())),
         #[cfg(feature = "sql")]
         "sql.Run" => SqlRun::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Live" => SqlLive::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Seen" => SqlSeen::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Current" => SqlCurrent::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Changes" => SqlChanges::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Change" => SqlChange::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Expect" => SqlExpect::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogOpen" => SqlLogOpen::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogAppend" => SqlLogAppend::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogAppended" => SqlLogAppended::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogRead" => SqlLogRead::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogEntry" => SqlLogEntry::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogReset" => SqlLogReset::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogPage" => SqlLogPage::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogCompact" => SqlLogCompact::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogDelete" => SqlLogDelete::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.LogDrop" => SqlLogDrop::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Dropped" => SqlDropped::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.TableFollow" => SqlTableFollow::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.TableRead" => SqlTableRead::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.TableChange" => SqlTableChange::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.TableChanges" => SqlTableChanges::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.TableUnfollow" => SqlTableUnfollow::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Undoable" => SqlUndoable::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.UndoId" => SqlUndoId::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Undo" => SqlUndo::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Skipped" => SqlSkipped::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Undone" => SqlUndone::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.RowChange" => SqlRowChange::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.RowChanges" => SqlRowChanges::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Track" => SqlTrack::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Tracked" => SqlTracked::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.MirrorPart" => SqlMirrorPart::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.Fork" => SqlFork::decode(body).map(|message| (message.encode(), message.size())),
+        #[cfg(feature = "sql")]
+        "sql.DropFork" => SqlDropFork::decode(body).map(|message| (message.encode(), message.size())),
         _ => return None,
     };
     Some(rewritten)

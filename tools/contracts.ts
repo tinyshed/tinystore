@@ -4,7 +4,7 @@
 // and the NOT- ones, promise nothing a test could break.
 
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 
@@ -28,7 +28,8 @@ function claims(): Map<string, string[]> {
 	const files = run.stdout.split('\n').filter((f) => /\.(rs|ts|py|go)$|^justfile$/.test(f) && !f.startsWith('.scratch/'))
 	const found = new Map<string, string[]>()
 	for (const file of files) {
-		if (file === 'tools/contracts.ts') continue
+		// git lists a file deleted and not committed yet
+		if (file === 'tools/contracts.ts' || !existsSync(`${root}/${file}`)) continue
 		readFileSync(`${root}/${file}`, 'utf8')
 			.split('\n')
 			.forEach((line, i) => {

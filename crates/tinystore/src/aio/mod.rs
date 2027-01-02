@@ -119,10 +119,14 @@
 mod handlers;
 #[cfg(any(feature = "store", feature = "mcp"))]
 mod oneshot;
+#[cfg(any(feature = "kv", feature = "blobs"))]
+mod outcomes;
 #[cfg(feature = "store")]
 mod run;
 #[cfg(feature = "store")]
 mod store;
+#[cfg(feature = "sql")]
+mod waiting;
 
 #[cfg(feature = "store")]
 pub use store::Store;

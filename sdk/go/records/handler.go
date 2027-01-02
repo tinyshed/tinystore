@@ -49,7 +49,7 @@ type Handler struct {
 // regexp.MustCompile refuses does: it is the program's, not its input's.
 func NewHandler(store *tinystore.Store, stream string, options ...console.Option) *Handler {
 	told := logline.Read(options)
-	events, err := openEvents(store.CoreHome().Store, stream, told.Keep)
+	events, err := openEvents(core.HomeIn(store).Store, stream, told.Keep)
 	if err != nil {
 		panic(err)
 	}
@@ -257,7 +257,7 @@ func (k *keeper) write(ctx context.Context, batch []logline.Line) error {
 		event.TraceId, event.SpanId = wireTrace(line.TraceID, line.SpanID)
 		message.Events[i] = event
 	}
-	_, err := k.events.appendWire(ctx, message)
+	_, err := k.events.appendWire(core.OwnWork(ctx), message)
 	return err
 }
 

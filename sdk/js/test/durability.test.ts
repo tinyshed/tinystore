@@ -7,7 +7,13 @@ import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { InvalidError, type OpenOptions, open, type Store } from '../src/index.ts'
+import {
+	InvalidError,
+	type OpenOptions,
+	open,
+	type Store,
+	type TinystoreError,
+} from '../src/index.ts'
 import { caught, removed, until } from './ways.ts'
 
 const library = process.env.TINYSTORE_LIBRARY
@@ -100,7 +106,7 @@ for (const way of opens) {
 				expect((refused as Error).message).toContain(
 					'no durability set, full but os for records and metrics',
 				)
-				expect((refused as Error).message).toContain('open it without durability')
+				expect((refused as TinystoreError).reason).toBe('store/opened-otherwise')
 			},
 		)
 

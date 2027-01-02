@@ -59,7 +59,7 @@ fn welcomed(store: &Store) -> (Client<Piped>, Arc<AtomicBool>) {
 }
 
 fn samples_of(store: &Store, name: &str) -> usize {
-    let read = store.metrics().unwrap().query().name(name).since(Duration::from_secs(3600)).read().unwrap().series;
+    let read = store.metrics().unwrap().query().name(name).since(Duration::from_secs(3600)).read().unwrap().items;
     read.iter().map(|series| series.samples().len()).sum()
 }
 
@@ -109,7 +109,7 @@ fn a_write_whose_answer_was_lost_is_outcome_unknown_and_sent_again_changes_nothi
 #[cfg(feature = "records")]
 fn events_of(store: &Store, stream: &str) -> Vec<crate::records::Event> {
     let events = store.events(stream).open().unwrap();
-    events.list().since(Duration::from_secs(3600)).page().unwrap().events
+    events.list().since(Duration::from_secs(3600)).page().unwrap().items
 }
 
 #[cfg(feature = "records")]
@@ -160,7 +160,7 @@ fn a_text_past_one_message_goes_up_in_pieces_and_is_written_whole() {
     assert!(text.len() > 2 << 20, "past the body a server agrees");
     let labels = crate::metrics::Labels::from([("instance".to_owned(), "web-1".to_owned())]);
     client.ingest_prometheus(text.as_bytes(), &labels, SystemTime::now(), None).unwrap();
-    let names = store.metrics().unwrap().names().prefix("wide").page().unwrap().names;
+    let names = store.metrics().unwrap().names().prefix("wide").page().unwrap().items;
     assert_eq!(names[0].series_count, 30_000);
     let broken = format!("{text}wide{{n=\"x\"}} not-a-number\n");
     let refused = client.ingest_prometheus(broken.as_bytes(), &labels, SystemTime::now(), None).unwrap_err();
@@ -204,4 +204,25 @@ fn a_request_past_the_body_goes_in_pieces_and_one_past_the_message_names_its_cal
     assert_eq!((refused.kind(), refused.to_string()), (ErrorKind::Limit, said));
     assert_eq!((refused.fact("limit"), refused.fact("bound")), (Some("request bytes"), Some("67108864")));
     assert_eq!(samples_of(&store, "wide"), 0, "nothing was written");
+}
+
+// contract: SQL-66
+#[cfg(feature = "sql")]
+#[test]
+fn a_statement_previewed_through_a_server_says_its_rows_and_writes_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let app = store.database("app").open().unwrap();
+    app.exec("create table notes (id integer primary key, body text)").unwrap();
+    // past the credit one answer goes within, so that the client gives some back
+    app.exec("insert into notes select value, zeroblob(200000) from json_each('[1,2,3,4,5,6,7,8,9,10,11,12]')")
+        .unwrap();
+    let (mut client, _) = welcomed(&store);
+    let database = client.database("app", true).unwrap();
+    let changes = client.preview(database, "delete from notes").unwrap();
+    assert_eq!((changes.len(), changes[0].key.get::<i64>().unwrap(), changes[0].op.name()), (12, 1, "delete"));
+    assert_eq!(client.preview(database, "delete from nowhere").unwrap_err().kind(), ErrorKind::Invalid);
+    let kept = client.preview(database, "update notes set body = 'x' where id = 3").unwrap();
+    assert_eq!(kept[0].after.as_ref().unwrap().get::<String>("body").unwrap(), "x");
+    assert_eq!(app.scalar::<i64>("select count(*) from notes").unwrap(), 12);
 }

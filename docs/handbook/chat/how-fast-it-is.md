@@ -135,7 +135,7 @@ refused.
 How many replies failed in the last hour, by outcome:
 
 ```ts
-const { groups: outcomes } = await store.metrics.aggregate({
+const { items: outcomes } = await store.metrics.aggregate({
 	name: 'chat_replies_total',
 	since: '1h',
 	op: 'increase',
@@ -145,7 +145,7 @@ const { groups: outcomes } = await store.metrics.aggregate({
 ```
 
 ```python
-outcomes = (await store.metrics.aggregate(name="chat_replies_total", since="1h", op="increase", by=["outcome"])).groups
+outcomes = (await store.metrics.aggregate(name="chat_replies_total", since="1h", op="increase", by=["outcome"])).items
 ```
 
 ```go
@@ -155,20 +155,20 @@ outcomes, err := metrics.Aggregate(ctx, store, metrics.Query{
 ```
 
 ```rust
-let outcomes = stats.query().name("chat_replies_total").since(Duration::from_hours(1)).by(&["outcome"]).aggregate(Op::Increase)?.groups;
+let outcomes = stats.query().name("chat_replies_total").since(Duration::from_hours(1)).by(&["outcome"]).aggregate(Op::Increase)?.items;
 ```
 
 How slow the model is, every five minutes:
 
 ```ts
-const { groups: p95 } = await store.metrics.aggregate({ name: 'chat_model_ms', since: '1h', every: '5m', op: 'p95' })
+const { items: p95 } = await store.metrics.aggregate({ name: 'chat_model_ms', since: '1h', every: '5m', op: 'p95' })
 // [{ labels: {}, buckets: [{ at, lower: 1000, upper: 2500, samples: 312 }, …] }]
-const { groups: mean } = await store.metrics.aggregate({ name: 'chat_model_ms', since: '1h', op: 'avg' })
+const { items: mean } = await store.metrics.aggregate({ name: 'chat_model_ms', since: '1h', op: 'avg' })
 ```
 
 ```python
-p95 = (await store.metrics.aggregate(name="chat_model_ms", since="1h", every="5m", op="p95")).groups
-mean = (await store.metrics.aggregate(name="chat_model_ms", since="1h", op="avg")).groups
+p95 = (await store.metrics.aggregate(name="chat_model_ms", since="1h", every="5m", op="p95")).items
+mean = (await store.metrics.aggregate(name="chat_model_ms", since="1h", op="avg")).items
 ```
 
 ```go
@@ -179,8 +179,8 @@ mean, err := metrics.Aggregate(ctx, store, metrics.Query{Name: "chat_model_ms", 
 ```
 
 ```rust
-let p95 = stats.query().name("chat_model_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.groups;
-let mean = stats.query().name("chat_model_ms").since(Duration::from_hours(1)).aggregate(Op::Avg)?.groups;
+let p95 = stats.query().name("chat_model_ms").since(Duration::from_hours(1)).every(Duration::from_mins(5)).aggregate(Op::Percentile(95.0))?.items;
+let mean = stats.query().name("chat_model_ms").since(Duration::from_hours(1)).aggregate(Op::Avg)?.items;
 ```
 
 An aggregate cuts the range into buckets of `every`, counted from 1970 in

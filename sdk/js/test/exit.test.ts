@@ -175,7 +175,7 @@ for (const { name, way, ready, place } of ways) {
 			try {
 				expect(await store.bucket<number>('seen').get('late')).toBe(2)
 				const logged = await store.events('api').list({ since: '1h' })
-				expect(logged.events.map(event => event.message)).toEqual(['the last line logged'])
+				expect(logged.items.map(event => event.message)).toEqual(['the last line logged'])
 				const [visits] = await store.metrics.latest({ name: 'visits', since: '1h' })
 				expect(visits?.value).toBe(3)
 			} finally {

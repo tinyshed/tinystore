@@ -66,11 +66,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 /// none.
 fn beside(dir: &Path) -> Result<(Store, Option<Metrics>), Refused> {
     asked::existing(dir)?;
-    let store = Store::open_beside(dir).map_err(failed)?;
+    let store = Store::open_beside(dir).map_err(Refused::from)?;
     let metrics = match store.metrics() {
         Ok(metrics) => Some(metrics),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(error.into()),
     };
     Ok((store, metrics))
 }
@@ -91,7 +91,7 @@ fn names(asked: Asked) -> Done {
     }
     let page = list.page()?;
     if asked.has("--json") {
-        for info in &page.names {
+        for info in &page.items {
             let row = json!({
                 "name": info.name, "kind": info.kind.as_str(), "series": info.series_count, "unit": info.unit,
                 "help": info.help, "keep": window::span_text(info.keep),
@@ -101,8 +101,8 @@ fn names(asked: Asked) -> Done {
         }
         return page.next.map_or(Ok(()), |next| outln!("{}", json!({ "next": next })));
     }
-    let width = page.names.iter().map(|info| info.name.len()).max().unwrap_or(0);
-    for info in &page.names {
+    let width = page.items.iter().map(|info| info.name.len()).max().unwrap_or(0);
+    for info in &page.items {
         let (series, keep) = (counted(info.series_count, "series"), window::span_text(info.keep));
         outln!(
             "{:width$}  {:9}  {series:>12}  keep {keep:5}  newest {}",
@@ -113,7 +113,7 @@ fn names(asked: Asked) -> Done {
     }
     match page.next {
         Some(next) => read_on("metrics names", &format!("{PAGE} names"), Some(&next))?,
-        None if page.names.is_empty() => outln!("{} holds no metric whose name starts with that", dir.display())?,
+        None if page.items.is_empty() => outln!("{} holds no metric whose name starts with that", dir.display())?,
         None => {}
     }
     Ok(())
@@ -132,10 +132,10 @@ fn read(asked: Asked) -> Done {
     };
     let page = paged(query_of(&metrics, name, &asked, window)?, &asked, most).read()?;
     if asked.has("--json") {
-        return json_samples(&page.series, page.next.as_deref());
+        return json_samples(&page.items, page.next.as_deref());
     }
-    shown_samples(&page.series, window, gaps)?;
-    if page.series.iter().any(|series| series.kind() == Kind::Counter) {
+    shown_samples(&page.items, window, gaps)?;
+    if page.items.iter().any(|series| series.kind() == Kind::Counter) {
         let grew = format!("aggregate {name} --op increase");
         asked::say("metrics read", format!("a counter's samples are its totals since its program started; {grew}"));
     }
@@ -231,7 +231,7 @@ fn exposed(dir: &Path, only: &str, since: Option<Duration>, out: &mut Vec<u8>) -
 /// The kind of the metric `name`, none when the store holds no such name.
 fn kind_named(metrics: &Metrics, name: &str) -> Result<Option<Kind>, Refused> {
     let page = metrics.names().prefix(name).limit(1).page()?;
-    Ok(page.names.into_iter().find(|info| info.name == name).map(|info| info.kind))
+    Ok(page.items.into_iter().find(|info| info.name == name).map(|info| info.kind))
 }
 
 /// A query read a page of `most` at a time, from `--after` on when given.
@@ -324,7 +324,7 @@ fn aggregate(asked: Asked) -> Done {
     }
     let most = asked.count("--limit", SHOWN)?;
     let page = paged(query, &asked, most).aggregate(op)?;
-    let groups = page.groups;
+    let groups = page.items;
     if !groups.is_empty() {
         refuse_unknown_labels(&metrics, name, &by)?;
     }
@@ -346,9 +346,9 @@ fn refuse_unknown_labels(metrics: &Metrics, name: &str, by: &[String]) -> Done {
         return Ok(());
     }
     // a timer is a name of several: every one of its series counts under this
-    let mut has = metrics.label_names(name).limit(PAGE).page()?.labels;
+    let mut has = metrics.label_names(name).limit(PAGE).page()?.items;
     if has.is_empty() {
-        has = metrics.label_names(format!("{name}_count")).limit(PAGE).page()?.labels;
+        has = metrics.label_names(format!("{name}_count")).limit(PAGE).page()?.items;
     }
     let Some(unknown) = by.iter().find(|label| !has.contains(label)) else { return Ok(()) };
     let which = if has.is_empty() { "it has none".to_owned() } else { format!("it has {}", has.join(", ")) };

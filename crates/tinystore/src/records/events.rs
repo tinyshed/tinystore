@@ -18,7 +18,7 @@ use super::head::{self, Codec, Row};
 use super::read::List;
 use crate::limits::{APPEND_BYTES, EVENT_BYTES};
 use crate::sqlite::{Tx, sql_error};
-use crate::{Error, ErrorKind, Result, Store, unix_nanos};
+use crate::{Error, Result, Store, reasons, unix_nanos};
 #[cfg(feature = "async")]
 use crate::{Reservation, polled::Lead};
 
@@ -794,14 +794,14 @@ pub(super) fn check(event: NewEvent, at: i64, (oldest, newest): (i64, i64)) -> R
         return Err(EVENT_BYTES.refuse(event.weight() as u64, refused));
     }
     if at < 0 {
-        return Err(Error::new(ErrorKind::TooOld, "before 1970, where no row's time can lie"));
+        return Err(reasons::TIME_TOO_OLD.error("before 1970, where no row's time can lie"));
     }
     if at < oldest {
-        return Err(Error::new(ErrorKind::TooOld, "older than its stream keeps"));
+        return Err(reasons::TIME_TOO_OLD.error("older than its stream keeps"));
     }
     if at > newest {
         let ahead = super::engine::AHEAD.as_secs() / 60;
-        return Err(Error::new(ErrorKind::TooNew, format!("more than {ahead} minutes ahead of the store's clock")));
+        return Err(reasons::TIME_TOO_NEW.error(format!("more than {ahead} minutes ahead of the store's clock")));
     }
     Ok(event)
 }

@@ -435,7 +435,7 @@ fn writes_of_kv_in_flight_hold_no_thread_of_the_session() {
     let sessions = client.bucket("sessions");
     let hits = KvCountersOpen { name: "hits".to_owned(), ..KvCountersOpen::default() };
     let hits = client.call::<Handle>(method::KV_COUNTERS_OPEN, &hits).unwrap().handle;
-    let window = KvWindow { name: "minute".to_owned(), limit: 100, per: 60_000 };
+    let window = KvWindow { name: "minute".to_owned(), limit: 100, per: 60_000, ..KvWindow::default() };
     let uses = KvQuotaOpen { name: "uses".to_owned(), windows: vec![window] };
     let uses = client.call::<Handle>(method::KV_QUOTA_OPEN, &uses).unwrap().handle;
     let held = store.bucket::<i64>("held").open().unwrap();
@@ -711,7 +711,7 @@ fn open_names_not_held(client: &mut Client) -> Vec<(&'static str, Result<Handle,
     use crate::wire::protocol::{
         BlobsOpen, JobsQueueOpen, KvBucketOpen, KvRateLimitOpen, RecordsOpen, SearchOpen, SqlOpen,
     };
-    let window = KvWindow { name: "daily".to_owned(), limit: 100, per: 86_400_000 };
+    let window = KvWindow { name: "daily".to_owned(), limit: 100, per: 86_400_000, ..KvWindow::default() };
     let queue = |name: &str| JobsQueueOpen { name: name.to_owned(), ..JobsQueueOpen::default() };
     let bucket = KvBucketOpen { name: "sessions".to_owned(), ..KvBucketOpen::default() };
     let counters = KvCountersOpen { name: "visits".to_owned(), ..KvCountersOpen::default() };
@@ -721,7 +721,7 @@ fn open_names_not_held(client: &mut Client) -> Vec<(&'static str, Result<Handle,
     let files = BlobsOpen { name: "avatars".to_owned(), ..BlobsOpen::default() };
     let stream = RecordsOpen { stream: "audit".to_owned(), ..RecordsOpen::default() };
     let index = SearchOpen { name: "products".to_owned(), ..SearchOpen::default() };
-    let database = SqlOpen { name: "app".to_owned(), migrations: None, durability: None, backup: None };
+    let database = SqlOpen { name: "app".to_owned(), ..SqlOpen::default() };
     vec![
         ("bucket sessions", client.call::<Handle>(method::KV_BUCKET_OPEN, &bucket)),
         ("counters visits", client.call::<Handle>(method::KV_COUNTERS_OPEN, &counters)),
@@ -841,7 +841,7 @@ fn a_read_connection_opens_what_its_store_holds_as_it_is_and_binds_none_of_it() 
     let stream = RecordsOpen { stream: "audit".to_owned(), ..RecordsOpen::default() };
     let notes =
         SqlMigration { name: "0001_notes.sql".to_owned(), sql: "create table notes (title text) strict".to_owned() };
-    let database = SqlOpen { name: "app".to_owned(), migrations: Some(vec![notes]), durability: None, backup: None };
+    let database = SqlOpen { name: "app".to_owned(), migrations: Some(vec![notes]), ..SqlOpen::default() };
     {
         let store = Store::open(dir.path(), options()).unwrap();
         let mut owner = Client::admitted(&store, Capability::Data);
@@ -980,7 +980,7 @@ fn a_read_connection_makes_no_engines_tables_in_a_databases_file() {
     let store = Store::open(dir.path(), Options { background: false, ..Options::default() }).unwrap();
     let notes = "create table notes (id text primary key, title text) strict".to_owned();
     let notes = SqlMigration { name: "0001_notes.sql".to_owned(), sql: notes };
-    let database = SqlOpen { name: "app".to_owned(), migrations: Some(vec![notes]), durability: None, backup: None };
+    let database = SqlOpen { name: "app".to_owned(), migrations: Some(vec![notes]), ..SqlOpen::default() };
     Client::admitted(&store, Capability::Data).call::<Handle>(method::SQL_OPEN, &database).unwrap();
     let mut reader = Client::admitted(&store, Capability::Read);
     let app = reader.call::<Handle>(method::SQL_OPEN, &database).unwrap().handle;

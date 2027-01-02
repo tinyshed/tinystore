@@ -64,8 +64,11 @@ tinystore kv ./data set flags beta on --ttl 1h
 |         | `node promote <dir> [file]`           | make a copy the home, once its old home is gone                          |
 |         | `node demote <dir> [file]`            | make an old home's files copies again                                    |
 |         | `witness <dir> --listen <host:port>`  | a draft: decide which node writes a file when its home goes quiet        |
-| Develop | `migrate <dir> <db> <migrations>`     | apply a database's migration files                                       |
-|         | `schema <dir> [db]`                   | a database's tables, columns and indexes                                 |
+| Develop | `migrate <dir> <db> <migrations>`     | apply a database's migration files; `--take-back` goes back              |
+|         | `rehearse <zip\|dir> <db> <files>`    | what new migrations would do, tried on a copy                            |
+|         | `schema <dir> [db]`                   | a database's tables, columns, indexes and logs                           |
+|         | `types <migrations>`                  | a row type of each table; `--check src` checks a program's SQL           |
+|         | `agents [project]`                    | tell a project's `AGENTS.md` where the installed skill is                |
 
 `tinystore` alone prints this list; `tinystore help <command>` or
 `<command> --help` prints one command with its flags and an example, and
@@ -243,6 +246,7 @@ tinystore metrics ./data read ping_rtt_ms --since 30d --json --after "$next"
 | [Backup and restore](backup.md)        | the zip, the key, a restore that checks every byte          |
 | [Nodes](nodes.md)                      | `node status`, `promote`, `demote`, the witness             |
 | [AI agents](mcp.md)                    | `tinystore mcp`, its tools that read and those that write   |
+| [agents](agents.md)                    | the skill in each package, and the lines of `AGENTS.md`     |
 | [Your own MCP server](mcp-server.md)   | a Rust program's own tools, marks, `--write`, store tools   |
 
 In the Handbook, [Your first store](../../handbook/start/first-store.md#look-inside)

@@ -33,6 +33,8 @@ type Store struct {
 	closed  bool
 	kept    map[string]any
 	closing chan struct{}
+	// tracer keeps the calls of traces; nil unless the store opened with TraceCalls
+	tracer *Tracer
 }
 
 // NewStore is a store reached through link.
@@ -121,10 +123,22 @@ func (s *Store) Close() {
 }
 
 // Home is where a handle opens: the store, or a database whose file keeps it.
-// Only this module's types satisfy it.
+// Its one method is this package's own, so a program sees none, and only a
+// type that embeds an At has it.
 type Home interface {
-	CoreHome() HomeOf
+	home() HomeOf
 }
+
+// At makes the public type that embeds it a home of handles.
+type At struct{ of HomeOf }
+
+// AtHome is what the public type of this home embeds.
+func AtHome(of HomeOf) At { return At{of} }
+
+func (at At) home() HomeOf { return at.of }
+
+// HomeIn is a home as the packages read it.
+func HomeIn(home Home) HomeOf { return home.home() }
 
 // HomeOf is a handle's home as the packages read it.
 type HomeOf struct {
@@ -162,6 +176,8 @@ func (of HomeOf) Via() Via {
 // name as errors say it, and how its handles reach the store.
 type Database interface {
 	Describe() string
+	// Kept is the store the database is of.
+	Kept() *Store
 	Handle(ctx context.Context, c *Connection) (uint64, error)
 	// Keep is the opener of a handle kept in the database's file: the one made
 	// first for the same open, so that the database's transaction opens each
@@ -175,9 +191,23 @@ type Database interface {
 }
 
 // InTx is a transaction a handle is taken into: the store's or a database's.
+// Its one method is this package's own, so a program sees none, and only a
+// type that embeds an Inside has it.
 type InTx interface {
-	CoreTx() TxOf
+	inside() TxOf
 }
+
+// Inside makes the public type that embeds it a transaction a handle is
+// taken into.
+type Inside struct{ of TxOf }
+
+// InsideOf is what the public type of this transaction embeds.
+func InsideOf(of TxOf) Inside { return Inside{of} }
+
+func (in Inside) inside() TxOf { return in.of }
+
+// TxIn is a transaction as the packages read it.
+func TxIn(tx InTx) TxOf { return tx.inside() }
 
 // TxOf is a transaction as the packages read it: one of the two.
 type TxOf struct {
@@ -209,9 +239,9 @@ func CheckName(n, of string) error {
 		nearest = nearest[:64]
 	}
 	if name.MatchString(nearest) {
-		return Errorf(Invalid, "the %s name %q: a name is [a-z0-9][a-z0-9_-]{0,63}, as %q", of, n, nearest)
+		return Mistake(ReasonNameInvalid, "the %s name %q: a name is [a-z0-9][a-z0-9_-]{0,63}, as %q", of, n, nearest)
 	}
-	return Errorf(Invalid, "the %s name %q: a name is [a-z0-9][a-z0-9_-]{0,63}", of, n)
+	return Mistake(ReasonNameInvalid, "the %s name %q: a name is [a-z0-9][a-z0-9_-]{0,63}", of, n)
 }
 
 // KeyText is a key or an owner as the store spells it: text as it is, an
@@ -293,7 +323,7 @@ var spanUnits = []struct {
 // first, into milliseconds: 1h30m, 250ms, 2w1d; a bare number is refused, so
 // that 30 is never thirty milliseconds to one reader and thirty seconds to another.
 func ParseSpan(text, of string) (uint64, error) {
-	refused := Errorf(Invalid, "%s %q: write it as 30d, 1h30m, 15m, 1s or 250ms", of, text)
+	refused := Mistake(ReasonOptionDuration, "%s %q: no span with its unit", of, text)
 	rest := strings.TrimSpace(text)
 	if rest == "" {
 		return 0, refused

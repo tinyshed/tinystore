@@ -210,6 +210,15 @@ pub(crate) fn joined_with(pieces: Vec<Sql>, joiner: &str) -> Sql {
     Sql::piece(texts.join(&format!(" {joiner} ")), values, false)
 }
 
+/// A statement's conditions as the text after its `where`, and their values.
+pub(crate) fn conditions_text(conditions: &[Sql]) -> crate::Result<(String, Vec<Value>)> {
+    let (text, values, refused) = joined_with(conditions.to_vec(), "and").into_parts();
+    match refused {
+        Some(why) => Err(crate::Error::invalid(why)),
+        None => Ok((text, values)),
+    }
+}
+
 /// A name as SQL quotes it: `"u"."created_at"`, each part on its own.
 pub(crate) fn quote(name: &str) -> Result<String, String> {
     quote_one(name)?;

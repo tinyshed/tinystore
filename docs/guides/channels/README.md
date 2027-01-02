@@ -66,7 +66,9 @@ sub.stop();
 | [Publishing from a transaction](transactions.md)      | `tx.with(channel)` in `db.tx` and `store.tx`                            |
 
 New to Channels? [Live updates](../../handbook/chat/live-updates.md) in the
-Handbook tells every open tab about a new reply.
+Handbook shows "typing" in every open tab with one. To tell a tab about rows
+that changed, use a [live query](../sql/live.md) instead: nobody has to
+publish anything.
 
 ## Async Rust
 

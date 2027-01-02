@@ -12,9 +12,10 @@ import (
 
 // Tx is a database's transaction, from db.Tx. Its reads see its writes, a
 // call that fails leaves it as it was before the call, and its calls go one
-// at a time, in order. A bucket, a queue or a channel takes it in with In:
+// at a time, in order. A bucket, a queue, a mirror or a channel takes it in with In:
 // bucket.In(tx), and what they write commits with the rows.
 type Tx struct {
+	inside
 	db     *DB
 	conn   *core.Connection
 	stream *core.Stream
@@ -25,6 +26,10 @@ type Tx struct {
 	ended  bool
 }
 
+// inside is what In reads of a transaction, embedded by a name of this
+// package's own so that it shows nowhere.
+type inside = core.Inside
+
 // Tx runs fn in a transaction that holds the writer, for writes that depend
 // on what its reads found: an error fn returns rolls it back, and is Tx's. It
 // runs once, five seconds at most, past which the store rolls it back;
@@ -32,16 +37,21 @@ type Tx struct {
 // db: fn takes no ctx that would say a call is inside it, so a write on db
 // there is not refused, and waits for the writer the transaction holds.
 func (db *DB) Tx(ctx context.Context, fn func(tx *Tx) error) error {
+	return db.inTx(ctx, false, fn)
+}
+
+// inTx runs fn in a transaction, which a preview rolls back once fn returned.
+func (db *DB) inTx(ctx context.Context, preview bool, fn func(tx *Tx) error) error {
 	c, err := db.store.Link.Connection(ctx)
 	if err != nil {
 		return err
 	}
-	handle, err := db.Handle(ctx, c)
+	handle, err := db.handle(ctx, c)
 	if err != nil {
 		return err
 	}
 	opened := db.openGuests(ctx, c)
-	stream, err := c.Session.Open(ctx, wire.MethodSqlTx, wire.Encode(&wire.SqlTxOpen{Handle: handle}), false)
+	stream, err := c.Session.Open(ctx, wire.MethodSqlTx, wire.Encode(&wire.SqlTxOpen{Handle: handle, Preview: preview}), false)
 	if err != nil {
 		return err
 	}
@@ -49,11 +59,12 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *Tx) error) error {
 		return err
 	}
 	tx := &Tx{db: db, conn: c, stream: stream, opened: opened}
+	tx.inside = core.InsideOf(core.TxOf{Database: coreTx{tx}})
 	if err := fn(tx); err != nil {
 		_ = tx.end(ctx, false)
 		return err
 	}
-	return tx.end(ctx, true)
+	return tx.end(ctx, !preview)
 }
 
 // openGuests opens on a connection the buckets, queues and indexes kept in
@@ -84,19 +95,9 @@ func (db *DB) openGuests(ctx context.Context, c *core.Connection) map[*core.Open
 	return opened
 }
 
-// CoreTx is how this module's packages take a handle into the transaction; a
-// program has no use for it.
-func (tx *Tx) CoreTx() core.TxOf { return core.TxOf{Database: tx} }
-
-// Database is the database the transaction is of.
-func (tx *Tx) Database() core.Database { return tx.db }
-
-// Via is how a handle's calls go inside the transaction, on its stream.
-func (tx *Tx) Via() core.Via { return txVia{tx} }
-
-// Nested is a call of kv, jobs or channels in the transaction: its method,
+// nested is a call of kv, jobs or channels in the transaction: its method,
 // its request, and the method's answer.
-func (tx *Tx) Nested(ctx context.Context, method uint16, body []byte) ([]byte, error) {
+func (tx *Tx) nested(ctx context.Context, method uint16, body []byte) ([]byte, error) {
 	m := uint64(method)
 	answer, err := tx.send(ctx, wire.SqlTxCall{Want: "call", Method: &m, Body: &body})
 	if err != nil || answer.Body == nil {
@@ -105,16 +106,34 @@ func (tx *Tx) Nested(ctx context.Context, method uint16, body []byte) ([]byte, e
 	return *answer.Body, nil
 }
 
+// nestedParts is nested for a method whose answer may come in parts, each of
+// them.
+func (tx *Tx) nestedParts(ctx context.Context, method uint16, body []byte) ([][]byte, error) {
+	m := uint64(method)
+	answers, err := tx.answers(ctx, wire.SqlTxCall{Want: "call", Method: &m, Body: &body})
+	if err != nil {
+		return nil, err
+	}
+	parts := make([][]byte, len(answers))
+	for i, answer := range answers {
+		if answer.Body != nil {
+			parts[i] = *answer.Body
+		}
+	}
+	return parts, nil
+}
+
+// txVia is how a handle's calls go inside the transaction, on its stream.
 type txVia struct{ tx *Tx }
 
 func (v txVia) Call(ctx context.Context, opener *core.Opener, method uint16, body func(handle uint64) []byte, _ core.Idempotence) ([]byte, error) {
 	refused, opened := v.tx.opened[opener]
 	switch {
 	case opener.Make == nil:
-		return nil, core.Errorf(core.Invalid, "%s: a handle kept outside the database, in its transaction", v.tx.db.describe)
+		return nil, core.Mistake(core.ReasonTxOtherFile, "%s: a handle kept outside the database, in its transaction", v.tx.db.describe)
 	case !opened:
-		return nil, core.Errorf(core.Invalid,
-			"%s: a handle opened after the transaction began, whose first open would wait for the writer it holds: open it before db.Tx", v.tx.db.describe)
+		return nil, core.Mistake(core.ReasonTxNewHandle,
+			"%s: a handle opened after the transaction began, whose first open would wait for the writer it holds", v.tx.db.describe)
 	case refused != nil:
 		return nil, refused
 	}
@@ -122,7 +141,7 @@ func (v txVia) Call(ctx context.Context, opener *core.Opener, method uint16, bod
 	if err != nil {
 		return nil, err
 	}
-	return v.tx.Nested(ctx, method, body(handle))
+	return v.tx.nested(ctx, method, body(handle))
 }
 
 func (tx *Tx) describeIt() string { return tx.db.describe }
@@ -178,23 +197,41 @@ func (tx *Tx) Exec(ctx context.Context, text string, args ...any) (Result, error
 // send sends one call of the transaction and reads its answer, one call at a
 // time, the rows of every part joined into one.
 func (tx *Tx) send(ctx context.Context, call wire.SqlTxCall) (wire.SqlTxAnswer, error) {
+	answers, err := tx.answers(ctx, call)
+	if err != nil {
+		return wire.SqlTxAnswer{}, err
+	}
+	answer := answers[0]
+	for _, part := range answers[1:] {
+		if part.Rows != nil && answer.Rows != nil {
+			answer.Rows.Rows = append(answer.Rows.Rows, part.Rows.Rows...)
+		}
+	}
+	return answer, nil
+}
+
+// answers sends one call of the transaction and reads its answers, one call
+// at a time: one answer, or as many as it says follow.
+func (tx *Tx) answers(ctx context.Context, call wire.SqlTxCall) ([]wire.SqlTxAnswer, error) {
 	tx.turn.Lock()
 	defer tx.turn.Unlock()
 	if tx.ended {
-		return wire.SqlTxAnswer{}, core.Errorf(core.Invalid, "%s: a call of a transaction that ended", tx.db.describe)
+		return nil, core.Errorf(core.Invalid, "%s: a call of a transaction that ended", tx.db.describe)
 	}
 	if err := tx.stream.Send(ctx, wire.Encode(&call), false); err != nil {
-		return wire.SqlTxAnswer{}, err
+		return nil, err
 	}
-	answer, err := tx.answer(ctx)
-	for more := answer.More; err == nil && more; {
-		var part wire.SqlTxAnswer
-		if part, err = tx.answer(ctx); err == nil && part.Rows != nil && answer.Rows != nil {
-			answer.Rows.Rows = append(answer.Rows.Rows, part.Rows.Rows...)
+	var answers []wire.SqlTxAnswer
+	for {
+		answer, err := tx.answer(ctx)
+		if err != nil {
+			return nil, err
 		}
-		more = part.More
+		answers = append(answers, answer)
+		if !answer.More {
+			return answers, nil
+		}
 	}
-	return answer, err
 }
 
 // answer reads one answer of the transaction's call.
@@ -240,8 +277,7 @@ func (tx *Tx) end(ctx context.Context, commit bool) error {
 	}
 	_, err := tx.stream.Next(ctx)
 	if commit && leftUnanswered(err) {
-		return core.Wrap(core.OutcomeUnknown, err,
-			"%s: the transaction's commit left with no answer; read what it wrote before running it again", tx.db.describe)
+		return core.MistakeFrom(core.ReasonStoreOutcomeUnknown, err, "%s: the transaction's commit left with no answer", tx.db.describe)
 	}
 	return err
 }

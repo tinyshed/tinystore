@@ -864,25 +864,14 @@ pub struct Latest {
 
 A series' newest sample.
 
-## LabelPage
-
-```rust
-pub struct LabelPage {
-    pub labels: Vec<String>,
-    pub next: Option<String>,
-}
-```
-
-A page of a name's label names.
-
 ## List
 
 ```rust
-pub struct List<P> { /* private fields */ }
+pub struct List<T> { /* private fields */ }
 ```
 
-A page of what a store holds, its options before its `page`: 1000 unless
-`limit` says.
+A page of what a store holds, names or the texts of labels and values, its
+options before its `page`: 1000 unless `limit` says.
 
 ### List.prefix
 
@@ -911,19 +900,13 @@ How many a page holds at most, 1 to 10,000.
 ### List.page
 
 ```rust
-pub fn page(self) -> Result<NamePage>
+pub fn page(self) -> Result<Page<NameInfo>>
 ```
 
 ### List.page
 
 ```rust
-pub fn page(self) -> Result<LabelPage>
-```
-
-### List.page
-
-```rust
-pub fn page(self) -> Result<ValuePage>
+pub fn page(self) -> Result<Page<String>>
 ```
 
 ## NameInfo
@@ -942,28 +925,6 @@ pub struct NameInfo {
 ```
 
 A name the store holds series of, as `names` gives it.
-
-## NamePage
-
-```rust
-pub struct NamePage {
-    pub names: Vec<NameInfo>,
-    pub next: Option<String>,
-}
-```
-
-A page of the names a store holds.
-
-## ValuePage
-
-```rust
-pub struct ValuePage {
-    pub values: Vec<String>,
-    pub next: Option<String>,
-}
-```
-
-A page of the values a label of a name holds.
 
 ## Maintenance
 
@@ -1002,7 +963,7 @@ What a store measures of itself, when it is opened with its own metrics.
 
 ```rust
 pub struct AggregatePage {
-    pub groups: Vec<Aggregate>,
+    pub items: Vec<Aggregate>,
     pub next: Option<String>,
 }
 ```
@@ -1036,7 +997,7 @@ held at a time.
 
 ```rust
 pub struct ComparePage {
-    pub groups: Vec<ComparedGroup>,
+    pub items: Vec<ComparedGroup>,
     pub next: Option<String>,
 }
 ```
@@ -1058,7 +1019,7 @@ a time as the walk reaches the end of the one it holds.
 
 ```rust
 pub struct SeriesPage {
-    pub series: Vec<Series>,
+    pub items: Vec<Series>,
     pub next: Option<String>,
 }
 ```
@@ -1274,7 +1235,7 @@ empty buckets too, so that the pages give the buckets one call gives.
 ```rust
 use tinystore::metrics::Op;
 let day = stats.query().name("errors_total").since(Duration::from_hours(24)).every(Duration::from_hours(1));
-let hours = day.fill().aggregate(Op::Increase)?.groups;
+let hours = day.fill().aggregate(Op::Increase)?.items;
 let drawn: Vec<f64> = hours[0].buckets.iter().map(|hour| hour.value.exact().unwrap_or(0.0)).collect();
 ```
 
@@ -1685,7 +1646,7 @@ seconds and when it closes.
 ### Metrics.names
 
 ```rust
-pub fn names(&self) -> List<NamePage>
+pub fn names(&self) -> List<NameInfo>
 ```
 
 The names the store holds samples of, each with its kind, its count
@@ -1695,7 +1656,7 @@ its newest sample's time.
 ### Metrics.label_names
 
 ```rust
-pub fn label_names(&self, name: impl Into<String>) -> List<LabelPage>
+pub fn label_names(&self, name: impl Into<String>) -> List<String>
 ```
 
 A name's label names, but the store's own.
@@ -1703,7 +1664,7 @@ A name's label names, but the store's own.
 ### Metrics.label_values
 
 ```rust
-pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<ValuePage>
+pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<String>
 ```
 
 The values a label of a name's series holds.
@@ -1783,7 +1744,7 @@ A query of series by name and labels, over a range of time, which
 
 ```rust
 pub struct AggregatePage {
-    pub groups: Vec<Aggregate>,
+    pub items: Vec<Aggregate>,
     pub next: Option<String>,
 }
 ```
@@ -1816,7 +1777,7 @@ read stops as a dropped read does.
 
 ```rust
 pub struct ComparePage {
-    pub groups: Vec<ComparedGroup>,
+    pub items: Vec<ComparedGroup>,
     pub next: Option<String>,
 }
 ```
@@ -1836,7 +1797,7 @@ The page's groups, then those of each page after it, as a stream.
 
 ```rust
 pub struct SeriesPage {
-    pub series: Vec<Series>,
+    pub items: Vec<Series>,
     pub next: Option<String>,
 }
 ```
@@ -1927,7 +1888,7 @@ text format: `stats.exposition().write(Vec::new()).await`.
 ### aio::metrics::Metrics.names
 
 ```rust
-pub fn names(&self) -> List<NamePage>
+pub fn names(&self) -> List<NameInfo>
 ```
 
 The names the store holds samples of, as
@@ -1936,7 +1897,7 @@ The names the store holds samples of, as
 ### aio::metrics::Metrics.label_names
 
 ```rust
-pub fn label_names(&self, name: impl Into<String>) -> List<LabelPage>
+pub fn label_names(&self, name: impl Into<String>) -> List<String>
 ```
 
 A name's label names, but the store's own.
@@ -1944,7 +1905,7 @@ A name's label names, but the store's own.
 ### aio::metrics::Metrics.label_values
 
 ```rust
-pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<ValuePage>
+pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<String>
 ```
 
 The values a label of a name's series holds.
@@ -2292,7 +2253,7 @@ or a page of them, as `crate::metrics::Compare::groups` gives them.
 ## aio::metrics::List
 
 ```rust
-pub struct List<P> { /* private fields */ }
+pub struct List<T> { /* private fields */ }
 ```
 
 A page of what a store holds, its options before its `page`, as
@@ -2325,19 +2286,13 @@ How many a page holds at most, 1 to 10,000.
 ### aio::metrics::List.page
 
 ```rust
-pub fn page(self) -> impl Future<Output = Result<NamePage>> + Send + 'static
+pub fn page(self) -> impl Future<Output = Result<Page<NameInfo>>> + Send + 'static
 ```
 
 ### aio::metrics::List.page
 
 ```rust
-pub fn page(self) -> impl Future<Output = Result<LabelPage>> + Send + 'static
-```
-
-### aio::metrics::List.page
-
-```rust
-pub fn page(self) -> impl Future<Output = Result<ValuePage>> + Send + 'static
+pub fn page(self) -> impl Future<Output = Result<Page<String>>> + Send + 'static
 ```
 
 ## aio::metrics::Prometheus

@@ -7,6 +7,7 @@
 //! does not hold would make it in a store this process holds, and beside it
 //! that is refused instead.
 
+use crate::reason::told;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -53,7 +54,7 @@ pub fn read_tools_in(dir: impl Into<PathBuf>) -> Tools {
 /// The store a call reads, or why it could not be opened.
 #[cfg(any(feature = "records", feature = "kv", feature = "jobs", feature = "sql", feature = "search"))]
 pub(super) fn opened(open: &Opener) -> Result<Store, String> {
-    open().map_err(|error| error.to_string())
+    open().map_err(|error| told(&error))
 }
 
 /// A call's arguments, each read as what it should be.

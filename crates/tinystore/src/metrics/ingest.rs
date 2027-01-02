@@ -36,8 +36,9 @@ use crate::compress::frame::Zstd;
 use crate::limits::{
     HEAD_SAMPLES, INGEST_BYTES, INGEST_SAMPLES, Limit, REPLACE_BYTES, REPLACE_SAMPLES, TEXT_BYTES, TEXT_SAMPLES,
 };
+use crate::reason::Reason;
 use crate::sqlite::{Tx, sql_error};
-use crate::{Error, ErrorKind, Reservation, Result, unix_millis};
+use crate::{Error, ErrorKind, Reservation, Result, reasons, unix_millis};
 
 /// What one write of samples carries at most: more is sent in several.
 #[derive(Clone, Copy, Debug)]
@@ -326,13 +327,14 @@ fn batch(identity: [u8; 32], series: Gathered, names: &HashMap<String, Name>, no
 fn within_window(series: &Gathered, keep: Duration, now: i64) -> Result<()> {
     let (cutoff, horizon) = (now.saturating_sub(millis(keep)), now.saturating_add(millis(AHEAD)));
     for point in &series.points {
-        let refused =
-            |kind, why| Error::new(kind, format!("metrics {}: sample at {}{why}", series.kept, rfc3339(point.at)));
+        let refused = |reason: Reason, why| {
+            reason.error(format!("metrics {}: sample at {}{why}", series.kept, rfc3339(point.at)))
+        };
         if point.at < cutoff {
-            return Err(refused(ErrorKind::TooOld, ", older than its name keeps"));
+            return Err(refused(reasons::TIME_TOO_OLD, ", older than its name keeps"));
         }
         if point.at > horizon || point.at == i64::MAX {
-            return Err(refused(ErrorKind::TooNew, ", more than ten minutes ahead of the store's clock"));
+            return Err(refused(reasons::TIME_TOO_NEW, ", more than ten minutes ahead of the store's clock"));
         }
     }
     Ok(())
@@ -457,7 +459,7 @@ impl State {
             && let Some(behind) = points.iter().find(|point| point.at < sealed)
         {
             let at = rfc3339(behind.at);
-            return Err(Error::new(ErrorKind::TooOld, format!("sample at {at}, behind what its series has packed")));
+            return Err(reasons::TIME_TOO_OLD.error(format!("sample at {at}, behind what its series has packed")));
         }
         if self.version == i64::MAX {
             return Err(VERSIONS.run_out("its version cannot move once more"));

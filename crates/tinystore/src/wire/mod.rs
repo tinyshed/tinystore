@@ -106,6 +106,9 @@ pub(crate) enum Route {
     Download,
     #[cfg(feature = "sql")]
     Transaction,
+    /// A live query's changes, each once the last was given back.
+    #[cfg(feature = "sql")]
+    Changes,
     #[cfg(feature = "blobs")]
     Read,
     #[cfg(feature = "blobs")]
@@ -145,6 +148,7 @@ pub(crate) enum Route {
 
 /// Work on a session's workers, off the thread that asked.
 #[cfg(any(
+    feature = "sql",
     feature = "jobs",
     feature = "blobs",
     feature = "records",

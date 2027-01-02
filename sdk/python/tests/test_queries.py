@@ -16,11 +16,13 @@ import pytest
 
 import tinystore
 from tinystore import Sql, sql
-from tinystore.query import Query, Table, literal_rows, names_of
+from tinystore.query import Query, Table, VisibleTable, literal_rows, names_of
 from tinystore.sql import Answered, Done
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
+    from tinystore.sql import Runner
 
 VECTORS: list[dict[str, Any]] = json.loads(
     (Path(__file__).parents[3] / "testdata" / "sql" / "queries.json").read_text(encoding="utf-8")
@@ -31,6 +33,7 @@ class Recorder:
     """A runner that keeps the last statement it was given and answers nothing."""
 
     label = "sql vectors"
+    asked = None
 
     def __init__(self) -> None:
         self.last: Sql | None = None
@@ -44,6 +47,18 @@ class Recorder:
         return Done(0, 0)
 
     def each_piece(self, statement: Sql, order: Any = None) -> AsyncIterator[dict[str, Any]] | None:
+        return None
+
+    def track(self, table: str, version: str, history: Any) -> None:
+        """The vectors are of the statements alone."""
+
+    def ruled(self) -> set[str]:
+        return set()
+
+    async def in_tx[R](self, fn: Callable[[Runner], Awaitable[R]]) -> R:
+        return await fn(self)
+
+    def live_link(self) -> None:
         return None
 
 
@@ -75,7 +90,8 @@ def applied(query: Query[Any], step: dict[str, Any]) -> Query[Any]:
         case "join" | "leftJoin":
             table, on = argument
             joined = query.join if verb == "join" else query.left_join
-            return joined(table, on if isinstance(on, str) else condition_of(on))
+            other = table if isinstance(table, str) else opened(Recorder(), table)
+            return joined(other, on if isinstance(on, str) else condition_of(on))
         case "groupBy":
             return query.group_by(*argument)
         case "orderBy":
@@ -91,7 +107,7 @@ def applied(query: Query[Any], step: dict[str, Any]) -> Query[Any]:
             return query.offset(argument)
         case "include":
             name, included = argument
-            inner: Query[Any] = Table(Recorder(), included["table"])
+            inner: Query[Any] = opened(Recorder(), included)
             for each in included["steps"]:
                 inner = applied(inner, each)
             return query.include(name, inner)
@@ -134,10 +150,27 @@ def opening(options: dict[str, Any]) -> dict[str, Any]:
     return opened
 
 
+def opened(recorder: Recorder, given: dict[str, Any]) -> Table[Any]:
+    """A table as a vector opens it: its rule as it reads for whoever asks, a viewer unless said."""
+    options = opening(given.get("options", {}))
+    rule = options.pop("visible", None)
+    table: Table[Any] = Table(recorder, given["table"], **options)
+    if rule is None:
+        return table
+    ruled = VisibleTable[Any, dict[str, Any]](table, condition_of)
+    match given.get("asked"):
+        case "nobody":
+            return cast("Table[Any]", ruled)
+        case "unscoped":
+            return ruled.unscoped()
+        case _:
+            return ruled.for_(rule)
+
+
 async def sent(vector: dict[str, Any]) -> Sql:
     """What a vector's steps and the call it ends in send."""
     recorder = Recorder()
-    table: Table[Any] = Table(recorder, vector["table"], **opening(vector.get("options", {})))
+    table = opened(recorder, vector)
     query: Query[Any] = table
     for step in vector.get("steps", []):
         query = applied(query, step)

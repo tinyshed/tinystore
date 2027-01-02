@@ -6,9 +6,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::{Handles, Link, Queried, part_bound, replace_mode, unit_named, value_of};
+use super::mirror::{mirror_named, replace_mode};
+use super::{Handles, Link, Queried, part_bound, value_of};
 use crate::limits::{ANSWER_BYTES, Limit, MIRROR_RUNS};
-use crate::sql::{Fits, Found, Held, Listed, Shape, Staged, Value, row_bytes};
+use crate::sql::{Fits, Found, Guard, Held, Listed, Staged, Value, row_bytes};
 use crate::sync::lock;
 use crate::wire::Answered;
 use crate::wire::codec::{Cell, Message};
@@ -58,11 +59,10 @@ fn unknown(run: u64) -> Failure {
 /// Begins a run: its table checked on a reader, as a mirror's call checks it.
 pub(crate) fn begin(handles: &Handles, asked: SqlBegin) -> Answered {
     let database = handles.database(asked.handle)?;
-    let describe = format!("sql {}: mirror {}", database.name(), asked.table);
-    let unit = unit_named(asked.gone_unit.as_deref())
-        .map_err(|failure| Failure::invalid(format!("{describe}: gone {}", failure.message)))?;
-    let shape = Shape { table: asked.table, key: asked.key, gone: asked.gone, unit, change_on: asked.change_on };
-    let mode = replace_mode(&describe, (asked.scope, asked.scope_values), asked.min_kept)?;
+    let gone = (asked.gone, asked.gone_unit);
+    let (shape, describe) = mirror_named(&database, (asked.table, asked.key), gone, asked.change_on)?;
+    let guard = Guard { min_kept: asked.min_kept, if_same: asked.if_same };
+    let mode = replace_mode(&describe, (asked.scope, asked.scope_values), guard)?;
     let run = Staged::begin(&database, Arc::new(shape), mode, describe)?;
     let run = lock(&handles.runs).keep(run)?;
     Ok(Handle { handle: run }.encode())
@@ -102,11 +102,11 @@ pub(crate) fn commit(
     let bound = part_bound(link);
     let answer = Fits::Parts(ANSWER_BYTES.at(bound as u64));
     run.commit_then(Some(answer), move |found| {
-        done(found.map_err(Failure::from).map(|found| diff_parts(found, bound)));
+        done(found.map_err(Failure::from).map(|found| downloaded(found, bound)));
     });
 }
 
-fn listed_of(rows: SqlRows) -> Result<Listed, Failure> {
+pub(super) fn listed_of(rows: SqlRows) -> Result<Listed, Failure> {
     let cells = rows.rows.into_iter().map(|row| row.into_iter().map(value_of).collect::<Result<Vec<_>, _>>());
     Ok(Listed { columns: rows.columns, rows: cells.collect::<Result<_, _>>()? })
 }
@@ -114,22 +114,38 @@ fn listed_of(rows: SqlRows) -> Result<Listed, Failure> {
 /// Which of a difference's lists a row goes in.
 type Target = fn(&mut SqlDiff) -> &mut Vec<Vec<Cell>>;
 
+/// A difference as a download sends it: whole when one part holds it.
+pub(super) fn downloaded(found: Found, bound: usize) -> Queried {
+    let mut parts = diff_parts(found, bound);
+    if parts.len() == 1 {
+        return Queried::Whole(parts.pop_front().unwrap_or_default());
+    }
+    Queried::Parts(parts, Held::default())
+}
+
 /// A difference cut into parts of `bound` bytes at most, each with the
-/// columns, the last with `same` and `suspect`: the client joins each list
-/// of every part, in their order, so that `before` and `after` stay paired.
-fn diff_parts(found: Found, bound: usize) -> Queried {
+/// columns, the last with `same`, `suspect` and the tag: the client joins
+/// each list of every part, in their order, so that `before` and `after` stay
+/// paired, and `returned` with the last of `added`.
+pub(super) fn diff_parts(found: Found, bound: usize) -> VecDeque<Vec<u8>> {
     let mut parts = Parting { columns: found.columns.clone(), bound, parts: VecDeque::new(), part: None, bytes: 0 };
     let added: Target = |diff| &mut diff.added;
     let (before, after): (Target, Target) = (|diff| &mut diff.before, |diff| &mut diff.after);
-    let gone: Target = |diff| &mut diff.gone;
+    let (gone, returned): (Target, Target) = (|diff| &mut diff.gone, |diff| &mut diff.returned);
     found.added.into_iter().for_each(|row| parts.push(row, added));
+    found.returned.into_iter().for_each(|row| parts.push(row, returned));
     for (was, is) in found.changed {
         parts.push(was, before);
         parts.push(is, after);
     }
     found.gone.into_iter().for_each(|row| parts.push(row, gone));
-    parts.end(found.same, found.suspect)
+    let last = SqlDiff { same: found.same, suspect: found.suspect, tag: found.tag, ..SqlDiff::default() };
+    parts.end(last)
 }
+
+/// What a part takes beside its rows and its columns' names: its lists' heads,
+/// its counts and its tag.
+const ENVELOPE: usize = 96;
 
 struct Parting {
     columns: Vec<String>,
@@ -148,7 +164,7 @@ impl Parting {
         let columns = &self.columns;
         let part = self.part.get_or_insert_with(|| SqlDiff { columns: columns.clone(), ..SqlDiff::default() });
         if self.bytes == 0 {
-            self.bytes = columns.iter().map(|column| column.len() + 5).sum::<usize>() + 32;
+            self.bytes = columns.iter().map(|column| column.len() + 5).sum::<usize>() + ENVELOPE;
         }
         into(part).push(row.into_iter().map(super::cell_of).collect());
         self.bytes += weight;
@@ -161,14 +177,11 @@ impl Parting {
         self.bytes = 0;
     }
 
-    fn end(mut self, same: u64, suspect: bool) -> Queried {
-        let columns = self.columns.clone();
-        let part = self.part.get_or_insert_with(|| SqlDiff { columns, ..SqlDiff::default() });
-        (part.same, part.suspect) = (same, suspect);
+    /// Seals the last part, which says of the whole what `last` does.
+    fn end(mut self, last: SqlDiff) -> VecDeque<Vec<u8>> {
+        let part = self.part.take().unwrap_or_else(|| SqlDiff { columns: self.columns.clone(), ..SqlDiff::default() });
+        self.part = Some(SqlDiff { same: last.same, suspect: last.suspect, tag: last.tag, ..part });
         self.seal();
-        if self.parts.len() == 1 {
-            return Queried::Whole(self.parts.pop_front().unwrap_or_default());
-        }
-        Queried::Parts(self.parts, Held::default())
+        self.parts
     }
 }

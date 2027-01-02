@@ -116,6 +116,13 @@ claude mcp add tinystore -- bunx @tinyshed/tinystore mcp ./data # read-only acce
 See [Your first store](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/first-store.md#look-inside)
 for the commands at work.
 
+## For AI agents
+
+The package carries a skill, `skills/tinystore/SKILL.md`, a short page that
+tells an AI agent how to write code with this version.
+[`bunx @tinyshed/tinystore agents`](https://github.com/tinyshed/tinystore/blob/main/docs/guides/cli/agents.md)
+writes where it is into your project's `AGENTS.md`.
+
 ## Documentation
 
 - [Your first store](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/first-store.md): install it and write a first program

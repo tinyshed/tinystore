@@ -17,7 +17,7 @@ use super::snapshot::decode_block;
 use super::timestamp::rfc3339;
 use crate::compress::frame::Zstd;
 use crate::sqlite::sql_error;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, Result, reasons};
 
 /// The groups that may hold samples of `[?2, ?3]`: from the last that starts
 /// at or before `?2`, so that the index walks no older one.
@@ -115,7 +115,7 @@ impl<'c, 'z> Packed<'c, 'z> {
         let (at, packed) = (rfc3339(point.at), rfc3339(self.sealed));
         let held = if kept.is_some() { "another value" } else { "no sample" };
         let why = format!("sample at {at}, behind what its series has packed, which holds {held} there");
-        Error::new(ErrorKind::TooOld, why).naming("at", at).naming("packed", packed)
+        reasons::TIME_TOO_OLD.error(why).naming("at", at).naming("packed", packed)
     }
 }
 

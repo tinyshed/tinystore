@@ -8,8 +8,8 @@
 //! if let Some(next) = page.next {
 //!     let more = stats.names().prefix("http_").after(next).page()?;
 //! }
-//! let labels = stats.label_names("http_requests_total").page()?.labels;
-//! let routes = stats.label_values("http_requests_total", "route").prefix("/api").page()?.values;
+//! let labels = stats.label_names("http_requests_total").page()?.items;
+//! let routes = stats.label_values("http_requests_total", "route").prefix("/api").page()?.items;
 //! # Ok(())
 //! # }
 //! ```
@@ -32,7 +32,7 @@ use super::names::{KEEP, millis};
 use super::series::{Kind, Labels};
 use crate::clock::from_unix_millis;
 use crate::sqlite::{TextBytes, prefix_end, sql_error};
-use crate::{Error, Result};
+use crate::{Error, Page, Result};
 
 /// What a page holds unless told, and at most.
 const PAGE: usize = 1000;
@@ -70,30 +70,6 @@ pub struct NameInfo {
     pub newest: SystemTime,
 }
 
-/// A page of the names a store holds.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NamePage {
-    pub names: Vec<NameInfo>,
-    /// The name the next page starts after, when there is more.
-    pub next: Option<String>,
-}
-
-/// A page of a name's label names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LabelPage {
-    pub labels: Vec<String>,
-    /// The label the next page starts after, when there is more.
-    pub next: Option<String>,
-}
-
-/// A page of the values a label of a name holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValuePage {
-    pub values: Vec<String>,
-    /// The value the next page starts after, when there is more.
-    pub next: Option<String>,
-}
-
 /// What a list lists.
 #[derive(Clone, Debug)]
 enum Of {
@@ -102,21 +78,21 @@ enum Of {
     Values { name: String, label: String },
 }
 
-/// A page of what a store holds, its options before its `page`: 1000 unless
-/// `limit` says.
+/// A page of what a store holds, names or the texts of labels and values, its
+/// options before its `page`: 1000 unless `limit` says.
 #[derive(Clone)]
 #[must_use = "a list reads nothing until its page"]
-pub struct List<P> {
+pub struct List<T> {
     engine: Arc<Engine>,
     of: Of,
     prefix: String,
     /// None on the first page, so that a label's value "" is listed there.
     after: Option<String>,
     limit: usize,
-    made: PhantomData<fn() -> P>,
+    listed: PhantomData<fn() -> T>,
 }
 
-impl<P> std::fmt::Debug for List<P> {
+impl<T> std::fmt::Debug for List<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("List")
             .field("of", &self.of)
@@ -131,24 +107,24 @@ impl Metrics {
     /// The names the store holds samples of, each with its kind, its count
     /// of series, its unit and help, what it keeps and where that begins, and
     /// its newest sample's time.
-    pub fn names(&self) -> List<NamePage> {
+    pub fn names(&self) -> List<NameInfo> {
         List::of(&self.engine, Of::Names)
     }
 
     /// A name's label names, but the store's own.
-    pub fn label_names(&self, name: impl Into<String>) -> List<LabelPage> {
+    pub fn label_names(&self, name: impl Into<String>) -> List<String> {
         List::of(&self.engine, Of::Labels { name: name.into() })
     }
 
     /// The values a label of a name's series holds.
-    pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<ValuePage> {
+    pub fn label_values(&self, name: impl Into<String>, label: impl Into<String>) -> List<String> {
         List::of(&self.engine, Of::Values { name: name.into(), label: label.into() })
     }
 }
 
-impl<P> List<P> {
-    fn of(engine: &Arc<Engine>, of: Of) -> List<P> {
-        List { engine: Arc::clone(engine), of, prefix: String::new(), after: None, limit: PAGE, made: PhantomData }
+impl<T> List<T> {
+    fn of(engine: &Arc<Engine>, of: Of) -> List<T> {
+        List { engine: Arc::clone(engine), of, prefix: String::new(), after: None, limit: PAGE, listed: PhantomData }
     }
 
     /// Only those that start with this text.
@@ -167,6 +143,16 @@ impl<P> List<P> {
     pub fn limit(mut self, most: usize) -> Self {
         self.limit = most;
         self
+    }
+
+    /// What its page reads, as an awaited one's errors name it.
+    #[cfg(feature = "async")]
+    pub(crate) fn what(&self) -> &'static str {
+        match self.of {
+            Of::Names => "metrics: a page of names",
+            Of::Labels { .. } => "metrics: a page of labels",
+            Of::Values { .. } => "metrics: a page of values",
+        }
     }
 
     /// The list's bounds, checked.
@@ -199,46 +185,34 @@ impl<P> List<P> {
 
     /// A page of what the list read, which reads one past its limit, and
     /// where the next starts when there is more.
-    fn paged<T>(&self, read: Result<Vec<T>>, key: impl Fn(&T) -> &str) -> Result<(Vec<T>, Option<String>)> {
+    fn paged(&self, read: Result<Vec<T>>, key: impl Fn(&T) -> &str) -> Result<Page<T>> {
         let within = match &self.of {
             Of::Names => "metrics".to_owned(),
             Of::Labels { name } | Of::Values { name, .. } => format!("metrics {name}"),
         };
-        let mut read = read.map_err(|error| error.within(within))?;
-        let more = read.len() > self.limit;
-        read.truncate(self.limit);
-        let next = if more { read.last().map(|last| key(last).to_owned()) } else { None };
-        Ok((read, next))
+        let mut items = read.map_err(|error| error.within(within))?;
+        let more = items.len() > self.limit;
+        items.truncate(self.limit);
+        let next = if more { items.last().map(|last| key(last).to_owned()) } else { None };
+        Ok(Page { items, next })
     }
 }
 
-impl List<NamePage> {
-    pub fn page(self) -> Result<NamePage> {
+impl List<NameInfo> {
+    pub fn page(self) -> Result<Page<NameInfo>> {
         let read = self.checked().and_then(|()| self.engine.names(&self));
-        let (names, next) = self.paged(read, |info| &info.name)?;
-        Ok(NamePage { names, next })
+        self.paged(read, |info| &info.name)
     }
 }
 
-impl List<LabelPage> {
-    pub fn page(self) -> Result<LabelPage> {
+impl List<String> {
+    pub fn page(self) -> Result<Page<String>> {
         let read = self.checked().and_then(|()| match &self.of {
             Of::Labels { name } => self.engine.label_names(name, &self),
-            _ => Err(Error::internal("a page of labels without its name")),
-        });
-        let (labels, next) = self.paged(read, String::as_str)?;
-        Ok(LabelPage { labels, next })
-    }
-}
-
-impl List<ValuePage> {
-    pub fn page(self) -> Result<ValuePage> {
-        let read = self.checked().and_then(|()| match &self.of {
             Of::Values { name, label } => self.engine.label_values(name, label, &self),
-            _ => Err(Error::internal("a page of values without its label")),
+            Of::Names => Err(Error::internal("a page of texts that lists names")),
         });
-        let (values, next) = self.paged(read, String::as_str)?;
-        Ok(ValuePage { values, next })
+        self.paged(read, String::as_str)
     }
 }
 
@@ -247,7 +221,7 @@ type NameRow = (String, Option<String>, Option<i64>, String, String, i64, i64, O
 
 impl Engine {
     /// The names a page lists, one past its limit.
-    fn names<P>(&self, list: &List<P>) -> Result<Vec<NameInfo>> {
+    fn names(&self, list: &List<NameInfo>) -> Result<Vec<NameInfo>> {
         debug_assert_eq!(NAME, "__name__", "NAMES counts a name's series by this label");
         let now = self.now();
         let end = prefix_end(&list.prefix);
@@ -275,7 +249,7 @@ impl Engine {
     }
 
     /// A name's labels a page lists, one past its limit, a seek each.
-    fn label_names<P>(&self, name: &str, list: &List<P>) -> Result<Vec<String>> {
+    fn label_names(&self, name: &str, list: &List<String>) -> Result<Vec<String>> {
         let end = prefix_end(&list.prefix);
         let failed = |error| sql_error("read a name's labels", error);
         self.file.read(|connection| {
@@ -296,7 +270,7 @@ impl Engine {
     }
 
     /// A label's values a page lists, one past its limit.
-    fn label_values<P>(&self, name: &str, label: &str, list: &List<P>) -> Result<Vec<String>> {
+    fn label_values(&self, name: &str, label: &str, list: &List<String>) -> Result<Vec<String>> {
         let end = prefix_end(&list.prefix);
         let failed = |error| sql_error("read a label's values", error);
         self.file.read(|connection| {

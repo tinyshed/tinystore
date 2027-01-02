@@ -46,8 +46,8 @@ async def test_an_appended_event_comes_back_whole(store: tinystore.Store) -> Non
         await audit.append("signed.in", {"user": 42})
     page = await audit.list()
     assert page.next is None
-    assert [event.name for event in page.events] == ["role.changed", "signed.in"]
-    changed, signed = page.events
+    assert [event.name for event in page.items] == ["role.changed", "signed.in"]
+    changed, signed = page.items
     assert changed.at == changed_at
     assert changed.stream == "audit"
     assert changed.fields == {"user": 42, "id": 9007199254740993, "tags": ["a", "b"]}
@@ -67,13 +67,13 @@ async def test_an_event_whose_id_its_stream_holds_is_written_as_nothing_and_its_
     events = [Event("push", id=delivery), Event("tag", id="v0.2.0"), Event("tag", id="v0.2.0"), Event("tick")]
     assert await deploys.append(events) == 2
     page = await deploys.list()
-    assert [(event.name, event.id) for event in page.events] == [
+    assert [(event.name, event.id) for event in page.items] == [
         ("push", delivery),
         ("tick", None),
         ("tag", "v0.2.0"),
         ("tick", None),
     ]
-    assert page.events[0].fields == {"sha": "26a0865"}
+    assert page.items[0].fields == {"sha": "26a0865"}
     with pytest.raises(tinystore.InvalidError, match="an id"):
         await deploys.append("push", id="")
 
@@ -104,13 +104,13 @@ async def test_a_query_finds_by_what_events_hold_a_page_at_a_time(store: tinysto
             for n in range(30)
         ]
     )
-    assert len((await api.list(where={"route": "/login"})).events) == 10
-    assert [event.fields["ms"] for event in (await api.list(min_level="error")).events] == [0, 10, 20]
-    assert [e.fields["ms"] for e in (await api.list(search="LOGIN", newest=True, limit=2)).events] == [27, 24]
+    assert len((await api.list(where={"route": "/login"})).items) == 10
+    assert [event.fields["ms"] for event in (await api.list(min_level="error")).items] == [0, 10, 20]
+    assert [e.fields["ms"] for e in (await api.list(search="LOGIN", newest=True, limit=2)).items] == [27, 24]
     first = await api.list(limit=12)
-    assert len(first.events) == 12 and first.next is not None
+    assert len(first.items) == 12 and first.next is not None
     assert [event.fields["ms"] async for event in api.all(limit=7)] == list(range(30))
-    assert len((await store.events().list(streams=["api"], names=["request"])).events) == 30
+    assert len((await store.events().list(streams=["api"], names=["request"])).items) == 30
 
 
 # contract: REC-18
@@ -126,7 +126,7 @@ async def test_a_where_list_is_one_of_not_finds_an_absent_key_and_prefix_a_text(
     )
 
     async def users(**where: object) -> list[object]:
-        return [event.fields["userId"] for event in (await calls.list(where=where)).events]
+        return [event.fields["userId"] for event in (await calls.list(where=where)).items]
 
     assert await users(op=["review.list", "drafts.get"]) == [1, 2]
     assert await users(userId=(1, 3, 99)) == [1, 3]
@@ -180,7 +180,7 @@ async def test_a_where_keeps_to_the_values_a_databases_statement_gives(store: ti
     rows = await used.aggregate(by=["name"], distinct=["userId"], where={"userId": teachers})
     assert [(row.count, row.distinct["userId"]) for row in rows] == [(1, 1)]
     above = db.statement("select id from teachers where id > ?", 0)
-    assert [event.fields["userId"] for event in (await used.list(where={"userId": above})).events] == [2]
+    assert [event.fields["userId"] for event in (await used.list(where={"userId": above})).items] == [2]
     assert await store.events().count(streams=["used"], where={"userId": teachers}) == 1
     with pytest.raises(tinystore.InvalidError, match=r"db\.statement"):
         await used.count(where={"userId": tinystore.sql("select id from teachers")})
@@ -384,7 +384,7 @@ async def test_another_programs_output_becomes_events_however_it_was_cut(store: 
         await out.write('level=warn msg="slow request" ms=12')
         await out.write(b'00\n{"level":30,"msg":"ok"}\nthe last line')
     assert out.dropped == 0
-    events = (await store.events("child").list()).events
+    events = (await store.events("child").list()).items
     assert [(event.name, event.level) for event in events] == [("logfmt", "warn"), ("json", "info"), ("log", None)]
     assert events[2].message == "the last line"
     with pytest.raises(tinystore.ClosedError):
@@ -406,7 +406,7 @@ async def test_a_stores_logger_never_waits_a_full_buffer_drops_and_counts(store:
         log.info("a line", n=n)
     assert log.dropped > 0
     await log.flush()
-    kept = len((await store.events("busy").list()).events)
+    kept = len((await store.events("busy").list()).items)
     assert kept + log.dropped == 6
 
 
@@ -425,7 +425,7 @@ async def test_a_stores_logger_keeps_its_lines_their_fields_and_the_context_of_b
     log.bind(job=7).warning("slow", ms=1200)
     log.event("signup", plan="pro")
     await log.flush()
-    events = (await store.events("worker").list()).events
+    events = (await store.events("worker").list()).items
     assert [(event.name, event.level, event.message) for event in events] == [
         ("log", "info", "started"),
         ("log", "warn", "slow"),
@@ -441,8 +441,8 @@ async def test_a_key_a_nested_bind_gives_again_is_kept_and_found_by_its_new_valu
     log.bind(component="http", user=7).bind(component="access").info("request completed")
     await log.flush()
     access = store.events("access")
-    assert [event.context for event in (await access.list()).events] == [{"component": "access", "user": 7}]
-    found = [len((await access.list(where={"component": c})).events) for c in ("access", "http")]
+    assert [event.context for event in (await access.list()).items] == [{"component": "access", "user": 7}]
+    found = [len((await access.list(where={"component": c})).items) for c in ("access", "http")]
     assert found == [1, 0]
 
 
@@ -461,7 +461,7 @@ async def test_a_handler_gives_logging_the_stores_logger(store: tinystore.Store)
     finally:
         worker.removeHandler(handler)
     await handler.logger.flush()
-    events = (await store.events("jobs").list()).events
+    events = (await store.events("jobs").list()).items
     assert [(event.level, event.message) for event in events] == [("info", "job done"), ("error", "charge failed")]
     assert events[0].fields == {"job": 7}
     assert events[0].context == {"logger": "tinystore-test-worker"}
@@ -483,7 +483,7 @@ async def test_a_stores_logger_with_a_console_part_prints_less_than_it_keeps(sto
     log.warning("slow request")
     log.event("signup", plan="pro")
     await log.flush()
-    events = (await store.events("quiet").list()).events
+    events = (await store.events("quiet").list()).items
     assert _messages(out) == ["slow request", "signup"]
     assert [event.message or event.name for event in events] == ["signed in", "slow request", "signup"]
 
@@ -513,7 +513,7 @@ async def test_a_handler_takes_the_stores_loggers_level_in_two_parts(store: tiny
     handler = store.log_handler("handled", level=levels, console="json", to=out, env=False)
     _logged_through(handler, _three_levels)
     await handler.logger.flush()
-    events = (await store.events("handled").list()).events
+    events = (await store.events("handled").list()).items
     assert _messages(out) == ["slow request"]
     assert [event.message for event in events] == ["signed in", "slow request"]
 
@@ -526,5 +526,5 @@ async def test_a_handler_follows_log_level_as_the_stores_logger_does(
     handler = store.log_handler("leveled", console="off")
     _logged_through(handler, _three_levels)
     await handler.logger.flush()
-    events = (await store.events("leveled").list()).events
+    events = (await store.events("leveled").list()).items
     assert [event.message for event in events] == ["slow request"]

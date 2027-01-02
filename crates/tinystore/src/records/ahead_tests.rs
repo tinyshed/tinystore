@@ -13,7 +13,7 @@ fn one_after_another(list: &List, wanted: usize) -> Vec<Event> {
     let (mut events, mut next) = (Vec::new(), None);
     while events.len() < wanted {
         let page = next.map_or_else(|| list.clone(), |next: String| list.clone().after(&next)).page().unwrap();
-        events.extend(page.events);
+        events.extend(page.items);
         let Some(after) = page.next else { break };
         next = Some(after);
     }
@@ -50,11 +50,7 @@ fn ranges_read_at_once_find_each_event_once_in_order_as_pages_read_one_after_ano
                 let page = list.read_ahead(&mut Pace::starting(wide)).unwrap();
                 let rest =
                     page.next.map_or_else(Vec::new, |next| one_after_another(&list.clone().after(&next), usize::MAX));
-                assert_eq!(
-                    [page.events, rest].concat(),
-                    expected,
-                    "{wide} at once, a page of {limit}, newest {newest}"
-                );
+                assert_eq!([page.items, rest].concat(), expected, "{wide} at once, a page of {limit}, newest {newest}");
             }
             let walked: Vec<Event> = list.clone().all().map(Result::unwrap).collect();
             assert_eq!(walked, expected, "all, a page of {limit}, newest {newest}");
@@ -134,7 +130,7 @@ fn a_block_that_no_longer_reads_fails_a_read_ahead_after_the_events_before_it_as
         let asked = next.as_deref().map_or_else(|| list.clone(), |after| list.clone().after(after));
         match asked.page() {
             Ok(page) => {
-                paged.extend(page.events);
+                paged.extend(page.items);
                 next = Some(page.next.expect("the pages go past the block that no longer reads"));
             }
             Err(error) => break error.kind(),
@@ -190,7 +186,7 @@ fn the_threads_that_read_ahead_read_under_the_cancellation_tokens_of_their_call(
     let before = super::RANGES_UNDER_TOKENS.load(Ordering::Relaxed);
     let token = crate::CancellationToken::new();
     let page = token.run(|| list.read_ahead(&mut Pace::starting(4))).unwrap();
-    assert!((1..=4).contains(&page.events.len()), "the ranges handed out are taken back: {page:?}");
+    assert!((1..=4).contains(&page.items.len()), "the ranges handed out are taken back: {page:?}");
     // without the tokens, a cancel would stop them only once every range handed out was read
     assert!(super::RANGES_UNDER_TOKENS.load(Ordering::Relaxed) > before, "a thread read a range outside the tokens");
 
@@ -213,7 +209,7 @@ fn a_read_goes_ahead_on_threads_only_once_it_has_read_alone_a_while() {
     let after_a_window = |alone_for: Duration| {
         let mut pace = Pace { alone_for, ..Pace::new() };
         let page = rare.read_ahead(&mut pace).unwrap();
-        assert!(page.events.is_empty() && page.next.is_some());
+        assert!(page.items.is_empty() && page.next.is_some());
         pace.wide
     };
     assert_eq!(after_a_window(Duration::from_secs(3600)), 1, "a short read starts no thread");
@@ -305,7 +301,7 @@ fn hdfs_store(dir: &std::path::Path, lines: u64) -> (Store, Events, String) {
     let options = Options { clock: Some(clock.clone()), background: false, ..Options::default() };
     let store = Store::open(dir, options).unwrap();
     let api = store.events("hdfs").open().unwrap();
-    let written = !api.list().limit(10_000).page().unwrap().events.is_empty();
+    let written = !api.list().limit(10_000).page().unwrap().items.is_empty();
     let (span, mut hdfs, mut needle) = (2 * 86_400, Hdfs::new(), None);
     let start = store.now() - Duration::from_secs(span + 3600);
     let mut batch = Vec::with_capacity(4096);

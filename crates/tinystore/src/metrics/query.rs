@@ -307,7 +307,7 @@ impl Query {
     /// # fn f(stats: tinystore::metrics::Metrics) -> tinystore::Result<()> {
     /// use tinystore::metrics::Op;
     /// let day = stats.query().name("errors_total").since(Duration::from_hours(24)).every(Duration::from_hours(1));
-    /// let hours = day.fill().aggregate(Op::Increase)?.groups;
+    /// let hours = day.fill().aggregate(Op::Increase)?.items;
     /// let drawn: Vec<f64> = hours[0].buckets.iter().map(|hour| hour.value.exact().unwrap_or(0.0)).collect();
     /// # Ok(())
     /// # }
@@ -621,7 +621,9 @@ impl Query {
         let Some(after) = &self.after else { return Ok((asked, Some(Paging { limit, query, from: Start::First }))) };
         let cursor = Cursor::read(after)?;
         if cursor.query != query {
-            return Err(Error::invalid(format!("after {after:?}: a page's next of another query")));
+            return Err(
+                crate::reasons::PAGE_WRONG_CURSOR.error(format!("after {after:?}: a page's next of another query"))
+            );
         }
         (asked.from, asked.to, asked.now) = (cursor.from, cursor.to, cursor.now);
         Ok((asked, Some(Paging { limit, query, from: cursor.start })))

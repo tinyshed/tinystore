@@ -19,7 +19,7 @@ fn written_in_pieces(f: &Fixture, stream: &str, text: &[u8], piece: usize) -> Ve
     text.chunks(piece).for_each(|bytes| out.write_all(bytes).unwrap());
     drop(out);
     f.records().flush_held(false).unwrap();
-    events.list().limit(10_000).page().unwrap().events
+    events.list().limit(10_000).page().unwrap().items
 }
 
 fn messages(events: &[Event]) -> Vec<&str> {
@@ -87,14 +87,14 @@ fn an_event_that_may_still_grow_waits_for_a_flush_it_did_not_grow_through() {
     out.write_all(b"2026-09-26 12:00:01,500 ERROR failed\n  at frame one\n").unwrap();
     f.pass(SECOND);
     f.records().flush_held(false).unwrap();
-    assert!(events.list().page().unwrap().events.is_empty(), "still growing at the first flush");
+    assert!(events.list().page().unwrap().items.is_empty(), "still growing at the first flush");
     f.records().flush_held(false).unwrap();
-    let found = events.list().page().unwrap().events;
+    let found = events.list().page().unwrap().items;
     assert_eq!((found.len(), found[0].at, found[0].level), (1, started, Some(Level::ERROR)));
     out.write_all(b"no newline yet").unwrap();
     drop(out);
     f.records().flush_held(false).unwrap();
-    assert_eq!(messages(&events.list().page().unwrap().events)[1], "no newline yet");
+    assert_eq!(messages(&events.list().page().unwrap().items)[1], "no newline yet");
 }
 
 #[test]
@@ -104,11 +104,11 @@ fn a_flush_writes_every_line_ended_and_keeps_one_without_its_newline() {
     let mut out = events.lines().unwrap();
     out.write_all(b"done\nhalf a li").unwrap();
     out.flush().unwrap();
-    assert_eq!(messages(&events.list().page().unwrap().events), ["done"]);
+    assert_eq!(messages(&events.list().page().unwrap().items), ["done"]);
     out.write_all(b"ne\n").unwrap();
     drop(out);
     f.records().flush_held(false).unwrap();
-    assert_eq!(messages(&events.list().page().unwrap().events), ["done", "half a line"]);
+    assert_eq!(messages(&events.list().page().unwrap().items), ["done", "half a line"]);
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn a_writer_never_waits_drops_what_its_buffer_has_no_room_for_and_closes_with_it
     assert_eq!(out.dropped(), 5);
     let f = f.reopen();
     assert_eq!(
-        f.events("busy").list().limit(10_000).page().unwrap().events.len(),
+        f.events("busy").list().limit(10_000).page().unwrap().items.len(),
         BUFFER + 1,
         "the store's close wrote the last"
     );
@@ -151,7 +151,7 @@ fn a_line_longer_than_an_event_holds_is_dropped_whole_and_counted() {
     assert_eq!(out.dropped(), 1);
     drop(out);
     f.records().flush_held(false).unwrap();
-    assert_eq!(messages(&events.list().page().unwrap().events), ["small"]);
+    assert_eq!(messages(&events.list().page().unwrap().items), ["small"]);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn however_a_text_is_cut_its_lines_come_back_but_those_longer_than_an_event_hold
             let dropped = out.dropped();
             drop(out);
             f.records().flush_held(false).unwrap();
-            let found = events.list().limit(10_000).page().unwrap().events;
+            let found = events.list().limit(10_000).page().unwrap().items;
             let spelled: Vec<String> = found.iter().map(line_of).collect();
             assert_eq!((spelled.join("\n"), dropped as usize), (kept.join("\n"), longer), "{stream}");
         }
@@ -213,7 +213,7 @@ fn a_logfmt_line_becomes_its_pairs_and_a_json_line_its_fields_which_a_read_finds
     assert_eq!((events[0].level, events[1].level), (Some(Level::WARN), Some(Level::INFO)));
     let pairs: Vec<(&str, &str)> = events[0].fields.iter().collect();
     assert_eq!(pairs, [("level", r#""warn""#), ("msg", r#""slow request""#), ("ms", "1200")]);
-    let found = f.events("mixed").list().filter("ms", &1200).page().unwrap().events;
+    let found = f.events("mixed").list().filter("ms", &1200).page().unwrap().items;
     assert_eq!(found.iter().map(|event| event.name.as_str()).collect::<Vec<_>>(), [LOGFMT]);
 }
 

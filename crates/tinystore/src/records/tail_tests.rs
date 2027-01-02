@@ -80,7 +80,7 @@ fn what_a_tail_gave_of_one_time_a_read_gives_in_its_order_once_it_is_packed() {
     assert_eq!(tailed, ["a", "b", "c"]);
     fixture.pass(Duration::from_hours(1));
     crate::records::maintain(&fixture.store).unwrap();
-    let read = all.list().to(at + SECOND).page().unwrap().events;
+    let read = all.list().to(at + SECOND).page().unwrap().items;
     assert_eq!(read.into_iter().map(|event| event.name).collect::<Vec<_>>(), tailed);
 }
 

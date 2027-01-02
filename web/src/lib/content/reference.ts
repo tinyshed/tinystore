@@ -12,6 +12,7 @@ import {
 	apiLanguageNames,
 	apiLanguages,
 } from './api'
+import { type Item, withInherited } from './inherited'
 import { checkout } from './repo'
 import { rustdoc, rustItems, rustSources } from './rustdoc'
 import { alignTables } from './tables'
@@ -24,17 +25,9 @@ import { alignTables } from './tables'
  * nothing else.
  *
  * Go is read by web/reference/go and Python by web/reference/python.py, each
- * printing the Item shape below as JSON; TypeScript is read here, from the
+ * printing inherited.ts's Item as JSON; TypeScript is read here, from the
  * declarations the compiler emits.
  */
-
-export interface Item {
-	name: string
-	code: string
-	/** markdown */
-	doc: string
-	members?: Item[]
-}
 
 /** Where each language keeps an engine. */
 interface Sources {
@@ -53,19 +46,33 @@ interface Sources {
 const sources: Record<string, Sources> = {
 	store: {
 		go: '',
-		goFiles: ['store.go', 'tinystore.go', 'calendar.go'],
+		goFiles: ['store.go', 'tinystore.go', 'page.go', 'calendar.go'],
 		goAlso: ['limits'],
-		bun: ['store', 'connection', 'clock', 'errors', 'handles', 'cancel', 'time', 'wire/codec'],
-		python: ['store', 'clock', 'errors', 'bounds'],
+		bun: [
+			'store',
+			'connection',
+			'clock',
+			'errors',
+			'handles',
+			'cancel',
+			'time',
+			'schema',
+			'wire/codec',
+		],
+		python: ['store', '_page', 'clock', 'errors', 'bounds'],
 	},
-	sql: { go: 'sqldb', bun: ['sql', 'query', 'mirror'], python: ['sql', 'query', 'mirror'] },
+	sql: {
+		go: 'sqldb',
+		bun: ['sql', 'query', 'live', 'log', 'undo', 'mirror'],
+		python: ['sql', '_handles', 'query', '_live', 'logs', 'undo', 'mirror'],
+	},
 	kv: {
 		go: 'kv',
 		bun: ['kv', 'limits', 'once', 'tx'],
 		python: ['kv', 'limits', 'once', 'tx'],
 	},
 	jobs: { go: 'jobs', bun: ['jobs'], python: ['jobs'] },
-	blobs: { go: 'blobs', bun: ['blobs'], python: ['blobs'] },
+	blobs: { go: 'blobs', bun: ['blobs', 'directory'], python: ['blobs', 'directory'] },
 	search: { go: 'search', bun: ['search'], python: ['search'] },
 	channels: { go: 'channels', bun: ['channels'], python: ['channels'] },
 	locks: { go: 'locks', bun: ['locks'], python: ['locks'] },
@@ -84,8 +91,8 @@ const sources: Record<string, Sources> = {
 	records: {
 		go: 'records',
 		goAlso: ['console'],
-		bun: ['records', 'logger', 'console', 'trace'],
-		python: ['records', 'logger', 'trace', '_console'],
+		bun: ['records', 'logger', 'console', 'trace', 'trace-calls'],
+		python: ['records', 'logger', 'trace', '_console', '_trace_calls', '_calls'],
 	},
 	metrics: { go: 'metrics', bun: ['metrics', 'instruments'], python: ['metrics', 'instruments'] },
 	backup: { go: '', goFiles: ['backup.go'], bun: ['backup'], python: ['backup'] },
@@ -101,6 +108,7 @@ export interface ApiPage {
 /** Every engine's page in every language, then the index of them all. */
 export function apiPages(root = checkout()): ApiPage[] {
 	everyGoFileHasAPage(root)
+	everyModuleHasAPage(root)
 	const bun = bunReader(root)
 	const crate = rustdoc(root)
 	const pages = apiEngines.flatMap(engine => {
@@ -137,6 +145,29 @@ function everyGoFileHasAPage(root: string): void {
 		throw new Error(
 			`reference.ts puts sdk/go's ${left.join(', ')} on no page: name it in an engine's goFiles`,
 		)
+	}
+}
+
+/** Python's modules whose names the package calls as it loads and exports none of. */
+const unexported = ['_gone']
+
+/** Fails on a module the Bun or the Python package exports names from that no page takes. */
+function everyModuleHasAPage(root: string): void {
+	const exporters = {
+		bun: { entry: 'sdk/js/src/index.ts', from: /^(?:\}|export) .*from '\.\/([\w/-]+)\.ts'$/gm },
+		python: { entry: 'sdk/python/src/tinystore/__init__.py', from: /^from \.(\w+) import/gm },
+	}
+	for (const [language, { entry, from }] of Object.entries(exporters)) {
+		const taken = Object.values(sources).flatMap(source => source[language as 'bun' | 'python'])
+		const text = readFileSync(join(root, entry), 'utf8')
+		const left = [...text.matchAll(from)]
+			.map(match => match[1] ?? '')
+			.filter(each => !taken.includes(each) && !unexported.includes(each))
+		if (left.length > 0) {
+			throw new Error(
+				`reference.ts puts ${left.join(', ')} of ${entry} on no page: name it in an engine's sources`,
+			)
+		}
 	}
 }
 
@@ -341,6 +372,7 @@ function bunReader(root: string): (modules: string[]) => Item[] {
 	const declarations = emitDeclarations(source)
 	const exported = reexported(source, exportedNames(readFileSync(join(source, 'index.ts'), 'utf8')))
 	const kept = keptByStore(readFileSync(join(source, 'store.ts'), 'utf8'))
+	const classes = classesOf(declarations)
 
 	return modules => {
 		const items: Item[] = []
@@ -349,9 +381,9 @@ function bunReader(root: string): (modules: string[]) => Item[] {
 			if (text === undefined) {
 				throw new Error(`the compiler emitted no declarations for sdk/js/src/${module}.ts`)
 			}
-			const isPublic = (name: string) =>
-				exported.has(`./${module}.ts:${name}`) || exported.has(`./${module}.ts:*`) || kept.has(name)
-			items.push(...declarationItems(text, isPublic))
+			const isPublic = (name: string, from = module) =>
+				exported.has(`./${from}.ts:${name}`) || exported.has(`./${from}.ts:*`) || kept.has(name)
+			items.push(...declarationItems(text, isPublic, classes, module))
 		}
 		return items
 	}
@@ -370,6 +402,8 @@ function emitDeclarations(source: string): Map<string, string> {
 		exactOptionalPropertyTypes: true,
 		skipLibCheck: true,
 		declaration: true,
+		// what the package's declarations leave out is no program's to call
+		stripInternal: true,
 		emitDeclarationOnly: true,
 		types: [],
 	})
@@ -431,14 +465,18 @@ function reexported(source: string, exported: Set<string>): Set<string> {
 	return all
 }
 
-/** The classes of Store's own readonly fields: `readonly kv: Kv`. */
+/** The classes of Store's own public fields, `readonly kv: Kv`, and of none it keeps to itself, as `#link: Link`. */
 function keptByStore(store: string): Set<string> {
 	const file = ts.createSourceFile('store.ts', store, ts.ScriptTarget.ESNext)
 	const kept = new Set<string>()
 	const visit = (node: ts.Node) => {
 		if (ts.isClassDeclaration(node) && node.name?.text === 'Store') {
 			for (const member of node.members) {
-				if (ts.isPropertyDeclaration(member) && member.type !== undefined) {
+				if (
+					ts.isPropertyDeclaration(member) &&
+					isPublicMember(member) &&
+					member.type !== undefined
+				) {
 					kept.add(member.type.getText(file))
 				}
 			}
@@ -449,7 +487,43 @@ function keptByStore(store: string): Set<string> {
 	return kept
 }
 
-function declarationItems(text: string, isPublic: (name: string) => boolean): Item[] {
+/** A class as a module declares it. */
+interface ClassOf {
+	node: ts.ClassDeclaration
+	file: ts.SourceFile
+	module: string
+}
+
+/** Whether a program may name what a module declares. */
+type IsPublic = (name: string, module?: string) => boolean
+
+/** Every class of every module, those no page lists among them: a handle has their calls. */
+function classesOf(declarations: Map<string, string>): ClassOf[] {
+	return [...declarations].flatMap(([module, text]) => {
+		const file = ts.createSourceFile('module.d.ts', text, ts.ScriptTarget.ESNext, true)
+		return file.statements.filter(ts.isClassDeclaration).map(node => ({ node, file, module }))
+	})
+}
+
+/** The class another extends: its own module's of that name, or else the package's. */
+function baseOf({ node, file, module }: ClassOf, classes: ClassOf[]): ClassOf | undefined {
+	const name = extendedBy(node)?.expression.getText(file)
+	const found = classes.filter(each => each.node.name?.text === name)
+	return found.find(each => each.module === module) ?? found[0]
+}
+
+/** `TxQueue<T>` of `class Queue<T> extends TxQueue<T>`. */
+function extendedBy(node: ts.ClassDeclaration): ts.ExpressionWithTypeArguments | undefined {
+	return node.heritageClauses?.find(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+		?.types[0]
+}
+
+function declarationItems(
+	text: string,
+	isPublic: IsPublic,
+	classes: ClassOf[],
+	module: string,
+): Item[] {
 	const file = ts.createSourceFile('module.d.ts', text, ts.ScriptTarget.ESNext, true)
 	const items: Item[] = []
 	for (const statement of file.statements) {
@@ -465,7 +539,7 @@ function declarationItems(text: string, isPublic: (name: string) => boolean): It
 		}
 		items.push(
 			ts.isClassDeclaration(statement)
-				? classItem(statement, file)
+				? classItem({ node: statement, file, module }, isPublic, classes)
 				: { name, code: codeOf(statement, file), doc: docOf(statement, file) },
 		)
 	}
@@ -489,34 +563,65 @@ function declaredName(statement: ts.Statement): string | undefined {
 	return undefined
 }
 
-function classItem(node: ts.ClassDeclaration, file: ts.SourceFile): Item {
+/** A class with its own calls and those of the classes it extends, whether a page lists them or not. */
+function classItem(own: ClassOf, isPublic: IsPublic, classes: ClassOf[]): Item {
+	const { node, file } = own
 	const name = node.name?.text ?? ''
-	const fields: string[] = []
+	const base = baseOf(own, classes)
+	const unlisted = base !== undefined && !isPublic(base.node.name?.text ?? '', base.module)
+	const fields = [...(unlisted ? fieldsOf(base, own) : []), ...fieldsOf(own)]
+	let head = text(file, node.getStart(file), node.members.pos).replace(/^export (declare )?/, '')
+	if (unlisted) {
+		head = head.replace(` extends ${extendedBy(node)?.getText(file)}`, '')
+	}
+	const code = fields.length === 0 ? `${head}}` : `${head}\n${fields.join('\n')}\n}`
+	return {
+		name,
+		code: code.replace(/\{\s*\n?\}$/, '{}'),
+		doc: docOf(node, file),
+		members: callsOf(own, name, classes),
+	}
+}
+
+/** A class's public fields, as `heir` has them when it extends the class. */
+function fieldsOf({ node, file }: ClassOf, heir?: ClassOf): string[] {
+	return node.members
+		.filter(member => ts.isPropertyDeclaration(member) && isPublicMember(member))
+		.map(member => `    ${asHeirs(codeOf(member, file), node, heir)}`)
+}
+
+/** A class's public calls under the name `owner`, its bases' first. */
+function callsOf(own: ClassOf, owner: string, classes: ClassOf[], heir?: ClassOf): Item[] {
+	const { node, file } = own
 	const members: Item[] = []
 	for (const member of node.members) {
-		if (!isPublicMember(member)) {
+		if (!isPublicMember(member) || !(ts.isMethodDeclaration(member) || ts.isGetAccessor(member))) {
 			continue
 		}
-		if (ts.isPropertyDeclaration(member)) {
-			fields.push(`    ${codeOf(member, file)}`)
-			continue
-		}
-		if (!ts.isMethodDeclaration(member) && !ts.isGetAccessor(member)) {
-			continue
-		}
-		const memberName = `${name}.${member.name.getText(file)}`
+		const name = `${owner}.${member.name.getText(file)}`
+		const code = asHeirs(codeOf(member, file), node, heir)
 		const last = members.at(-1)
-		if (last?.name === memberName) {
-			last.code += `\n${codeOf(member, file)}`
+		if (last?.name === name) {
+			last.code += `\n${code}`
 			last.doc ||= docOf(member, file)
 			continue
 		}
-		members.push({ name: memberName, code: codeOf(member, file), doc: docOf(member, file) })
+		members.push({ name, code, doc: docOf(member, file) })
 	}
+	const base = baseOf(own, classes)
+	return base === undefined ? members : withInherited(members, callsOf(base, owner, classes, own))
+}
 
-	const head = text(file, node.getStart(file), node.members.pos).replace(/^export (declare )?/, '')
-	const code = fields.length === 0 ? `${head}}` : `${head}\n${fields.join('\n')}\n}`
-	return { name, code: code.replace(/\{\s*\n?\}$/, '{}'), doc: docOf(node, file), members }
+/** A base's code with the types its heir gives it: of `RateLimit extends Limit<never>`, `Allowance<never>`. */
+function asHeirs(code: string, base: ts.ClassDeclaration, heir: ClassOf | undefined): string {
+	const given = heir === undefined ? undefined : extendedBy(heir.node)?.typeArguments
+	return (base.typeParameters ?? []).reduce((text, parameter, at) => {
+		const type = given?.[at]?.getText(heir?.file)
+		const name = parameter.name.text
+		return type === undefined || type === name
+			? text
+			: text.replaceAll(new RegExp(`\\b${name}\\b`, 'g'), type)
+	}, code)
 }
 
 // a constructor takes the connection, so a program never calls one

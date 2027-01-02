@@ -250,7 +250,8 @@ async def test_a_directory_another_process_kept_through_the_whole_wait_is_in_use
     await holder.close()
     message = str(held.value)
     assert message.startswith(f"another process holds {directory.resolve()}, and no sidecar answered in 2 s: "), message
-    assert "to share a directory between processes, open it without `embedded` in each: " in message
+    assert held.value.reason == "store/in-use"
+    assert held.value.fix is not None and "without `embedded` in every process" in held.value.fix
     # what the server said names who holds it: this process
     assert str(os.getpid()) in message
 

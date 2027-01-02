@@ -33,7 +33,7 @@ func is(t *testing.T, err error, kind error) {
 // last is the last value of each series of a name, by its labels.
 func last(t *testing.T, store *tinystore.Store, name string) map[string]float64 {
 	t.Helper()
-	read := ways.Must(metrics.Read(context.Background(), store, metrics.Query{Name: name, Since: time.Hour})).Series
+	read := ways.Must(metrics.Read(context.Background(), store, metrics.Query{Name: name, Since: time.Hour})).Items
 	out := map[string]float64{}
 	for _, series := range read {
 		if len(series.Samples) > 0 {
@@ -52,7 +52,7 @@ func TestASeriesComesBackBitForBit(t *testing.T) {
 		values := []float64{0.42, math.Copysign(0, -1), payload, math.Inf(1)}
 		times := []time.Time{at, at.Add(time.Second), at.Add(2 * time.Second), at.Add(3 * time.Second)}
 		ways.Must(0, metrics.Ingest(ctx, store, metrics.Series{Name: "cpu", Kind: metrics.KindGauge, Labels: metrics.Labels{"host": "web-1"}, Times: times, Values: values}))
-		read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "cpu", Where: metrics.Where{"host": "web-1"}, Since: time.Hour})).Series
+		read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "cpu", Where: metrics.Where{"host": "web-1"}, Since: time.Hour})).Items
 		if len(read) != 1 || read[0].Labels["host"] != "web-1" || len(read[0].Samples) != 4 {
 			t.Fatalf("read %+v", read)
 		}
@@ -88,7 +88,7 @@ func TestAGaugesStretchIsReplacedWholeAndACountersIsRefused(t *testing.T) {
 		for range 2 {
 			ways.Must(0, metrics.Replace(ctx, store, corrected, days[2], days[5]))
 		}
-		read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "revenue", Since: 7 * 24 * time.Hour})).Series
+		read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "revenue", Since: 7 * 24 * time.Hour})).Items
 		want := []metrics.Sample{{At: days[0], Value: 1000}, {At: days[1], Value: 1000}, {At: days[2], Value: 1000},
 			{At: days[4], Value: 900}, {At: days[5], Value: 1000}}
 		if len(read) != 1 || len(read[0].Samples) != len(want) {
@@ -117,12 +117,12 @@ func TestAReadAndAnAggregateGivenLimitComeInPagesThatWalkOn(t *testing.T) {
 			ways.Must(0, metrics.Ingest(ctx, store, metrics.Series{Name: "paged", Kind: metrics.KindGauge, Labels: metrics.Labels{"host": host}, Samples: samples}))
 		}
 		query := metrics.Query{Name: "paged", Since: time.Hour}
-		if whole := ways.Must(metrics.Read(ctx, store, query)); len(whole.Series) != 2 || whole.Next != "" {
-			t.Fatalf("whole %d series, next %q", len(whole.Series), whole.Next)
+		if whole := ways.Must(metrics.Read(ctx, store, query)); len(whole.Items) != 2 || whole.Next != "" {
+			t.Fatalf("whole %d series, next %q", len(whole.Items), whole.Next)
 		}
 		query.Limit = 300
 		first := ways.Must(metrics.Read(ctx, store, query))
-		if first.Next == "" || !first.Series[len(first.Series)-1].More {
+		if first.Next == "" || !first.Items[len(first.Items)-1].More {
 			t.Fatalf("first page %+v", first.Next)
 		}
 		read := map[string]int{}
@@ -138,7 +138,7 @@ func TestAReadAndAnAggregateGivenLimitComeInPagesThatWalkOn(t *testing.T) {
 		var walked []metrics.Group
 		paged := metrics.Query{Name: "paged", Since: time.Hour, Every: time.Minute, Op: metrics.Avg, By: []string{"host"}, Limit: 3}
 		page := ways.Must(metrics.Aggregate(ctx, store, paged))
-		if !page.Groups[len(page.Groups)-1].More {
+		if !page.Items[len(page.Items)-1].More {
 			t.Fatal("a page of 3 buckets cuts no group")
 		}
 		for group, err := range page.All(ctx) {
@@ -149,8 +149,8 @@ func TestAReadAndAnAggregateGivenLimitComeInPagesThatWalkOn(t *testing.T) {
 		}
 		paged.Limit = 0
 		// each group once, its parts joined
-		if once := ways.Must(metrics.Aggregate(ctx, store, paged)); !reflect.DeepEqual(walked, once.Groups) {
-			t.Fatalf("walked %+v, once %+v", walked, once.Groups)
+		if once := ways.Must(metrics.Aggregate(ctx, store, paged)); !reflect.DeepEqual(walked, once.Items) {
+			t.Fatalf("walked %+v, once %+v", walked, once.Items)
 		}
 		_, err := metrics.Read(ctx, store, metrics.Query{Name: "paged", Since: time.Hour, Op: metrics.Avg})
 		is(t, err, tinystore.ErrInvalid)
@@ -236,7 +236,7 @@ func TestEveryTextOfTheVectorsWritesItsSeriesOrIsRefusedWhole(t *testing.T) {
 				names[series.Name] = true
 			}
 			for name := range names {
-				for _, series := range ways.Must(metrics.Read(ctx, store, metrics.Query{Name: name, Since: keep})).Series {
+				for _, series := range ways.Must(metrics.Read(ctx, store, metrics.Query{Name: name, Since: keep})).Items {
 					samples := make([][2]int64, len(series.Samples))
 					for i, sample := range series.Samples {
 						samples[i] = [2]int64{sample.At.UnixMilli(), int64(math.Float64bits(sample.Value))}
@@ -273,7 +273,7 @@ func TestATextPastOneMessageGoesInPiecesAndIsWrittenWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name := range 10 {
-			read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: fmt.Sprintf("wide_%d", name), Since: time.Hour})).Series
+			read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: fmt.Sprintf("wide_%d", name), Since: time.Hour})).Items
 			var wrong []metrics.Labels
 			for _, series := range read {
 				n := ways.Must(strconv.ParseFloat(series.Labels["n"], 64))
@@ -326,7 +326,7 @@ func TestAnIngestPastOneMessageIsOneCallWrittenWhole(t *testing.T) {
 				Samples: []metrics.Sample{{At: time.Now().Add(-time.Minute), Value: 1}}}
 		}
 		ways.Must(0, metrics.Ingest(ctx, store, many...))
-		if read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "seeded_wide", Since: time.Hour})).Series; len(read) != 600 {
+		if read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "seeded_wide", Since: time.Hour})).Items; len(read) != 600 {
 			t.Fatalf("read %d wide series", len(read))
 		}
 	})
@@ -342,7 +342,7 @@ func TestACalendarsBucketsBeginAtTheLocalMidnightOfTheirTimeZone(t *testing.T) {
 		query := metrics.Query{Name: "orders", From: midnight, To: midnight.Add(24 * time.Hour), Op: metrics.Sum}
 		local := query
 		local.Calendar, local.TimeZone = tinystore.Day, "Europe/Moscow"
-		days := ways.Must(metrics.Aggregate(ctx, store, local)).Groups
+		days := ways.Must(metrics.Aggregate(ctx, store, local)).Items
 		if buckets := days[0].Buckets; len(buckets) != 1 || !buckets[0].At.Equal(midnight) || *buckets[0].Value != 2 {
 			t.Fatalf("a Moscow day: %+v", buckets)
 		}
@@ -352,7 +352,7 @@ func TestACalendarsBucketsBeginAtTheLocalMidnightOfTheirTimeZone(t *testing.T) {
 		}
 		utc := query
 		utc.Every = 24 * time.Hour
-		if buckets := ways.Must(metrics.Aggregate(ctx, store, utc)).Groups[0].Buckets; len(buckets) != 2 || buckets[0].Date != "" {
+		if buckets := ways.Must(metrics.Aggregate(ctx, store, utc)).Items[0].Buckets; len(buckets) != 2 || buckets[0].Date != "" {
 			t.Fatalf("days of UTC: %+v", buckets)
 		}
 	})
@@ -366,7 +366,7 @@ func TestAnAggregateGivenFillAnswersEveryBucketOfTheRange(t *testing.T) {
 		samples := []metrics.Sample{{At: hour.Add(-5*time.Hour + time.Minute), Value: 1}, {At: hour.Add(-time.Hour + time.Minute), Value: 2}}
 		ways.Must(0, metrics.Ingest(ctx, store, metrics.Series{Name: "filled_errors", Kind: metrics.KindCounter, Samples: samples}))
 		query := metrics.Query{Name: "filled_errors", Since: 24 * time.Hour, Every: time.Hour, Op: metrics.Increase, Fill: true}
-		buckets := ways.Must(metrics.Aggregate(ctx, store, query)).Groups[0].Buckets
+		buckets := ways.Must(metrics.Aggregate(ctx, store, query)).Items[0].Buckets
 		empty := 0
 		for _, bucket := range buckets {
 			if bucket.Samples == 0 {
@@ -405,7 +405,7 @@ func TestAnAggregateThatSkipsNaNSaysHowManyEachBucketPassedOver(t *testing.T) {
 		query := metrics.Query{Name: "scraped_seconds", From: minute, To: minute.Add(3 * time.Minute), Op: metrics.Avg}
 		skipping := query
 		skipping.Every, skipping.By, skipping.SkipNaN = time.Minute, []string{"quantile"}, true
-		groups := ways.Must(metrics.Aggregate(ctx, store, skipping)).Groups
+		groups := ways.Must(metrics.Aggregate(ctx, store, skipping)).Items
 		var told []string
 		for _, group := range groups {
 			for _, bucket := range group.Buckets {
@@ -438,7 +438,7 @@ func TestAnAggregatesBucketsAreExactByGroupAndATimersPercentileIsItsBounds(t *te
 			return metrics.Series{Name: "requests_total", Kind: metrics.KindCounter, Labels: metrics.Labels{"route": name}, Samples: samples}
 		}
 		ways.Must(0, metrics.Ingest(ctx, store, route("/a", 0, 10, 25), route("/b", 0, 3, 1)))
-		traffic := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "requests_total", Since: time.Hour, Op: metrics.Increase, By: []string{"route"}})).Groups
+		traffic := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "requests_total", Since: time.Hour, Op: metrics.Increase, By: []string{"route"}})).Items
 		byRoute := map[string]metrics.Bucket{}
 		for _, group := range traffic {
 			byRoute[group.Labels["route"]] = group.Buckets[0]
@@ -450,7 +450,7 @@ func TestAnAggregatesBucketsAreExactByGroupAndATimersPercentileIsItsBounds(t *te
 			t.Fatalf("/b %v %d", *b.Value, b.Resets)
 		}
 		routes := func(where metrics.Where) []string {
-			read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "requests_total", Where: where, Since: time.Hour})).Series
+			read := ways.Must(metrics.Read(ctx, store, metrics.Query{Name: "requests_total", Where: where, Since: time.Hour})).Items
 			var out []string
 			for _, series := range read {
 				out = append(out, series.Labels["route"])
@@ -471,15 +471,15 @@ func TestAnAggregatesBucketsAreExactByGroupAndATimersPercentileIsItsBounds(t *te
 			latency.Record(took * time.Millisecond)
 		}
 		ways.Must(0, metrics.Flush(ctx, store))
-		p50 := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Percentile(50)})).Groups
+		p50 := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Percentile(50)})).Items
 		if b := p50[0].Buckets[0]; *b.Lower != 5 || *b.Upper != 10 || b.Samples != 4 {
 			t.Fatalf("p50 %v %v %d", *b.Lower, *b.Upper, b.Samples)
 		}
-		p999 := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Percentile(99.9), Estimate: true})).Groups
+		p999 := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Percentile(99.9), Estimate: true})).Items
 		if b := p999[0].Buckets[0]; *b.Lower != 25 || !math.IsInf(*b.Upper, 1) || *b.Estimate != 25 {
 			t.Fatalf("p99.9 %v %v %v", *b.Lower, *b.Upper, *b.Estimate)
 		}
-		mean := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Avg})).Groups
+		mean := ways.Must(metrics.Aggregate(ctx, store, metrics.Query{Name: "db_ms", Since: time.Hour, Op: metrics.Avg})).Items
 		if *mean[0].Buckets[0].Value != 32.5 {
 			t.Fatalf("avg %v", *mean[0].Buckets[0].Value)
 		}
@@ -525,7 +525,7 @@ func TestAReadSeesWhatTheProgramsInstrumentsCountedWithNoFlush(t *testing.T) {
 		calls := ways.Must(metrics.OpenCounter(store, "read_back_total"))
 		calls.With("op", "a").Inc()
 		query := metrics.Query{Name: "read_back_total", Since: time.Hour, Op: metrics.Increase}
-		groups := ways.Must(metrics.Aggregate(ctx, store, query)).Groups
+		groups := ways.Must(metrics.Aggregate(ctx, store, query)).Items
 		if len(groups) != 1 || *groups[0].Buckets[0].Value != 1 {
 			t.Fatalf("an aggregate after an Inc: %+v", groups)
 		}
@@ -560,7 +560,7 @@ func TestMaxSeriesCountsPastItsSetsIntoTheOverflowAndSaysSoOnce(t *testing.T) {
 			t.Fatalf("said %d times: %s", lines, said)
 		}
 		query := metrics.Query{Name: "op_people", Since: time.Hour, Op: metrics.Last, By: []string{"user"}}
-		groups := ways.Must(metrics.Aggregate(ctx, store, query)).Groups
+		groups := ways.Must(metrics.Aggregate(ctx, store, query)).Items
 		overflowed := 0.0
 		for _, group := range groups {
 			if _, ok := group.Labels["__overflow"]; ok {
@@ -716,23 +716,23 @@ func TestWhatAStoreHoldsAPageAtATimeAndItsRemoval(t *testing.T) {
 		ways.Must(0, metrics.Ingest(ctx, store, metrics.Series{Name: "cpu", Kind: metrics.KindGauge, Labels: metrics.Labels{"host": "web-1"},
 			Samples: []metrics.Sample{{At: time.Now().Add(-time.Second), Value: 0.5}}}))
 		page := ways.Must(metrics.Names(ctx, store, metrics.Prefix("http_")))
-		if len(page.Names) != 1 || page.Next != "" {
+		if len(page.Items) != 1 || page.Next != "" {
 			t.Fatalf("page %+v", page)
 		}
-		held := page.Names[0]
+		held := page.Items[0]
 		if held.Name != "http_requests_total" || held.Kind != metrics.KindCounter || held.SeriesCount != 2 || held.Help != "Requests served." ||
 			held.Keep != 30*24*time.Hour || held.RetainedFrom.After(held.Newest) {
 			t.Fatalf("held %+v", held)
 		}
 		first := ways.Must(metrics.Names(ctx, store, metrics.PageLimit(1)))
 		rest := ways.Must(metrics.Names(ctx, store, metrics.After(first.Next)))
-		if len(first.Names) != 1 || len(rest.Names) != 1 || rest.Names[0].Name == first.Names[0].Name {
+		if len(first.Items) != 1 || len(rest.Items) != 1 || rest.Items[0].Name == first.Items[0].Name {
 			t.Fatalf("first %+v rest %+v", first, rest)
 		}
-		if labels := ways.Must(metrics.LabelNames(ctx, store, "http_requests_total")); !reflect.DeepEqual(labels.Texts, []string{"route", "status"}) {
+		if labels := ways.Must(metrics.LabelNames(ctx, store, "http_requests_total")); !reflect.DeepEqual(labels.Items, []string{"route", "status"}) {
 			t.Fatalf("labels %+v", labels)
 		}
-		if values := ways.Must(metrics.LabelValues(ctx, store, "http_requests_total", "route", metrics.Prefix("/n"))); !reflect.DeepEqual(values.Texts, []string{"/notes"}) {
+		if values := ways.Must(metrics.LabelValues(ctx, store, "http_requests_total", "route", metrics.Prefix("/n"))); !reflect.DeepEqual(values.Items, []string{"/notes"}) {
 			t.Fatalf("values %+v", values)
 		}
 		ways.Must(0, metrics.Describe(ctx, store, "cpu", metrics.Description{Unit: "%", Help: "Busy."}))
@@ -799,10 +799,10 @@ func TestCompareGroupsGivenLimitWalkOnAPageAtATime(t *testing.T) {
 		ways.Must(0, metrics.Ingest(ctx, store, hosts...))
 		asked := metrics.Comparison{Name: "paged_rtt", By: []string{"host"}, Op: metrics.Avg, Window: time.Hour, Against: 3 * time.Hour, Limit: 5}
 		page := ways.Must(metrics.CompareGroups(ctx, store, asked))
-		if len(page.Groups) != 5 || page.Next == "" {
+		if len(page.Items) != 5 || page.Next == "" {
 			t.Fatalf("a page of five groups: %+v", page)
 		}
-		second := page.Groups[1]
+		second := page.Items[1]
 		if second.Labels["host"] != "01" || *second.Value != 2 || *second.Usual != 1 || *second.Ratio != 2 || second.Windows != 1 {
 			t.Fatalf("host 01: %+v", second)
 		}
@@ -813,11 +813,11 @@ func TestCompareGroupsGivenLimitWalkOnAPageAtATime(t *testing.T) {
 		}
 		asked.Limit = 0
 		whole := ways.Must(metrics.CompareGroups(ctx, store, asked))
-		if !reflect.DeepEqual(walked, whole.Groups) || whole.Next != "" {
+		if !reflect.DeepEqual(walked, whole.Items) || whole.Next != "" {
 			t.Fatalf("the pages walked: %+v, one call: %+v", walked, whole)
 		}
 		asked.By = nil
-		one := ways.Must(metrics.CompareGroups(ctx, store, asked)).Groups
+		one := ways.Must(metrics.CompareGroups(ctx, store, asked)).Items
 		if len(one) != 1 || len(one[0].Labels) != 0 || *one[0].Value != 6.5 {
 			t.Fatalf("every series one group: %+v", one)
 		}
@@ -835,7 +835,7 @@ func TestAnAggregateGivenFillAndLimitFillsEachPage(t *testing.T) {
 		whole := ways.Must(metrics.Aggregate(ctx, store, query))
 		query.Limit = 10
 		page := ways.Must(metrics.Aggregate(ctx, store, query))
-		if len(page.Groups[0].Buckets) != 10 || page.Next == "" {
+		if len(page.Items[0].Buckets) != 10 || page.Next == "" {
 			t.Fatalf("a page of ten buckets, empty ones too: %+v", page)
 		}
 		var walked []metrics.Group
@@ -843,8 +843,8 @@ func TestAnAggregateGivenFillAndLimitFillsEachPage(t *testing.T) {
 			ways.Must(0, err)
 			walked = append(walked, group)
 		}
-		if !reflect.DeepEqual(walked, whole.Groups) {
-			t.Fatalf("the pages walked: %+v, one call: %+v", walked, whole.Groups)
+		if !reflect.DeepEqual(walked, whole.Items) {
+			t.Fatalf("the pages walked: %+v, one call: %+v", walked, whole.Items)
 		}
 	})
 }
@@ -941,8 +941,8 @@ func TestAStoreHoldsTheMemoryItsOpenSays(t *testing.T) {
 			}
 			hours := day
 			hours.Every = time.Hour
-			if page := ways.Must(metrics.Aggregate(ctx, store, hours)); len(page.Groups) != 0 {
-				t.Fatalf("an hour a bucket fits, and no group has a sample: %v", page.Groups)
+			if page := ways.Must(metrics.Aggregate(ctx, store, hours)); len(page.Items) != 0 {
+				t.Fatalf("an hour a bucket fits, and no group has a sample: %v", page.Items)
 			}
 		})
 	}

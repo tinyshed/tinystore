@@ -107,7 +107,7 @@ fn a_change_of_the_level_moves_what_is_kept_and_leaves_a_console_part_as_the_cod
     });
     log.flush();
     assert_eq!(messages(&printed), ["warn"]);
-    let kept = store.events("api").open().unwrap().list().page().unwrap().events;
+    let kept = store.events("api").open().unwrap().list().page().unwrap().items;
     let kept: Vec<Option<&str>> = kept.iter().map(|event| event.message.as_deref()).collect();
     assert_eq!(kept, [Some("debug"), Some("warn")]);
 }

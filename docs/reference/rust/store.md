@@ -120,6 +120,18 @@ once the token is cancelled, each read under way fails `Cancelled` and
 each one after it fails before it starts. Tokens nest: a read stops
 when any token around it does.
 
+## When
+
+```rust
+pub enum When {
+    After(Duration),
+    At(SystemTime),
+}
+```
+
+A moment a call names, a job's next run or a pause's end: a span from now,
+or a time.
+
 ## Clock
 
 ```rust
@@ -354,6 +366,30 @@ match db.exec(sql!("insert into users (email) values (?)", "ann@example.com")) {
 pub fn kind(&self) -> ErrorKind
 ```
 
+### Error.reason
+
+```rust
+pub fn reason(&self) -> Option<&str>
+```
+
+The name of the mistake, for one a program's author can act on, as
+`tx/bypassed`: docs/reference/errors.md lists them. None for any other.
+
+### Error.fix
+
+```rust
+pub fn fix(&self) -> Option<&'static str>
+```
+
+What to write instead, one sentence, for an error with a reason. It is
+a fixed text, never one of the store's values:
+
+```rust
+if let Err(error) = store.bucket::<String>("Drafts").open() {
+    println!("{error:#}"); // the message, the fix on a line of its own, and (reason name/invalid)
+}
+```
+
 ### Error.what
 
 ```rust
@@ -504,6 +540,25 @@ pub fn shrink(&mut self, to: u64)
 ```
 
 Gives back what the work turned out not to need.
+
+## Page
+
+```rust
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+```
+
+One page of a list, whichever engine keeps what it lists: a bucket's
+entries, files, jobs, runs, events, a table's rows, metrics' names.
+
+```rust
+fn shown<T: std::fmt::Debug>(page: &tinystore::Page<T>) -> String {
+    let more = if page.next.is_some() { ", and more" } else { "" };
+    format!("{:?}{more}", page.items)
+}
+```
 
 ## Durability
 
@@ -885,6 +940,14 @@ pub const MIRROR_ROWS: Limit
 ```
 
 The rows of a mirror's list, and those its scope holds.
+
+## LOG_ENTRY_BYTES
+
+```rust
+pub const LOG_ENTRY_BYTES: Limit
+```
+
+An entry of a log of a database's, as its JSON or its bytes.
 
 ## EVENT_BYTES
 

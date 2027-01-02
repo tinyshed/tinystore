@@ -26,6 +26,8 @@ import {
 } from './console.ts'
 import { parseDotenv } from './dotenv.ts'
 import { InvalidError } from './errors.ts'
+import { checkOptions, named } from './options.ts'
+import { asOwnWork } from './own-work.ts'
 import type { Fields, Level, Levels } from './records.ts'
 import { currentTrace, type Trace } from './trace.ts'
 
@@ -66,6 +68,20 @@ export interface LoggerOptions {
 	/** adds where each line was logged: source={"function":…,"file":…,"line":…} */
 	source?: boolean
 }
+
+export const loggerNames = named<LoggerOptions>({
+	buffer: true,
+	console: true,
+	time: true,
+	hideStream: true,
+	to: true,
+	redact: true,
+	keepUrlPasswords: true,
+	replace: true,
+	env: true,
+	source: true,
+	level: true,
+})
 
 /** Where console lines go: process.stdout, a file's stream, or any other writer. */
 export interface ConsoleOut {
@@ -124,6 +140,7 @@ export function newLogger(
 	options: LoggerOptions = {},
 	out?: ConsoleOut & { utc?: boolean },
 ): Logger {
+	checkOptions(`logger ${stream}`, options, loggerNames)
 	return new Logger(sharedOf(append, stream, options, out).shared, [])
 }
 
@@ -496,7 +513,8 @@ export class Logger {
 		if (shared.waiting.length === 0 || shared.append === undefined) {
 			return
 		}
-		shared.writing = writeWaiting(shared, shared.append).finally(() => {
+		const append = shared.append
+		shared.writing = asOwnWork(() => writeWaiting(shared, append)).finally(() => {
 			shared.writing = undefined
 		})
 		await shared.writing

@@ -155,9 +155,9 @@ fn walked(compare: impl Fn() -> Compare, limit: usize) -> Vec<ComparedGroup> {
     let mut page = compare().groups().unwrap();
     let mut groups = Vec::new();
     loop {
-        assert!(page.groups.len() <= limit, "a page of {limit} holds {}", page.groups.len());
-        let held = page.groups.len();
-        groups.extend(page.groups);
+        assert!(page.items.len() <= limit, "a page of {limit} holds {}", page.items.len());
+        let held = page.items.len();
+        groups.extend(page.items);
         let Some(next) = page.next else { break };
         assert!(held > 0, "a page with next holds a group");
         page = compare().after(&next).groups().unwrap();
@@ -178,20 +178,20 @@ fn groups_compare_each_group_apart_as_run_compares_one() {
     let by_host = || f.metrics().query().name("call_ms").by(&["host"]);
     let compare = |query: Query| query.compare(Op::Avg, WINDOW).against(DAY).same_hour();
     let whole = compare(by_host()).groups().unwrap();
-    assert_eq!((whole.groups.len(), whole.next.as_deref()), (11, None), "a group of no sample is left out");
-    for group in &whole.groups {
+    assert_eq!((whole.items.len(), whole.next.as_deref()), (11, None), "a group of no sample is left out");
+    for group in &whole.items {
         let host = &group.labels["host"];
         let alone = compare(f.metrics().query().name("call_ms").filter("host", host.as_str())).run().unwrap();
         let ComparedGroup { value, usual, ratio, samples, windows, .. } = group.clone();
         assert_eq!(Compared { value, usual, ratio, samples, windows }, alone, "{host}");
     }
-    assert_eq!(whole.groups[3].ratio, Some(0.5));
-    assert_eq!((whole.groups[10].value, whole.groups[10].usual), (None, Some(1.0)));
+    assert_eq!(whole.items[3].ratio, Some(0.5));
+    assert_eq!((whole.items[10].value, whole.items[10].usual), (None, Some(1.0)));
     for limit in [1, 3, 11, 100] {
         let paged = walked(|| compare(by_host().limit(limit)), limit);
-        assert_eq!(paged, whole.groups, "limit {limit}");
+        assert_eq!(paged, whole.items, "limit {limit}");
         let all = compare(by_host().limit(limit)).groups().unwrap().all().collect::<Result<Vec<_>>>();
-        assert_eq!(all.unwrap(), whole.groups, "limit {limit}, walked");
+        assert_eq!(all.unwrap(), whole.items, "limit {limit}, walked");
     }
     let next = compare(by_host().limit(2)).groups().unwrap().next.unwrap();
     let other = by_host().limit(2).after(&next).compare(Op::Avg, WINDOW).against(2 * DAY).same_hour();
@@ -357,7 +357,7 @@ fn ingest_a_week_every_ten_seconds(f: &Fixture) {
 fn the_old_way(f: &Fixture) -> (Option<f64>, Option<f64>) {
     let query = || f.metrics().query().name("call_ms").filter("source", "server");
     let exact = |page: &AggregatePage, at: SystemTime| {
-        let buckets = page.groups.iter().flat_map(|group| &group.buckets);
+        let buckets = page.items.iter().flat_map(|group| &group.buckets);
         buckets.filter(|bucket| bucket.at == at).find_map(|bucket| match bucket.value {
             Value::Exact(value) => Some(value),
             Value::Between { .. } | Value::Empty => None,

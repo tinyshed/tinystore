@@ -37,6 +37,8 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 pub use restore::{restore, verify};
+#[cfg(feature = "sql")]
+pub(crate) use restore::{restore_one, size_in};
 
 #[cfg(feature = "kv")]
 use crate::kv::keys_sealed_in;
@@ -131,7 +133,7 @@ impl BackupBuilder {
         let mut zip = zip::Writer::new(out);
         let mut manifest = Manifest { created: unix_millis(self.store.clock().now()), ..Manifest::default() };
         for copied in &snapshot.files {
-            let listed = add(&mut zip, &snapshot.dir.join(&copied.name), &copied.name, copied.engine)?;
+            let listed = add(&mut zip, &snapshot.dir().join(&copied.name), &copied.name, copied.engine)?;
             manifest.files.push(listed);
         }
         for (name, from, engine) in taken.into_iter().chain(key.file) {
@@ -166,7 +168,7 @@ impl BackupBuilder {
     /// apart finds none in its directory, and its buckets are sealed all the
     /// same.
     fn key(&self, snapshot: &snapshot::Snapshot) -> Result<Key> {
-        let sealed = keys_sealed_in(&snapshot.dir)?;
+        let sealed = keys_sealed_in(snapshot.dir())?;
         if !self.include_encryption_key {
             return Ok(Key { file: None, left_out: !sealed.is_empty() });
         }

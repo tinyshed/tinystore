@@ -27,7 +27,7 @@ use serde_json::json;
 use tinystore::ErrorKind;
 use tinystore::replication::{FileStatus, Node};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, failed, wrong};
 use crate::help;
 use crate::node_config::NodeConfig;
 
@@ -174,7 +174,7 @@ fn refuse_a_second_home(dir: &Path, files: &[String], asked: &Asked) -> Done {
         asked.value("--node-config").map(|file| NodeConfig::read(Path::new(file))).transpose().map_err(wrong)?;
     let config = config.unwrap_or_default();
     let node = Node {
-        token: config.token().map_err(failed)?,
+        token: config.token().map_err(Refused::from)?,
         tls: config.node_tls(),
         insecure: config.insecure,
         ..Node::default()

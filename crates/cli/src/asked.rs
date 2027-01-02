@@ -21,6 +21,7 @@ use crate::lines::{Terminal, paint};
 
 // a span as `--since` and `--idle` take one, read as the store's MCP tools read it
 pub(crate) use tinystore::mcp::given::span;
+use tinystore::reason::told;
 
 /// A command's words in order and the flags it was given, each once for
 /// every time it was given.
@@ -72,7 +73,14 @@ pub(crate) fn existing(dir: &std::path::Path) -> Result<(), Refused> {
 
 impl From<tinystore::Error> for Refused {
     fn from(error: tinystore::Error) -> Refused {
-        Refused::Failed(error.to_string())
+        Refused::Failed(told(&error))
+    }
+}
+
+/// Why a read failed, as the store's tools say it: a fix it has is in it.
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused::Failed(why)
     }
 }
 

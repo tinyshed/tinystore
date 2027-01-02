@@ -8,14 +8,19 @@
 """
 
 from . import bounds
+from ._calls import CallSum
 from ._console import colors
+from ._gone import answer_gone
 from ._handles import BoundStatement
+from ._live import Live, LiveChange, Seen
+from ._page import Page
+from ._trace_calls import TraceCalls, TraceCallsOptions
 from .backup import Backup
 from .blobs import (
     S3,
+    Builds,
     FileBytes,
     FileInfo,
-    FilePage,
     Files,
     Fill,
     Slot,
@@ -78,24 +83,30 @@ from .jobs import (
     Backoff,
     Concurrency,
     Dedupe,
+    Failed,
+    Found,
+    FoundDone,
     Gathered,
     Job,
     JobCounts,
-    JobPage,
     LastRun,
     Notice,
     Outcome,
+    PastRun,
     Queue,
     Quiet,
     Run,
     Schedule,
     StoreTxQueue,
+    TxQueue,
+    WaitingError,
     Worker,
 )
-from .kv import Bucket, Counters, Entry, Page
-from .limits import Allowance, Quota, RateLimit, WindowUse
+from .kv import Bucket, Counters, Entry, TxBucket
+from .limits import Allowance, CalendarWindow, Quota, RateLimit, WindowUse
 from .locks import Breaker, Holding, KeyState, Lease, Lock, Permit, Priority, Semaphore
 from .logger import Levels, Logger, logger, secrets
+from .logs import Log, LogEntry, LogPage, LogReset, TableChange, TableChangePage, TableChanges, TableReset, TxLog
 from .metrics import (
     Aggregate,
     AggregateBucket,
@@ -107,7 +118,6 @@ from .metrics import (
     Metrics,
     MetricsDamage,
     NameInfo,
-    NamePage,
     Plan,
     Point,
     Series,
@@ -115,15 +125,14 @@ from .metrics import (
     Timing,
     exponential_buckets,
 )
-from .mirror import Changed, Diff, Mirror, MirrorRun
-from .once import Fetched, Once
-from .query import Past, Query, RowPage, Table
+from .mirror import Added, Changed, Diff, Mirror, MirrorRun, TxMirror
+from .once import Fetched, Once, TxOnce
+from .query import Past, Query, Table, VisibleTable
 from .records import (
     AllEvents,
     Appending,
     Damage,
     Event,
-    EventPage,
     Events,
     FieldInfo,
     Lines,
@@ -157,13 +166,15 @@ from .search import (
     Total,
     Vectors,
 )
-from .sql import Column, Database, DatabaseReader, Done, History, Sql, SqlTx, TxQueue, sql
+from .sql import Column, Condition, Database, DatabaseReader, Done, History, Sql, SqlTx, sql
 from .store import SelfMetrics, Status, Store, connect, load_config, open
 from .trace import trace
-from .tx import Tx, TxBucket, TxCounters
+from .tx import Tx, TxCounters
+from .undo import Preview, RowChange, Skipped, Undone
 
 __all__ = [
     "S3",
+    "Added",
     "Adding",
     "Aggregate",
     "AggregateBucket",
@@ -178,7 +189,10 @@ __all__ = [
     "BoundStatement",
     "Breaker",
     "Bucket",
+    "Builds",
+    "CalendarWindow",
     "CallCancelledError",
+    "CallSum",
     "Changed",
     "Changes",
     "Channel",
@@ -189,6 +203,7 @@ __all__ = [
     "Compared",
     "ComparedGroup",
     "Concurrency",
+    "Condition",
     "Config",
     "ConflictError",
     "Constraint",
@@ -205,17 +220,18 @@ __all__ = [
     "Entries",
     "Entry",
     "Event",
-    "EventPage",
     "Events",
     "Explained",
+    "Failed",
     "Fetched",
     "FieldInfo",
     "FileBytes",
     "FileChange",
     "FileInfo",
-    "FilePage",
     "Files",
     "Fill",
+    "Found",
+    "FoundDone",
     "Gathered",
     "Gauge",
     "Given",
@@ -232,7 +248,6 @@ __all__ = [
     "Items",
     "Job",
     "JobCounts",
-    "JobPage",
     "KeyState",
     "LastRun",
     "Lease",
@@ -240,8 +255,14 @@ __all__ = [
     "LimitError",
     "Line",
     "Lines",
+    "Live",
+    "LiveChange",
     "LoadedConfig",
     "Lock",
+    "Log",
+    "LogEntry",
+    "LogPage",
+    "LogReset",
     "Logger",
     "LostError",
     "ManyGroup",
@@ -257,7 +278,6 @@ __all__ = [
     "Missed",
     "NameCount",
     "NameInfo",
-    "NamePage",
     "NotFoundError",
     "Notice",
     "Once",
@@ -266,12 +286,14 @@ __all__ = [
     "OutcomeUnknownError",
     "Page",
     "Past",
+    "PastRun",
     "Percentile",
     "PermissionDeniedError",
     "Permit",
     "Plan",
     "Point",
     "PollBatch",
+    "Preview",
     "Priority",
     "ProtocolError",
     "Query",
@@ -282,16 +304,18 @@ __all__ = [
     "RateLimit",
     "Result",
     "Row",
-    "RowPage",
+    "RowChange",
     "Run",
     "Scan",
     "Schedule",
     "SearchIndex",
     "Secret",
+    "Seen",
     "SelfMetrics",
     "Semaphore",
     "Series",
     "Session",
+    "Skipped",
     "Slot",
     "Snippet",
     "Sql",
@@ -306,7 +330,11 @@ __all__ = [
     "Subscription",
     "SuspendedError",
     "Table",
+    "TableChange",
+    "TableChangePage",
+    "TableChanges",
     "TableIndex",
+    "TableReset",
     "TailBatch",
     "Timer",
     "Timing",
@@ -315,20 +343,28 @@ __all__ = [
     "TooOldError",
     "Top",
     "Total",
+    "TraceCalls",
+    "TraceCallsOptions",
     "Trim",
     "Tx",
     "TxBucket",
     "TxChannel",
     "TxCounters",
     "TxEvents",
+    "TxLog",
+    "TxMirror",
+    "TxOnce",
     "TxQueue",
     "TxSlot",
     "UnauthenticatedError",
     "UnavailableError",
+    "Undone",
     "UnimplementedError",
     "Upload",
     "Usage",
     "Vectors",
+    "VisibleTable",
+    "WaitingError",
     "WhenFull",
     "WindowUse",
     "Worker",
@@ -349,3 +385,6 @@ __all__ = [
     "sql",
     "trace",
 ]
+
+answer_gone(globals())
+del answer_gone

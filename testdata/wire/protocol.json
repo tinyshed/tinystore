@@ -71,6 +71,16 @@
     },
     {
       "fields": {
+        "builds": {
+          "fields": {
+            "concurrency": {
+              "uint": "107"
+            },
+            "maxWaiting": {
+              "uint": "207"
+            }
+          }
+        },
         "database": {
           "uint": "407"
         },
@@ -93,6 +103,9 @@
           "fields": {
             "accessKey": {
               "str": "accessKey"
+            },
+            "addressing": {
+              "str": "addressing"
             },
             "adopt": {
               "bool": true
@@ -124,7 +137,7 @@
           "str": "whenFull"
         }
       },
-      "hex": "8901a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c08cd0327098801a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c3",
+      "hex": "8a01a46e616d6502cd05dc03cd013304cd019705cd05dc06cd025f07a87768656e46756c6c08cd0327098901a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c309aa61646472657373696e670a82016b02cccf",
       "message": "blobs.Open",
       "name": "blobs.Open with every field"
     },
@@ -136,8 +149,30 @@
     },
     {
       "fields": {
+        "concurrency": {
+          "uint": "107"
+        },
+        "maxWaiting": {
+          "uint": "207"
+        }
+      },
+      "hex": "82016b02cccf",
+      "message": "blobs.Builds",
+      "name": "blobs.Builds with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "blobs.Builds",
+      "name": "blobs.Builds with no field"
+    },
+    {
+      "fields": {
         "accessKey": {
           "str": "accessKey"
+        },
+        "addressing": {
+          "str": "addressing"
         },
         "adopt": {
           "bool": true
@@ -161,7 +196,7 @@
           "str": "secretKey"
         }
       },
-      "hex": "8801a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c3",
+      "hex": "8901a8656e64706f696e7402a66275636b657403a6726567696f6e04a670726566697805a96163636573734b657906a97365637265744b657907cd05dc08c309aa61646472657373696e67",
       "message": "blobs.S3",
       "name": "blobs.S3 with every field"
     },
@@ -280,9 +315,12 @@
         },
         "ttl": {
           "uint": "1500"
+        },
+        "uncached": {
+          "bool": true
         }
       },
-      "hex": "8c016b0291a6666f6c64657203a47061746804ab636f6e74656e74547970650581a161a46d65746106cd05dc07a769664d6174636808cd032709c30ac40201ff0bcd04530ccd04b7",
+      "hex": "8d016b0291a6666f6c64657203a47061746804ab636f6e74656e74547970650581a161a46d65746106cd05dc07a769664d6174636808cd032709c30ac40201ff0bcd04530ccd04b70dc3",
       "message": "blobs.Write",
       "name": "blobs.Write with every field"
     },
@@ -1166,6 +1204,9 @@
     },
     {
       "fields": {
+        "backoff": {
+          "uint": "1500"
+        },
         "folder": {
           "list": [
             {
@@ -1176,14 +1217,20 @@
         "handle": {
           "uint": "107"
         },
+        "input": {
+          "bin": "01ff"
+        },
         "path": {
           "str": "path"
+        },
+        "serveStale": {
+          "bool": true
         },
         "timeout": {
           "uint": "1500"
         }
       },
-      "hex": "84016b0291a6666f6c64657203a47061746804cd05dc",
+      "hex": "87016b0291a6666f6c64657203a47061746804cd05dc05c40201ff06c307cd05dc",
       "message": "blobs.Claim",
       "name": "blobs.Claim with every field"
     },
@@ -1243,9 +1290,15 @@
               "uint": "207"
             }
           }
+        },
+        "refresh": {
+          "bool": true
+        },
+        "stale": {
+          "bool": true
         }
       },
-      "hex": "83018701a47061746802cccf03a46574616704ab636f6e74656e745479706505cf000001a0c4506c0006cf000001a0c4506c000781a161a46d65746102c40201ff038301a4636f646502a76d6573736167650381a161a477686174",
+      "hex": "85018701a47061746802cccf03a46574616704ab636f6e74656e745479706505cf000001a0c4506c0006cf000001a0c4506c000781a161a46d65746102c40201ff038301a4636f646502a76d6573736167650381a161a47768617404c305c3",
       "message": "blobs.Filled",
       "name": "blobs.Filled with every field"
     },
@@ -2108,6 +2161,9 @@
             }
           }
         },
+        "failedTo": {
+          "uint": "1407"
+        },
         "groupRate": {
           "fields": {
             "count": {
@@ -2119,6 +2175,12 @@
           }
         },
         "keep": {
+          "uint": "1500"
+        },
+        "keepDone": {
+          "uint": "1500"
+        },
+        "keepRuns": {
           "uint": "1500"
         },
         "maxWaiting": {
@@ -2154,7 +2216,7 @@
           "uint": "1500"
         }
       },
-      "hex": "8d01a46e616d6502cccf038201cd05dc02cd05dc04cd05dc0582016b02cccf0682016b02cd05dc07cd05dc08cd05dc09cd038b0acd03ef0b82016b02cd05dc0c8201a863616c656e64617202a874696d655a6f6e650d8301a466726f6d02a2746f03a874696d655a6f6e65",
+      "hex": "de001001a46e616d6502cccf038201cd05dc02cd05dc04cd05dc0582016b02cccf0682016b02cd05dc07cd05dc08cd05dc09cd038b0acd03ef0b82016b02cd05dc0c8201a863616c656e64617202a874696d655a6f6e650d8301a466726f6d02a2746f03a874696d655a6f6e650ecd057f0fcd05dc10cd05dc",
       "message": "jobs.QueueOpen",
       "name": "jobs.QueueOpen with every field"
     },
@@ -2185,6 +2247,9 @@
         "every": {
           "uint": "1500"
         },
+        "keepRuns": {
+          "uint": "1500"
+        },
         "name": {
           "str": "name"
         },
@@ -2195,7 +2260,7 @@
           "uint": "1500"
         }
       },
-      "hex": "8701a46e616d6502cd05dc03a463726f6e04a874696d655a6f6e6505cd01fb068201cd05dc02cd05dc07cd05dc",
+      "hex": "8801a46e616d6502cd05dc03a463726f6e04a874696d655a6f6e6505cd01fb068201cd05dc02cd05dc07cd05dc08cd05dc",
       "message": "jobs.ScheduleOpen",
       "name": "jobs.ScheduleOpen with every field"
     },
@@ -2564,6 +2629,9 @@
         "repeat": {
           "str": "repeat"
         },
+        "result": {
+          "str": "{\"a\":1}"
+        },
         "row": {
           "str": "row"
         },
@@ -2573,11 +2641,20 @@
         "state": {
           "str": "state"
         },
+        "successEndedAt": {
+          "int": "1790000000000"
+        },
+        "successStartedAt": {
+          "int": "1790000000000"
+        },
         "value": {
           "str": "{\"a\":1}"
+        },
+        "waitsFor": {
+          "str": "waitsFor"
         }
       },
-      "hex": "de001101c302a2696403a77b2261223a317d04a5737461746505cf000001a0c4506c0006cd025f07cd02c308a77b2261223a317d09a56572726f720aa567726f75700ba67265706561740ccf000001a0c4506c000dcf000001a0c4506c000ea3726f770f8301a4636f646502a76d6573736167650381a161a47768617410cf000001a0c4506c0011c3",
+      "hex": "de001501c302a2696403a77b2261223a317d04a5737461746505cf000001a0c4506c0006cd025f07cd02c308a77b2261223a317d09a56572726f720aa567726f75700ba67265706561740ccf000001a0c4506c000dcf000001a0c4506c000ea3726f770f8301a4636f646502a76d6573736167650381a161a47768617410cf000001a0c4506c0011c312a77b2261223a317d13a87761697473466f7214cf000001a0c4506c0015cf000001a0c4506c00",
       "message": "jobs.Job",
       "name": "jobs.Job with every field"
     },
@@ -2677,6 +2754,9 @@
                 "repeat": {
                   "str": "repeat"
                 },
+                "result": {
+                  "str": "{\"a\":1}"
+                },
                 "row": {
                   "str": "row"
                 },
@@ -2686,8 +2766,17 @@
                 "state": {
                   "str": "state"
                 },
+                "successEndedAt": {
+                  "int": "1790000000000"
+                },
+                "successStartedAt": {
+                  "int": "1790000000000"
+                },
                 "value": {
                   "str": "{\"a\":1}"
+                },
+                "waitsFor": {
+                  "str": "waitsFor"
                 }
               }
             }
@@ -2697,7 +2786,7 @@
           "str": "next"
         }
       },
-      "hex": "820191de001101c302a2696403a77b2261223a317d04a5737461746505cf000001a0c4506c0006cd025f07cd02c308a77b2261223a317d09a56572726f720aa567726f75700ba67265706561740ccf000001a0c4506c000dcf000001a0c4506c000ea3726f770f8301a4636f646502a76d6573736167650381a161a47768617410cf000001a0c4506c0011c302a46e657874",
+      "hex": "820191de001501c302a2696403a77b2261223a317d04a5737461746505cf000001a0c4506c0006cd025f07cd02c308a77b2261223a317d09a56572726f720aa567726f75700ba67265706561740ccf000001a0c4506c000dcf000001a0c4506c000ea3726f770f8301a4636f646502a76d6573736167650381a161a47768617410cf000001a0c4506c0011c312a77b2261223a317d13a87761697473466f7214cf000001a0c4506c0015cf000001a0c4506c0002a46e657874",
       "message": "jobs.Page",
       "name": "jobs.Page with every field"
     },
@@ -2709,6 +2798,9 @@
     },
     {
       "fields": {
+        "blocked": {
+          "uint": "507"
+        },
         "failed": {
           "uint": "407"
         },
@@ -2718,11 +2810,14 @@
         "scheduled": {
           "uint": "107"
         },
+        "unknown": {
+          "uint": "607"
+        },
         "waiting": {
           "uint": "207"
         }
       },
-      "hex": "84016b02cccf03cd013304cd0197",
+      "hex": "86016b02cccf03cd013304cd019705cd01fb06cd025f",
       "message": "jobs.Counts",
       "name": "jobs.Counts with every field"
     },
@@ -2734,6 +2829,9 @@
     },
     {
       "fields": {
+        "check": {
+          "str": "check"
+        },
         "concurrency": {
           "uint": "207"
         },
@@ -2744,7 +2842,7 @@
           "bool": true
         }
       },
-      "hex": "83016b02cccf03c3",
+      "hex": "84016b02cccf03c304a5636865636b",
       "message": "jobs.Work",
       "name": "jobs.Work with every field"
     },
@@ -2756,6 +2854,9 @@
     },
     {
       "fields": {
+        "ask": {
+          "bool": true
+        },
         "at": {
           "int": "1790000000000"
         },
@@ -2771,14 +2872,20 @@
         "id": {
           "str": "id"
         },
+        "lastAttempt": {
+          "bool": true
+        },
         "run": {
           "uint": "107"
+        },
+        "spent": {
+          "bool": true
         },
         "value": {
           "str": "{\"a\":1}"
         }
       },
-      "hex": "87016b02a2696403a77b2261223a317d04cf000001a0c4506c0005cd01fb06a567726f757007c3",
+      "hex": "8a016b02a2696403a77b2261223a317d04cf000001a0c4506c0005cd01fb06a567726f757007c308c309c30ac3",
       "message": "jobs.Held",
       "name": "jobs.Held with every field"
     },
@@ -2805,14 +2912,26 @@
         "how": {
           "str": "how"
         },
+        "name": {
+          "str": "name"
+        },
         "progress": {
+          "str": "{\"a\":1}"
+        },
+        "result": {
           "str": "{\"a\":1}"
         },
         "run": {
           "uint": "107"
+        },
+        "timeout": {
+          "uint": "1500"
+        },
+        "unanswered": {
+          "bool": true
         }
       },
-      "hex": "87016b02a3686f7703cf000001a0c4506c0004a56572726f7205a77b2261223a317d06cd05dc07c3",
+      "hex": "8b016b02a3686f7703cf000001a0c4506c0004a56572726f7205a77b2261223a317d06cd05dc07c308a77b2261223a317d09c30aa46e616d650bcd05dc",
       "message": "jobs.Answer",
       "name": "jobs.Answer with every field"
     },
@@ -2862,6 +2981,207 @@
       "hex": "80",
       "message": "jobs.Kept",
       "name": "jobs.Kept with no field"
+    },
+    {
+      "fields": {
+        "name": {
+          "str": "name"
+        },
+        "run": {
+          "uint": "107"
+        }
+      },
+      "hex": "82016b02a46e616d65",
+      "message": "jobs.Await",
+      "name": "jobs.Await with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.Await",
+      "name": "jobs.Await with no field"
+    },
+    {
+      "fields": {
+        "answer": {
+          "str": "{\"a\":1}"
+        },
+        "found": {
+          "bool": true
+        },
+        "over": {
+          "bool": true
+        }
+      },
+      "hex": "8301c302a77b2261223a317d03c3",
+      "message": "jobs.Awaited",
+      "name": "jobs.Awaited with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.Awaited",
+      "name": "jobs.Awaited with no field"
+    },
+    {
+      "fields": {
+        "answer": {
+          "str": "{\"a\":1}"
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "id": {
+          "str": "id"
+        },
+        "name": {
+          "str": "name"
+        }
+      },
+      "hex": "84016b02a2696403a46e616d6504a77b2261223a317d",
+      "message": "jobs.AnswerTo",
+      "name": "jobs.AnswerTo with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.AnswerTo",
+      "name": "jobs.AnswerTo with no field"
+    },
+    {
+      "fields": {
+        "done": {
+          "bool": true
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "id": {
+          "str": "id"
+        },
+        "result": {
+          "str": "{\"a\":1}"
+        }
+      },
+      "hex": "84016b02a2696403c304a77b2261223a317d",
+      "message": "jobs.Settle",
+      "name": "jobs.Settle with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.Settle",
+      "name": "jobs.Settle with no field"
+    },
+    {
+      "fields": {
+        "after": {
+          "str": "after"
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "id": {
+          "str": "id"
+        },
+        "limit": {
+          "uint": "407"
+        }
+      },
+      "hex": "84016b02a2696403a5616674657204cd0197",
+      "message": "jobs.Runs",
+      "name": "jobs.Runs with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.Runs",
+      "name": "jobs.Runs with no field"
+    },
+    {
+      "fields": {
+        "at": {
+          "int": "1790000000000"
+        },
+        "attempt": {
+          "uint": "307"
+        },
+        "endedAt": {
+          "int": "1790000000000"
+        },
+        "error": {
+          "str": "error"
+        },
+        "id": {
+          "str": "id"
+        },
+        "outcome": {
+          "str": "outcome"
+        },
+        "result": {
+          "str": "{\"a\":1}"
+        },
+        "startedAt": {
+          "int": "1790000000000"
+        }
+      },
+      "hex": "8801a2696402cf000001a0c4506c0003cd013304cf000001a0c4506c0005cf000001a0c4506c0006a76f7574636f6d6507a56572726f7208a77b2261223a317d",
+      "message": "jobs.PastRun",
+      "name": "jobs.PastRun with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.PastRun",
+      "name": "jobs.PastRun with no field"
+    },
+    {
+      "fields": {
+        "next": {
+          "str": "next"
+        },
+        "runs": {
+          "list": [
+            {
+              "fields": {
+                "at": {
+                  "int": "1790000000000"
+                },
+                "attempt": {
+                  "uint": "307"
+                },
+                "endedAt": {
+                  "int": "1790000000000"
+                },
+                "error": {
+                  "str": "error"
+                },
+                "id": {
+                  "str": "id"
+                },
+                "outcome": {
+                  "str": "outcome"
+                },
+                "result": {
+                  "str": "{\"a\":1}"
+                },
+                "startedAt": {
+                  "int": "1790000000000"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "hex": "8201918801a2696402cf000001a0c4506c0003cd013304cf000001a0c4506c0005cf000001a0c4506c0006a76f7574636f6d6507a56572726f7208a77b2261223a317d02a46e657874",
+      "message": "jobs.RunsPage",
+      "name": "jobs.RunsPage with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "jobs.RunsPage",
+      "name": "jobs.RunsPage with no field"
     },
     {
       "fields": {
@@ -3130,6 +3450,9 @@
         "ifVersion": {
           "bin": "01ff"
         },
+        "input": {
+          "bin": "01ff"
+        },
         "key": {
           "str": "k"
         },
@@ -3150,7 +3473,7 @@
           "bin": "01ff"
         }
       },
-      "hex": "88016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf0020000000000001",
+      "hex": "89016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
       "message": "kv.Call",
       "name": "kv.Call with every field"
     },
@@ -3398,6 +3721,9 @@
     },
     {
       "fields": {
+        "calendar": {
+          "str": "calendar"
+        },
         "limit": {
           "uint": "207"
         },
@@ -3406,9 +3732,12 @@
         },
         "per": {
           "uint": "1500"
+        },
+        "timeZone": {
+          "str": "timeZone"
         }
       },
-      "hex": "8301a46e616d6502cccf03cd05dc",
+      "hex": "8501a46e616d6502cccf03cd05dc04a863616c656e64617205a874696d655a6f6e65",
       "message": "kv.Window",
       "name": "kv.Window with every field"
     },
@@ -3427,6 +3756,9 @@
           "list": [
             {
               "fields": {
+                "calendar": {
+                  "str": "calendar"
+                },
                 "limit": {
                   "uint": "207"
                 },
@@ -3435,13 +3767,16 @@
                 },
                 "per": {
                   "uint": "1500"
+                },
+                "timeZone": {
+                  "str": "timeZone"
                 }
               }
             }
           ]
         }
       },
-      "hex": "8201a46e616d6502918301a46e616d6502cccf03cd05dc",
+      "hex": "8201a46e616d6502918501a46e616d6502cccf03cd05dc04a863616c656e64617205a874696d655a6f6e65",
       "message": "kv.QuotaOpen",
       "name": "kv.QuotaOpen with every field"
     },
@@ -3529,6 +3864,9 @@
         "aged": {
           "bool": true
         },
+        "database": {
+          "uint": "607"
+        },
         "encrypted": {
           "bool": true
         },
@@ -3542,7 +3880,7 @@
           "str": "name"
         }
       },
-      "hex": "8501a46e616d6502cd05dc03cd05dc04c305c3",
+      "hex": "8601a46e616d6502cd05dc03cd05dc04c305c306cd025f",
       "message": "kv.OnceOpen",
       "name": "kv.OnceOpen with every field"
     },
@@ -3579,6 +3917,38 @@
       "hex": "80",
       "message": "kv.Answer",
       "name": "kv.Answer with no field"
+    },
+    {
+      "fields": {
+        "found": {
+          "bool": true
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "key": {
+          "str": "k"
+        },
+        "under": {
+          "list": [
+            {
+              "str": "k"
+            }
+          ]
+        },
+        "value": {
+          "bin": "01ff"
+        }
+      },
+      "hex": "85016b0291a16b03a16b04c305c40201ff",
+      "message": "kv.Kept",
+      "name": "kv.Kept with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "kv.Kept",
+      "name": "kv.Kept with no field"
     },
     {
       "fields": {
@@ -3622,6 +3992,9 @@
             "ifVersion": {
               "bin": "01ff"
             },
+            "input": {
+              "bin": "01ff"
+            },
             "key": {
               "str": "k"
             },
@@ -3647,7 +4020,7 @@
           "uint": "107"
         }
       },
-      "hex": "82016b0288016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf0020000000000001",
+      "hex": "82016b0289016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
       "message": "kv.Op",
       "name": "kv.Op with every field"
     },
@@ -3698,6 +4071,9 @@
                     "ifVersion": {
                       "bin": "01ff"
                     },
+                    "input": {
+                      "bin": "01ff"
+                    },
                     "key": {
                       "str": "k"
                     },
@@ -3727,7 +4103,7 @@
           ]
         }
       },
-      "hex": "82019184016b0291a16b03a16b04c40201ff029182016b0288016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf0020000000000001",
+      "hex": "82019184016b0291a16b03a16b04c40201ff029182016b0289016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
       "message": "kv.Tx",
       "name": "kv.Tx with every field"
     },
@@ -8882,6 +9258,12 @@
         "durability": {
           "str": "durability"
         },
+        "fork": {
+          "bool": true
+        },
+        "migrationCopies": {
+          "uint": "607"
+        },
         "migrations": {
           "list": [
             {
@@ -8900,7 +9282,7 @@
           "str": "name"
         }
       },
-      "hex": "8401a46e616d6502918201a46e616d6502a373716c03aa6475726162696c69747904c3",
+      "hex": "8601a46e616d6502918201a46e616d6502a373716c03aa6475726162696c69747904c305c306cd025f",
       "message": "sql.Open",
       "name": "sql.Open with every field"
     },
@@ -9333,9 +9715,12 @@
       "fields": {
         "handle": {
           "uint": "107"
+        },
+        "preview": {
+          "bool": true
         }
       },
-      "hex": "81016b",
+      "hex": "82016b02c3",
       "message": "sql.TxOpen",
       "name": "sql.TxOpen with every field"
     },
@@ -9481,14 +9866,23 @@
     },
     {
       "fields": {
+        "column": {
+          "str": "column"
+        },
         "declared": {
           "str": "declared"
         },
         "name": {
           "str": "name"
+        },
+        "nullable": {
+          "bool": true
+        },
+        "table": {
+          "str": "table"
         }
       },
-      "hex": "8201a46e616d6502a86465636c61726564",
+      "hex": "8501a46e616d6502a86465636c6172656403c304a57461626c6505a6636f6c756d6e",
       "message": "sql.DescribedColumn",
       "name": "sql.DescribedColumn with every field"
     },
@@ -9504,18 +9898,27 @@
           "list": [
             {
               "fields": {
+                "column": {
+                  "str": "column"
+                },
                 "declared": {
                   "str": "declared"
                 },
                 "name": {
                   "str": "name"
+                },
+                "nullable": {
+                  "bool": true
+                },
+                "table": {
+                  "str": "table"
                 }
               }
             }
           ]
         }
       },
-      "hex": "8101918201a46e616d6502a86465636c61726564",
+      "hex": "8101918501a46e616d6502a86465636c6172656403c304a57461626c6505a6636f6c756d6e",
       "message": "sql.Described",
       "name": "sql.Described with every field"
     },
@@ -9537,11 +9940,25 @@
         "gone": {
           "str": "gone"
         },
+        "goneKeys": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "goneKeys"
+                }
+              ]
+            }
+          ]
+        },
         "goneUnit": {
           "str": "goneUnit"
         },
         "handle": {
           "uint": "107"
+        },
+        "ifSame": {
+          "str": "ifSame"
         },
         "key": {
           "list": [
@@ -9555,6 +9972,9 @@
         },
         "mode": {
           "str": "mode"
+        },
+        "parts": {
+          "uint": "1407"
         },
         "rows": {
           "fields": {
@@ -9596,7 +10016,7 @@
           "str": "table"
         }
       },
-      "hex": "8b016b02a57461626c650391a36b657904a4676f6e650591a86368616e67654f6e06a46d6f64650791a573636f70650891ab73636f706556616c75657309820191a7636f6c756d6e73029191a4726f77730acb3ff80000000000000ba8676f6e65556e6974",
+      "hex": "8e016b02a57461626c650391a36b657904a4676f6e650591a86368616e67654f6e06a46d6f64650791a573636f70650891ab73636f706556616c75657309820191a7636f6c756d6e73029191a4726f77730acb3ff80000000000000ba8676f6e65556e69740ca6696653616d650d9191a8676f6e654b6579730ecd057f",
       "message": "sql.Mirror",
       "name": "sql.Mirror with every field"
     },
@@ -9659,14 +10079,28 @@
             }
           ]
         },
+        "returned": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "returned"
+                }
+              ]
+            }
+          ]
+        },
         "same": {
           "uint": "607"
         },
         "suspect": {
           "bool": true
+        },
+        "tag": {
+          "str": "tag"
         }
       },
-      "hex": "870191a7636f6c756d6e73029191a56164646564039191a66265666f7265049191a56166746572059191a4676f6e6506cd025f07c3",
+      "hex": "890191a7636f6c756d6e73029191a56164646564039191a66265666f7265049191a56166746572059191a4676f6e6506cd025f07c3089191a872657475726e656409a3746167",
       "message": "sql.Diff",
       "name": "sql.Diff with every field"
     },
@@ -9693,6 +10127,9 @@
         },
         "handle": {
           "uint": "107"
+        },
+        "ifSame": {
+          "str": "ifSame"
         },
         "key": {
           "list": [
@@ -9722,7 +10159,7 @@
           "str": "table"
         }
       },
-      "hex": "89016b02a57461626c650391a36b657904a4676f6e6505a8676f6e65556e69740691a86368616e67654f6e0791a573636f70650891ab73636f706556616c75657309cb3ff8000000000000",
+      "hex": "8a016b02a57461626c650391a36b657904a4676f6e6505a8676f6e65556e69740691a86368616e67654f6e0791a573636f70650891ab73636f706556616c75657309cb3ff80000000000000aa6696653616d65",
       "message": "sql.Begin",
       "name": "sql.Begin with every field"
     },
@@ -9785,6 +10222,1043 @@
       "hex": "80",
       "message": "sql.Run",
       "name": "sql.Run with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "tag": {
+          "str": "tag"
+        },
+        "text": {
+          "str": "text"
+        },
+        "values": {
+          "list": [
+            {
+              "str": "values"
+            }
+          ]
+        }
+      },
+      "hex": "84016b02a4746578740391a676616c75657304a3746167",
+      "message": "sql.Live",
+      "name": "sql.Live with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Live",
+      "name": "sql.Live with no field"
+    },
+    {
+      "fields": {
+        "rows": {
+          "fields": {
+            "columns": {
+              "list": [
+                {
+                  "str": "columns"
+                }
+              ]
+            },
+            "rows": {
+              "list": [
+                {
+                  "list": [
+                    {
+                      "str": "rows"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "tag": {
+          "str": "tag"
+        }
+      },
+      "hex": "8201820191a7636f6c756d6e73029191a4726f777302a3746167",
+      "message": "sql.Seen",
+      "name": "sql.Seen with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Seen",
+      "name": "sql.Seen with no field"
+    },
+    {
+      "fields": {
+        "same": {
+          "bool": true
+        }
+      },
+      "hex": "8101c3",
+      "message": "sql.Current",
+      "name": "sql.Current with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Current",
+      "name": "sql.Current with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "key": {
+          "list": [
+            {
+              "str": "key"
+            }
+          ]
+        },
+        "since": {
+          "str": "since"
+        },
+        "table": {
+          "str": "table"
+        },
+        "text": {
+          "str": "text"
+        },
+        "values": {
+          "list": [
+            {
+              "str": "values"
+            }
+          ]
+        }
+      },
+      "hex": "86016b02a4746578740391a676616c7565730491a36b657905a57461626c6506a573696e6365",
+      "message": "sql.Changes",
+      "name": "sql.Changes with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Changes",
+      "name": "sql.Changes with no field"
+    },
+    {
+      "fields": {
+        "added": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "added"
+                }
+              ]
+            }
+          ]
+        },
+        "changed": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "changed"
+                }
+              ]
+            }
+          ]
+        },
+        "columns": {
+          "list": [
+            {
+              "str": "columns"
+            }
+          ]
+        },
+        "gone": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "gone"
+                }
+              ]
+            }
+          ]
+        },
+        "key": {
+          "list": [
+            {
+              "str": "key"
+            }
+          ]
+        },
+        "more": {
+          "bool": true
+        },
+        "reset": {
+          "bool": true
+        },
+        "tag": {
+          "str": "tag"
+        }
+      },
+      "hex": "880191a7636f6c756d6e73029191a56164646564039191a76368616e676564049191a4676f6e6505c306a374616707c30891a36b6579",
+      "message": "sql.Change",
+      "name": "sql.Change with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Change",
+      "name": "sql.Change with no field"
+    },
+    {
+      "fields": {
+        "tag": {
+          "str": "tag"
+        },
+        "text": {
+          "str": "text"
+        },
+        "values": {
+          "list": [
+            {
+              "str": "values"
+            }
+          ]
+        }
+      },
+      "hex": "8301a4746578740291a676616c75657303a3746167",
+      "message": "sql.Expect",
+      "name": "sql.Expect with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Expect",
+      "name": "sql.Expect with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "keep": {
+          "uint": "1500"
+        },
+        "log": {
+          "str": "log"
+        }
+      },
+      "hex": "83016b02a36c6f6703cd05dc",
+      "message": "sql.LogOpen",
+      "name": "sql.LogOpen with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogOpen",
+      "name": "sql.LogOpen with no field"
+    },
+    {
+      "fields": {
+        "ifSeq": {
+          "uint": "407"
+        },
+        "key": {
+          "str": "key"
+        },
+        "log": {
+          "uint": "107"
+        },
+        "value": {
+          "str": "value"
+        }
+      },
+      "hex": "84016b02a36b657903a576616c756504cd0197",
+      "message": "sql.LogAppend",
+      "name": "sql.LogAppend with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogAppend",
+      "name": "sql.LogAppend with no field"
+    },
+    {
+      "fields": {
+        "seq": {
+          "uint": "107"
+        }
+      },
+      "hex": "81016b",
+      "message": "sql.LogAppended",
+      "name": "sql.LogAppended with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogAppended",
+      "name": "sql.LogAppended with no field"
+    },
+    {
+      "fields": {
+        "after": {
+          "uint": "307"
+        },
+        "key": {
+          "str": "key"
+        },
+        "limit": {
+          "uint": "407"
+        },
+        "log": {
+          "uint": "107"
+        }
+      },
+      "hex": "84016b02a36b657903cd013304cd0197",
+      "message": "sql.LogRead",
+      "name": "sql.LogRead with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogRead",
+      "name": "sql.LogRead with no field"
+    },
+    {
+      "fields": {
+        "at": {
+          "int": "1790000000000"
+        },
+        "seq": {
+          "uint": "107"
+        },
+        "value": {
+          "str": "value"
+        }
+      },
+      "hex": "83016b02cf000001a0c4506c0003a576616c7565",
+      "message": "sql.LogEntry",
+      "name": "sql.LogEntry with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogEntry",
+      "name": "sql.LogEntry with no field"
+    },
+    {
+      "fields": {
+        "bytes": {
+          "bool": true
+        },
+        "seq": {
+          "uint": "107"
+        },
+        "state": {
+          "bin": "01ff"
+        }
+      },
+      "hex": "83016b02c40201ff03c3",
+      "message": "sql.LogReset",
+      "name": "sql.LogReset with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogReset",
+      "name": "sql.LogReset with no field"
+    },
+    {
+      "fields": {
+        "entries": {
+          "list": [
+            {
+              "fields": {
+                "at": {
+                  "int": "1790000000000"
+                },
+                "seq": {
+                  "uint": "107"
+                },
+                "value": {
+                  "str": "value"
+                }
+              }
+            }
+          ]
+        },
+        "more": {
+          "bool": true
+        },
+        "newest": {
+          "uint": "307"
+        },
+        "next": {
+          "uint": "207"
+        },
+        "reset": {
+          "fields": {
+            "bytes": {
+              "bool": true
+            },
+            "seq": {
+              "uint": "107"
+            },
+            "state": {
+              "bin": "01ff"
+            }
+          }
+        }
+      },
+      "hex": "85019183016b02cf000001a0c4506c0003a576616c756502cccf03cd01330483016b02c40201ff03c305c3",
+      "message": "sql.LogPage",
+      "name": "sql.LogPage with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogPage",
+      "name": "sql.LogPage with no field"
+    },
+    {
+      "fields": {
+        "began": {
+          "uint": "307"
+        },
+        "key": {
+          "str": "key"
+        },
+        "log": {
+          "uint": "107"
+        },
+        "state": {
+          "str": "state"
+        },
+        "through": {
+          "uint": "407"
+        }
+      },
+      "hex": "85016b02a36b657903cd013304cd019705a57374617465",
+      "message": "sql.LogCompact",
+      "name": "sql.LogCompact with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogCompact",
+      "name": "sql.LogCompact with no field"
+    },
+    {
+      "fields": {
+        "key": {
+          "str": "key"
+        },
+        "log": {
+          "uint": "107"
+        }
+      },
+      "hex": "82016b02a36b6579",
+      "message": "sql.LogDelete",
+      "name": "sql.LogDelete with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogDelete",
+      "name": "sql.LogDelete with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "log": {
+          "str": "log"
+        }
+      },
+      "hex": "82016b02a36c6f67",
+      "message": "sql.LogDrop",
+      "name": "sql.LogDrop with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.LogDrop",
+      "name": "sql.LogDrop with no field"
+    },
+    {
+      "fields": {
+        "dropped": {
+          "bool": true
+        }
+      },
+      "hex": "8101c3",
+      "message": "sql.Dropped",
+      "name": "sql.Dropped with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Dropped",
+      "name": "sql.Dropped with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "keep": {
+          "uint": "1500"
+        },
+        "table": {
+          "str": "table"
+        }
+      },
+      "hex": "83016b02a57461626c6503cd05dc",
+      "message": "sql.TableFollow",
+      "name": "sql.TableFollow with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.TableFollow",
+      "name": "sql.TableFollow with no field"
+    },
+    {
+      "fields": {
+        "after": {
+          "uint": "207"
+        },
+        "changes": {
+          "uint": "107"
+        },
+        "limit": {
+          "uint": "307"
+        }
+      },
+      "hex": "83016b02cccf03cd0133",
+      "message": "sql.TableRead",
+      "name": "sql.TableRead with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.TableRead",
+      "name": "sql.TableRead with no field"
+    },
+    {
+      "fields": {
+        "key": {
+          "list": [
+            {
+              "str": "key"
+            }
+          ]
+        },
+        "op": {
+          "str": "op"
+        },
+        "seq": {
+          "uint": "107"
+        }
+      },
+      "hex": "83016b02a26f700391a36b6579",
+      "message": "sql.TableChange",
+      "name": "sql.TableChange with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.TableChange",
+      "name": "sql.TableChange with no field"
+    },
+    {
+      "fields": {
+        "changes": {
+          "list": [
+            {
+              "fields": {
+                "key": {
+                  "list": [
+                    {
+                      "str": "key"
+                    }
+                  ]
+                },
+                "op": {
+                  "str": "op"
+                },
+                "seq": {
+                  "uint": "107"
+                }
+              }
+            }
+          ]
+        },
+        "newest": {
+          "uint": "307"
+        },
+        "next": {
+          "uint": "207"
+        },
+        "reset": {
+          "uint": "407"
+        }
+      },
+      "hex": "84019183016b02a26f700391a36b657902cccf03cd013304cd0197",
+      "message": "sql.TableChanges",
+      "name": "sql.TableChanges with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.TableChanges",
+      "name": "sql.TableChanges with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "table": {
+          "str": "table"
+        }
+      },
+      "hex": "82016b02a57461626c65",
+      "message": "sql.TableUnfollow",
+      "name": "sql.TableUnfollow with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.TableUnfollow",
+      "name": "sql.TableUnfollow with no field"
+    },
+    {
+      "fields": {
+        "keep": {
+          "uint": "1500"
+        }
+      },
+      "hex": "8101cd05dc",
+      "message": "sql.Undoable",
+      "name": "sql.Undoable with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Undoable",
+      "name": "sql.Undoable with no field"
+    },
+    {
+      "fields": {
+        "undo": {
+          "str": "undo"
+        }
+      },
+      "hex": "8101a4756e646f",
+      "message": "sql.UndoId",
+      "name": "sql.UndoId with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.UndoId",
+      "name": "sql.UndoId with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "ifUnchanged": {
+          "bool": true
+        },
+        "undo": {
+          "str": "undo"
+        }
+      },
+      "hex": "83016b02a4756e646f03c3",
+      "message": "sql.Undo",
+      "name": "sql.Undo with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Undo",
+      "name": "sql.Undo with no field"
+    },
+    {
+      "fields": {
+        "columns": {
+          "list": [
+            {
+              "str": "columns"
+            }
+          ]
+        },
+        "key": {
+          "list": [
+            {
+              "str": "key"
+            }
+          ]
+        },
+        "table": {
+          "str": "table"
+        }
+      },
+      "hex": "8301a57461626c650291a36b65790391a7636f6c756d6e73",
+      "message": "sql.Skipped",
+      "name": "sql.Skipped with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Skipped",
+      "name": "sql.Skipped with no field"
+    },
+    {
+      "fields": {
+        "redo": {
+          "str": "redo"
+        },
+        "skipped": {
+          "list": [
+            {
+              "fields": {
+                "columns": {
+                  "list": [
+                    {
+                      "str": "columns"
+                    }
+                  ]
+                },
+                "key": {
+                  "list": [
+                    {
+                      "str": "key"
+                    }
+                  ]
+                },
+                "table": {
+                  "str": "table"
+                }
+              }
+            }
+          ]
+        },
+        "undone": {
+          "uint": "107"
+        }
+      },
+      "hex": "83016b02918301a57461626c650291a36b65790391a7636f6c756d6e7303a47265646f",
+      "message": "sql.Undone",
+      "name": "sql.Undone with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Undone",
+      "name": "sql.Undone with no field"
+    },
+    {
+      "fields": {
+        "after": {
+          "list": [
+            {
+              "str": "after"
+            }
+          ]
+        },
+        "before": {
+          "list": [
+            {
+              "str": "before"
+            }
+          ]
+        },
+        "columns": {
+          "list": [
+            {
+              "str": "columns"
+            }
+          ]
+        },
+        "key": {
+          "list": [
+            {
+              "str": "key"
+            }
+          ]
+        },
+        "op": {
+          "str": "op"
+        },
+        "table": {
+          "str": "table"
+        }
+      },
+      "hex": "8601a57461626c650291a36b657903a26f700491a7636f6c756d6e730591a66265666f72650691a56166746572",
+      "message": "sql.RowChange",
+      "name": "sql.RowChange with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.RowChange",
+      "name": "sql.RowChange with no field"
+    },
+    {
+      "fields": {
+        "changes": {
+          "list": [
+            {
+              "fields": {
+                "after": {
+                  "list": [
+                    {
+                      "str": "after"
+                    }
+                  ]
+                },
+                "before": {
+                  "list": [
+                    {
+                      "str": "before"
+                    }
+                  ]
+                },
+                "columns": {
+                  "list": [
+                    {
+                      "str": "columns"
+                    }
+                  ]
+                },
+                "key": {
+                  "list": [
+                    {
+                      "str": "key"
+                    }
+                  ]
+                },
+                "op": {
+                  "str": "op"
+                },
+                "table": {
+                  "str": "table"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "hex": "8101918601a57461626c650291a36b657903a26f700491a7636f6c756d6e730591a66265666f72650691a56166746572",
+      "message": "sql.RowChanges",
+      "name": "sql.RowChanges with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.RowChanges",
+      "name": "sql.RowChanges with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        },
+        "tables": {
+          "list": [
+            {
+              "fields": {
+                "history": {
+                  "fields": {
+                    "by": {
+                      "str": "by"
+                    },
+                    "history": {
+                      "str": "history"
+                    },
+                    "keep": {
+                      "uint": "407"
+                    },
+                    "merge": {
+                      "uint": "1500"
+                    },
+                    "table": {
+                      "str": "table"
+                    },
+                    "unit": {
+                      "str": "unit"
+                    },
+                    "version": {
+                      "str": "version"
+                    }
+                  }
+                },
+                "table": {
+                  "str": "table"
+                },
+                "version": {
+                  "str": "version"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "hex": "82016b02918301a57461626c6502a776657273696f6e038701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
+      "message": "sql.Track",
+      "name": "sql.Track with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Track",
+      "name": "sql.Track with no field"
+    },
+    {
+      "fields": {
+        "history": {
+          "fields": {
+            "by": {
+              "str": "by"
+            },
+            "history": {
+              "str": "history"
+            },
+            "keep": {
+              "uint": "407"
+            },
+            "merge": {
+              "uint": "1500"
+            },
+            "table": {
+              "str": "table"
+            },
+            "unit": {
+              "str": "unit"
+            },
+            "version": {
+              "str": "version"
+            }
+          }
+        },
+        "table": {
+          "str": "table"
+        },
+        "version": {
+          "str": "version"
+        }
+      },
+      "hex": "8301a57461626c6502a776657273696f6e038701a57461626c6502a7686973746f727903a776657273696f6e04cd019705cd05dc06a2627907a4756e6974",
+      "message": "sql.Tracked",
+      "name": "sql.Tracked with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Tracked",
+      "name": "sql.Tracked with no field"
+    },
+    {
+      "fields": {
+        "goneKeys": {
+          "list": [
+            {
+              "list": [
+                {
+                  "str": "goneKeys"
+                }
+              ]
+            }
+          ]
+        },
+        "parts": {
+          "uint": "107"
+        },
+        "rows": {
+          "fields": {
+            "columns": {
+              "list": [
+                {
+                  "str": "columns"
+                }
+              ]
+            },
+            "rows": {
+              "list": [
+                {
+                  "list": [
+                    {
+                      "str": "rows"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "hex": "83016b02820191a7636f6c756d6e73029191a4726f7773039191a8676f6e654b657973",
+      "message": "sql.MirrorPart",
+      "name": "sql.MirrorPart with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.MirrorPart",
+      "name": "sql.MirrorPart with no field"
+    },
+    {
+      "fields": {
+        "backup": {
+          "bool": true
+        },
+        "handle": {
+          "uint": "107"
+        },
+        "name": {
+          "str": "name"
+        },
+        "runJobs": {
+          "bool": true
+        },
+        "ttl": {
+          "uint": "1500"
+        }
+      },
+      "hex": "85016b02a46e616d6503cd05dc04c305c3",
+      "message": "sql.Fork",
+      "name": "sql.Fork with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.Fork",
+      "name": "sql.Fork with no field"
+    },
+    {
+      "fields": {
+        "handle": {
+          "uint": "107"
+        }
+      },
+      "hex": "81016b",
+      "message": "sql.DropFork",
+      "name": "sql.DropFork with every field"
+    },
+    {
+      "fields": {},
+      "hex": "80",
+      "message": "sql.DropFork",
+      "name": "sql.DropFork with no field"
     }
   ],
   "methods": {
@@ -9827,6 +11301,8 @@
     "jobs.add": 515,
     "jobs.alert.get": 531,
     "jobs.alert.open": 530,
+    "jobs.answer": 545,
+    "jobs.await": 544,
     "jobs.cancel": 518,
     "jobs.counts": 526,
     "jobs.gather": 529,
@@ -9835,8 +11311,10 @@
     "jobs.list": 520,
     "jobs.queue.open": 513,
     "jobs.runNow": 528,
+    "jobs.runs": 547,
     "jobs.schedule.open": 514,
     "jobs.set": 516,
+    "jobs.settle": 546,
     "jobs.step": 522,
     "jobs.tx": 525,
     "jobs.update": 517,
@@ -9845,6 +11323,7 @@
     "jobs.work": 521,
     "kv.allow": 290,
     "kv.bucket.open": 257,
+    "kv.charge": 295,
     "kv.clear": 265,
     "kv.count": 268,
     "kv.counters.add": 273,
@@ -9858,10 +11337,13 @@
     "kv.get": 258,
     "kv.has": 259,
     "kv.list": 266,
+    "kv.once.claim": 309,
     "kv.once.delete": 307,
     "kv.once.get": 306,
+    "kv.once.keep": 310,
     "kv.once.open": 304,
     "kv.once.run": 305,
+    "kv.pause": 294,
     "kv.peek": 291,
     "kv.quota.open": 289,
     "kv.rateLimit.open": 288,
@@ -9932,11 +11414,34 @@
     "sql.describe": 775,
     "sql.drop": 780,
     "sql.exec": 771,
+    "sql.fork": 864,
+    "sql.fork.drop": 865,
+    "sql.live.changes": 802,
+    "sql.live.current": 801,
+    "sql.live.expect": 803,
+    "sql.live.read": 800,
+    "sql.log.append": 817,
+    "sql.log.compact": 820,
+    "sql.log.delete": 826,
+    "sql.log.drop": 821,
+    "sql.log.list": 818,
+    "sql.log.open": 816,
+    "sql.log.tail": 819,
     "sql.mirror": 776,
+    "sql.mirror.diff": 848,
+    "sql.mirror.part": 849,
     "sql.open": 769,
+    "sql.preview": 834,
     "sql.query": 770,
     "sql.reader": 781,
-    "sql.tx": 773
+    "sql.table.changes": 823,
+    "sql.table.follow": 822,
+    "sql.table.tail": 824,
+    "sql.table.unfollow": 825,
+    "sql.track": 835,
+    "sql.tx": 773,
+    "sql.undo": 833,
+    "sql.undoable": 832
   },
   "protocol": 1
 }

@@ -93,12 +93,12 @@ fn a_merge_after_a_member_packed_later_that_ends_at_its_time_keeps_the_order_the
         fixture.pass(HOUR);
         merged += maintain(&fixture.store).unwrap().merged;
         if round == 1 {
-            assert_eq!(names(&api.list().page().unwrap().events), ["e", "a", "b"]);
+            assert_eq!(names(&api.list().page().unwrap().items), ["e", "a", "b"]);
         }
     }
     // e and b's segment, then a's, which begins where it ends: b lies before a in the merged blocks
     assert_eq!((merged, rows(&fixture)[0]), (3, (1, None, 2, 1, 5)));
-    assert_eq!(names(&api.list().page().unwrap().events), ["e", "a", "b", "c", "d"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["e", "a", "b", "c", "d"]);
 }
 
 // contract: REC-04, REC-07
@@ -121,7 +121,7 @@ fn a_late_segment_merges_after_one_that_ends_at_its_time_and_a_poll_past_it_find
     assert_eq!(maintain(&fixture.store).unwrap().segments, 1, "y's late head");
     fixture.pass(half);
     assert_eq!(maintain(&fixture.store).unwrap().segments, 1, "w and x");
-    let read = || names(&api.list().page().unwrap().events).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let read = || names(&api.list().page().unwrap().items).into_iter().map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(read(), ["w", "y", "x", "z"]);
     // a consumer polls z's segment and y's, and holds the cursor of w and x's
     let polled = [all.poll(None).unwrap(), all.poll(Some("2:0")).unwrap()];
@@ -164,7 +164,7 @@ fn read_after(rounds: Rounds<'_>) -> (Vec<String>, u64) {
     let fixture = fixture();
     let merged = pack_rounds(&fixture, fixture.now(), rounds);
     let read = fixture.events("api").list().page().unwrap();
-    (names(&read.events).into_iter().map(str::to_owned).collect(), merged)
+    (names(&read.items).into_iter().map(str::to_owned).collect(), merged)
 }
 
 // contract: REC-04
@@ -222,7 +222,7 @@ fn four_small_segments_merge_into_the_one_of_lowest_id_and_keep_their_places() {
         .enumerate()
         .flat_map(|(round, events)| (0..*events).map(move |n| format!("{round}-{n}")))
         .collect();
-    assert_eq!(names(&read.events), expected);
+    assert_eq!(names(&read.items), expected);
 }
 
 // contract: REC-07
@@ -241,7 +241,7 @@ fn a_merged_segment_merges_again_and_each_place_still_names_its_own_events() {
     for (id, holder, start, count, held) in &rows[1..] {
         assert_eq!((holder, held), (&Some(1), &0));
         let at = usize::try_from(*start).unwrap();
-        let named = names(&read.events[at..at + usize::try_from(*count).unwrap()]);
+        let named = names(&read.items[at..at + usize::try_from(*count).unwrap()]);
         assert!(named.iter().all(|name| name.starts_with(&format!("{}-", id - 1))), "segment {id}: {named:?}");
     }
 }
@@ -284,7 +284,7 @@ fn a_merge_that_meets_a_changed_segment_leaves_everything_as_it_was() {
         })
         .unwrap();
     assert_eq!(place, Some(Vec::new()));
-    assert_eq!(fixture.events("api").list().page().unwrap().events.len(), 16);
+    assert_eq!(fixture.events("api").list().page().unwrap().items.len(), 16);
 }
 
 // contract: REC-07

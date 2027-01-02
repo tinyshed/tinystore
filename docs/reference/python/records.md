@@ -24,17 +24,6 @@ An event: what an append writes, and what a read gives back.
 A read fills every field; an append gives a name and what it knows, its
 time now unless given, from what the stream keeps to ten minutes ahead.
 
-## EventPage
-
-```python
-@dataclass(frozen=True, slots=True)
-class EventPage:
-    events: list[Event]
-    next: str | None
-```
-
-A page of events, and the page after it; the last page has none.
-
 ## Top
 
 ```python
@@ -191,7 +180,16 @@ A head row or a segment that no longer reads, as damaged lists it and drop takes
 ## Query
 
 ```python
-class Query(Counted, total=False):
+class Query(total=False):
+    streams: Sequence[str]  # any of these streams, for every stream's read
+    names: Sequence[str]  # any of these names: ["log"] is the lines
+    min_level: EventLevel  # this level and worse; an event without a level is not found
+    trace_id: str
+    where: Mapping[str, Any]  # each key, in fields or in context, with this value by the JSON it was written as; one of a list, [7, 12]; none of them with {"not": …}, the key absent too; or a text that starts with {"prefix": …}. A list or a dict as the value itself goes inside a list: [["a", "b"]].
+    search: str  # this text in the message, the name or a value, its case ignored
+    since: Duration  # the span before now, "1h"; or from_ and to
+    from_: datetime  # the range's start, included
+    to: datetime  # the range's end, excluded
     newest: bool  # newest first; oldest first without it
     limit: int  # the events of a page: 1000, and 10,000 at most
     after: str  # a page's next, with the rest of the query as it was
@@ -202,19 +200,118 @@ What a list finds, and how its page reads.
 ## Events
 
 ```python
-class Events(_Reads):
+class Events:
     stream: str
-    home: Home | None  # the database the stream was opened through, whose transactions and batches its appends join
 ```
 
 A stream of events: written with append, which waits for the file, and read back.
 
-### Events.opener
+### Events.list
 
 ```python
-@property
-def opener() -> Opener: ...
+async def list(**query: Unpack[Query]) -> Page[Event]: ...
 ```
+
+One page: Page(items, next), its limit of events that match, fewer only on the last, without a next.
+
+### Events.all
+
+```python
+async def all(**query: Unpack[Query]) -> AsyncIterator[Event]: ...
+```
+
+Every event the query finds, a page after another.
+
+### Events.delete
+
+```python
+async def delete(**query: Unpack[Counted]) -> int: ...
+```
+
+Deletes every event the query finds, of those appended before the call, and answers how many.
+
+It takes a where, and no search: what the store keeps only for those events goes with them, a context of their
+own, their keys and counts, the bytes they lay in. It cannot be undone, and run again it deletes what is left:
+no poll's cursor moves, and an event's id stays held until the stream's keep passes its time. A backup taken
+before it, and another node's store, keep the events.
+
+    await store.events().delete(streams=["activity"], where={"userId": 97516})
+
+### Events.count
+
+```python
+async def count(**query: Unpack[Counted]) -> int: ...
+```
+
+How many events the query finds.
+
+### Events.top
+
+```python
+async def top(key: str, /, **query: Unpack[Topped]) -> list[Top]: ...
+```
+
+A key's most frequent values and how many events hold each: ten unless limit asks for more, 1000 at most.
+
+The key is a field's or a context's, or stream, name, level or message.
+
+### Events.largest
+
+```python
+async def largest(key: str, /, **query: Unpack[Topped]) -> list[Event]: ...
+```
+
+The events whose value at key is a number, the largest first: ten unless limit asks for more, 1000 at most.
+
+The key is a field's, else a context's; an event without a number there is passed over, and events of one
+number come in the order a list gives them.
+
+### Events.aggregate
+
+```python
+async def aggregate(**query: Unpack[Aggregated]) -> list[Row]: ...
+```
+
+A row for each span of every and each value of the keys of by, with its count.
+
+### Events.sessions
+
+```python
+async def sessions(
+    *,
+    by: str | Sequence[str],
+    gap: Duration,
+    **query: Unpack[Sessioned],
+) -> list[Session]: ...
+```
+
+The events the query finds cut into sessions by a pause, in the order of their first events.
+
+A session is the events of one value of each key of by, each within gap of the one before. The answer is whole,
+not paged, its sessions and the events they keep held of the store's memory, which alone refuses it with
+LimitError.
+
+    await events.sessions(since="30d", by="userId", gap="30m", max="4h", first_sessions=1, max_events=50)
+
+### Events.field_names
+
+```python
+async def field_names(**query: Unpack[Named]) -> list[str]: ...
+```
+
+The keys the events hold, in fields and in context, sorted; prefix narrows them.
+
+### Events.tail
+
+```python
+async def tail(**query: Unpack[TailQuery]) -> AsyncGenerator[TailBatch]: ...
+```
+
+The events written from now on that the query finds, a batch as they are written.
+
+A reader slower than the writers skips what left the store's hold, and
+the batch after says how many. It ends when its loop is left, and when
+the store closes.
 
 ### Events.appending
 
@@ -284,14 +381,6 @@ has, is written as nothing: one event answers whether it was
 written, a list how many of its events were. A refused event names
 its place in the list and its name.
 
-### Events.append_lines
-
-```python
-async def append_lines(lines: list[Line]) -> None: ...
-```
-
-A logger's lines, each an event of this stream.
-
 ### Events.lines
 
 ```python
@@ -309,8 +398,9 @@ A stack trace's or a JSON value's lines make one, and a write never waits:
 ## TxEvents
 
 ```python
+@noted
 class TxEvents:
-    ...
+    stream: str
 ```
 
 A stream's appends inside a transaction of the database it was opened from, ``tx.with_(audit)``.
@@ -356,11 +446,118 @@ An event's append that a database's batch carries, from ``events.appending``.
 ## AllEvents
 
 ```python
-class AllEvents(_Reads):
+class AllEvents:
     ...
 ```
 
 Every stream's events, to read: ``store.events()``.
+
+### AllEvents.list
+
+```python
+async def list(**query: Unpack[Query]) -> Page[Event]: ...
+```
+
+One page: Page(items, next), its limit of events that match, fewer only on the last, without a next.
+
+### AllEvents.all
+
+```python
+async def all(**query: Unpack[Query]) -> AsyncIterator[Event]: ...
+```
+
+Every event the query finds, a page after another.
+
+### AllEvents.delete
+
+```python
+async def delete(**query: Unpack[Counted]) -> int: ...
+```
+
+Deletes every event the query finds, of those appended before the call, and answers how many.
+
+It takes a where, and no search: what the store keeps only for those events goes with them, a context of their
+own, their keys and counts, the bytes they lay in. It cannot be undone, and run again it deletes what is left:
+no poll's cursor moves, and an event's id stays held until the stream's keep passes its time. A backup taken
+before it, and another node's store, keep the events.
+
+    await store.events().delete(streams=["activity"], where={"userId": 97516})
+
+### AllEvents.count
+
+```python
+async def count(**query: Unpack[Counted]) -> int: ...
+```
+
+How many events the query finds.
+
+### AllEvents.top
+
+```python
+async def top(key: str, /, **query: Unpack[Topped]) -> list[Top]: ...
+```
+
+A key's most frequent values and how many events hold each: ten unless limit asks for more, 1000 at most.
+
+The key is a field's or a context's, or stream, name, level or message.
+
+### AllEvents.largest
+
+```python
+async def largest(key: str, /, **query: Unpack[Topped]) -> list[Event]: ...
+```
+
+The events whose value at key is a number, the largest first: ten unless limit asks for more, 1000 at most.
+
+The key is a field's, else a context's; an event without a number there is passed over, and events of one
+number come in the order a list gives them.
+
+### AllEvents.aggregate
+
+```python
+async def aggregate(**query: Unpack[Aggregated]) -> list[Row]: ...
+```
+
+A row for each span of every and each value of the keys of by, with its count.
+
+### AllEvents.sessions
+
+```python
+async def sessions(
+    *,
+    by: str | Sequence[str],
+    gap: Duration,
+    **query: Unpack[Sessioned],
+) -> list[Session]: ...
+```
+
+The events the query finds cut into sessions by a pause, in the order of their first events.
+
+A session is the events of one value of each key of by, each within gap of the one before. The answer is whole,
+not paged, its sessions and the events they keep held of the store's memory, which alone refuses it with
+LimitError.
+
+    await events.sessions(since="30d", by="userId", gap="30m", max="4h", first_sessions=1, max_events=50)
+
+### AllEvents.field_names
+
+```python
+async def field_names(**query: Unpack[Named]) -> list[str]: ...
+```
+
+The keys the events hold, in fields and in context, sorted; prefix narrows them.
+
+### AllEvents.tail
+
+```python
+async def tail(**query: Unpack[TailQuery]) -> AsyncGenerator[TailBatch]: ...
+```
+
+The events written from now on that the query finds, a batch as they are written.
+
+A reader slower than the writers skips what left the store's hold, and
+the batch after says how many. It ends when its loop is left, and when
+the store closes.
 
 ### AllEvents.streams
 
@@ -568,27 +765,6 @@ async def stop() -> None: ...
 
 Hands over what the logger holds and stops its timer, as the store's close does.
 
-### Logger.take_record
-
-```python
-def take_record(record: logging.LogRecord, formatter: logging.Formatter) -> None: ...
-```
-
-Prints and keeps a logging record as the logger's levels say.
-
-Its extra are its fields, and its logger's name is in its context.
-
-### Logger.take
-
-```python
-def take(line: Line) -> None: ...
-```
-
-Prints a line made elsewhere and keeps it, from any thread, never waiting.
-
-It is printed from the level printed and kept from the level kept; an
-event, which has no level, is printed and kept.
-
 ## logger
 
 ```python
@@ -657,4 +833,51 @@ console to read the escape sequences colours are written with.
 
 `painted = tinystore.colors(sys.stdout)`
 
-<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/records.py, sdk/python/src/tinystore/logger.py, sdk/python/src/tinystore/trace.py, sdk/python/src/tinystore/_console.py. Edit the doc comments there, not this file. -->
+## TraceCallsOptions
+
+```python
+class TraceCallsOptions(TypedDict, total=False):
+    sample: float  # the share of traces kept, 0.01 one in a hundred: the same ones in every process, picked by the trace's id
+    slower_than: Duration  # keeps a trace whose calls took longer than this, from its first call to its last answer
+```
+
+Which traces' calls a store keeps; a trace either takes is kept.
+
+## TraceCalls
+
+```python
+@dataclass(frozen=True, slots=True)
+class TraceCalls:
+    count: int  # how many calls there were, 0 for a trace nothing was kept of
+    took: timedelta  # from its first call to its last answer; the longest of them when several processes had a part
+    calls: list[CallSum]  # the calls summed by what they are, the most repeated first
+```
+
+The calls of one trace, as ``store.calls`` gives them.
+
+### TraceCalls.summary
+
+```python
+def summary() -> str: ...
+```
+
+The same as text, a line for each sum.
+
+## CallSum
+
+```python
+@dataclass(slots=True)
+class CallSum:
+    method: str  # the method, a statement's kind for SQL: ``kv.get``, ``sql.all``, ``jobs.add``
+    name: str | None = None  # the bucket's, the database's or the queue's name; None for a call on none
+    text: str | None = None  # the statement, a ? where each value was; None for a call that has none
+    in_tx: bool = False  # they were made inside a transaction
+    place: str | None = None  # where the program made them, ``src/pages.py:15``, in a recording that can say
+    count: int = 1  # how many there were
+    took: timedelta = timedelta()  # how long they took together
+    longest: timedelta = timedelta()  # how long the longest took
+```
+
+Calls that are the same, summed: the same method on the same handle with the same statement.
+
+<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/records.py, sdk/python/src/tinystore/logger.py, sdk/python/src/tinystore/trace.py, sdk/python/src/tinystore/_console.py, sdk/python/src/tinystore/_trace_calls.py, sdk/python/src/tinystore/_calls.py. Edit the doc comments there, not this file. -->

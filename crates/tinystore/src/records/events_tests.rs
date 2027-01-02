@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::ErrorKind;
 use serde::{Deserialize, Serialize};
 
 use super::super::fixture::{DAY, Fixture, SECOND, fixture, names};
@@ -34,7 +35,7 @@ fn an_appended_event_is_read_at_once_with_what_it_carries() {
 
     let read = audit.list().page().unwrap();
     assert_eq!(read.next, None);
-    let (changed, line) = (&read.events[0], &read.events[1]);
+    let (changed, line) = (&read.items[0], &read.items[1]);
     assert_eq!((changed.stream.as_str(), changed.name.as_str(), changed.at), ("audit", "role.changed", fixture.now()));
     assert_eq!((changed.level, changed.message.as_deref(), changed.trace_id), (None, None, None));
     assert_eq!(changed.fields.to::<RoleChanged>().unwrap(), change);
@@ -51,7 +52,7 @@ fn events_are_there_after_the_store_opens_again() {
     fixture.events("audit").append("first", &()).unwrap();
     let fixture = fixture.reopen();
     fixture.events("audit").append("second", &()).unwrap();
-    assert_eq!(names(&fixture.events("audit").list().page().unwrap().events), ["first", "second"]);
+    assert_eq!(names(&fixture.events("audit").list().page().unwrap().items), ["first", "second"]);
 }
 
 // contract: REC-02
@@ -66,7 +67,7 @@ fn a_list_is_written_whole_or_not_at_all_and_a_refused_event_names_itself() {
     assert_eq!(fixture.rows("heads"), 0);
 
     audit.append_all([NewEvent::new("first"), NewEvent::new("second")]).unwrap();
-    assert_eq!((fixture.rows("heads"), names(&audit.list().page().unwrap().events)), (1, vec!["first", "second"]));
+    assert_eq!((fixture.rows("heads"), names(&audit.list().page().unwrap().items)), (1, vec!["first", "second"]));
     audit.append_all([]).unwrap();
     assert_eq!(fixture.rows("heads"), 1);
 }
@@ -92,7 +93,7 @@ fn an_event_from_before_1970_is_refused_however_long_its_stream_keeps() {
     let before = api.event("before").at(SystemTime::UNIX_EPOCH - SECOND).append(&()).unwrap_err();
     assert_eq!(before.kind(), ErrorKind::TooOld);
     api.event("first").at(SystemTime::UNIX_EPOCH).append(&()).unwrap();
-    assert_eq!(names(&api.list().page().unwrap().events), ["first"]);
+    assert_eq!(names(&api.list().page().unwrap().items), ["first"]);
 }
 
 #[test]
@@ -125,7 +126,7 @@ fn an_event_and_an_append_have_the_bytes_they_carry_at_most() {
     api.append_all((0..20).map(|_| event())).unwrap();
     let too_much = api.append_all((0..21).map(|_| event())).unwrap_err();
     assert_eq!(too_much.kind(), ErrorKind::Limit);
-    assert_eq!(api.list().page().unwrap().events.len(), 20);
+    assert_eq!(api.list().page().unwrap().items.len(), 20);
 }
 
 // contract: REC-03, REC-05
@@ -137,18 +138,18 @@ fn the_events_of_one_call_that_give_no_time_take_100_ns_each_and_read_back_in_pa
     api.append_all((0..1001).map(|n| NewEvent::new(&n.to_string()))).unwrap();
     let page = api.list().since(HOUR).page().unwrap();
     let next = page.next.expect("a page of 1000 of 1001 events goes on");
-    assert_eq!((page.events.len(), page.events[0].name.as_str(), page.events[999].name.as_str()), (1000, "0", "999"));
-    let at = (page.events[0].at, page.events[1].at, page.events[999].at);
+    assert_eq!((page.items.len(), page.items[0].name.as_str(), page.items[999].name.as_str()), (1000, "0", "999"));
+    let at = (page.items[0].at, page.items[1].at, page.items[999].at);
     let step = |count: u64| now + Duration::from_nanos(100 * count);
     assert_eq!(at, (now, step(1), step(999)), "the first at the call's time, each after it 100 ns on");
     let rest = api.list().since(HOUR).after(&next).page().unwrap();
-    assert_eq!((names(&rest.events), rest.next), (vec!["1000"], None));
+    assert_eq!((names(&rest.items), rest.next), (vec!["1000"], None));
     let many = fixture.events("many");
     many.append_all((0..10_001).map(|n| NewEvent::new(&n.to_string()))).unwrap();
     assert_eq!(many.list().since(HOUR).count().unwrap(), 10_001);
     assert_eq!(many.list().since(HOUR).all().map(Result::unwrap).count(), 10_001);
     let largest = many.list().since(HOUR).limit(10_000).page().unwrap();
-    assert_eq!((largest.events.len(), largest.next.is_some()), (10_000, true));
+    assert_eq!((largest.items.len(), largest.next.is_some()), (10_000, true));
 }
 
 // contract: REC-05
@@ -169,7 +170,7 @@ fn a_page_several_windows_fill_with_one_calls_events_goes_on_between_any_two_of_
     let (mut read, mut next) = (Vec::new(), None::<String>);
     for _ in 0..10 {
         let page = next.as_deref().map_or_else(list, |after| list().after(after)).page().unwrap();
-        read.extend(page.events.into_iter().map(|event| event.name));
+        read.extend(page.items.into_iter().map(|event| event.name));
         let Some(after) = page.next else { break };
         next = Some(after);
     }
@@ -187,7 +188,7 @@ fn an_append_is_cut_into_rows_of_the_events_and_the_bytes_a_row_holds() {
     fixture.pass(SECOND);
     api.append_all((0..3).map(|_| NewEvent::new("large").message(&"x".repeat(100 << 10)))).unwrap();
     assert_eq!(fixture.rows("heads"), 5);
-    let read = api.list().limit(10_000).page().unwrap().events;
+    let read = api.list().limit(10_000).page().unwrap().items;
     assert_eq!(read.len(), 2503);
     let numbers: Vec<u32> = read[..2500].iter().map(|event| event.fields.get("n").unwrap().unwrap()).collect();
     assert_eq!(numbers, (0..2500).collect::<Vec<u32>>());
@@ -220,12 +221,12 @@ fn every_stream_is_read_together_and_a_stream_reads_its_own() {
     fixture.events("web").append("click", &()).unwrap();
 
     let all = fixture.store.all_events().unwrap();
-    let read = all.list().page().unwrap().events;
+    let read = all.list().page().unwrap().items;
     assert_eq!(names(&read), ["request", "role.changed", "click"]);
     assert_eq!(read.iter().map(|event| event.stream.as_str()).collect::<Vec<_>>(), ["api", "audit", "web"]);
-    assert_eq!(names(&all.list().streams(["web", "api", "none"]).page().unwrap().events), ["request", "click"]);
-    assert!(all.list().streams(["none"]).page().unwrap().events.is_empty());
-    assert_eq!(names(&fixture.events("audit").list().page().unwrap().events), ["role.changed"]);
+    assert_eq!(names(&all.list().streams(["web", "api", "none"]).page().unwrap().items), ["request", "click"]);
+    assert!(all.list().streams(["none"]).page().unwrap().items.is_empty());
+    assert_eq!(names(&fixture.events("audit").list().page().unwrap().items), ["role.changed"]);
     let refused = fixture.events("audit").list().streams(["api"]).page().unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Invalid);
 }
@@ -293,7 +294,7 @@ fn late_events_are_packed_from_their_own_head() {
         Ok(select.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect::<Vec<i64>>())
     };
     assert_eq!(fixture.records().file.read(spans).unwrap(), [5_000_000_000, 0]);
-    assert_eq!(names(&web.list().page().unwrap().events), ["late", "waiting", "on time"]);
+    assert_eq!(names(&web.list().page().unwrap().items), ["late", "waiting", "on time"]);
 }
 
 #[test]
@@ -375,7 +376,7 @@ fn records_work_holds_the_stores_memory_waits_for_it_and_one_past_it_is_limit() 
         assert!(started.elapsed() >= Duration::from_millis(150), "{what} waited for the store's memory");
     };
     waits("an append", &|| assert!(audit.append("signup", &()).unwrap()));
-    waits("a read", &|| assert_eq!(audit.list().page().unwrap().events.len(), 1));
+    waits("a read", &|| assert_eq!(audit.list().page().unwrap().items.len(), 1));
     clock.set(store.now() + Duration::from_secs(3601)).unwrap();
     waits("a packing", &|| assert_eq!(maintain(&store).unwrap().segments, 1));
     waits("a poll", &|| assert_eq!(store.all_events().unwrap().poll(None).unwrap().events.len(), 1));

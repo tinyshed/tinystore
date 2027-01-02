@@ -34,6 +34,11 @@ class Home(Protocol):
     @property
     def label(self) -> str: ...
 
+    @property
+    def link(self) -> Link:
+        """What reaches the store the database is one of."""
+        ...
+
     async def handle(self, connection: Connection) -> int: ...
 
     def keep(self, method: int, body: bytes, make: Callable[[Connection], Awaitable[bytes]]) -> Opener:
@@ -52,6 +57,10 @@ class Home(Protocol):
         """
         ...
 
+    def refuse_around(self, what: str) -> None:
+        """Refuses a call ``what`` made around the database's transaction from inside its function."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class BoundStatement:
@@ -64,6 +73,37 @@ class BoundStatement:
     database: Home
     text: str
     values: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """Where a handle is kept, which says whether a transaction may take it in."""
+
+    link: Link
+    home: Home | None
+    """the database whose file keeps it; None for the store's own"""
+    opener: Opener
+    what: str
+    """'kv bucket sessions', as an error names it"""
+
+
+class TakenIn:
+    """A handle a transaction takes in with ``tx.with_``: where it is kept, and its calls that commit with the rest."""
+
+    def _place(self) -> Place:
+        raise NotImplementedError
+
+    def _inside(self, via: Via) -> Any:
+        """The handle's calls inside a database's transaction, which via carries."""
+        raise NotImplementedError
+
+
+def place_of(handle: TakenIn) -> Place:
+    return handle._place()  # pyright: ignore[reportPrivateUsage]
+
+
+def inside(handle: TakenIn, via: Via) -> Any:
+    return handle._inside(via)  # pyright: ignore[reportPrivateUsage]
 
 
 class Via(Protocol):

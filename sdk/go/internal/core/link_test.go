@@ -6,6 +6,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func TestALinkClosedWhileItDialsStopsTheDialAndItsWaitersFailClosed(t *testing.T
 	if err := <-stopped; !errors.Is(err, context.Canceled) {
 		t.Fatalf("the dial ended with %v, not its cancel", err)
 	}
-	if err := <-waited; !errors.Is(err, core.ErrClosed) || err.Error() != "the store is closed" {
+	if err := <-waited; !errors.Is(err, core.ErrClosed) || !strings.HasPrefix(err.Error(), "the store is closed: ") {
 		t.Fatalf("the call waiting got %v, want a closed error", err)
 	}
 }

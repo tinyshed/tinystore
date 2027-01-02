@@ -191,7 +191,10 @@ let result = found.search("alfamma").filter(eq("chat_id", &7)).run()?;
 result.corrected // Some("alfama"): the word the search read instead
 ```
 
-A word that matches nothing is read as the nearest word the index holds, as
+An English word that matches nothing is read in its [other
+forms](../../guides/search/fields.md#english-word-forms), so `pear` finds
+`pears`. Any other word that matches nothing is read as the nearest word the
+index holds, as
 [Typos](../../guides/search/typos.md#the-rules) says, and a word that matches
 something is never changed (contract SRCH-09). `corrected` lets the page say
 "Showing results for alfama".

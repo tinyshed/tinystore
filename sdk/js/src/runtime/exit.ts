@@ -4,7 +4,7 @@
 // lost then, so the stores left open are closed first.
 
 import { messageOf } from '../background.ts'
-import { ClosedError } from '../errors.ts'
+import { ClosedError, mistake } from '../errors.ts'
 import { sayOwn } from '../logger.ts'
 
 /** How long the closes at a program's end may take: past a private child's ten seconds to leave. */
@@ -71,6 +71,6 @@ async function closeInTime(store: Closing, link: Abandoned, inTime: number): Pro
 	} finally {
 		clearTimeout(late)
 		// a closed socket waits for its server to hang up, which one gone from the network never does
-		link.abandon(new ClosedError('the store closed'))
+		link.abandon(mistake('store/closed', 'the store closed'))
 	}
 }

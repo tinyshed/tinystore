@@ -54,7 +54,7 @@ fn buckets_of_any_width_add_up_to_the_range() {
         }
         let query = |run: &str| f.metrics().query().name("requests").filter("run", run);
         let increase = |run: &str, every| {
-            values(&query(run).from(ten).to(eleven).every(every).aggregate(Op::Increase).unwrap().groups)
+            values(&query(run).from(ten).to(eleven).every(every).aggregate(Op::Increase).unwrap().items)
         };
         assert_eq!(increase("fresh", HOUR), [3585.0], "packed: {packed}");
         let five = increase("fresh", 5 * MINUTE);
@@ -65,8 +65,8 @@ fn buckets_of_any_width_add_up_to_the_range() {
         assert_eq!(increase("running", HOUR), [3600.0], "packed: {packed}");
         assert_eq!(increase("running", 5 * MINUTE), [300.0; 12]);
         let cut = ten + 20 * MINUTE + 7 * SECOND;
-        let before = values(&query("fresh").from(ten).to(cut).aggregate(Op::Increase).unwrap().groups);
-        let after = values(&query("fresh").from(cut).to(eleven).aggregate(Op::Increase).unwrap().groups);
+        let before = values(&query("fresh").from(ten).to(cut).aggregate(Op::Increase).unwrap().items);
+        let after = values(&query("fresh").from(cut).to(eleven).aggregate(Op::Increase).unwrap().items);
         assert_eq!(before[0] + after[0], 3585.0, "two adjacent ranges add up to the range they make");
     }
 }
@@ -84,7 +84,7 @@ fn a_restart_counts_the_same_across_blocks() {
         }
         let grew = |from: SystemTime, to: SystemTime| {
             let answer =
-                f.metrics().query().name("jobs_total").from(from).to(to).aggregate(Op::Increase).unwrap().groups;
+                f.metrics().query().name("jobs_total").from(from).to(to).aggregate(Op::Increase).unwrap().items;
             answer.first().map_or((0.0, 0), |group| (number(&group.buckets[0]), group.buckets[0].resets))
         };
         let end = f.now();
@@ -112,7 +112,7 @@ fn only_a_step_across_an_empty_bucket_is_a_gap() {
     f.metrics().ingest(&[dense, hourly, silent, recent]).unwrap();
     let gaps = |name: &str, since: Duration, every: Option<Duration>| -> Vec<bool> {
         let query = f.metrics().query().name(name).from(now - since).to(now);
-        let answer = every.map_or(query.clone(), |every| query.every(every)).aggregate(Op::Increase).unwrap().groups;
+        let answer = every.map_or(query.clone(), |every| query.every(every)).aggregate(Op::Increase).unwrap().items;
         answer[0].buckets.iter().map(|bucket| bucket.gap).collect()
     };
     assert_eq!(gaps("dense", HOUR, Some(MINUTE)), [false; 60], "samples every 15 seconds never make one");
@@ -126,10 +126,10 @@ fn only_a_step_across_an_empty_bucket_is_a_gap() {
         [false, true, true, true, true, true, true],
         "an `every` finer than the samples marks every bucket a step enters"
     );
-    let since = f.metrics().query().name("silent").since(HOUR).aggregate(Op::Increase).unwrap().groups;
+    let since = f.metrics().query().name("silent").since(HOUR).aggregate(Op::Increase).unwrap().items;
     assert_eq!((number(&since[0].buckets[0]), since[0].buckets[0].gap), (200.0, true));
     assert_eq!(gaps("recent", HOUR, None), [false], "its step began in the hour before the range");
-    let moved = f.metrics().query().name("silent").since(HOUR).aggregate(Op::Count).unwrap().groups;
+    let moved = f.metrics().query().name("silent").since(HOUR).aggregate(Op::Count).unwrap().items;
     assert!(!moved[0].buckets[0].gap, "a count takes no step");
 }
 
@@ -147,7 +147,7 @@ fn a_bucket_retention_cut_is_partial_and_so_is_a_step_from_a_sample_it_took() {
         }
         let ask = |name: &str, op: Op| -> Vec<(f64, bool)> {
             let query = f.metrics().query().name(name).from(start - DAY).to(f.now() + MINUTE).every(6 * HOUR);
-            query.aggregate(op).unwrap().groups[0]
+            query.aggregate(op).unwrap().items[0]
                 .buckets
                 .iter()
                 .map(|bucket| (number(bucket), bucket.partial))
@@ -182,7 +182,7 @@ fn a_bucket_the_range_cut_or_the_clock_has_not_finished_is_partial() {
     f.metrics().ingest(&[counted]).unwrap();
     let query = || f.metrics().query().name("requests");
     let buckets = |query: crate::metrics::Query, op: Op| -> Vec<(f64, bool)> {
-        query.aggregate(op).unwrap().groups[0].buckets.iter().map(|bucket| (number(bucket), bucket.partial)).collect()
+        query.aggregate(op).unwrap().items[0].buckets.iter().map(|bucket| (number(bucket), bucket.partial)).collect()
     };
     // the hour before the clock, whole, and the millisecond of the next that holds the sample taken now
     let hour = buckets(query().since(HOUR).every(5 * MINUTE), Op::Rate);
@@ -217,25 +217,25 @@ fn a_group_is_the_series_of_a_name_that_share_the_labels_kept() {
     f.metrics().ingest(&written).unwrap();
     let hour = || f.metrics().query().filter("env", "prod").since(HOUR);
     // without `by`, every series of a name is one group, and never two names
-    let sums = groups(&hour().aggregate(Op::Sum).unwrap().groups);
+    let sums = groups(&hour().aggregate(Op::Sum).unwrap().items);
     assert_eq!(sums, [("cpu{}".to_owned(), vec![136.0]), ("mem{}".to_owned(), vec![7.0])]);
-    let by_zone = groups(&hour().by(&["zone"]).aggregate(Op::Avg).unwrap().groups);
+    let by_zone = groups(&hour().by(&["zone"]).aggregate(Op::Avg).unwrap().items);
     // every sample's sum over every sample's count: 36 / 5, not the mean of 2 and 15
     assert_eq!(by_zone[0], ("cpu{zone=x}".to_owned(), vec![7.2]));
     assert_eq!(by_zone[1..], [("cpu{zone=y}".to_owned(), vec![100.0]), ("mem{}".to_owned(), vec![7.0])]);
     let x = || hour().name("cpu").filter("zone", "x");
-    let of = |op| values(&x().aggregate(op).unwrap().groups)[0];
+    let of = |op| values(&x().aggregate(op).unwrap().items)[0];
     assert_eq!((of(Op::Count), of(Op::Min), of(Op::Max), of(Op::Sum)), (5.0, 1.0, 20.0, 36.0));
-    let without = groups(&hour().name("cpu").without(&["host"]).aggregate(Op::Count).unwrap().groups);
+    let without = groups(&hour().name("cpu").without(&["host"]).aggregate(Op::Count).unwrap().items);
     assert_eq!(
         without,
         [("cpu{env=prod,zone=x}".to_owned(), vec![5.0]), ("cpu{env=prod,zone=y}".to_owned(), vec![1.0])]
     );
-    let apart = hour().name("cpu").without(&[]).aggregate(Op::Count).unwrap().groups;
+    let apart = hour().name("cpu").without(&[]).aggregate(Op::Count).unwrap().items;
     assert_eq!(apart.len(), 3, "`without` nothing keeps every series apart");
     assert_eq!(apart[0].labels["host"], "a");
     // a minute a bucket: the group's buckets are the minutes any of its series has
-    let minutes = groups(&x().every(MINUTE).aggregate(Op::Sum).unwrap().groups);
+    let minutes = groups(&x().every(MINUTE).aggregate(Op::Sum).unwrap().items);
     assert_eq!(minutes, [("cpu{}".to_owned(), vec![11.0, 22.0, 3.0])]);
 }
 
@@ -248,14 +248,14 @@ fn last_adds_only_series_with_a_sample_in_the_bucket() {
     let written = [run(depth("mail"), first, MINUTE, [5.0, 6.0, 7.0]), run(depth("sync"), first, MINUTE, [10.0, 11.0])];
     f.metrics().ingest(&written).unwrap();
     let minutes =
-        |op| values(&f.metrics().query().name("queue_depth").since(HOUR).every(MINUTE).aggregate(op).unwrap().groups);
+        |op| values(&f.metrics().query().name("queue_depth").since(HOUR).every(MINUTE).aggregate(op).unwrap().items);
     assert_eq!(minutes(Op::Last), [15.0, 17.0, 7.0], "the queues' total length at each minute's end");
     assert_eq!(minutes(Op::First), [15.0, 17.0, 7.0]);
-    let hour = |op| values(&f.metrics().query().name("queue_depth").since(HOUR).aggregate(op).unwrap().groups);
+    let hour = |op| values(&f.metrics().query().name("queue_depth").since(HOUR).aggregate(op).unwrap().items);
     assert_eq!((hour(Op::First), hour(Op::Last)), (vec![15.0], vec![18.0]));
     // alone, a series' first and last keep their bits
     f.metrics().ingest(&[Series::gauge("zero").sample(first, -0.0).sample(first + MINUTE, 1.5)]).unwrap();
-    let first_of = f.metrics().query().name("zero").since(HOUR).aggregate(Op::First).unwrap().groups;
+    let first_of = f.metrics().query().name("zero").since(HOUR).aggregate(Op::First).unwrap().items;
     assert_eq!(number(&first_of[0].buckets[0]).to_bits(), (-0.0_f64).to_bits());
 }
 
@@ -281,7 +281,7 @@ fn a_block_inside_a_bucket_answers_as_its_samples_would() {
                 for every in spans {
                     let query = f.metrics().query().name(name).from(now - from).to(now - to);
                     let query = every.map_or(query.clone(), |every| query.every(every));
-                    answers.extend(ops.iter().map(|op| (name, from, every, *op, query.aggregate(*op).unwrap().groups)));
+                    answers.extend(ops.iter().map(|op| (name, from, every, *op, query.aggregate(*op).unwrap().items)));
                 }
             }
         }
@@ -299,7 +299,7 @@ fn a_block_inside_a_bucket_answers_as_its_samples_would() {
         assert_eq!(head.4, blocks.4);
     }
     // and as a sum over what a read gives is: the first whole hour of the wave
-    let read = f.metrics().query().name("wave").from(now - 4 * HOUR).to(now - 3 * HOUR).read().unwrap().series;
+    let read = f.metrics().query().name("wave").from(now - 4 * HOUR).to(now - 3 * HOUR).read().unwrap().items;
     let mut exact = crate::metrics::exact::Exact::ZERO;
     read[0].samples().iter().for_each(|sample| assert!(exact.add_float(sample.value)));
     let hour = &from_blocks.iter().find(|answer| answer.3 == Op::Sum && answer.2 == Some(HOUR)).unwrap().4;
@@ -314,23 +314,22 @@ fn a_rate_is_a_second_of_what_the_range_leaves_of_a_bucket_and_a_bucket_begins_o
     f.metrics().ingest(&[counted]).unwrap();
     let query = || f.metrics().query().name("requests");
     let whole =
-        query().from(ten + 5 * MINUTE).to(ten + 10 * MINUTE).every(5 * MINUTE).aggregate(Op::Rate).unwrap().groups;
+        query().from(ten + 5 * MINUTE).to(ten + 10 * MINUTE).every(5 * MINUTE).aggregate(Op::Rate).unwrap().items;
     assert_eq!(values(&whole), [1.0], "300 in 300 seconds");
     // three minutes left of the bucket: 180 counted over 180 seconds
-    let cut =
-        query().from(ten + 7 * MINUTE).to(ten + 12 * MINUTE).every(5 * MINUTE).aggregate(Op::Rate).unwrap().groups;
+    let cut = query().from(ten + 7 * MINUTE).to(ten + 12 * MINUTE).every(5 * MINUTE).aggregate(Op::Rate).unwrap().items;
     assert_eq!(values(&cut), [1.0, 1.0]);
     let begins: Vec<SystemTime> = cut[0].buckets.iter().map(|bucket| bucket.at).collect();
     assert_eq!(begins, [ten + 5 * MINUTE, ten + 10 * MINUTE], "where the bucket begins, not where the range cut it");
-    let one = query().from(ten + 7 * MINUTE).to(ten + 12 * MINUTE).aggregate(Op::Count).unwrap().groups;
+    let one = query().from(ten + 7 * MINUTE).to(ten + 12 * MINUTE).aggregate(Op::Count).unwrap().items;
     assert_eq!((one[0].buckets[0].at, number(&one[0].buckets[0])), (ten + 7 * MINUTE, 20.0), "one bucket, the range");
-    let all = query().aggregate(Op::Count).unwrap().groups;
+    let all = query().aggregate(Op::Count).unwrap().items;
     assert_eq!(
         (all[0].buckets[0].at, number(&all[0].buckets[0])),
         (f.now() - 30 * DAY, 240.0),
         "from where the name keeps"
     );
-    let empty = query().from(ten - HOUR).to(ten).every(MINUTE).aggregate(Op::Increase).unwrap().groups;
+    let empty = query().from(ten - HOUR).to(ten).every(MINUTE).aggregate(Op::Increase).unwrap().items;
     assert!(empty.is_empty(), "a group without a sample in the range is left out");
 }
 
@@ -359,11 +358,11 @@ fn an_op_a_kind_has_not_and_a_value_no_aggregate_takes_are_invalid() {
     assert!(refused("level", HOUR, Op::Count).contains("an infinity"));
     assert!(refused("hits", HOUR, Op::Increase).contains("a counter below zero"));
     // a range that does not hold the value answers
-    let before = f.metrics().query().name("temp").to(now - MINUTE).aggregate(Op::Max).unwrap().groups;
+    let before = f.metrics().query().name("temp").to(now - MINUTE).aggregate(Op::Max).unwrap().items;
     assert_eq!(values(&before), [20.5]);
     // of the samples before a range, only the one its first step begins at is taken
     let drift = |from: Duration| f.metrics().query().name("drift").from(now - from).aggregate(Op::Delta);
-    assert_eq!(values(&drift(90 * SECOND).unwrap().groups), [3.0], "from 1 to 4, whatever came before 1");
+    assert_eq!(values(&drift(90 * SECOND).unwrap().items), [3.0], "from 1 to 4, whatever came before 1");
     let from_nan = drift(150 * SECOND).unwrap_err().to_string();
     assert!(from_nan.contains("drift: sample at 2027-01-15T07:57:00Z: an aggregate over a NaN"), "{from_nan}");
     let shape = |query: crate::metrics::Query| query.name("temp").since(HOUR).aggregate(Op::Max).unwrap_err().kind();
@@ -383,13 +382,13 @@ fn an_answer_is_held_of_the_stores_memory_which_alone_refuses_it() {
         let f = memory.map_or_else(fixture, fixture_of);
         let query = fast(&f);
         match memory {
-            None => assert_eq!(query.aggregate(Op::Count).unwrap().groups[0].buckets.len(), 100_001),
+            None => assert_eq!(query.aggregate(Op::Count).unwrap().items[0].buckets.len(), 100_001),
             Some(memory) => {
                 let error = query.aggregate(Op::Count).unwrap_err();
                 let facts = (error.kind(), error.fact("limit"), error.fact("bound").map(str::to_owned));
                 assert_eq!(facts, (ErrorKind::Limit, Some("store memory"), Some(memory.to_string())), "{error}");
                 assert_eq!(f.store.memory().used(), 0, "what it held went back");
-                assert_eq!(query.limit(10_000).aggregate(Op::Count).unwrap().groups[0].buckets.len(), 10_000);
+                assert_eq!(query.limit(10_000).aggregate(Op::Count).unwrap().items[0].buckets.len(), 10_000);
             }
         }
     }
@@ -421,22 +420,22 @@ fn a_gauges_percentile_is_the_sample_at_its_nearest_rank_among_every_series_of_i
     let host = |host: &str, value: fn(usize) -> f64| f.gauge("cpu", 240, 15 * SECOND, value).label("host", host);
     f.metrics().ingest(&[host("a", |index| index as f64 * 0.5), host("b", |index| 1000.0 + index as f64)]).unwrap();
     let hour = || f.metrics().query().name("cpu").from(now - HOUR).to(now + SECOND);
-    let rank = |percent| values(&hour().aggregate(Op::Percentile(percent)).unwrap().groups)[0];
+    let rank = |percent| values(&hour().aggregate(Op::Percentile(percent)).unwrap().items)[0];
     // of 480 samples the 240th is a's greatest, and the 241st b's least
     assert_eq!((rank(50.0), rank(50.1), rank(100.0), rank(0.001)), (119.5, 1000.0, 1239.0, 0.0));
-    let by_host = groups(&hour().by(&["host"]).aggregate(Op::Percentile(50.0)).unwrap().groups);
+    let by_host = groups(&hour().by(&["host"]).aggregate(Op::Percentile(50.0)).unwrap().items);
     assert_eq!(by_host, [("cpu{host=a}".to_owned(), vec![59.5]), ("cpu{host=b}".to_owned(), vec![1119.0])]);
-    let every = |percent| values(&hour().every(30 * MINUTE).aggregate(Op::Percentile(percent)).unwrap().groups);
+    let every = |percent| values(&hour().every(30 * MINUTE).aggregate(Op::Percentile(percent)).unwrap().items);
     let from_the_head = (every(50.0), every(99.0));
     // a percentile reads every sample, never a summary, and so does its plan
     assert_eq!(maintain(&f.store).unwrap().blocks, 2);
     assert_eq!((every(50.0), every(99.0)), from_the_head);
     assert_eq!(hour().every(HOUR).explain(Op::Percentile(50.0)).unwrap().decoded, 480);
-    let samples = hour().aggregate(Op::Percentile(50.0)).unwrap().groups[0].buckets[0].samples;
+    let samples = hour().aggregate(Op::Percentile(50.0)).unwrap().items[0].buckets[0].samples;
     assert_eq!(samples, 480);
     // a sample keeps its bits, -0 below +0
     f.metrics().ingest(&[Series::gauge("zero").sample(now - MINUTE, 0.0).sample(now - SECOND, -0.0)]).unwrap();
-    let least = f.metrics().query().name("zero").since(HOUR).aggregate(Op::Percentile(50.0)).unwrap().groups;
+    let least = f.metrics().query().name("zero").since(HOUR).aggregate(Op::Percentile(50.0)).unwrap().items;
     assert_eq!(number(&least[0].buckets[0]).to_bits(), (-0.0_f64).to_bits());
     let counter = f.metrics().ingest(&[Series::counter("hits").sample(now, 1.0)]);
     counter.unwrap();
@@ -484,7 +483,7 @@ fn calendar_days_begin_at_local_midnight_and_add_up_packed_or_not() {
     // an order an hour for two Moscow days, as a shop in Moscow takes them
     f.metrics().ingest(&[run(Series::gauge("orders"), midnight, HOUR, [1.0; 48])]).unwrap();
     let days = |query: Query| {
-        let answer = query.name("orders").from(midnight).to(midnight + 2 * DAY).aggregate(Op::Sum).unwrap().groups;
+        let answer = query.name("orders").from(midnight).to(midnight + 2 * DAY).aggregate(Op::Sum).unwrap().items;
         answer[0].buckets.iter().map(|bucket| (bucket.at, number(bucket), bucket.partial)).collect::<Vec<_>>()
     };
     let local = vec![(midnight, 24.0, false), (midnight + DAY, 24.0, false)];
@@ -492,7 +491,7 @@ fn calendar_days_begin_at_local_midnight_and_add_up_packed_or_not() {
     // contract: MET-27
     let dated = f.metrics().query().name("orders").from(midnight).to(midnight + 2 * DAY);
     let dates = |query: Query| -> Vec<Option<String>> {
-        let answer = query.aggregate(Op::Sum).unwrap().groups;
+        let answer = query.aggregate(Op::Sum).unwrap().items;
         answer[0].buckets.iter().map(|bucket| bucket.date.map(|date| date.to_string())).collect()
     };
     let moscow = vec![Some("2027-01-12".to_owned()), Some("2027-01-13".to_owned())];
@@ -527,7 +526,7 @@ fn a_rate_over_a_calendar_day_counts_the_seconds_the_day_has() {
         .calendar(Calendar::Day, "Europe/Berlin")
         .aggregate(Op::Rate)
         .unwrap()
-        .groups;
+        .items;
     let days: Vec<(SystemTime, f64)> = rates[0].buckets.iter().map(|bucket| (bucket.at, number(bucket))).collect();
     let hours = |count: u64| Duration::from_hours(count);
     assert_eq!(days, [(midnight - DAY, 1.0), (midnight, 1.0), (midnight + hours(25), 1.0)]);
@@ -577,7 +576,7 @@ fn an_aggregate_that_skips_nan_says_how_many_each_bucket_passed_over() {
         if packed {
             assert_eq!(maintain(&f.store).unwrap().blocks, 3, "a block a quantile, decoded for its NaN");
         }
-        let by = query().every(MINUTE).by(&["quantile"]).aggregate(Op::Avg).unwrap().groups;
+        let by = query().every(MINUTE).by(&["quantile"]).aggregate(Op::Avg).unwrap().items;
         let avg: Vec<_> =
             by.iter().map(|group| (group.labels["quantile"].clone(), told(std::slice::from_ref(group)))).collect();
         assert_eq!(
@@ -585,11 +584,11 @@ fn an_aggregate_that_skips_nan_says_how_many_each_bucket_passed_over() {
             [("0.5".to_owned(), vec![(2.0, 3, 1), (4.0, 3, 1)]), ("0.9".to_owned(), vec![(10.0, 2, 2), (20.0, 4, 0)])],
             "the idle minute and the quantile of NaN alone have no value, packed: {packed}"
         );
-        let least = told(&query().every(MINUTE).aggregate(Op::Min).unwrap().groups);
+        let least = told(&query().every(MINUTE).aggregate(Op::Min).unwrap().items);
         assert_eq!(least, [(1.0, 5, 7), (4.0, 7, 5)], "a series of NaN alone takes no part, packed: {packed}");
-        let count = told(&query().aggregate(Op::Count).unwrap().groups);
+        let count = told(&query().aggregate(Op::Count).unwrap().items);
         assert_eq!(count, [(12.0, 12, 24)], "one bucket over three blocks, packed: {packed}");
-        let median = told(&query().filter("quantile", "0.5").aggregate(Op::Percentile(50.0)).unwrap().groups);
+        let median = told(&query().filter("quantile", "0.5").aggregate(Op::Percentile(50.0)).unwrap().items);
         assert_eq!(median, [(3.0, 6, 6)], "the third of six, packed: {packed}");
         answers.push((by, least, count, median));
     }
@@ -603,7 +602,7 @@ fn an_aggregate_that_skips_nan_says_how_many_each_bucket_passed_over() {
     assert_eq!(refused.kind(), ErrorKind::Invalid);
     assert!(refused.to_string().contains("an aggregate over a NaN"), "{refused}");
     let read = f.metrics().query().name("rpc_seconds").filter("quantile", "0.5").from(ten).to(ten + 3 * MINUTE);
-    let read = read.read().unwrap().series;
+    let read = read.read().unwrap().items;
     assert_eq!(crate::metrics::fixture::bits(&read[0]), crate::metrics::fixture::bits(&scraped[1]));
 }
 
@@ -621,7 +620,7 @@ fn an_infinity_is_refused_and_only_an_aggregate_skips_nan() {
     assert!(read.to_string().contains("`skip_nan` and `fill` are an aggregate's"), "{read}");
     let to = now - MINUTE;
     let alone = f.metrics().query().name("level").since(HOUR).to(to).skip_nan().aggregate(Op::Count).unwrap();
-    assert!(alone.groups.is_empty(), "a bucket of NaN alone has no value, never a zero: {alone:?}");
+    assert!(alone.items.is_empty(), "a bucket of NaN alone has no value, never a zero: {alone:?}");
 }
 
 #[test]
@@ -636,13 +635,13 @@ fn a_step_that_skips_nan_goes_from_the_sample_before_it_to_the_one_after() {
             assert!(maintain(&f.store).unwrap().blocks > 0);
         }
         let query = |from: SystemTime| f.metrics().query().name("served").from(from).to(first + 6 * step).skip_nan();
-        let every = query(first).every(step).aggregate(Op::Increase).unwrap().groups;
+        let every = query(first).every(step).aggregate(Op::Increase).unwrap().items;
         let steps: Vec<_> = every[0].buckets.iter().map(|bucket| (number(bucket), bucket.gap)).collect();
         let expected = [(0.0, false), (10.0, false), (15.0, true), (15.0, true)];
         assert_eq!(steps, expected, "step {step:?}, packed: {packed}");
         // from inside the first NaN's bucket and after it, the step begins at 20
         let one = |from: SystemTime| {
-            let bucket = query(from).aggregate(Op::Increase).unwrap().groups[0].buckets[0];
+            let bucket = query(from).aggregate(Op::Increase).unwrap().items[0].buckets[0];
             (number(&bucket), bucket.partial)
         };
         assert_eq!(one(first + step * 3 / 2), (30.0, false), "step {step:?}, packed: {packed}");
@@ -665,7 +664,7 @@ fn a_step_from_a_block_that_ends_in_a_nan_begins_at_its_last_finite_sample() {
             assert_eq!(maintain(&f.store).unwrap().blocks, 4, "a day each, the second ending in its NaN");
         }
         let query = f.metrics().query().name("served").from(day(2) - HOUR).to(day(4)).skip_nan();
-        let bucket = query.aggregate(Op::Increase).unwrap().groups[0].buckets[0];
+        let bucket = query.aggregate(Op::Increase).unwrap().items[0].buckets[0];
         assert_eq!((number(&bucket), bucket.skipped, bucket.partial), (30.0, 0, false), "packed: {packed}");
     }
 }
@@ -680,9 +679,9 @@ fn fill_gives_every_bucket_of_the_range_an_empty_one_without_a_value() {
     let errors = errors.sample(now - 2 * HOUR - MINUTE, 7.0);
     f.metrics().ingest(&[errors, Series::gauge("other").sample(now, 1.0)]).unwrap();
     let day = || f.metrics().query().name("errors_total").since(DAY).every(HOUR);
-    let sparse = day().aggregate(Op::Increase).unwrap().groups;
+    let sparse = day().aggregate(Op::Increase).unwrap().items;
     assert_eq!(sparse[0].buckets.len(), 3, "without fill an hour without samples is left out");
-    let filled = day().fill().aggregate(Op::Increase).unwrap().groups;
+    let filled = day().fill().aggregate(Op::Increase).unwrap().items;
     assert_eq!(filled.len(), 1, "a group without samples is still left out");
     let hours = &filled[0].buckets;
     assert_eq!(hours.len(), 25, "24 whole hours and the one the clock is in");
@@ -700,7 +699,7 @@ fn fill_gives_every_bucket_of_the_range_an_empty_one_without_a_value() {
     // retention clips the range first: nothing is filled before what the name keeps
     f.metrics().ingest(&[Series::gauge("short").keep(3 * HOUR).sample(now - HOUR, 1.0)]).unwrap();
     let short = f.metrics().query().name("short").since(DAY).every(HOUR).fill().aggregate(Op::Max).unwrap();
-    let short: Vec<SystemTime> = short.groups[0].buckets.iter().map(|hour| hour.at).collect();
+    let short: Vec<SystemTime> = short.items[0].buckets.iter().map(|hour| hour.at).collect();
     assert_eq!(short, [now - 3 * HOUR, now - 2 * HOUR, now - HOUR, now]);
 }
 
@@ -726,7 +725,7 @@ fn a_fill_the_range_cannot_bound_is_refused_before_the_read() {
     let read = f.metrics().query().name("cpu").since(HOUR).fill().read().unwrap_err();
     assert!(read.to_string().contains("`fill` are an aggregate's"), "{read}");
     // one bucket without `every`: the group holds it already
-    let whole = f.metrics().query().name("cpu").since(HOUR).fill().aggregate(Op::Max).unwrap().groups;
+    let whole = f.metrics().query().name("cpu").since(HOUR).fill().aggregate(Op::Max).unwrap().items;
     assert_eq!(values(&whole), [1.0]);
 }
 
@@ -738,7 +737,7 @@ fn every_page(query: &Query, op: Op, limit: usize) -> Vec<AggregatePage> {
         pages.push(query.clone().limit(limit).after(&next).aggregate(op).unwrap());
     }
     for page in &pages {
-        let buckets: usize = page.groups.iter().map(|group| group.buckets.len()).sum();
+        let buckets: usize = page.items.iter().map(|group| group.buckets.len()).sum();
         assert!(buckets <= limit && (buckets > 0 || page.next.is_none()), "{buckets} buckets, limit {limit}");
     }
     pages
@@ -767,7 +766,7 @@ fn fill_in_pages_gives_the_buckets_one_call_gives() {
         if packed {
             assert!(maintain(&f.store).unwrap().blocks > 0);
         }
-        let whole = day.aggregate(Op::Max).unwrap().groups;
+        let whole = day.aggregate(Op::Max).unwrap().items;
         assert_eq!(whole.len(), 3, "a group without a sample in the range is left out");
         for limit in [1, 7, 100, 145, 1000] {
             let pages = every_page(&day, Op::Max, limit);
@@ -775,7 +774,7 @@ fn fill_in_pages_gives_the_buckets_one_call_gives() {
             assert_eq!(walked, whole, "limit {limit}, packed: {packed}");
         }
         let one = every_page(&day, Op::Max, 100);
-        assert_eq!(one[0].groups[0].buckets.len(), 100, "a page counts its empty buckets");
+        assert_eq!(one[0].items[0].buckets.len(), 100, "a page counts its empty buckets");
     }
 }
 
@@ -787,7 +786,7 @@ fn a_fill_of_a_year_of_minutes_answers_whole_and_a_page_at_a_time() {
     let cpu = Series::gauge("cpu").keep(400 * DAY).sample(now - 300 * DAY, 1.0).sample(now - DAY, 2.0);
     f.metrics().ingest(&[cpu]).unwrap();
     let year = f.metrics().query().name("cpu").since(365 * DAY).every(MINUTE).fill();
-    assert_eq!(year.aggregate(Op::Max).unwrap().groups[0].buckets.len(), 365 * 24 * 60 + 1, "one call, whole");
+    assert_eq!(year.aggregate(Op::Max).unwrap().items[0].buckets.len(), 365 * 24 * 60 + 1, "one call, whole");
     let pages = every_page(&year, Op::Max, 100_000);
     assert_eq!(pages.len(), 6, "525,601 minutes, 100,000 a page");
     let buckets: Vec<Bucket> = pages[0].clone().all().map(|group| group.unwrap().buckets).next().unwrap();

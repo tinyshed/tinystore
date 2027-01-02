@@ -6,17 +6,23 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 
-import { ClosedError, InUseError, type TinystoreError } from '../errors.ts'
+import { ClosedError, mistake, type TinystoreError } from '../errors.ts'
 import type { Detached, PrivateChild, TransportEvents } from '../runtime.ts'
 
 /**
  * The error of an open in this process that failed, which the core gives as a
  * message alone: in use when another process holds the directory, as a
- * sidecar does after its last client closed, closed otherwise.
+ * sidecar does after its last client closed; invalid when this process has
+ * the store open with other options; closed otherwise.
  */
 export function openFailure(dir: string, message: string): TinystoreError {
-	const failure = message.includes('in use') ? InUseError : ClosedError
-	return new failure(`cannot open ${dir}: ${message}`)
+	const said = `cannot open ${dir}: ${message}`
+	if (message.includes('in use')) {
+		return mistake('store/in-use', said)
+	}
+	return message.startsWith('pipe: the store is open')
+		? mistake('store/opened-otherwise', said)
+		: new ClosedError(said)
 }
 
 /**

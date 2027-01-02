@@ -1,26 +1,22 @@
 use std::time::Duration;
 
-use crate::ErrorKind;
 use crate::metrics::fixture::{DAY, Fixture, HOUR, MINUTE, SECOND, fixture};
-use crate::metrics::{Buckets, Description, Kind, LabelPage, NameInfo, Series, ValuePage, maintain};
+use crate::metrics::{Buckets, Description, Kind, NameInfo, Series, maintain};
+use crate::{ErrorKind, Page};
 
 fn names(f: &Fixture) -> Vec<String> {
-    f.metrics().names().page().unwrap().names.into_iter().map(|name| name.name).collect()
+    f.metrics().names().page().unwrap().items.into_iter().map(|name| name.name).collect()
 }
 
 fn named(f: &Fixture, name: &str) -> NameInfo {
-    let mut found = f.metrics().names().prefix(name).page().unwrap().names;
+    let mut found = f.metrics().names().prefix(name).page().unwrap().items;
     found.retain(|info| info.name == name);
     found.pop().unwrap()
 }
 
-/// A page's labels and its `next`.
-fn labels(page: LabelPage) -> (Vec<String>, Option<String>) {
-    (page.labels, page.next)
-}
-
-fn values(page: ValuePage) -> (Vec<String>, Option<String>) {
-    (page.values, page.next)
+/// A page's labels, or its values, and its `next`.
+fn texts(page: Page<String>) -> (Vec<String>, Option<String>) {
+    (page.items, page.next)
 }
 
 fn text(texts: &[&str], next: Option<&str>) -> (Vec<String>, Option<String>) {
@@ -57,13 +53,13 @@ fn names_give_each_name_with_samples_its_kind_series_description_keep_and_times(
         (Kind::Gauge, 1, 30 * DAY, now - 2 * HOUR, now - 2 * HOUR)
     );
     let http = stats.names().prefix("http_").page().unwrap();
-    let http: Vec<&str> = http.names.iter().map(|name| name.name.as_str()).collect();
+    let http: Vec<&str> = http.items.iter().map(|name| name.name.as_str()).collect();
     assert_eq!(http, ["http_in_flight", "http_requests_total"]);
     // a page that holds them all says there is no more
     let first = stats.names().limit(2).page().unwrap();
-    assert_eq!((first.names.len(), first.next.as_deref()), (2, Some("http_in_flight")));
+    assert_eq!((first.items.len(), first.next.as_deref()), (2, Some("http_in_flight")));
     let rest = stats.names().limit(2).after(first.next.unwrap()).page().unwrap();
-    assert_eq!((rest.names[0].name.as_str(), rest.next), ("http_requests_total", None));
+    assert_eq!((rest.items[0].name.as_str(), rest.next), ("http_requests_total", None));
     assert_eq!(stats.names().limit(3).page().unwrap().next, None);
 }
 
@@ -106,21 +102,21 @@ fn a_names_labels_and_a_labels_values_come_in_order_by_prefix_and_page() {
     stats.ingest(&[Series::gauge("cpu").label("zone", "a").label("host", "web-1").sample(now, 1.0)]).unwrap();
     let names = |name: &str| stats.label_names(name);
     let routes = || stats.label_values("http_requests_total", "route");
-    assert_eq!(labels(names("http_requests_total").page().unwrap()), text(&["route", "status"], None));
-    assert_eq!(labels(names("cpu").page().unwrap()), text(&["host", "zone"], None));
-    assert_eq!(labels(names("http_requests_total").prefix("s").page().unwrap()), text(&["status"], None));
-    assert_eq!(labels(names("http_requests_total").limit(1).page().unwrap()), text(&["route"], Some("route")));
-    assert_eq!(labels(names("http_requests_total").after("route").page().unwrap()), text(&["status"], None));
-    assert_eq!(values(routes().page().unwrap()), text(&["/", "/api/notes", "/api/users"], None));
-    assert_eq!(values(routes().prefix("/api").page().unwrap()), text(&["/api/notes", "/api/users"], None));
-    assert_eq!(values(routes().limit(1).after("/").page().unwrap()), text(&["/api/notes"], Some("/api/notes")));
-    assert!(stats.label_values("cpu", "route").page().unwrap().values.is_empty(), "another name's label");
-    assert!(names("nothing").page().unwrap().labels.is_empty());
+    assert_eq!(texts(names("http_requests_total").page().unwrap()), text(&["route", "status"], None));
+    assert_eq!(texts(names("cpu").page().unwrap()), text(&["host", "zone"], None));
+    assert_eq!(texts(names("http_requests_total").prefix("s").page().unwrap()), text(&["status"], None));
+    assert_eq!(texts(names("http_requests_total").limit(1).page().unwrap()), text(&["route"], Some("route")));
+    assert_eq!(texts(names("http_requests_total").after("route").page().unwrap()), text(&["status"], None));
+    assert_eq!(texts(routes().page().unwrap()), text(&["/", "/api/notes", "/api/users"], None));
+    assert_eq!(texts(routes().prefix("/api").page().unwrap()), text(&["/api/notes", "/api/users"], None));
+    assert_eq!(texts(routes().limit(1).after("/").page().unwrap()), text(&["/api/notes"], Some("/api/notes")));
+    assert!(stats.label_values("cpu", "route").page().unwrap().items.is_empty(), "another name's label");
+    assert!(names("nothing").page().unwrap().items.is_empty());
     // a value goes with the last series that held it, at once
     assert!(stats.delete("http_requests_total", [("route", "/"), ("status", "500")]).unwrap());
-    assert_eq!(values(routes().page().unwrap()), text(&["/api/notes", "/api/users"], None));
+    assert_eq!(texts(routes().page().unwrap()), text(&["/api/notes", "/api/users"], None));
     let statuses = stats.label_values("http_requests_total", "status").page().unwrap();
-    assert_eq!(values(statuses), text(&["200", "500"], None), "/api/notes still holds 500");
+    assert_eq!(texts(statuses), text(&["200", "500"], None), "/api/notes still holds 500");
 }
 
 #[test]
@@ -130,7 +126,7 @@ fn the_stores_own_labels_are_not_among_a_names_labels() {
     let latency = stats.timer("db_ms").buckets(Buckets::Exponential).open().unwrap();
     latency.with(&[("query", "notes")]).record(Duration::from_millis(3));
     stats.flush().unwrap();
-    assert_eq!(stats.label_names("db_ms_bucket").page().unwrap().labels, ["query"]);
+    assert_eq!(stats.label_names("db_ms_bucket").page().unwrap().items, ["query"]);
     let refused = stats.label_values("db_ms_bucket", "__bin").page().unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Invalid);
     assert!(refused.to_string().contains("metrics db_ms_bucket: label \"__bin\""), "{refused}");
@@ -156,7 +152,7 @@ fn a_labels_empty_value_is_listed_on_the_first_page() {
     let hit = |route: &str| Series::counter("hits_total").label("route", route).sample(now, 1.0);
     stats.ingest(&[hit(""), hit("/a")]).unwrap();
     let routes = || stats.label_values("hits_total", "route");
-    assert_eq!(values(routes().page().unwrap()), text(&["", "/a"], None));
-    assert_eq!(values(routes().limit(1).page().unwrap()), text(&[""], Some("")));
-    assert_eq!(values(routes().after("").page().unwrap()), text(&["/a"], None));
+    assert_eq!(texts(routes().page().unwrap()), text(&["", "/a"], None));
+    assert_eq!(texts(routes().limit(1).page().unwrap()), text(&[""], Some("")));
+    assert_eq!(texts(routes().after("").page().unwrap()), text(&["/a"], None));
 }

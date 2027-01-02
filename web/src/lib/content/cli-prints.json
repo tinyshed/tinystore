@@ -1,7 +1,7 @@
 {
   "status": {
     "example": "tinystore status ./data",
-    "prints": "● ./data  served by tinystore 0.0.0 · pid 17996 · up 0s · durability not set: full, os for records and metrics\n\n  kv        80 KiB\n  jobs     141 KiB\n  blobs    277 KiB\n  sql/app   16 KiB\n  records   56 KiB\n  metrics  173 KiB\n  ────────────────\n  total    744 KiB"
+    "prints": "● ./data  served by tinystore 0.0.0 · pid 135556 · up 0s · durability not set: full, os for records and metrics\n\n  kv        80 KiB\n  jobs     173 KiB\n  blobs    277 KiB\n  sql/app   16 KiB\n  records   56 KiB\n  metrics  173 KiB\n  ────────────────\n  total    776 KiB"
   },
   "logs": {
     "example": "tinystore logs ./data -f",
@@ -25,7 +25,7 @@
   },
   "jobs list": {
     "example": "tinystore jobs ./data list emails welcome-",
-    "prints": "welcome-40  scheduled  23 Dec 02:46:02.150  attempt 0\nwelcome-41  scheduled  23 Dec 03:46:02.168  attempt 0"
+    "prints": "welcome-40  scheduled  2 Jan 17:21:58.030  attempt 0\nwelcome-41  scheduled  2 Jan 18:21:58.050  attempt 0"
   },
   "jobs counts": {
     "example": "tinystore jobs ./data counts emails",
@@ -33,7 +33,7 @@
   },
   "files list": {
     "example": "tinystore files ./data list avatars",
-    "prints": "users/42/avatar.png        8 B  23 Dec 01:46:02.234  image/png\nusers/43/avatar.png        8 B  23 Dec 01:46:02.253  image/png"
+    "prints": "users/42/avatar.png        8 B  2 Jan 16:21:58.118  image/png\nusers/43/avatar.png        8 B  2 Jan 16:21:58.136  image/png"
   },
   "files get": {
     "example": "tinystore files ./data get avatars users/42/avatar.png ./avatar.png",
@@ -57,15 +57,15 @@
   },
   "metrics read": {
     "example": "tinystore metrics ./data read ping_rtt_ms --where target=poland --since 1h",
-    "prints": "ping_rtt_ms{target=\"poland\"}   23 Dec 00:46–01:46 Europe/Moscow · 60 samples\n  00:47:02.380   24.6\n  00:48:02.380   23.8\n  00:49:02.380   23\n  00:50:02.380   24.2\n  00:51:02.380   23.4\n  00:52:02.380   24.6\n  00:53:02.380   23.8\n  00:54:02.380   23\n  00:55:02.380   24.2\n  00:56:02.380   23.4\n  00:57:02.380   24.6\n…"
+    "prints": "ping_rtt_ms{target=\"poland\"}   2 Jan 15:21–16:21 Europe/Moscow · 60 samples\n  15:22:58.282   24.6\n  15:23:58.282   23.8\n  15:24:58.282   23\n  15:25:58.282   24.2\n  15:26:58.282   23.4\n  15:27:58.282   24.6\n  15:28:58.282   23.8\n  15:29:58.282   23\n  15:30:58.282   24.2\n  15:31:58.282   23.4\n  15:32:58.282   24.6\n…"
   },
   "metrics aggregate": {
     "example": "tinystore metrics ./data aggregate ping_rtt_ms --since 1h --every 10m --op max --by target",
-    "prints": "ping_rtt_ms max every 10m   23 Dec 00:46–01:46 Europe/Moscow\n             finland   poland   sweden\n  00:40:00      32.2     24.6     41.6\n  00:50:00      32.6     24.6     41.6\n  01:00:00      32.6     24.6     41.6\n  01:10:00      32.6     24.6     41.6\n  01:20:00      32.6     24.6     41.6\n  01:30:00      32.6     24.6     41.6\n  01:40:00      32.6     24.6     41.6"
+    "prints": "ping_rtt_ms max every 10m   2 Jan 15:21–16:21 Europe/Moscow\n             finland   poland   sweden\n  15:20:00      32.6     24.6     41.6\n  15:30:00      32.6     24.6     41.6\n  15:40:00      32.6     24.6     41.6\n  15:50:00      32.6     24.6     41.6\n  16:00:00      32.6     24.6     41.6\n  16:10:00      32.6     24.6     41.6\n  16:20:00      32.6     24.2     41.2"
   },
   "metrics export": {
     "example": "tinystore metrics ./data export",
-    "prints": "# TYPE http_requests_total counter\nhttp_requests_total{route=\"/api/chat\"} 3383 1797979562380\n# TYPE ping_rtt_ms gauge\nping_rtt_ms{target=\"finland\"} 31.8 1797979562380\nping_rtt_ms{target=\"sweden\"} 40.4 1797979562380\nping_rtt_ms{target=\"poland\"} 23.4 1797979562380"
+    "prints": "# TYPE http_requests_total counter\nhttp_requests_total{route=\"/api/chat\"} 3383 1798896118282\n# TYPE ping_rtt_ms gauge\nping_rtt_ms{target=\"finland\"} 31.8 1798896118282\nping_rtt_ms{target=\"sweden\"} 40.4 1798896118282\nping_rtt_ms{target=\"poland\"} 23.4 1798896118282"
   },
   "metrics scrape": {
     "example": "tinystore metrics ./data scrape --listen 127.0.0.1:9464",
@@ -73,11 +73,11 @@
   },
   "events list": {
     "example": "tinystore events ./data list audit --since 1h",
-    "prints": "01:46:02.334 EVENT audit  role.changed  role=admin user=42\n01:46:02.350 EVENT audit  login  user=43"
+    "prints": "16:21:58.233 EVENT audit  role.changed  role=admin user=42\n16:21:58.249 EVENT audit  login  user=43"
   },
   "events export": {
     "example": "tinystore events ./data export audit > audit.jsonl",
-    "prints": "{\"time\":\"2026-12-22T22:46:02.334Z\",\"stream\":\"audit\",\"event\":\"role.changed\",\"role\":\"admin\",\"user\":42}\n{\"time\":\"2026-12-22T22:46:02.350Z\",\"stream\":\"audit\",\"event\":\"login\",\"user\":43}"
+    "prints": "{\"time\":\"2027-01-02T13:21:58.233Z\",\"stream\":\"audit\",\"event\":\"role.changed\",\"role\":\"admin\",\"user\":42}\n{\"time\":\"2027-01-02T13:21:58.249Z\",\"stream\":\"audit\",\"event\":\"login\",\"user\":43}"
   },
   "events count": {
     "example": "tinystore events ./data count activity --by event --since 7d",
@@ -157,19 +157,19 @@
   },
   "stop": {
     "example": "tinystore stop ./data",
-    "prints": "● ./data  stopped in 0.1s · pid 22552"
+    "prints": "● ./data  stopped in 0.1s · pid 160248"
   },
   "backup": {
     "example": "tinystore backup ./data backup.zip",
-    "prints": "● ./data  backed up to backup.zip · 6 files, 448 KiB"
+    "prints": "● ./data  backed up to backup.zip · 6 files, 484 KiB"
   },
   "restore": {
     "example": "tinystore restore backup.zip ./data2",
-    "prints": "● ./data2  restored from backup.zip · 6 files, 448 KiB"
+    "prints": "● ./data2  restored from backup.zip · 6 files, 484 KiB"
   },
   "verify": {
     "example": "tinystore verify backup.zip",
-    "prints": "● backup.zip  ok · 6 files · 448 KiB · checked in 0.1s\n  a restore of it writes 458752 bytes"
+    "prints": "● backup.zip  ok · 6 files · 484 KiB · checked in 0.1s\n  a restore of it writes 495616 bytes"
   },
   "mcp": {
     "example": "claude mcp add tinystore -- tinystore mcp ./data",
@@ -177,7 +177,7 @@
   },
   "token": {
     "example": "tinystore token new admin >> tokens.txt",
-    "prints": "admin dOFCPP4eRZ1Jns6BEl8mNXG8l9iqItdCQdluVwnSGNQ"
+    "prints": "admin tKr2_o9y3gFEPpUA0lbUrL1ugg6cEfUYB2R27TN8Igs"
   },
   "lock hold": {
     "example": "tinystore lock ./data hold cron nightly-backup -- ./backup.sh",
@@ -205,10 +205,22 @@
   },
   "migrate": {
     "example": "tinystore migrate ./data app ./migrations",
-    "prints": "● app  applied 0002_orders.sql"
+    "prints": "● app  applied 0002_orders.sql\n  0002_orders.sql  under 1 ms"
+  },
+  "rehearse": {
+    "example": "tinystore rehearse backup.zip app ./migrations",
+    "prints": "● app  12 KiB, 1 applied, 1 to apply\n\n0002_orders.sql                                                 under 1 ms\n  create table orders (id integer primary key, user_id intege…  under 1 ms\n\nholds the writer  5 ms, and nothing else writes the database meanwhile\nforeign keys      ok\nthe version before cannot open it after: 0002_orders.sql: it could, were it marked `-- additive`"
   },
   "schema": {
     "example": "tinystore schema ./data app",
     "prints": "CREATE TABLE orders (id integer primary key, user_id integer not null, total integer not null);\n\nCREATE TABLE users (id integer primary key, email text);"
+  },
+  "types": {
+    "example": "tinystore types ./migrations --out app.gen.ts",
+    "prints": "● app.gen.ts  wrote 2 tables"
+  },
+  "agents": {
+    "example": "tinystore agents",
+    "prints": "● AGENTS.md  wrote where the skill is\n  TypeScript  node_modules/@tinyshed/tinystore/skills/tinystore/SKILL.md"
   }
 }

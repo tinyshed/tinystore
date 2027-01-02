@@ -216,6 +216,12 @@ claude mcp add tinystore -- tinystore mcp ./data   # logs, kv, jobs and SQL for 
 at work. The image `ghcr.io/tinyshed/tinystore` serves a store to
 remote clients, as [One directory, many engines](docs/handbook/start/directory.md#four-ways-to-open-a-store) shows.
 
+## For AI agents
+
+Each package carries a skill, a short page that tells an AI agent how to write
+code with the installed version. [`tinystore agents`](docs/guides/cli/agents.md)
+writes where it is into your project's `AGENTS.md`.
+
 ## Numbers
 
 **TinyStore is not faster than each service at its own job. It replaces five

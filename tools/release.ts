@@ -131,7 +131,7 @@ function npmSdk(built: Target[], version: string, out: string): void {
 	const sdk = join(root, 'sdk', 'js')
 	run('bun', ['run', 'build'], sdk)
 	const staged = join(out, 'stage', 'npm', 'sdk')
-	for (const part of ['src', 'dist', 'bin', 'README.md']) {
+	for (const part of ['src', 'dist', 'bin', 'skills', 'README.md']) {
 		cpSync(join(sdk, part), join(staged, part), { recursive: true })
 	}
 	cpSync(join(root, 'LICENSE'), join(staged, 'LICENSE'))

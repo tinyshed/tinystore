@@ -103,6 +103,15 @@ from, `['eu', 'shop-7']`. Without it, a subscription on `eu` hears only what
 was published on `eu` itself. A subscriber of one room never reads another
 room's messages.
 
+<div data-for="python">
+
+In Python, a plain handler runs on the event loop, so one that blocks holds up
+the whole program. Make it `async` and `await asyncio.to_thread(...)` there.
+In [`tinystore.sync`](../../handbook/start/python-sync.md) each call of a
+handler runs in a thread.
+
+</div>
+
 ## A loop instead of a handler
 
 ```ts

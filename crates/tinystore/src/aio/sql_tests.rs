@@ -156,7 +156,8 @@ async fn a_mirror_answers_as_the_blocking_one_and_its_guard_writes_nothing() {
     let notes = db.mirror::<Note>("notes").key(["id"]).open().unwrap();
     let list = [note("n1", 42, "Buy milk"), note("n2", 42, "Call mom")];
     let first = notes.replace(&[("author_id", 42)], &list).await.unwrap();
-    assert_eq!((first.added, first.same), (list.to_vec(), 0));
+    let added: Vec<Note> = first.added.into_iter().map(|row| row.after).collect();
+    assert_eq!((added, first.same), (list.to_vec(), 0));
     let renamed = [note("n1", 42, "Buy oat milk")];
     let held = notes.min_kept(0.9).replace(&[("author_id", 42)], &renamed).await.unwrap();
     assert!(held.suspect);
@@ -168,6 +169,26 @@ async fn a_mirror_answers_as_the_blocking_one_and_its_guard_writes_nothing() {
     assert_eq!(blocking.replace(&[("author_id", 42)], &renamed).unwrap().same, 1);
     let outside = notes.upsert(&[note("n1", 42, "x"), note("n1", 42, "y")]).await.unwrap_err();
     assert_eq!(outside.to_string(), "sql app: mirror notes: row (id \"n1\"): given twice: invalid");
+    f.store.close().await.unwrap();
+}
+
+// contract: SQL-51
+#[tokio::test]
+async fn an_awaited_mirror_diffs_writes_that_difference_alone_and_joins_a_transaction() {
+    let f = fixture();
+    let db = f.app();
+    let notes = db.mirror::<Note>("notes").key(["id"]).open().unwrap();
+    let (mine, list) = ([("author_id", 42)], [note("n1", 42, "Buy milk"), note("n2", 42, "Call mom")]);
+    let plan = notes.diff(&mine, &list).await.unwrap();
+    assert_eq!(db.scalar::<i64>("select count(*) from notes").await.unwrap(), 0, "a diff writes nothing");
+    assert_eq!(notes.if_same(&plan).replace(&mine, &list).await.unwrap(), plan);
+    let moved = notes.if_same(&plan.tag).replace(&mine, &list).await.unwrap_err();
+    assert_eq!(moved.kind(), ErrorKind::Conflict, "{moved}");
+    let gone = notes.gone(&["n1", "never"]).upsert(&[]).await.unwrap().gone;
+    assert_eq!(gone, [note("n1", 42, "Buy milk")]);
+    let joined = notes.clone();
+    db.tx(move |tx| tx.with(&joined).upsert(&[note("n3", 42, "Pay rent")]).map(drop)).await.unwrap();
+    assert_eq!(db.scalar::<i64>("select count(*) from notes").await.unwrap(), 2);
     f.store.close().await.unwrap();
 }
 
@@ -539,7 +560,7 @@ async fn a_tables_calls_answer_as_the_blocking_ones_do() {
     assert_eq!(first, blocking_newest.list(3, None).unwrap());
     let rest = newest.list(3, first.next.as_deref()).await.unwrap();
     assert_eq!(rest, blocking_newest.list(3, first.next.as_deref()).unwrap());
-    assert_eq!((rest.rows.len(), rest.next), (1, None), "the last page");
+    assert_eq!((rest.items.len(), rest.next), (1, None), "the last page");
     let unordered = notes.list(3, None).await.unwrap_err();
     assert_eq!(unordered.kind(), ErrorKind::Invalid, "{unordered}");
 
@@ -780,4 +801,139 @@ async fn on_a_copy_an_awaited_edit_with_if_version_goes_as_one_without_it_and_a_
     assert_eq!(versioned.to_string(), plain.to_string(), "both passed on, where no node takes them here");
     let mirrored = mirror.upsert(&[first]).await.unwrap_err();
     assert_eq!(mirrored.kind(), ErrorKind::Unavailable, "{mirrored}");
+}
+
+/// The next item of `stream`, waited for no longer than a busy machine needs.
+async fn soon<S: futures_core::Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    let next = std::future::poll_fn(|context| std::pin::Pin::new(&mut *stream).poll_next(context));
+    tokio::time::timeout(Duration::from_secs(20), next).await.expect("an item")
+}
+
+// contract: SQL-34, SQL-36
+#[tokio::test]
+async fn a_live_querys_changes_are_a_stream_that_ends_with_its_store() {
+    let f = fixture();
+    let db = f.app();
+    db.table::<Note>("notes").insert(&note("a", 1, "milk")).await.unwrap();
+    let mine = db.table::<Note>("notes").filter(sql::eq("author_id", &1)).live().unwrap();
+    let seen = mine.read().await.unwrap();
+    assert_eq!(seen.rows, [note("a", 1, "milk")]);
+    assert!(mine.is_current(&seen.tag).await.unwrap());
+
+    let mut changes = mine.changes().since(&seen.tag).open().unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(300), soon(&mut changes)).await;
+    assert!(quiet.is_err(), "it holds the answer as it stands");
+    db.exec("update notes set title = 'bread' where id = 'a'").await.unwrap();
+    let change = soon(&mut changes).await.unwrap().unwrap();
+    assert_eq!((change.reset, &change.changed), (false, &vec![note("a", 1, "bread")]));
+    db.exec("delete from notes").await.unwrap();
+    let change = soon(&mut changes).await.unwrap().unwrap();
+    assert_eq!(change.gone[0].get::<String>().unwrap(), "a");
+
+    let (expected, tag) = (mine.clone(), seen.tag);
+    let conflict = db.tx(move |tx| tx.expect_same(&expected, &tag)).await.unwrap_err();
+    assert_eq!(conflict.kind(), ErrorKind::Conflict, "{conflict}");
+
+    f.store.close().await.unwrap();
+    assert!(soon(&mut changes).await.is_none());
+}
+
+// contract: SQL-60, SQL-66
+// contract: SQL-70, SQL-72, SQL-73, SQL-79
+#[tokio::test]
+async fn an_awaited_logs_tail_is_a_stream_and_its_compaction_awaits_the_work() {
+    let f = fixture();
+    let db = f.app();
+    let edits = db.log::<i64>("edits").open().unwrap();
+    assert_eq!(edits.append(7, &1).await.unwrap(), 1);
+    let mut tail = edits.tail(7, 0).unwrap();
+    assert!(matches!(soon(&mut tail).await, Some(Ok(sql::Tailed::Entry(entry))) if entry.value == 1));
+    let quiet = tokio::time::timeout(Duration::from_millis(150), soon(&mut tail)).await;
+    assert!(quiet.is_err(), "nothing came yet");
+    let inside = edits.clone();
+    db.tx(move |tx| tx.with(&inside).append_if_seq(7, &2, 1)).await.unwrap();
+    assert!(matches!(soon(&mut tail).await, Some(Ok(sql::Tailed::Entry(entry))) if entry.seq == 2));
+
+    let made = edits.compact(7, |state, entries| async move {
+        tokio::task::yield_now().await;
+        Ok::<_, crate::Error>(state.unwrap_or(0) + entries.iter().map(|entry| entry.value).sum::<i64>())
+    });
+    assert_eq!(made.await.unwrap(), sql::Reset { seq: 2, state: Some(3) });
+    assert_eq!(edits.list(7, 10, 0).await.unwrap().reset.unwrap().state, Some(3));
+
+    assert!(edits.delete(7).await.unwrap());
+    let gone = sql::Reset { seq: 3, state: None };
+    assert!(matches!(soon(&mut tail).await, Some(Ok(sql::Tailed::Reset(reset))) if reset == gone));
+
+    let notes = db.changes("notes").open().unwrap();
+    let mut changes = notes.tail(0).unwrap();
+    db.table::<Note>("notes").insert(&note("a", 1, "milk")).await.unwrap();
+    assert!(matches!(soon(&mut changes).await, Some(Ok(sql::TableTailed::Change(change))) if change.seq == 1));
+    assert_eq!(notes.list(10, 0).await.unwrap().newest, 1);
+    assert!(db.drop_changes("notes").await.unwrap());
+
+    f.store.close().await.unwrap();
+    assert!(soon(&mut tail).await.is_none());
+}
+
+#[tokio::test]
+async fn an_undo_and_a_preview_are_awaited() {
+    let f = fixture();
+    let db = f.app();
+    db.table::<Note>("notes").insert_all(&[note("a", 1, "milk"), note("b", 1, "eggs")]).await.unwrap();
+    let undo = db.tx(|tx| -> crate::Result<String> {
+        let undo = tx.undoable(Duration::from_secs(60))?;
+        tx.exec("update notes set title = 'bread'")?;
+        Ok(undo)
+    });
+    let undo = undo.await.unwrap();
+    db.exec("update notes set title = 'mine' where id = 'b'").await.unwrap();
+    assert_eq!(db.undo_if_unchanged(&undo).await.unwrap_err().kind(), ErrorKind::Conflict);
+    let back = db.undo(&undo).await.unwrap();
+    assert_eq!((back.undone, back.skipped.len()), (1, 1));
+    let preview = db.preview(|tx| tx.exec("delete from notes")).await.unwrap();
+    assert_eq!((preview.value.changes, preview.changes.len()), (2, 2));
+    assert_eq!(ids(&db), ["a", "b"]);
+    f.store.close().await.unwrap();
+}
+
+// contract: SQL-81, SQL-82, SQL-84
+#[tokio::test]
+async fn an_awaited_table_with_a_rule_keeps_to_it_in_its_calls_a_join_and_a_transaction() {
+    let f = fixture();
+    let db = f.app();
+    let notes = db.table::<Note>("notes").visible(|who: &i64| sql::eq("author_id", who));
+    notes.unscoped().insert_all(&[note("n1", 5, "mine"), note("n2", 6, "another's")]).await.unwrap();
+    let mine = notes.for_viewer(&5);
+    assert_eq!(mine.count().await.unwrap(), 1);
+    assert_eq!(mine.filter("id > ''").delete().await.unwrap().changes, 1);
+    assert_eq!(notes.unscoped().all().await.unwrap(), [note("n2", 6, "another's")]);
+
+    db.exec("insert into authors (author_id, name) values (5, 'Ann'), (6, 'Ben')").await.unwrap();
+    let authors = db.table::<i64>("authors").select::<i64>("authors.author_id");
+    let on = "notes.author_id = authors.author_id";
+    assert_eq!(authors.join(&notes.for_viewer(&6), on).all().await.unwrap(), [6]);
+    assert!(authors.join(&mine, on).all().await.unwrap().is_empty());
+    assert_eq!(authors.join("notes", on).all().await.unwrap_err().kind(), ErrorKind::Invalid);
+
+    let taken = notes.clone();
+    let seen = db.tx(move |tx| tx.with(&taken).for_viewer(&5).count()).await.unwrap();
+    assert_eq!(seen, 0);
+}
+
+// contract: SQL-90, SQL-91
+#[tokio::test]
+async fn a_fork_is_made_and_dropped_on_the_pool_as_the_blocking_one_is() {
+    let f = fixture();
+    let app = f.app();
+    app.exec("insert into authors values (1, 'ada')").await.unwrap();
+    let trial = app.fork("trial").ttl(Duration::from_secs(60)).open().await.unwrap();
+    trial.exec("delete from authors").await.unwrap();
+    assert_eq!(app.scalar::<i64>("select count(*) from authors").await.unwrap(), 1);
+    assert_eq!(app.fork("trial").open().await.unwrap_err().kind(), ErrorKind::Conflict);
+    trial.drop().await.unwrap();
+    assert_eq!(trial.scalar::<i64>("select 1").await.unwrap_err().kind(), ErrorKind::Closed);
+    assert_eq!(app.drop().await.unwrap_err().kind(), ErrorKind::Invalid);
+    let again = f.store.database("app").migration_copies(2).open().unwrap();
+    assert_eq!(again.scalar::<i64>("select count(*) from authors").await.unwrap(), 1);
 }

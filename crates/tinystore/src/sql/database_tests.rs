@@ -198,8 +198,8 @@ fn a_draft_changed_since_it_was_applied_is_applied_again_from_the_copy_kept_befo
     assert!(!copy.exists(), "and the copy goes, as no draft is left to take back");
 
     let edited = [("0001_notes.sql", NOTES), ("0002_tags.sql", "create table tags (name text)")];
-    let said = open(Migrations::from(edited)).unwrap_err().to_string();
-    assert!(said.contains("so write the change as the next migration"), "a shipped one never changes: {said}");
+    let refused = open(Migrations::from(edited)).unwrap_err();
+    assert_eq!(refused.reason(), Some("sql/edited-migration"), "a shipped one never changes: {refused:?}");
     let after = [("0001_notes.sql", NOTES), ("0002_tags.sql", TAGS), ("0003_x.draft.sql", ""), ("0004_y.sql", "")];
     let said = open(Migrations::from(after)).unwrap_err().to_string();
     assert!(said.contains("0004_y.sql follows the draft 0003_x.draft.sql"), "{said}");

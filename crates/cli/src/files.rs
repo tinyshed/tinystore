@@ -132,7 +132,7 @@ fn get(asked: Asked) -> Done {
     if target.exists() && !asked.has("--force") {
         return Err(failed(format!("{}: a file is there; --force writes over it", target.display())));
     }
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let Some(mut stored) = opened(&store, set)?.get(path)? else {
         return Err(failed(format!("files {set} holds no {path}")));
     };
@@ -162,7 +162,7 @@ fn list(asked: Asked) -> Done {
         return Err(wrong("list takes a set and a path's prefix at most: list avatars users/42"));
     };
     asked::existing(&dir)?;
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let files = opened(&store, set)?;
     let mut listing = files.list().prefix(prefix.cloned().unwrap_or_default()).limit(asked.count("--limit", PAGE)?);
     if let Some(after) = asked.value("--after") {
@@ -170,19 +170,19 @@ fn list(asked: Asked) -> Done {
     }
     let page = listing.page()?;
     if asked.has("--json") {
-        for info in &page.files {
+        for info in &page.items {
             outln!("{}", shown(info))?;
         }
         return page.next.map_or(Ok(()), |next| outln!("{}", json!({ "next": next })));
     }
-    if page.files.is_empty() {
+    if page.items.is_empty() {
         return outln!(
             "files {set} holds no file{}",
             prefix.map_or_else(String::new, |prefix| format!(" under {prefix}"))
         );
     }
-    let width = page.files.iter().map(|info| info.path.chars().count()).max().unwrap_or(0).min(60);
-    for info in &page.files {
+    let width = page.items.iter().map(|info| info.path.chars().count()).max().unwrap_or(0).min(60);
+    for info in &page.items {
         let modified = window::clock(info.last_modified, true);
         outln!("{:width$}  {:>9}  {modified}  {}", info.path, bytes(info.size), info.content_type)?;
     }
@@ -268,7 +268,7 @@ fn opened(store: &Store, name: &str) -> Result<Files, Refused> {
         Ok(files) => Ok(files),
         // a set is made by its first open, which a store opened beside cannot write
         Err(error) if error.kind() == ErrorKind::NotFound || error.to_string().contains("readonly") => Err(missing()),
-        Err(error) => Err(failed(error)),
+        Err(error) => Err(error.into()),
     }
 }
 

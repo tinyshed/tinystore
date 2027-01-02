@@ -166,7 +166,7 @@ impl Following {
         match self.writer.try_write(move |client| client.ingest(&sent))? {
             Ok(()) => self.wrote += series.len() as u64,
             Err(error) if refused(&error) => self.send_alone(&series, &numbers)?,
-            Err(error) => return Err(failed(error)),
+            Err(error) => return Err(error.into()),
         }
         self.describe(&series)
     }
@@ -177,7 +177,7 @@ impl Following {
             match self.writer.try_write(move |client| client.ingest(std::slice::from_ref(&all[index])))? {
                 Ok(()) => self.wrote += 1,
                 Err(error) if refused(&error) => self.skip(*number, &error),
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())

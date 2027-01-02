@@ -107,8 +107,8 @@ fn reset(asked: Asked) -> Done {
 /// those it keeps.
 fn kept(dir: &Path, name: &str) -> Result<(Store, Config<Value>), Refused> {
     asked::existing(dir)?;
-    let store = Store::open_beside(dir).map_err(failed)?;
-    match tinystore::client::config_kept(&store, name).map_err(failed)? {
+    let store = Store::open_beside(dir).map_err(Refused::from)?;
+    match tinystore::client::config_kept(&store, name).map_err(Refused::from)? {
         Some(config) => Ok((store, config)),
         None => {
             let known = tinystore::client::configs(&store).unwrap_or_default();

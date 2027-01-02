@@ -38,7 +38,7 @@ pub fn lines(store: &Store, bytes: &[u8]) {
     let dropped = out.dropped();
     drop(out);
     Records::of(store).and_then(|records| records.flush_held(false)).expect("the lines written");
-    let found = events.list().limit(10_000).page().expect("the lines read").events;
+    let found = events.list().limit(10_000).page().expect("the lines read").items;
     let spelled: Vec<String> = found.iter().map(line_of).collect();
     let room = MAX_EVENT - weight(TEXT, None, &[], &[]);
     let lines = text.strip_suffix('\n').unwrap_or(&text);

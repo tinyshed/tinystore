@@ -648,10 +648,14 @@ they are, so the server reads what any bucket wrote.
 | `0x0123` | kv.peek            | read  | `kv.Call`          | `kv.Allowance`       |
 | `0x0124` | kv.reset           | write | `kv.Call`          | `Empty`              |
 | `0x0125` | kv.refund          | write | `kv.Call`          | `Empty`              |
+| `0x0126` | kv.pause           | write | `kv.Call`          | `Empty`              |
+| `0x0127` | kv.charge          | write | `kv.Call`          | `kv.Allowance`       |
 | `0x0130` | kv.once.open       | read  | `kv.OnceOpen`      | `Handle`             |
 | `0x0131` | kv.once.run        | write | `kv.Call`          | handover `kv.Answer` |
 | `0x0132` | kv.once.get        | read  | `kv.Call`          | `kv.Answer`          |
 | `0x0133` | kv.once.delete     | write | `kv.Call`          | `kv.Found`           |
+| `0x0135` | kv.once.claim      | write | `kv.Call`          | `kv.Answer`          |
+| `0x0136` | kv.once.keep       | write | `kv.Kept`          | `Empty`              |
 | `0x0140` | kv.tx              | write | `kv.Tx`            | `kv.TxResults`       |
 <!-- end of what `just protocol` writes -->
 
@@ -664,7 +668,15 @@ nothing. A client that is handed a run, an answer not found as its
 `RESPONSE`, runs its function and sends a `kv.Answer` as its last `DATA`:
 found with the value to keep, or not found when the function failed, which
 keeps nothing. A client that cancels or leaves keeps nothing either, and the
-next run of the key is handed over again.
+next run of the key is handed over again. A call's `input` is the JSON the
+answer is made from, which the server digests: a run with another is a
+`conflict`, at once, while the first runs and while its answer is kept.
+
+Answers opened with a `database` also run inside its transaction, on the
+transaction's stream. `kv.once.claim` answers the kept answer, or not found,
+and then the run is the client's until the transaction ends. The client runs
+its function and sends `kv.once.keep`, with the value to keep in the
+transaction's commit, or not found when the function failed.
 
 `kv.get` of `token` under the owner `7`, on handle 1, and its answer:
 
@@ -711,6 +723,10 @@ its name; every other call carries it.
 | `0x0211` | jobs.gather        | write | `jobs.Gather`       | `jobs.Gathered`                        |
 | `0x0212` | jobs.alert.open    | write | `jobs.AlertOpen`    | `Handle`                               |
 | `0x0213` | jobs.alert.get     | read  | `Handle`            | `jobs.Alert`                           |
+| `0x0220` | jobs.await         | read  | `jobs.Await`        | `jobs.Awaited`                         |
+| `0x0221` | jobs.answer        | write | `jobs.AnswerTo`     | `jobs.Changed`                         |
+| `0x0222` | jobs.settle        | write | `jobs.Settle`       | `jobs.Changed`                         |
+| `0x0223` | jobs.runs          | read  | `jobs.Runs`         | `jobs.RunsPage`                        |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/jobs.wire`. A `jobs.work` stream hands the
@@ -732,21 +748,44 @@ and checked; a read connection's applies none and chooses no durability, and
 opens the file as it is, `not_found` when the store holds none.
 
 <!-- written from protocol/*.wire by `just protocol`: methods of sql -->
-| method   | name         | may   | request         | answer                                     |
-|----------|--------------|-------|-----------------|--------------------------------------------|
-| `0x0301` | sql.open     | read  | `sql.Open`      | `Handle`                                   |
-| `0x0302` | sql.query    | read  | `sql.Query`     | download `sql.Rows` until `sql.Rows`       |
-| `0x0303` | sql.exec     | write | `sql.Statement` | `sql.Done`                                 |
-| `0x0304` | sql.batch    | write | `sql.Batch`     | `sql.Batched`                              |
-| `0x0305` | sql.tx       | write | `sql.TxOpen`    | exchange `sql.TxAnswer` for `sql.TxCall`   |
-| `0x0306` | sql.columns  | read  | `sql.Statement` | download `sql.Columns` until `sql.Columns` |
-| `0x0307` | sql.describe | read  | `sql.Statement` | `sql.Described`                            |
-| `0x0308` | sql.mirror   | write | `sql.Mirror`    | `sql.Diff`                                 |
-| `0x0309` | sql.begin    | write | `sql.Begin`     | `Handle`                                   |
-| `0x030a` | sql.add      | write | `sql.Add`       | `Empty`                                    |
-| `0x030b` | sql.commit   | write | `sql.Run`       | download `sql.Diff` until `sql.Diff`       |
-| `0x030c` | sql.drop     | write | `sql.Run`       | `Empty`                                    |
-| `0x030d` | sql.reader   | read  | `sql.Reader`    | `Handle`                                   |
+| method   | name               | may   | request             | answer                                     |
+|----------|--------------------|-------|---------------------|--------------------------------------------|
+| `0x0301` | sql.open           | read  | `sql.Open`          | `Handle`                                   |
+| `0x0302` | sql.query          | read  | `sql.Query`         | download `sql.Rows` until `sql.Rows`       |
+| `0x0303` | sql.exec           | write | `sql.Statement`     | `sql.Done`                                 |
+| `0x0304` | sql.batch          | write | `sql.Batch`         | `sql.Batched`                              |
+| `0x0305` | sql.tx             | write | `sql.TxOpen`        | exchange `sql.TxAnswer` for `sql.TxCall`   |
+| `0x0306` | sql.columns        | read  | `sql.Statement`     | download `sql.Columns` until `sql.Columns` |
+| `0x0307` | sql.describe       | read  | `sql.Statement`     | `sql.Described`                            |
+| `0x0308` | sql.mirror         | write | `sql.Mirror`        | `sql.Diff`                                 |
+| `0x0309` | sql.begin          | write | `sql.Begin`         | `Handle`                                   |
+| `0x030a` | sql.add            | write | `sql.Add`           | `Empty`                                    |
+| `0x030b` | sql.commit         | write | `sql.Run`           | download `sql.Diff` until `sql.Diff`       |
+| `0x030c` | sql.drop           | write | `sql.Run`           | `Empty`                                    |
+| `0x030d` | sql.reader         | read  | `sql.Reader`        | `Handle`                                   |
+| `0x0320` | sql.live.read      | read  | `sql.Live`          | download `sql.Seen` until `sql.Seen`       |
+| `0x0321` | sql.live.current   | read  | `sql.Live`          | `sql.Current`                              |
+| `0x0322` | sql.live.changes   | read  | `sql.Changes`       | download `sql.Change` until `Empty`        |
+| `0x0323` | sql.live.expect    | read  | `sql.Expect`        | `Empty`                                    |
+| `0x0330` | sql.log.open       | read  | `sql.LogOpen`       | `Handle`                                   |
+| `0x0331` | sql.log.append     | write | `sql.LogAppend`     | `sql.LogAppended`                          |
+| `0x0332` | sql.log.list       | read  | `sql.LogRead`       | `sql.LogPage`                              |
+| `0x0333` | sql.log.tail       | read  | `sql.LogRead`       | download `sql.LogPage` until `Empty`       |
+| `0x0334` | sql.log.compact    | write | `sql.LogCompact`    | `Empty`                                    |
+| `0x0335` | sql.log.drop       | write | `sql.LogDrop`       | `sql.Dropped`                              |
+| `0x0336` | sql.table.follow   | read  | `sql.TableFollow`   | `Handle`                                   |
+| `0x0337` | sql.table.changes  | read  | `sql.TableRead`     | `sql.TableChanges`                         |
+| `0x0338` | sql.table.tail     | read  | `sql.TableRead`     | download `sql.TableChanges` until `Empty`  |
+| `0x0339` | sql.table.unfollow | write | `sql.TableUnfollow` | `sql.Dropped`                              |
+| `0x033a` | sql.log.delete     | write | `sql.LogDelete`     | `sql.Dropped`                              |
+| `0x0340` | sql.undoable       | write | `sql.Undoable`      | `sql.UndoId`                               |
+| `0x0341` | sql.undo           | write | `sql.Undo`          | `sql.Undone`                               |
+| `0x0342` | sql.preview        | write | `Empty`             | `sql.RowChanges`                           |
+| `0x0343` | sql.track          | read  | `sql.Track`         | `Empty`                                    |
+| `0x0350` | sql.mirror.diff    | read  | `sql.Mirror`        | download `sql.Diff` until `sql.Diff`       |
+| `0x0351` | sql.mirror.part    | write | `sql.MirrorPart`    | `Empty`                                    |
+| `0x0360` | sql.fork           | write | `sql.Fork`          | `Handle`                                   |
+| `0x0361` | sql.fork.drop      | write | `sql.DropFork`      | `Empty`                                    |
 <!-- end of what `just protocol` writes -->
 
 Its messages are in `protocol/sql.wire`. A query's rows come in its
@@ -763,6 +802,24 @@ each within the client's credit and every one but the last with `more`; a
 call without it, as a client before 0.11 sends, is refused them as `limit`.
 A client sends `parts` only to a server of its own release or newer, which
 `WELCOME`'s `server` says, since an older one refuses the field.
+
+`sql.live.changes` sends one change of a live query's answer at a time. The
+server computes the next only once the client has given back all the credit
+that the last one took, so a client returns the credit of a change's last part
+when its program asks for the next change, at once and not in halves of its
+window. A change past one message goes in several `sql.Change`s, every one but
+the last with `more`, whose credit the client returns as it reads them. A
+client whose connection ends opens the changes again with the last `tag` as
+`since`. `sql.live.expect` runs inside a transaction alone, as a call of
+`sql.TxCall`.
+
+`sql.mirror` and `sql.mirror.diff` run inside a transaction too, as calls of
+`sql.TxCall` with `want` `call`. Their `sql.Diff` comes in several answers
+when one does not hold it, every one but the last with `more`, and the client
+joins each list of every part in order. A list past one `DATA` goes first, as
+`sql.mirror.part`s under a number the client chose, and the call then carries
+that number in `parts` and no rows of its own. The parts wait in the
+transaction's memory and end with it.
 
 ### blobs
 
@@ -808,16 +865,26 @@ client's credit.
 
 `blobs.getOrCreate` is handed over as `kv.once.run` is. A file at the path
 ends the stream with a `blobs.Filled` that numbers its fields as a get's
-`blobs.Got`. Otherwise one stream at a time holds the path's claim, every
+`blobs.Got`. Otherwise one stream at a time holds the path, every
 client's: another waits, then is answered the file that run wrote, or the
-failure it ended with, or is handed the claim itself. A client handed the
+failure it ended with, or is handed the run itself. A client handed the
 run, a `RESPONSE` without END, runs its function and writes the result with a
 `blobs.put` or a `blobs.upload` on the same connection whose `fill` names the
-stream: the write lands only while the claim holds and the path is empty, and
-answers no `info` when it did not. It then sends a `blobs.Filled` as its last
+stream: the write lands only while the run holds the path, and answers no
+`info` when it did not. A `blobs.put` with `uncached` beside `fill` writes
+nothing, and its bytes go to the calls that wait, as the run ends. It then
+sends a `blobs.Filled` as its last
 `DATA`, with the `failure` that every waiting call gets when the function or
-the write failed. The server renews the claim while the stream is open, up
-to `timeout`; a `CANCEL` or the connection's end lets it go at once.
+the write failed, and with the claim's `backoff` every later call of its
+`input` too, until then. The run holds the path for `timeout`; a `CANCEL` or
+the connection's end lets it go at once. Past the `builds` of its handle's
+open, a stream waits for its turn before it is handed the run.
+
+A claim's `input` is the JSON the file is made from: a file made from
+another, or from nothing the server knows, is made again over the one there.
+With `serveStale` the `RESPONSE` has the old file, `stale`; without END and
+with `refresh` the client answers its caller with it, runs its function in
+the background, and ends the stream as any run.
 
 ### records
 

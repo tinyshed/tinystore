@@ -552,6 +552,11 @@ pub(crate) fn joined(path: &str, key: &str) -> String {
     if path.is_empty() { key.to_owned() } else { format!("{path}.{key}") }
 }
 
+/// How a problem says a name the declaration does not have, and a setting no
+/// layer gave: by these the config's error finds its reason.
+pub(super) const NO_SETTING: &str = ": no such setting";
+pub(super) const NOT_GIVEN: &str = " is required";
+
 /// What follows a problem's words when a name was perhaps misspelt.
 pub(crate) fn did_you_mean(meant: Option<String>) -> String {
     meant.map_or_else(String::new, |name| format!("; did you mean {name}?"))

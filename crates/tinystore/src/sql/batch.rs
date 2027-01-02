@@ -7,9 +7,11 @@
 //! own.
 
 use std::fmt;
+use std::sync::Arc;
 
 use super::database::Done;
-use super::run;
+use super::facts::Commits;
+use super::run::{self, Writer};
 use super::statement::Sql;
 use crate::Result;
 #[cfg(any(feature = "jobs", feature = "records"))]
@@ -157,16 +159,21 @@ impl Batch {
 
     /// What the batch weighs in its commit, and its write: every write in
     /// order, a failure naming its own.
-    pub(super) fn write(self) -> (usize, impl FnOnce(&SqlTx<'_>) -> Result<Ran> + Send + 'static) {
+    pub(super) fn write(
+        self,
+        commits: Arc<Commits>,
+    ) -> (usize, impl FnOnce(&SqlTx<'_>) -> Result<Ran> + Send + 'static) {
         let weight = self.writes.iter().map(weight_of).sum();
         let writes = self.writes;
         let write = move |tx: &SqlTx<'_>| {
+            let writer = Writer::new(tx, &commits);
             let mut ran =
                 Ran { done: Vec::with_capacity(writes.len()), committed: Vec::new(), before_answer: Vec::new() };
             for write in writes {
                 match write {
                     Kind::Statement(statement) => {
-                        let done = run::exec(tx, &statement).map_err(|error| error.within(statement.describe()))?;
+                        let done =
+                            run::exec(&writer, &statement).map_err(|error| error.within(statement.describe()))?;
                         ran.done.push(done);
                     }
                     #[cfg(any(feature = "jobs", feature = "records"))]

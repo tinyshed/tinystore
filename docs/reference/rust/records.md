@@ -1287,7 +1287,7 @@ it, in the range the first page had.
 ### List.page
 
 ```rust
-pub fn page(&self) -> Result<Page>
+pub fn page(&self) -> Result<Page<Event>>
 ```
 
 One page: its limit of events that match, less those of a time the
@@ -1363,18 +1363,6 @@ pub const PAGE_EVENTS: usize
 ```
 
 The events of a page unless its `limit` says.
-
-## Page
-
-```rust
-pub struct Page {
-    pub events: Vec<Event>,
-    pub next: Option<String>,
-}
-```
-
-One page of an answer. `next` is the page after it, for `after`; the last
-page has none.
 
 ## Damage
 
@@ -2148,7 +2136,7 @@ A page's `next`, with the rest of the read as it was.
 ### aio::records::List.page
 
 ```rust
-pub fn page(&self) -> impl Future<Output = Result<Page>> + Send + 'static
+pub fn page(&self) -> impl Future<Output = Result<Page<Event>>> + Send + 'static
 ```
 
 One page of events that match, full but for the last, as

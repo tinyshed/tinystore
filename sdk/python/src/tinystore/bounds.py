@@ -47,6 +47,8 @@ PROGRESS_BYTES = Limit("progress bytes", 4 << 10)
 """A run's progress, as JSON."""
 MIRROR_ROWS = Limit("mirror rows", 100_000)
 """The rows of a mirror's list, and those its scope holds."""
+LOG_ENTRY_BYTES = Limit("log entry bytes", 1 << 20)
+"""An entry of a log of a database's, as its JSON or its bytes."""
 EVENT_BYTES = Limit("event bytes", 256 << 10)
 """One event, its name, fields and text together."""
 APPEND_BYTES = Limit("append bytes", 4 << 20)

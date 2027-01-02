@@ -92,6 +92,13 @@ methods: dict[str, int] = {
     # schedule's does.
     "jobs.alert.open": 0x0212,
     "jobs.alert.get": 0x0213,
+    # A run that waits for an answer, and the answer given to its job: changed is
+    # whether this answer is the one the job gets. A job that is gone is not_found.
+    "jobs.await": 0x0220,
+    "jobs.answer": 0x0221,
+    # Settles a job in the state unknown: changed is whether it was.
+    "jobs.settle": 0x0222,
+    "jobs.runs": 0x0223,
     "kv.bucket.open": 0x0101,
     "kv.get": 0x0102,
     "kv.has": 0x0103,
@@ -115,10 +122,21 @@ methods: dict[str, int] = {
     "kv.peek": 0x0123,
     "kv.reset": 0x0124,
     "kv.refund": 0x0125,
+    # Lets no request of a rate limit's key through until expiresAt, or for ttl
+    # from now; on disk as it answers. A shorter pause changes nothing.
+    "kv.pause": 0x0126,
+    # Counts n uses in every window of a quota's key, past their limits too, and
+    # answers how the key stands after it.
+    "kv.charge": 0x0127,
     "kv.once.open": 0x0130,
     "kv.once.run": 0x0131,
     "kv.once.get": 0x0132,
     "kv.once.delete": 0x0133,
+    # Inside a transaction of the database that keeps the answers, as get and
+    # delete are too: the answer kept, or not found, and the run is the client's
+    # until the transaction ends.
+    "kv.once.claim": 0x0135,
+    "kv.once.keep": 0x0136,
     "kv.tx": 0x0140,
     # Answers once the key is held, or held past the wait, `in_use`; a CANCEL
     # takes the ask out of its line.
@@ -203,6 +221,45 @@ methods: dict[str, int] = {
     "sql.commit": 0x030B,
     "sql.drop": 0x030C,
     "sql.reader": 0x030D,
+    "sql.live.read": 0x0320,
+    "sql.live.current": 0x0321,
+    # One change after another, as commits make them, until the client cancels or
+    # the store closes. The next is computed only once the client gave back the
+    # credit the last one took: a client gives a change's last part back when its
+    # program asks for the next, so that a slow one is sent fewer and larger.
+    "sql.live.changes": 0x0322,
+    # Inside a transaction alone, as a call of sql.TxCall: a conflict when the
+    # answer is another, and the transaction stays as it was.
+    "sql.live.expect": 0x0323,
+    "sql.log.open": 0x0330,
+    "sql.log.append": 0x0331,
+    "sql.log.list": 0x0332,
+    # The entries after a number and then each as its commit makes it, until the
+    # client cancels or the store closes. The next page is read only once the
+    # client gave back the credit the last one took.
+    "sql.log.tail": 0x0333,
+    "sql.log.compact": 0x0334,
+    "sql.log.drop": 0x0335,
+    "sql.table.follow": 0x0336,
+    "sql.table.changes": 0x0337,
+    "sql.table.tail": 0x0338,
+    "sql.table.unfollow": 0x0339,
+    "sql.log.delete": 0x033A,
+    # Inside a transaction alone, as a call of sql.TxCall.
+    "sql.undoable": 0x0340,
+    "sql.undo": 0x0341,
+    # Inside a transaction opened with preview alone, as a call of sql.TxCall:
+    # every row changed so far, in as many answers as they take.
+    "sql.preview": 0x0342,
+    "sql.track": 0x0343,
+    # What a replace would change, nothing written: its difference in parts, each
+    # within the client's credit. Inside a transaction, a call of sql.TxCall too.
+    "sql.mirror.diff": 0x0350,
+    # Inside a transaction alone, as a call of sql.TxCall.
+    "sql.mirror.part": 0x0351,
+    "sql.fork": 0x0360,
+    # Removes a fork at once: every handle of it is closed from then on.
+    "sql.fork.drop": 0x0361,
 }
 
 
@@ -348,6 +405,51 @@ BackupWritten = Message(
 )
 
 
+def _write_blobs_builds(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("concurrency")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("max_waiting")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_blobs_builds(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["concurrency"] = r.uint()
+            case 2:
+                read["max_waiting"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# The bound of a set's builds: a getOrCreate past it waits for its turn, and
+# one past maxWaiting fails limit at once. One that waits for another's run of
+# its path is no build.
+BlobsBuilds = Message(
+    "blobs.Builds",
+    {
+        # one at least
+        "concurrency": (1, uint),
+        # any number when absent
+        "max_waiting": (2, uint),
+    },
+    _write_blobs_builds,
+    _read_blobs_builds,
+)
+
+
 def _write_blobs_s3(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -383,6 +485,10 @@ def _write_blobs_s3(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(8)
         w.bool(x)
         n += 1
+    if (x := v.get("addressing")) is not None:
+        w.uint(9)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -407,6 +513,8 @@ def _read_blobs_s3(r: Reader) -> dict[str, Any]:
                 read["keep"] = r.uint()
             case 8:
                 read["adopt"] = r.bool()
+            case 9:
+                read["addressing"] = r.str()
             case _:
                 r.skip()
     r.leave()
@@ -431,6 +539,8 @@ BlobsS3 = Message(
         "keep": (7, uint),
         # takes the prefix over from the store that wrote it first
         "adopt": (8, bool_),
+        # path, https://host/bucket/key, or virtual, https://bucket.host/key; path when absent
+        "addressing": (9, str_),
     },
     _write_blobs_s3,
     _read_blobs_s3,
@@ -632,6 +742,10 @@ def _write_blobs_write(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(12)
         w.uint(x)
         n += 1
+    if (x := v.get("uncached")) is not None:
+        w.uint(13)
+        w.bool(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -672,6 +786,8 @@ def _read_blobs_write(r: Reader) -> dict[str, Any]:
                 read["fill"] = r.uint()
             case 12:
                 read["slot"] = r.uint()
+            case 13:
+                read["uncached"] = r.bool()
             case _:
                 r.skip()
     r.leave()
@@ -704,6 +820,9 @@ BlobsWrite = Message(
         # the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never
         # contentType, meta, ttl, ifMatch, create or fill
         "slot": (12, uint),
+        # beside fill, a put's alone: the bytes go to the getOrCreates that waited for the run, as it ends, and are
+        # written nowhere; info is what they carry
+        "uncached": (13, bool_),
     },
     _write_blobs_write,
     _read_blobs_write,
@@ -2211,6 +2330,18 @@ def _write_blobs_claim(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(4)
         w.uint(x)
         n += 1
+    if (x := v.get("input")) is not None:
+        w.uint(5)
+        w.bin(x)
+        n += 1
+    if (x := v.get("serve_stale")) is not None:
+        w.uint(6)
+        w.bool(x)
+        n += 1
+    if (x := v.get("backoff")) is not None:
+        w.uint(7)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -2229,6 +2360,12 @@ def _read_blobs_claim(r: Reader) -> dict[str, Any]:
                 read["path"] = r.str()
             case 4:
                 read["timeout"] = r.uint()
+            case 5:
+                read["input"] = r.bin()
+            case 6:
+                read["serve_stale"] = r.bool()
+            case 7:
+                read["backoff"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -2243,8 +2380,14 @@ BlobsClaim = Message(
         "handle": (1, uint),
         "folder": (2, list_(str_)),
         "path": (3, str_),
-        # how long the server renews the claim while the run goes; 10 minutes when absent
+        # how long the run holds the path; 10 minutes when absent
         "timeout": (4, uint),
+        # the JSON the file is made from: a file made from another, or from nothing the server knows, is made again
+        "input": (5, bin_),
+        # answers a file made from another input at once, stale; never without input
+        "serve_stale": (6, bool_),
+        # how long the run's failure answers the getOrCreates of its input, which build nothing until then
+        "backoff": (7, uint),
     },
     _write_blobs_claim,
     _read_blobs_claim,
@@ -3581,6 +3724,18 @@ def _write_jobs_queue_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(13)
         JobsQuiet.write(w, x)
         n += 1
+    if (x := v.get("failed_to")) is not None:
+        w.uint(14)
+        w.uint(x)
+        n += 1
+    if (x := v.get("keep_done")) is not None:
+        w.uint(15)
+        w.uint(x)
+        n += 1
+    if (x := v.get("keep_runs")) is not None:
+        w.uint(16)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -3615,6 +3770,12 @@ def _read_jobs_queue_open(r: Reader) -> dict[str, Any]:
                 read["dedupe_calendar"] = JobsCalendar.read(r)
             case 13:
                 read["quiet"] = JobsQuiet.read(r)
+            case 14:
+                read["failed_to"] = r.uint()
+            case 15:
+                read["keep_done"] = r.uint()
+            case 16:
+                read["keep_runs"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -3650,6 +3811,13 @@ JobsQueueOpen = Message(
         "dedupe_calendar": (12, JobsCalendar),
         # hours in which the queue's jobs do not run
         "quiet": (13, JobsQuiet),
+        # a queue's handle, one kept in the same file: a job that failed for good is added to it, in that commit
+        "failed_to": (14, uint),
+        # how long a done job with an id is kept to be read, its id free: when absent an hour with a result, not at all
+        # without; 0 not at all
+        "keep_done": (15, uint),
+        # how long a run is kept, for jobs.runs: not at all when absent
+        "keep_runs": (16, uint),
     },
     _write_jobs_queue_open,
     _read_jobs_queue_open,
@@ -3687,6 +3855,10 @@ def _write_jobs_schedule_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(7)
         w.uint(x)
         n += 1
+    if (x := v.get("keep_runs")) is not None:
+        w.uint(8)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -3709,6 +3881,8 @@ def _read_jobs_schedule_open(r: Reader) -> dict[str, Any]:
                 read["backoff"] = JobsBackoff.read(r)
             case 7:
                 read["timeout"] = r.uint()
+            case 8:
+                read["keep_runs"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -3729,6 +3903,8 @@ JobsScheduleOpen = Message(
         "attempts": (5, uint),
         "backoff": (6, JobsBackoff),
         "timeout": (7, uint),
+        # how long a run is kept, for jobs.runs: not at all when absent
+        "keep_runs": (8, uint),
     },
     _write_jobs_schedule_open,
     _read_jobs_schedule_open,
@@ -4311,6 +4487,22 @@ def _write_jobs_job(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(17)
         w.bool(x)
         n += 1
+    if (x := v.get("result")) is not None:
+        w.uint(18)
+        w.str(x)
+        n += 1
+    if (x := v.get("waits_for")) is not None:
+        w.uint(19)
+        w.str(x)
+        n += 1
+    if (x := v.get("success_started_at")) is not None:
+        w.uint(20)
+        w.int(x)
+        n += 1
+    if (x := v.get("success_ended_at")) is not None:
+        w.uint(21)
+        w.int(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4353,6 +4545,14 @@ def _read_jobs_job(r: Reader) -> dict[str, Any]:
                 read["expires_at"] = r.int()
             case 17:
                 read["ahead_at_least"] = r.bool()
+            case 18:
+                read["result"] = r.str()
+            case 19:
+                read["waits_for"] = r.str()
+            case 20:
+                read["success_started_at"] = r.int()
+            case 21:
+                read["success_ended_at"] = r.int()
             case _:
                 r.skip()
     r.leave()
@@ -4366,9 +4566,9 @@ JobsJob = Message(
         "found": (1, bool_),
         "id": (2, str_),
         "value": (3, str_),
-        # scheduled, waiting, running, done, failed or cancelled
+        # scheduled, waiting, running, blocked, unknown, done, failed or cancelled
         "state": (4, str_),
-        # when it runs next; for one done or failed, when its last run was for
+        # when it runs next; for one done or failed, when its last run was for; for one blocked, when its wait is over
         "at": (5, int_),
         "attempt": (6, uint),
         # the jobs that run before a waiting one: exactly up to 10,000
@@ -4389,6 +4589,13 @@ JobsJob = Message(
         "expires_at": (16, int_),
         # ahead stopped counting at 10,000, more being there
         "ahead_at_least": (17, bool_),
+        # what a done job's last run answered
+        "result": (18, str_),
+        # the name of the answer a blocked job waits for
+        "waits_for": (19, str_),
+        # the last run of a job that repeats that went well
+        "success_started_at": (20, int_),
+        "success_ended_at": (21, int_),
     },
     _write_jobs_job,
     _read_jobs_job,
@@ -4457,7 +4664,7 @@ JobsList = Message(
     {
         "handle": (1, uint),
         "prefix": (2, str_),
-        # scheduled, waiting, running or failed
+        # scheduled, waiting, running, blocked, unknown, done or failed
         "state": (3, str_),
         # the page before's next
         "after": (4, str_),
@@ -4534,6 +4741,14 @@ def _write_jobs_counts(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(4)
         w.uint(x)
         n += 1
+    if (x := v.get("blocked")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
+    if (x := v.get("unknown")) is not None:
+        w.uint(6)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4550,6 +4765,10 @@ def _read_jobs_counts(r: Reader) -> dict[str, Any]:
                 read["running"] = r.uint()
             case 4:
                 read["failed"] = r.uint()
+            case 5:
+                read["blocked"] = r.uint()
+            case 6:
+                read["unknown"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -4568,6 +4787,10 @@ JobsCounts = Message(
         "running": (3, uint),
         # kept for the queue's keep
         "failed": (4, uint),
+        # waiting for an answer
+        "blocked": (5, uint),
+        # ended without an answer, and not settled yet
+        "unknown": (6, uint),
     },
     _write_jobs_counts,
     _read_jobs_counts,
@@ -4589,6 +4812,10 @@ def _write_jobs_work(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(3)
         w.bool(x)
         n += 1
+    if (x := v.get("check")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4603,6 +4830,8 @@ def _read_jobs_work(r: Reader) -> dict[str, Any]:
                 read["concurrency"] = r.uint()
             case 3:
                 read["until_idle"] = r.bool()
+            case 4:
+                read["check"] = r.str()
             case _:
                 r.skip()
     r.leave()
@@ -4623,6 +4852,9 @@ JobsWork = Message(
         "concurrency": (2, uint),
         # runDue: the server ends the stream once no job is due and none is held
         "until_idle": (3, bool_),
+        # a job whose last run ended without an answer: ask, its held job asks the client's check first; unknown, it is
+        # left unknown; run again when absent
+        "check": (4, str_),
     },
     _write_jobs_work,
     _read_jobs_work,
@@ -4660,6 +4892,18 @@ def _write_jobs_held(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(7)
         w.bool(x)
         n += 1
+    if (x := v.get("last_attempt")) is not None:
+        w.uint(8)
+        w.bool(x)
+        n += 1
+    if (x := v.get("ask")) is not None:
+        w.uint(9)
+        w.bool(x)
+        n += 1
+    if (x := v.get("spent")) is not None:
+        w.uint(10)
+        w.bool(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4682,6 +4926,12 @@ def _read_jobs_held(r: Reader) -> dict[str, Any]:
                 read["group"] = r.str()
             case 7:
                 read["cancelled"] = r.bool()
+            case 8:
+                read["last_attempt"] = r.bool()
+            case 9:
+                read["ask"] = r.bool()
+            case 10:
+                read["spent"] = r.bool()
             case _:
                 r.skip()
     r.leave()
@@ -4703,6 +4953,12 @@ JobsHeld = Message(
         "attempt": (5, uint),
         "group": (6, str_),
         "cancelled": (7, bool_),
+        # a run that fails now fails its job for good
+        "last_attempt": (8, bool_),
+        # its last run ended without an answer: ask the check before the handler
+        "ask": (9, bool_),
+        # with ask: no attempt is left, and the handler does not run
+        "spent": (10, bool_),
     },
     _write_jobs_held,
     _read_jobs_held,
@@ -4740,6 +4996,22 @@ def _write_jobs_answer(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(7)
         w.bool(x)
         n += 1
+    if (x := v.get("result")) is not None:
+        w.uint(8)
+        w.str(x)
+        n += 1
+    if (x := v.get("unanswered")) is not None:
+        w.uint(9)
+        w.bool(x)
+        n += 1
+    if (x := v.get("name")) is not None:
+        w.uint(10)
+        w.str(x)
+        n += 1
+    if (x := v.get("timeout")) is not None:
+        w.uint(11)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -4762,6 +5034,14 @@ def _read_jobs_answer(r: Reader) -> dict[str, Any]:
                 read["delay"] = r.uint()
             case 7:
                 read["holds"] = r.bool()
+            case 8:
+                read["result"] = r.str()
+            case 9:
+                read["unanswered"] = r.bool()
+            case 10:
+                read["name"] = r.str()
+            case 11:
+                read["timeout"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -4775,7 +5055,7 @@ JobsAnswer = Message(
     "jobs.Answer",
     {
         "run": (1, uint),
-        # done, retry, snooze, fail, back, progress or stop
+        # done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop
         "how": (2, str_),
         # when a retry or a snooze runs again; a retry without one waits its backoff
         "at": (3, int_),
@@ -4787,6 +5067,14 @@ JobsAnswer = Message(
         "delay": (6, uint),
         # with done, an alert's: whether its condition holds, which an alert's done says and no other's
         "holds": (7, bool_),
+        # with done: what came of the job, 1 MiB at most
+        "result": (8, str_),
+        # with retry: the run ended without an answer, as a throw does, and nobody knows what it did
+        "unanswered": (9, bool_),
+        # with wait: the answer the job waits for
+        "name": (10, str_),
+        # with wait: for how long from its first wait; without an end when absent
+        "timeout": (11, uint),
     },
     _write_jobs_answer,
     _read_jobs_answer,
@@ -4881,6 +5169,398 @@ JobsKept = Message(
     },
     _write_jobs_kept,
     _read_jobs_kept,
+)
+
+
+def _write_jobs_await(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("run")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("name")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_await(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["run"] = r.uint()
+            case 2:
+                read["name"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Looks for the answer a held job's run waits for.
+JobsAwait = Message(
+    "jobs.Await",
+    {
+        "run": (1, uint),
+        # 1 to 256 bytes
+        "name": (2, str_),
+    },
+    _write_jobs_await,
+    _read_jobs_await,
+)
+
+
+def _write_jobs_awaited(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("found")) is not None:
+        w.uint(1)
+        w.bool(x)
+        n += 1
+    if (x := v.get("answer")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("over")) is not None:
+        w.uint(3)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_awaited(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["found"] = r.bool()
+            case 2:
+                read["answer"] = r.str()
+            case 3:
+                read["over"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What a run that comes to a wait finds: the answer; or the wait over, without
+# one; or neither, and the client ends the run with how wait.
+JobsAwaited = Message(
+    "jobs.Awaited",
+    {
+        "found": (1, bool_),
+        "answer": (2, str_),
+        "over": (3, bool_),
+    },
+    _write_jobs_awaited,
+    _read_jobs_awaited,
+)
+
+
+def _write_jobs_answer_to(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("id")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("name")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("answer")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_answer_to(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["id"] = r.str()
+            case 3:
+                read["name"] = r.str()
+            case 4:
+                read["answer"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# An answer given to the job under an id, which its run waits for by name.
+JobsAnswerTo = Message(
+    "jobs.AnswerTo",
+    {
+        "handle": (1, uint),
+        "id": (2, str_),
+        # 1 to 256 bytes
+        "name": (3, str_),
+        # 1 MiB at most
+        "answer": (4, str_),
+    },
+    _write_jobs_answer_to,
+    _read_jobs_answer_to,
+)
+
+
+def _write_jobs_settle(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("id")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("done")) is not None:
+        w.uint(3)
+        w.bool(x)
+        n += 1
+    if (x := v.get("result")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_settle(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["id"] = r.str()
+            case 3:
+                read["done"] = r.bool()
+            case 4:
+                read["result"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What a person says of a job in the state unknown: done, with a result, or
+# not done, after which it runs again or, with no attempt left, fails.
+JobsSettle = Message(
+    "jobs.Settle",
+    {
+        "handle": (1, uint),
+        "id": (2, str_),
+        "done": (3, bool_),
+        # with done alone
+        "result": (4, str_),
+    },
+    _write_jobs_settle,
+    _read_jobs_settle,
+)
+
+
+def _write_jobs_runs(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("id")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("after")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("limit")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_runs(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["id"] = r.str()
+            case 3:
+                read["after"] = r.str()
+            case 4:
+                read["limit"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# The runs of a queue or a schedule that keeps them, the last started first.
+JobsRuns = Message(
+    "jobs.Runs",
+    {
+        "handle": (1, uint),
+        # one job's
+        "id": (2, str_),
+        # the page before's next
+        "after": (3, str_),
+        # 100 when absent, 1000 at most
+        "limit": (4, uint),
+    },
+    _write_jobs_runs,
+    _read_jobs_runs,
+)
+
+
+def _write_jobs_past_run(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("id")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("at")) is not None:
+        w.uint(2)
+        w.int(x)
+        n += 1
+    if (x := v.get("attempt")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("started_at")) is not None:
+        w.uint(4)
+        w.int(x)
+        n += 1
+    if (x := v.get("ended_at")) is not None:
+        w.uint(5)
+        w.int(x)
+        n += 1
+    if (x := v.get("outcome")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("error")) is not None:
+        w.uint(7)
+        w.str(x)
+        n += 1
+    if (x := v.get("result")) is not None:
+        w.uint(8)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_past_run(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["id"] = r.str()
+            case 2:
+                read["at"] = r.int()
+            case 3:
+                read["attempt"] = r.uint()
+            case 4:
+                read["started_at"] = r.int()
+            case 5:
+                read["ended_at"] = r.int()
+            case 6:
+                read["outcome"] = r.str()
+            case 7:
+                read["error"] = r.str()
+            case 8:
+                read["result"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+JobsPastRun = Message(
+    "jobs.PastRun",
+    {
+        "id": (1, str_),
+        # when it was due
+        "at": (2, int_),
+        "attempt": (3, uint),
+        "started_at": (4, int_),
+        # absent while it runs
+        "ended_at": (5, int_),
+        # running, done, failed, retried, snoozed, blocked, unknown, died or cancelled
+        "outcome": (6, str_),
+        "error": (7, str_),
+        "result": (8, str_),
+    },
+    _write_jobs_past_run,
+    _read_jobs_past_run,
+)
+
+
+def _write_jobs_runs_page(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("runs")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            JobsPastRun.write(w, item0)
+        n += 1
+    if (x := v.get("next")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_jobs_runs_page(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [JobsPastRun.read(r) for _ in range(r.array())]
+                r.leave()
+                read["runs"] = items0
+            case 2:
+                read["next"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+JobsRunsPage = Message(
+    "jobs.RunsPage",
+    {
+        "runs": (1, list_(JobsPastRun)),
+        "next": (2, str_),
+    },
+    _write_jobs_runs_page,
+    _read_jobs_runs_page,
 )
 
 
@@ -5115,6 +5795,10 @@ def _write_kv_call(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(8)
         w.int(x)
         n += 1
+    if (x := v.get("input")) is not None:
+        w.uint(9)
+        w.bin(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -5141,6 +5825,8 @@ def _read_kv_call(r: Reader) -> dict[str, Any]:
                 read["if_version"] = r.bin()
             case 8:
                 read["n"] = r.int()
+            case 9:
+                read["input"] = r.bin()
             case _:
                 r.skip()
     r.leave()
@@ -5157,14 +5843,16 @@ KvCall = Message(
         "key": (3, key),
         # what a set or a create writes
         "value": (4, kv_value),
-        # the expiry a write gives, from now
+        # the expiry a write gives, or how long a pause lasts, from now
         "ttl": (5, uint),
-        # the expiry a write gives, as a time
+        # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
         "expires_at": (6, int_),
         # the version the key must still be at
         "if_version": (7, bin_),
-        # what a counter adds; the requests or uses a limit is asked for, 1 when absent
+        # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
         "n": (8, int_),
+        # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
+        "input": (9, bin_),
     },
     _write_kv_call,
     _read_kv_call,
@@ -5660,6 +6348,14 @@ def _write_kv_window(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(3)
         w.uint(x)
         n += 1
+    if (x := v.get("calendar")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    if (x := v.get("time_zone")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -5674,20 +6370,30 @@ def _read_kv_window(r: Reader) -> dict[str, Any]:
                 read["limit"] = r.uint()
             case 3:
                 read["per"] = r.uint()
+            case 4:
+                read["calendar"] = r.str()
+            case 5:
+                read["time_zone"] = r.str()
             case _:
                 r.skip()
     r.leave()
     return read
 
 
-# One window of a quota: a key may use up to limit every per from its first use.
+# One window of a quota: a key may use up to limit every per from its first
+# use, or every local day, week or month of a time zone.
 KvWindow = Message(
     "kv.Window",
     {
         # [a-z][a-z0-9_]{0,31}
         "name": (1, str_),
         "limit": (2, uint),
+        # 0 beside a calendar
         "per": (3, uint),
+        # day, week or month, in the place of per; with timeZone
+        "calendar": (4, str_),
+        # an IANA name, Europe/Moscow
+        "time_zone": (5, str_),
     },
     _write_kv_window,
     _read_kv_window,
@@ -5794,7 +6500,7 @@ KvWindowUse = Message(
         "used": (2, uint),
         "limit": (3, uint),
         "left": (4, uint),
-        # absent for a window not started
+        # absent for a span not started
         "resets_at": (5, int_),
     },
     _write_kv_window_use,
@@ -5887,6 +6593,10 @@ def _write_kv_once_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(5)
         w.bool(x)
         n += 1
+    if (x := v.get("database")) is not None:
+        w.uint(6)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -5905,6 +6615,8 @@ def _read_kv_once_open(r: Reader) -> dict[str, Any]:
                 read["aged"] = r.bool()
             case 5:
                 read["encrypted"] = r.bool()
+            case 6:
+                read["database"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -5926,6 +6638,8 @@ KvOnceOpen = Message(
         "aged": (4, bool_),
         # its answers are sealed with the server's encryption key; a read connection opens none
         "encrypted": (5, bool_),
+        # a database's handle: the answers live in its file, and join its transactions; kv.db when absent
+        "database": (6, uint),
     },
     _write_kv_once_open,
     _read_kv_once_open,
@@ -5999,6 +6713,74 @@ KvAnswer = Message(
     },
     _write_kv_answer,
     _read_kv_answer,
+)
+
+
+def _write_kv_kept(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("under")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            key.write(w, item0)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(3)
+        key.write(w, x)
+        n += 1
+    if (x := v.get("found")) is not None:
+        w.uint(4)
+        w.bool(x)
+        n += 1
+    if (x := v.get("value")) is not None:
+        w.uint(5)
+        kv_value.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_kv_kept(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [key.read(r) for _ in range(r.array())]
+                r.leave()
+                read["under"] = items0
+            case 3:
+                read["key"] = key.read(r)
+            case 4:
+                read["found"] = r.bool()
+            case 5:
+                read["value"] = kv_value.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# The end of a run a database's transaction claimed: what it answered, kept in
+# the transaction's commit, or not found when its function failed, which lets
+# the transaction run the key again.
+KvKept = Message(
+    "kv.Kept",
+    {
+        "handle": (1, uint),
+        "under": (2, list_(key)),
+        "key": (3, key),
+        "found": (4, bool_),
+        "value": (5, kv_value),
+    },
+    _write_kv_kept,
+    _read_kv_kept,
 )
 
 
@@ -11668,8 +12450,8 @@ def _read_search_match(r: Reader) -> dict[str, Any]:
 # Where a search's word matched a hit: a range of a field's text, or of a
 # string of a field that holds a list, counted in the unit the query asked:
 # bytes of UTF-8, units of UTF-16 or code points. The whole word for a word
-# found as written, by its stem or once corrected; the letters typed for a
-# word a prefix began.
+# found as written, by its stem, in another form or once corrected; the
+# letters typed for a word a prefix began.
 SearchMatch = Message(
     "search.Match",
     {
@@ -12114,6 +12896,14 @@ def _write_sql_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(4)
         w.bool(x)
         n += 1
+    if (x := v.get("fork")) is not None:
+        w.uint(5)
+        w.bool(x)
+        n += 1
+    if (x := v.get("migration_copies")) is not None:
+        w.uint(6)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -12132,6 +12922,10 @@ def _read_sql_open(r: Reader) -> dict[str, Any]:
                 read["durability"] = r.str()
             case 4:
                 read["backup"] = r.bool()
+            case 5:
+                read["fork"] = r.bool()
+            case 6:
+                read["migration_copies"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -12151,6 +12945,12 @@ SqlOpen = Message(
         "durability": (3, str_),
         # false: no backup takes it, nor any node; true when absent
         "backup": (4, bool_),
+        # a fork a client made, opened again after its connection was lost: one that is gone is not_found rather than
+        # made
+        "fork": (5, bool_),
+        # a copy of the file is kept from before migrations that shipped are applied, and of those the newest so many;
+        # none when absent
+        "migration_copies": (6, uint),
     },
     _write_sql_open,
     _read_sql_open,
@@ -12864,6 +13664,10 @@ def _write_sql_tx_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(1)
         w.uint(x)
         n += 1
+    if (x := v.get("preview")) is not None:
+        w.uint(2)
+        w.bool(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -12874,6 +13678,8 @@ def _read_sql_tx_open(r: Reader) -> dict[str, Any]:
         match r.field(seen):
             case 1:
                 read["handle"] = r.uint()
+            case 2:
+                read["preview"] = r.bool()
             case _:
                 r.skip()
     r.leave()
@@ -12886,6 +13692,8 @@ SqlTxOpen = Message(
     "sql.TxOpen",
     {
         "handle": (1, uint),
+        # never commits, whatever its last DATA says: sql.preview tells what its calls changed
+        "preview": (2, bool_),
     },
     _write_sql_tx_open,
     _read_sql_tx_open,
@@ -13056,7 +13864,7 @@ SqlTxAnswer = Message(
         "failure": (3, Failure),
         # what a method answered, as its own answer
         "body": (4, bin_),
-        # rows of the same call follow in the next answer
+        # more of the same call's rows, or of a mirror's difference, follow in the next answer
         "more": (5, bool_),
     },
     _write_sql_tx_answer,
@@ -13075,6 +13883,18 @@ def _write_sql_described_column(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(2)
         w.str(x)
         n += 1
+    if (x := v.get("nullable")) is not None:
+        w.uint(3)
+        w.bool(x)
+        n += 1
+    if (x := v.get("table")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    if (x := v.get("column")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13087,20 +13907,34 @@ def _read_sql_described_column(r: Reader) -> dict[str, Any]:
                 read["name"] = r.str()
             case 2:
                 read["declared"] = r.str()
+            case 3:
+                read["nullable"] = r.bool()
+            case 4:
+                read["table"] = r.str()
+            case 5:
+                read["column"] = r.str()
             case _:
                 r.skip()
     r.leave()
     return read
 
 
-# A column a statement answers, without its rows: its name, and the type its
-# table declares for it where it is a table's own column, as SQLite keeps it.
+# A column a statement answers, without its rows: its name, the type its table
+# declares for it where it is a table's own column, as SQLite keeps it, which
+# table and column that is, and whether a row may hold null there.
 SqlDescribedColumn = Message(
     "sql.DescribedColumn",
     {
         "name": (1, str_),
         # absent for an expression
         "declared": (2, str_),
+        # false: no row holds null there; absent where the statement does not tell, and from a server older than the
+        # field
+        "nullable": (3, bool_),
+        # the table whose own column it is, through any view or subquery; absent for an expression
+        "table": (4, str_),
+        # the column of that table, whatever the statement calls it
+        "column": (5, str_),
     },
     _write_sql_described_column,
     _read_sql_described_column,
@@ -13201,6 +14035,22 @@ def _write_sql_mirror(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(11)
         w.str(x)
         n += 1
+    if (x := v.get("if_same")) is not None:
+        w.uint(12)
+        w.str(x)
+        n += 1
+    if (x := v.get("gone_keys")) is not None:
+        w.uint(13)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    if (x := v.get("parts")) is not None:
+        w.uint(14)
+        w.uint(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13239,6 +14089,18 @@ def _read_sql_mirror(r: Reader) -> dict[str, Any]:
                 read["min_kept"] = r.float()
             case 11:
                 read["gone_unit"] = r.str()
+            case 12:
+                read["if_same"] = r.str()
+            case 13:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["gone_keys"] = items0
+            case 14:
+                read["parts"] = r.uint()
             case _:
                 r.skip()
     r.leave()
@@ -13249,7 +14111,9 @@ def _read_sql_mirror(r: Reader) -> dict[str, Any]:
 # makes the scope, the rows whose columns hold its values, what the list
 # lists, and upsert writes what the list adds and changes. The table's key,
 # the columns that name a row at the source, is covered by a unique index or
-# its primary key. A row the same as held is not written.
+# its primary key. A row the same as held is not written. Inside a
+# transaction, as a call of sql.TxCall, it is the transaction's own, and its
+# handle is not read.
 SqlMirror = Message(
     "sql.Mirror",
     {
@@ -13272,6 +14136,12 @@ SqlMirror = Message(
         "min_kept": (10, float_),
         # s or ms: the unit gone marks the store's time in; ms when absent
         "gone_unit": (11, str_),
+        # replace: the tag of the one difference it may write; another is a conflict, and nothing written
+        "if_same": (12, str_),
+        # upsert: the keys of rows to mark gone in the same write, each its values in the key's order
+        "gone_keys": (13, list_(list_(sql_value))),
+        # inside a transaction: the number of the parts sent before it, whose rows and keys come before its own
+        "parts": (14, uint),
     },
     _write_sql_mirror,
     _read_sql_mirror,
@@ -13327,6 +14197,18 @@ def _write_sql_diff(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(7)
         w.bool(x)
         n += 1
+    if (x := v.get("returned")) is not None:
+        w.uint(8)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    if (x := v.get("tag")) is not None:
+        w.uint(9)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13375,6 +14257,16 @@ def _read_sql_diff(r: Reader) -> dict[str, Any]:
                 read["same"] = r.uint()
             case 7:
                 read["suspect"] = r.bool()
+            case 8:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["returned"] = items0
+            case 9:
+                read["tag"] = r.str()
             case _:
                 r.skip()
     r.leave()
@@ -13384,6 +14276,9 @@ def _read_sql_diff(r: Reader) -> dict[str, Any]:
 # What a mirror's call changed, each row by columns: the list's, or the
 # table's when the list names none. A changed row is before as it was held
 # and after as the list gave it, in the same order; suspect wrote nothing.
+# The last of added, as many as returned has, were held marked gone, as
+# returned has them, in the same order. The tag digests the difference, the
+# same for the same one in every language; in parts, the last has it.
 SqlDiff = Message(
     "sql.Diff",
     {
@@ -13394,6 +14289,8 @@ SqlDiff = Message(
         "gone": (5, list_(list_(sql_value))),
         "same": (6, uint),
         "suspect": (7, bool_),
+        "returned": (8, list_(list_(sql_value))),
+        "tag": (9, str_),
     },
     _write_sql_diff,
     _read_sql_diff,
@@ -13447,6 +14344,10 @@ def _write_sql_begin(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(9)
         w.float(x)
         n += 1
+    if (x := v.get("if_same")) is not None:
+        w.uint(10)
+        w.str(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13481,6 +14382,8 @@ def _read_sql_begin(r: Reader) -> dict[str, Any]:
                 read["scope_values"] = items0
             case 9:
                 read["min_kept"] = r.float()
+            case 10:
+                read["if_same"] = r.str()
             case _:
                 r.skip()
     r.leave()
@@ -13512,6 +14415,8 @@ SqlBegin = Message(
         "scope_values": (8, list_(sql_value)),
         # the commit writes nothing, and answers suspect, when fewer than this fraction would stay live
         "min_kept": (9, float_),
+        # as sql.Mirror's: the commit is a conflict when its difference is another
+        "if_same": (10, str_),
     },
     _write_sql_begin,
     _read_sql_begin,
@@ -13595,6 +14500,1775 @@ SqlRun = Message(
 )
 
 
+def _write_sql_live(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("text")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("values")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("tag")) is not None:
+        w.uint(4)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_live(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["text"] = r.str()
+            case 3:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["values"] = items0
+            case 4:
+                read["tag"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A live query: a query whose answer is asked about later. A tag is a digest
+# of an answer's columns, rows and order, as text, the same for the same
+# answer on every platform and in every process.
+SqlLive = Message(
+    "sql.Live",
+    {
+        "handle": (1, uint),
+        "text": (2, str_),
+        "values": (3, list_(sql_value)),
+        # with sql.live.current: the tag asked about
+        "tag": (4, str_),
+    },
+    _write_sql_live,
+    _read_sql_live,
+)
+
+
+def _write_sql_seen(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("rows")) is not None:
+        w.uint(1)
+        SqlRows.write(w, x)
+        n += 1
+    if (x := v.get("tag")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_seen(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["rows"] = SqlRows.read(r)
+            case 2:
+                read["tag"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A part of a live query's answer, and, in the last, its tag.
+SqlSeen = Message(
+    "sql.Seen",
+    {
+        "rows": (1, SqlRows),
+        "tag": (2, str_),
+    },
+    _write_sql_seen,
+    _read_sql_seen,
+)
+
+
+def _write_sql_current(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("same")) is not None:
+        w.uint(1)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_current(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["same"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Whether a live query's answer is the one of the tag asked about.
+SqlCurrent = Message(
+    "sql.Current",
+    {
+        "same": (1, bool_),
+    },
+    _write_sql_current,
+    _read_sql_current,
+)
+
+
+def _write_sql_changes(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("text")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("values")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(4)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("table")) is not None:
+        w.uint(5)
+        w.str(x)
+        n += 1
+    if (x := v.get("since")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_changes(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["text"] = r.str()
+            case 3:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["values"] = items0
+            case 4:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["key"] = items0
+            case 5:
+                read["table"] = r.str()
+            case 6:
+                read["since"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A live query's changes, its rows told apart by the columns key names, or by
+# the primary key of table. With since, the tag of the answer the client
+# holds, nothing comes first while that is the answer still.
+SqlChanges = Message(
+    "sql.Changes",
+    {
+        "handle": (1, uint),
+        "text": (2, str_),
+        "values": (3, list_(sql_value)),
+        "key": (4, list_(str_)),
+        # without key: the table whose primary key it is
+        "table": (5, str_),
+        "since": (6, str_),
+    },
+    _write_sql_changes,
+    _read_sql_changes,
+)
+
+
+def _write_sql_change(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("columns")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("added")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    if (x := v.get("changed")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    if (x := v.get("gone")) is not None:
+        w.uint(4)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    if (x := v.get("reset")) is not None:
+        w.uint(5)
+        w.bool(x)
+        n += 1
+    if (x := v.get("tag")) is not None:
+        w.uint(6)
+        w.str(x)
+        n += 1
+    if (x := v.get("more")) is not None:
+        w.uint(7)
+        w.bool(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(8)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_change(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["columns"] = items0
+            case 2:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["added"] = items0
+            case 3:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["changed"] = items0
+            case 4:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["gone"] = items0
+            case 5:
+                read["reset"] = r.bool()
+            case 6:
+                read["tag"] = r.str()
+            case 7:
+                read["more"] = r.bool()
+            case 8:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["key"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What moved of an answer since the change before: the rows added and
+# changed as they are now, and the keys of those gone, each key's values in
+# the key's order. With reset, added is the whole answer, and what the client
+# held is to be forgotten. A change past one message goes in parts, each but
+# the last with more; only the first names the columns, and only the last
+# has the tag.
+SqlChange = Message(
+    "sql.Change",
+    {
+        "columns": (1, list_(str_)),
+        "added": (2, list_(list_(sql_value))),
+        "changed": (3, list_(list_(sql_value))),
+        "gone": (4, list_(list_(sql_value))),
+        "reset": (5, bool_),
+        "tag": (6, str_),
+        "more": (7, bool_),
+        # in the first part: the columns whose values gone holds
+        "key": (8, list_(str_)),
+    },
+    _write_sql_change,
+    _read_sql_change,
+)
+
+
+def _write_sql_expect(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("text")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("values")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("tag")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_expect(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["text"] = r.str()
+            case 2:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["values"] = items0
+            case 3:
+                read["tag"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What a transaction expects of a live query: that its answer, read inside
+# the transaction, is the one of this tag still.
+SqlExpect = Message(
+    "sql.Expect",
+    {
+        "text": (1, str_),
+        "values": (2, list_(sql_value)),
+        "tag": (3, str_),
+    },
+    _write_sql_expect,
+    _read_sql_expect,
+)
+
+
+def _write_sql_log_open(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("log")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("keep")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_open(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["log"] = r.str()
+            case 3:
+                read["keep"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Opens a log of the database's, made the first time: entries appended under a
+# key, each key numbering its own from 1. A connection that only reads makes
+# none, and is refused one the file does not hold.
+SqlLogOpen = Message(
+    "sql.LogOpen",
+    {
+        "handle": (1, uint),
+        # [a-z0-9][a-z0-9_-]{0,63}
+        "log": (2, str_),
+        # how long the log keeps an entry, its own, kept in the file; absent changes nothing
+        "keep": (3, uint),
+    },
+    _write_sql_log_open,
+    _read_sql_log_open,
+)
+
+
+def _write_sql_log_append(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("log")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("value")) is not None:
+        w.uint(3)
+        sql_value.write(w, x)
+        n += 1
+    if (x := v.get("if_seq")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_append(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["log"] = r.uint()
+            case 2:
+                read["key"] = r.str()
+            case 3:
+                read["value"] = sql_value.read(r)
+            case 4:
+                read["if_seq"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Appends a value under a key. Inside a transaction, as a call of sql.TxCall,
+# it commits with the rows.
+SqlLogAppend = Message(
+    "sql.LogAppend",
+    {
+        # the handle its open answered
+        "log": (1, uint),
+        "key": (2, str_),
+        # its JSON as str, or bytes as bin; always there, no bytes being a value too
+        "value": (3, sql_value),
+        # only while the key's newest entry has this number, 0 for none: a conflict otherwise
+        "if_seq": (4, uint),
+    },
+    _write_sql_log_append,
+    _read_sql_log_append,
+)
+
+
+def _write_sql_log_appended(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("seq")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_appended(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["seq"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlLogAppended = Message(
+    "sql.LogAppended",
+    {
+        # the entry's number, the next of its key
+        "seq": (1, uint),
+    },
+    _write_sql_log_appended,
+    _read_sql_log_appended,
+)
+
+
+def _write_sql_log_read(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("log")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("after")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("limit")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_read(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["log"] = r.uint()
+            case 2:
+                read["key"] = r.str()
+            case 3:
+                read["after"] = r.uint()
+            case 4:
+                read["limit"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# The entries of a key after a number, 0 for the first.
+SqlLogRead = Message(
+    "sql.LogRead",
+    {
+        "log": (1, uint),
+        "key": (2, str_),
+        "after": (3, uint),
+        # sql.log.list: the entries at most, 1000 or past the first a megabyte whatever it says
+        "limit": (4, uint),
+    },
+    _write_sql_log_read,
+    _read_sql_log_read,
+)
+
+
+def _write_sql_log_entry(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("seq")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("at")) is not None:
+        w.uint(2)
+        w.int(x)
+        n += 1
+    if (x := v.get("value")) is not None:
+        w.uint(3)
+        sql_value.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_entry(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["seq"] = r.uint()
+            case 2:
+                read["at"] = r.int()
+            case 3:
+                read["value"] = sql_value.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlLogEntry = Message(
+    "sql.LogEntry",
+    {
+        "seq": (1, uint),
+        "at": (2, int_),
+        "value": (3, sql_value),
+    },
+    _write_sql_log_entry,
+    _read_sql_log_entry,
+)
+
+
+def _write_sql_log_reset(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("seq")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("state")) is not None:
+        w.uint(2)
+        w.bin(x)
+        n += 1
+    if (x := v.get("bytes")) is not None:
+        w.uint(3)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_reset(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["seq"] = r.uint()
+            case 2:
+                read["state"] = r.bin()
+            case 3:
+                read["bytes"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What stands for the entries a log has no more: those after seq follow.
+SqlLogReset = Message(
+    "sql.LogReset",
+    {
+        "seq": (1, uint),
+        # what they were compacted to; absent where they were dropped, or none were there
+        "state": (2, bin_),
+        # the state is bytes; its JSON as UTF-8 when not
+        "bytes": (3, bool_),
+    },
+    _write_sql_log_reset,
+    _read_sql_log_reset,
+)
+
+
+def _write_sql_log_page(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("entries")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            SqlLogEntry.write(w, item0)
+        n += 1
+    if (x := v.get("next")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("newest")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("reset")) is not None:
+        w.uint(4)
+        SqlLogReset.write(w, x)
+        n += 1
+    if (x := v.get("more")) is not None:
+        w.uint(5)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_page(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [SqlLogEntry.read(r) for _ in range(r.array())]
+                r.leave()
+                read["entries"] = items0
+            case 2:
+                read["next"] = r.uint()
+            case 3:
+                read["newest"] = r.uint()
+            case 4:
+                read["reset"] = SqlLogReset.read(r)
+            case 5:
+                read["more"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Entries of a key in their order. A reset comes before them, where what was
+# asked for is not all there. A tail gives a state past one message in parts,
+# each but the last with more, the last with the entries.
+SqlLogPage = Message(
+    "sql.LogPage",
+    {
+        "entries": (1, list_(SqlLogEntry)),
+        # sql.log.list: the next page's after; absent once this holds the newest
+        "next": (2, uint),
+        # the number of the key's newest entry; 0 before the first
+        "newest": (3, uint),
+        "reset": (4, SqlLogReset),
+        "more": (5, bool_),
+    },
+    _write_sql_log_page,
+    _read_sql_log_page,
+)
+
+
+def _write_sql_log_compact(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("log")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("began")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("through")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    if (x := v.get("state")) is not None:
+        w.uint(5)
+        sql_value.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_compact(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["log"] = r.uint()
+            case 2:
+                read["key"] = r.str()
+            case 3:
+                read["began"] = r.uint()
+            case 4:
+                read["through"] = r.uint()
+            case 5:
+                read["state"] = sql_value.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Puts a state in the place of the entries it was made of: a conflict when
+# the key was compacted since they were read.
+SqlLogCompact = Message(
+    "sql.LogCompact",
+    {
+        "log": (1, uint),
+        "key": (2, str_),
+        # the seq of the reset the entries were read with, 0 without one
+        "began": (3, uint),
+        # the last entry the state holds
+        "through": (4, uint),
+        # as an entry's value
+        "state": (5, sql_value),
+    },
+    _write_sql_log_compact,
+    _read_sql_log_compact,
+)
+
+
+def _write_sql_log_delete(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("log")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_delete(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["log"] = r.uint()
+            case 2:
+                read["key"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Deletes every entry of a key and its state in one commit. Inside a
+# transaction, as a call of sql.TxCall, it commits with the rows.
+SqlLogDelete = Message(
+    "sql.LogDelete",
+    {
+        "log": (1, uint),
+        "key": (2, str_),
+    },
+    _write_sql_log_delete,
+    _read_sql_log_delete,
+)
+
+
+def _write_sql_log_drop(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("log")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_log_drop(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["log"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlLogDrop = Message(
+    "sql.LogDrop",
+    {
+        "handle": (1, uint),
+        "log": (2, str_),
+    },
+    _write_sql_log_drop,
+    _read_sql_log_drop,
+)
+
+
+def _write_sql_dropped(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("dropped")) is not None:
+        w.uint(1)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_dropped(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["dropped"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlDropped = Message(
+    "sql.Dropped",
+    {
+        # whether there was one
+        "dropped": (1, bool_),
+    },
+    _write_sql_dropped,
+    _read_sql_dropped,
+)
+
+
+def _write_sql_table_follow(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("table")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("keep")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_table_follow(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["table"] = r.str()
+            case 3:
+                read["keep"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Follows a table, and reads its changes: a log its own triggers write.
+SqlTableFollow = Message(
+    "sql.TableFollow",
+    {
+        "handle": (1, uint),
+        "table": (2, str_),
+        # as a log's
+        "keep": (3, uint),
+    },
+    _write_sql_table_follow,
+    _read_sql_table_follow,
+)
+
+
+def _write_sql_table_read(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("changes")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("after")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("limit")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_table_read(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["changes"] = r.uint()
+            case 2:
+                read["after"] = r.uint()
+            case 3:
+                read["limit"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlTableRead = Message(
+    "sql.TableRead",
+    {
+        # the handle its follow answered
+        "changes": (1, uint),
+        "after": (2, uint),
+        # as sql.LogRead's
+        "limit": (3, uint),
+    },
+    _write_sql_table_read,
+    _read_sql_table_read,
+)
+
+
+def _write_sql_table_change(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("seq")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("op")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_table_change(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["seq"] = r.uint()
+            case 2:
+                read["op"] = r.str()
+            case 3:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["key"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlTableChange = Message(
+    "sql.TableChange",
+    {
+        "seq": (1, uint),
+        # insert, update or delete
+        "op": (2, str_),
+        # the row's primary key's values, in the key's order
+        "key": (3, list_(sql_value)),
+    },
+    _write_sql_table_change,
+    _read_sql_table_change,
+)
+
+
+def _write_sql_table_changes(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("changes")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            SqlTableChange.write(w, item0)
+        n += 1
+    if (x := v.get("next")) is not None:
+        w.uint(2)
+        w.uint(x)
+        n += 1
+    if (x := v.get("newest")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("reset")) is not None:
+        w.uint(4)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_table_changes(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [SqlTableChange.read(r) for _ in range(r.array())]
+                r.leave()
+                read["changes"] = items0
+            case 2:
+                read["next"] = r.uint()
+            case 3:
+                read["newest"] = r.uint()
+            case 4:
+                read["reset"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A table's changes in their order. With reset, those asked for are not all
+# there, and these come after the number it gives.
+SqlTableChanges = Message(
+    "sql.TableChanges",
+    {
+        "changes": (1, list_(SqlTableChange)),
+        "next": (2, uint),
+        "newest": (3, uint),
+        "reset": (4, uint),
+    },
+    _write_sql_table_changes,
+    _read_sql_table_changes,
+)
+
+
+def _write_sql_table_unfollow(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("table")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_table_unfollow(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["table"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlTableUnfollow = Message(
+    "sql.TableUnfollow",
+    {
+        "handle": (1, uint),
+        "table": (2, str_),
+    },
+    _write_sql_table_unfollow,
+    _read_sql_table_unfollow,
+)
+
+
+def _write_sql_undoable(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("keep")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_undoable(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["keep"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Has everything the transaction changes from here on be taken back for as
+# long as keep says. A call of sql.TxCall alone; asked twice in a
+# transaction, it answers the same id, kept for the longer of the two.
+SqlUndoable = Message(
+    "sql.Undoable",
+    {
+        "keep": (1, uint),
+    },
+    _write_sql_undoable,
+    _read_sql_undoable,
+)
+
+
+def _write_sql_undo_id(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("undo")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_undo_id(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["undo"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlUndoId = Message(
+    "sql.UndoId",
+    {
+        # what sql.undo takes
+        "undo": (1, str_),
+    },
+    _write_sql_undo_id,
+    _read_sql_undo_id,
+)
+
+
+def _write_sql_undo(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("undo")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("if_unchanged")) is not None:
+        w.uint(3)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_undo(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["undo"] = r.str()
+            case 3:
+                read["if_unchanged"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Takes back what a transaction changed, in a transaction of its own: a
+# column goes back if it still holds what the transaction left there, a row it
+# inserted goes if nobody touched it, and one it deleted comes back. An id
+# whose time ran out is not_found.
+SqlUndo = Message(
+    "sql.Undo",
+    {
+        "handle": (1, uint),
+        "undo": (2, str_),
+        # all of it or none: a conflict when anything was changed since
+        "if_unchanged": (3, bool_),
+    },
+    _write_sql_undo,
+    _read_sql_undo,
+)
+
+
+def _write_sql_skipped(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("table")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("columns")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_skipped(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["table"] = r.str()
+            case 2:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["key"] = items0
+            case 3:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["columns"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A row that stayed, in whole or in the columns somebody changed since.
+SqlSkipped = Message(
+    "sql.Skipped",
+    {
+        "table": (1, str_),
+        # its primary key's values in the key's order, or its rowid
+        "key": (2, list_(sql_value)),
+        # none when the row as a whole cannot go back
+        "columns": (3, list_(str_)),
+    },
+    _write_sql_skipped,
+    _read_sql_skipped,
+)
+
+
+def _write_sql_undone(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("undone")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("skipped")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            SqlSkipped.write(w, item0)
+        n += 1
+    if (x := v.get("redo")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_undone(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["undone"] = r.uint()
+            case 2:
+                items0 = [SqlSkipped.read(r) for _ in range(r.array())]
+                r.leave()
+                read["skipped"] = items0
+            case 3:
+                read["redo"] = r.str()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What an undo took back: nothing, and no redo, at the second of one id.
+SqlUndone = Message(
+    "sql.Undone",
+    {
+        # the rows that went back
+        "undone": (1, uint),
+        "skipped": (2, list_(SqlSkipped)),
+        # takes this undo back; absent when it changed nothing
+        "redo": (3, str_),
+    },
+    _write_sql_undone,
+    _read_sql_undone,
+)
+
+
+def _write_sql_row_change(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("table")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("op")) is not None:
+        w.uint(3)
+        w.str(x)
+        n += 1
+    if (x := v.get("columns")) is not None:
+        w.uint(4)
+        w.array(len(x))
+        for item0 in x:
+            w.str(item0)
+        n += 1
+    if (x := v.get("before")) is not None:
+        w.uint(5)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    if (x := v.get("after")) is not None:
+        w.uint(6)
+        w.array(len(x))
+        for item0 in x:
+            sql_value.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_row_change(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["table"] = r.str()
+            case 2:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["key"] = items0
+            case 3:
+                read["op"] = r.str()
+            case 4:
+                items0 = [r.str() for _ in range(r.array())]
+                r.leave()
+                read["columns"] = items0
+            case 5:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["before"] = items0
+            case 6:
+                items0 = [sql_value.read(r) for _ in range(r.array())]
+                r.leave()
+                read["after"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What a transaction did to a row: insert, update or delete in op, with the
+# columns an update changed, or the whole row. A row that ended as it began
+# is not among them.
+SqlRowChange = Message(
+    "sql.RowChange",
+    {
+        "table": (1, str_),
+        "key": (2, list_(sql_value)),
+        # insert, update or delete
+        "op": (3, str_),
+        "columns": (4, list_(str_)),
+        # absent for an insert
+        "before": (5, list_(sql_value)),
+        # absent for a delete
+        "after": (6, list_(sql_value)),
+    },
+    _write_sql_row_change,
+    _read_sql_row_change,
+)
+
+
+def _write_sql_row_changes(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("changes")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            SqlRowChange.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_row_changes(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [SqlRowChange.read(r) for _ in range(r.array())]
+                r.leave()
+                read["changes"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlRowChanges = Message(
+    "sql.RowChanges",
+    {
+        "changes": (1, list_(SqlRowChange)),
+    },
+    _write_sql_row_changes,
+    _read_sql_row_changes,
+)
+
+
+def _write_sql_tracked(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("table")) is not None:
+        w.uint(1)
+        w.str(x)
+        n += 1
+    if (x := v.get("version")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("history")) is not None:
+        w.uint(3)
+        SqlHistory.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_tracked(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["table"] = r.str()
+            case 2:
+                read["version"] = r.str()
+            case 3:
+                read["history"] = SqlHistory.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+SqlTracked = Message(
+    "sql.Tracked",
+    {
+        "table": (1, str_),
+        # its version column
+        "version": (2, str_),
+        "history": (3, SqlHistory),
+    },
+    _write_sql_tracked,
+    _read_sql_tracked,
+)
+
+
+def _write_sql_mirror_part(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("parts")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("rows")) is not None:
+        w.uint(2)
+        SqlRows.write(w, x)
+        n += 1
+    if (x := v.get("gone_keys")) is not None:
+        w.uint(3)
+        w.array(len(x))
+        for item0 in x:
+            w.array(len(item0))
+            for item1 in item0:
+                sql_value.write(w, item1)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_mirror_part(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["parts"] = r.uint()
+            case 2:
+                read["rows"] = SqlRows.read(r)
+            case 3:
+                items0: list[Any] = []
+                for _ in range(r.array()):
+                    items1 = [sql_value.read(r) for _ in range(r.array())]
+                    r.leave()
+                    items0.append(items1)
+                r.leave()
+                read["gone_keys"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A part of the list of a mirror's call inside a transaction, which one
+# message does not carry: its rows, of the first part's columns, and its keys
+# to mark gone. The sql.mirror or sql.mirror.diff that names parts by the
+# same number takes them, and ends them; a part that fails ends them too.
+SqlMirrorPart = Message(
+    "sql.MirrorPart",
+    {
+        # a number of the client's own, one a call
+        "parts": (1, uint),
+        "rows": (2, SqlRows),
+        "gone_keys": (3, list_(list_(sql_value))),
+    },
+    _write_sql_mirror_part,
+    _read_sql_mirror_part,
+)
+
+
+def _write_sql_fork(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("name")) is not None:
+        w.uint(2)
+        w.str(x)
+        n += 1
+    if (x := v.get("ttl")) is not None:
+        w.uint(3)
+        w.uint(x)
+        n += 1
+    if (x := v.get("backup")) is not None:
+        w.uint(4)
+        w.bool(x)
+        n += 1
+    if (x := v.get("run_jobs")) is not None:
+        w.uint(5)
+        w.bool(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_fork(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                read["name"] = r.str()
+            case 3:
+                read["ttl"] = r.uint()
+            case 4:
+                read["backup"] = r.bool()
+            case 5:
+                read["run_jobs"] = r.bool()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# Copies a database whole, as it stands at one moment, under a name the store
+# does not hold, conflict otherwise, and opens the copy. It lies in local/,
+# in no backup and no node's to copy, unless backup says; its queues' workers
+# take no job unless runJobs does.
+SqlFork = Message(
+    "sql.Fork",
+    {
+        "handle": (1, uint),
+        "name": (2, str_),
+        # the store removes it once it is this old; kept until dropped when absent
+        "ttl": (3, uint),
+        "backup": (4, bool_),
+        "run_jobs": (5, bool_),
+    },
+    _write_sql_fork,
+    _read_sql_fork,
+)
+
+
+def _write_sql_drop_fork(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_drop_fork(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A fork, by its handle: any other database is invalid, and stays.
+SqlDropFork = Message(
+    "sql.DropFork",
+    {
+        "handle": (1, uint),
+    },
+    _write_sql_drop_fork,
+    _read_sql_drop_fork,
+)
+
+
 def _write_blobs_open(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -13634,6 +16308,10 @@ def _write_blobs_open(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(9)
         BlobsS3.write(w, x)
         n += 1
+    if (x := v.get("builds")) is not None:
+        w.uint(10)
+        BlobsBuilds.write(w, x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13660,6 +16338,8 @@ def _read_blobs_open(r: Reader) -> dict[str, Any]:
                 read["max_folder_size"] = r.uint()
             case 9:
                 read["s3"] = BlobsS3.read(r)
+            case 10:
+                read["builds"] = BlobsBuilds.read(r)
             case _:
                 r.skip()
     r.leave()
@@ -13691,6 +16371,8 @@ BlobsOpen = Message(
         # keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its
         # server was given for the set
         "s3": (9, BlobsS3),
+        # how many getOrCreates of the set run their function at once for this handle, every client's counted
+        "builds": (10, BlobsBuilds),
     },
     _write_blobs_open,
     _read_blobs_open,
@@ -13712,6 +16394,14 @@ def _write_blobs_filled(w: Writer, v: Mapping[str, Any]) -> None:
         w.uint(3)
         Failure.write(w, x)
         n += 1
+    if (x := v.get("stale")) is not None:
+        w.uint(4)
+        w.bool(x)
+        n += 1
+    if (x := v.get("refresh")) is not None:
+        w.uint(5)
+        w.bool(x)
+        n += 1
     w.close_map(head, n)
 
 
@@ -13726,6 +16416,10 @@ def _read_blobs_filled(r: Reader) -> dict[str, Any]:
                 read["bytes"] = r.bin()
             case 3:
                 read["failure"] = Failure.read(r)
+            case 4:
+                read["stale"] = r.bool()
+            case 5:
+                read["refresh"] = r.bool()
             case _:
                 r.skip()
     r.leave()
@@ -13745,6 +16439,10 @@ BlobsFilled = Message(
         "info": (1, BlobsInfo),
         "bytes": (2, bin_),
         "failure": (3, Failure),
+        # the file was made from another input, and a new one is to be made
+        "stale": (4, bool_),
+        # the client makes the new one in the background
+        "refresh": (5, bool_),
     },
     _write_blobs_filled,
     _read_blobs_filled,
@@ -14493,6 +17191,53 @@ SearchAmong = Message(
 )
 
 
+def _write_sql_track(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("tables")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            SqlTracked.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_sql_track(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [SqlTracked.read(r) for _ in range(r.array())]
+                r.leave()
+                read["tables"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# What the client's handles declare of their tables, so that a write of
+# anybody's keeps their histories and an undo raises their versions: until
+# the store closes, the last said of a table standing.
+SqlTrack = Message(
+    "sql.Track",
+    {
+        "handle": (1, uint),
+        "tables": (2, list_(SqlTracked)),
+    },
+    _write_sql_track,
+    _read_sql_track,
+)
+
+
 def _write_config_line(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -14716,7 +17461,7 @@ SearchFound = Message(
     "search.Found",
     {
         "hits": (1, list_(SearchHit)),
-        # the text the search read in fact, when a word was read as another
+        # the text the search read in fact, when a word was misspelt
         "corrected": (2, str_),
         # the columns of a table's index's rows
         "columns": (3, list_(str_)),
@@ -15001,6 +17746,7 @@ messages: dict[str, Message] = {
     "backup.Write": BackupWrite,
     "backup.Piece": BackupPiece,
     "backup.Written": BackupWritten,
+    "blobs.Builds": BlobsBuilds,
     "blobs.S3": BlobsS3,
     "blobs.At": BlobsAt,
     "blobs.Info": BlobsInfo,
@@ -15072,6 +17818,13 @@ messages: dict[str, Message] = {
     "jobs.Answer": JobsAnswer,
     "jobs.Step": JobsStep,
     "jobs.Kept": JobsKept,
+    "jobs.Await": JobsAwait,
+    "jobs.Awaited": JobsAwaited,
+    "jobs.AnswerTo": JobsAnswerTo,
+    "jobs.Settle": JobsSettle,
+    "jobs.Runs": JobsRuns,
+    "jobs.PastRun": JobsPastRun,
+    "jobs.RunsPage": JobsRunsPage,
     "jobs.Op": JobsOp,
     "jobs.Tx": JobsTx,
     "jobs.TxResults": JobsTxResults,
@@ -15093,6 +17846,7 @@ messages: dict[str, Message] = {
     "kv.Allowance": KvAllowance,
     "kv.OnceOpen": KvOnceOpen,
     "kv.Answer": KvAnswer,
+    "kv.Kept": KvKept,
     "kv.Check": KvCheck,
     "kv.Op": KvOp,
     "kv.Tx": KvTx,
@@ -15224,6 +17978,39 @@ messages: dict[str, Message] = {
     "sql.Begin": SqlBegin,
     "sql.Add": SqlAdd,
     "sql.Run": SqlRun,
+    "sql.Live": SqlLive,
+    "sql.Seen": SqlSeen,
+    "sql.Current": SqlCurrent,
+    "sql.Changes": SqlChanges,
+    "sql.Change": SqlChange,
+    "sql.Expect": SqlExpect,
+    "sql.LogOpen": SqlLogOpen,
+    "sql.LogAppend": SqlLogAppend,
+    "sql.LogAppended": SqlLogAppended,
+    "sql.LogRead": SqlLogRead,
+    "sql.LogEntry": SqlLogEntry,
+    "sql.LogReset": SqlLogReset,
+    "sql.LogPage": SqlLogPage,
+    "sql.LogCompact": SqlLogCompact,
+    "sql.LogDelete": SqlLogDelete,
+    "sql.LogDrop": SqlLogDrop,
+    "sql.Dropped": SqlDropped,
+    "sql.TableFollow": SqlTableFollow,
+    "sql.TableRead": SqlTableRead,
+    "sql.TableChange": SqlTableChange,
+    "sql.TableChanges": SqlTableChanges,
+    "sql.TableUnfollow": SqlTableUnfollow,
+    "sql.Undoable": SqlUndoable,
+    "sql.UndoId": SqlUndoId,
+    "sql.Undo": SqlUndo,
+    "sql.Skipped": SqlSkipped,
+    "sql.Undone": SqlUndone,
+    "sql.RowChange": SqlRowChange,
+    "sql.RowChanges": SqlRowChanges,
+    "sql.Tracked": SqlTracked,
+    "sql.MirrorPart": SqlMirrorPart,
+    "sql.Fork": SqlFork,
+    "sql.DropFork": SqlDropFork,
     "blobs.Open": BlobsOpen,
     "blobs.Filled": BlobsFilled,
     "channels.Batch": ChannelsBatch,
@@ -15235,6 +18022,7 @@ messages: dict[str, Message] = {
     "search.Query": SearchQuery,
     "search.Snippet": SearchSnippet,
     "search.Among": SearchAmong,
+    "sql.Track": SqlTrack,
     "config.Line": ConfigLine,
     "search.Hit": SearchHit,
     "search.Found": SearchFound,
@@ -15244,3 +18032,192 @@ messages: dict[str, Message] = {
     "search.ManyFound": SearchManyFound,
 }
 """Every message by its name in the schema."""
+
+declared: dict[int, tuple[str, Message, Message, str, bool]] = {
+    0x0801: ("backup.write", BackupWrite, BackupPiece, "download", True),
+    0x0401: ("blobs.open", BlobsOpen, Handle, "call", False),
+    0x0402: ("blobs.put", BlobsWrite, BlobsWritten, "call", True),
+    0x0403: ("blobs.upload", BlobsWrite, BlobsWritten, "exchange", True),
+    0x0404: ("blobs.get", BlobsAt, BlobsGot, "call", False),
+    0x0405: ("blobs.head", BlobsAt, BlobsHead, "call", False),
+    0x0406: ("blobs.delete", BlobsDelete, Empty, "call", True),
+    0x0407: ("blobs.copy", BlobsMove, BlobsInfo, "call", True),
+    0x0408: ("blobs.rename", BlobsMove, BlobsInfo, "call", True),
+    0x0409: ("blobs.expire", BlobsExpire, BlobsFound, "call", True),
+    0x040A: ("blobs.list", BlobsList, BlobsPage, "call", False),
+    0x040B: ("blobs.usage", BlobsFolder, BlobsUsage, "call", False),
+    0x040C: ("blobs.clear", BlobsFolder, Empty, "call", True),
+    0x040D: ("blobs.read", BlobsRead, BlobsPiece, "download", False),
+    0x040E: ("blobs.directory", BlobsDirectory, Handle, "call", False),
+    0x040F: ("blobs.scan", BlobsFolder, BlobsScanned, "call", True),
+    0x0410: ("blobs.changes", BlobsSince, BlobsChanges, "call", False),
+    0x0411: ("blobs.forget", BlobsFolder, Empty, "call", True),
+    0x0412: ("blobs.getOrCreate", BlobsClaim, BlobsFilled, "handover", True),
+    0x0413: ("blobs.setMaxSize", BlobsSetMaxSize, Empty, "call", True),
+    0x0414: ("blobs.trim", BlobsTrim, BlobsTrimmed, "call", True),
+    0x0415: ("blobs.reserve", BlobsReserve, BlobsSlot, "call", True),
+    0x0416: ("blobs.slot", BlobsAt, BlobsSlotFound, "call", False),
+    0x0417: ("blobs.commit", BlobsSlotAt, BlobsInfo, "call", True),
+    0x0418: ("blobs.cancel", BlobsSlotAt, Empty, "call", True),
+    0x0419: ("blobs.link", BlobsLink, BlobsLinked, "call", False),
+    0x041A: ("blobs.slotLink", BlobsSlotAt, BlobsLinked, "call", True),
+    0x041B: ("blobs.check", BlobsSlotAt, BlobsFound, "call", True),
+    0x0A01: ("channels.publish", ChannelsPublish, Empty, "call", True),
+    0x0A02: ("channels.subscribe", ChannelsSubscribe, ChannelsBatch, "download", False),
+    0x0A03: ("channels.subscribers", ChannelsBranch, ChannelsCount, "call", False),
+    0x0701: ("config.open", ConfigOpen, ConfigValue, "call", False),
+    0x0702: ("config.follow", Handle, ConfigValue, "download", False),
+    0x0703: ("config.update", ConfigUpdate, ConfigValue, "call", True),
+    0x0704: ("config.reset", ConfigReset, ConfigValue, "call", True),
+    0x0705: ("config.load", ConfigOpen, ConfigValue, "call", False),
+    0x0201: ("jobs.queue.open", JobsQueueOpen, Handle, "call", False),
+    0x0202: ("jobs.schedule.open", JobsScheduleOpen, Handle, "call", True),
+    0x0203: ("jobs.add", JobsCall, JobsChanged, "call", True),
+    0x0204: ("jobs.set", JobsCall, Empty, "call", True),
+    0x0205: ("jobs.update", JobsCall, JobsChanged, "call", True),
+    0x0206: ("jobs.cancel", JobsId, JobsChanged, "call", True),
+    0x0207: ("jobs.get", JobsId, JobsJob, "call", False),
+    0x0208: ("jobs.list", JobsList, JobsPage, "call", False),
+    0x0209: ("jobs.work", JobsWork, JobsHeld, "exchange", True),
+    0x020A: ("jobs.step", JobsStep, JobsKept, "call", True),
+    0x020B: ("jobs.keep", JobsStep, Empty, "call", True),
+    0x020C: ("jobs.watch", JobsId, JobsJob, "download", False),
+    0x020D: ("jobs.tx", JobsTx, JobsTxResults, "call", True),
+    0x020E: ("jobs.counts", Handle, JobsCounts, "call", False),
+    0x020F: ("jobs.upsert", JobsCall, JobsChanged, "call", True),
+    0x0210: ("jobs.runNow", Handle, Empty, "call", True),
+    0x0211: ("jobs.gather", JobsGather, JobsGathered, "call", True),
+    0x0212: ("jobs.alert.open", JobsAlertOpen, Handle, "call", True),
+    0x0213: ("jobs.alert.get", Handle, JobsAlert, "call", False),
+    0x0220: ("jobs.await", JobsAwait, JobsAwaited, "call", False),
+    0x0221: ("jobs.answer", JobsAnswerTo, JobsChanged, "call", True),
+    0x0222: ("jobs.settle", JobsSettle, JobsChanged, "call", True),
+    0x0223: ("jobs.runs", JobsRuns, JobsRunsPage, "call", False),
+    0x0101: ("kv.bucket.open", KvBucketOpen, Handle, "call", False),
+    0x0102: ("kv.get", KvCall, KvEntry, "call", False),
+    0x0103: ("kv.has", KvCall, KvFound, "call", False),
+    0x0104: ("kv.set", KvCall, KvWritten, "call", True),
+    0x0105: ("kv.create", KvCall, KvWritten, "call", True),
+    0x0106: ("kv.take", KvCall, KvEntry, "call", True),
+    0x0107: ("kv.delete", KvCall, KvFound, "call", True),
+    0x0108: ("kv.expire", KvCall, KvFound, "call", True),
+    0x0109: ("kv.clear", KvBranch, Empty, "call", True),
+    0x010A: ("kv.list", KvList, KvPage, "call", False),
+    0x010B: ("kv.reseal", KvBranch, KvResealed, "call", True),
+    0x010C: ("kv.count", KvBranch, KvCount, "call", False),
+    0x0110: ("kv.counters.open", KvCountersOpen, Handle, "call", False),
+    0x0111: ("kv.counters.add", KvCall, KvCount, "call", True),
+    0x0112: ("kv.counters.get", KvCall, KvCount, "call", False),
+    0x0113: ("kv.counters.delete", KvCall, KvFound, "call", True),
+    0x0114: ("kv.counters.clear", KvBranch, Empty, "call", True),
+    0x0120: ("kv.rateLimit.open", KvRateLimitOpen, Handle, "call", False),
+    0x0121: ("kv.quota.open", KvQuotaOpen, Handle, "call", False),
+    0x0122: ("kv.allow", KvCall, KvAllowance, "call", True),
+    0x0123: ("kv.peek", KvCall, KvAllowance, "call", False),
+    0x0124: ("kv.reset", KvCall, Empty, "call", True),
+    0x0125: ("kv.refund", KvCall, Empty, "call", True),
+    0x0126: ("kv.pause", KvCall, Empty, "call", True),
+    0x0127: ("kv.charge", KvCall, KvAllowance, "call", True),
+    0x0130: ("kv.once.open", KvOnceOpen, Handle, "call", False),
+    0x0131: ("kv.once.run", KvCall, KvAnswer, "handover", True),
+    0x0132: ("kv.once.get", KvCall, KvAnswer, "call", False),
+    0x0133: ("kv.once.delete", KvCall, KvFound, "call", True),
+    0x0135: ("kv.once.claim", KvCall, KvAnswer, "call", True),
+    0x0136: ("kv.once.keep", KvKept, Empty, "call", True),
+    0x0140: ("kv.tx", KvTx, KvTxResults, "call", True),
+    0x0901: ("locks.hold", LocksHold, LocksHeld, "call", True),
+    0x0902: ("locks.renew", LocksRenew, Empty, "call", True),
+    0x0903: ("locks.release", LocksLease, Empty, "call", True),
+    0x0904: ("locks.state", LocksStateAsked, LocksState, "call", False),
+    0x0601: ("metrics.read", MetricsQuery, MetricsRead, "download", False),
+    0x0602: ("metrics.latest", MetricsQuery, MetricsLatest, "download", False),
+    0x0603: ("metrics.aggregate", MetricsAggregateAsked, MetricsAggregates, "download", False),
+    0x0604: ("metrics.explain", MetricsAggregateAsked, MetricsPlan, "call", False),
+    0x0605: ("metrics.names", MetricsPageAsked, MetricsNamePage, "call", False),
+    0x0606: ("metrics.labelNames", MetricsPageAsked, MetricsTextPage, "call", False),
+    0x0607: ("metrics.labelValues", MetricsPageAsked, MetricsTextPage, "call", False),
+    0x0608: ("metrics.description", MetricsNameAsked, MetricsDescription, "call", False),
+    0x0609: ("metrics.damaged", Empty, MetricsDamages, "call", False),
+    0x060A: ("metrics.ingest", MetricsIngest, Empty, "call", True),
+    0x060B: ("metrics.describe", MetricsDescription, Empty, "call", True),
+    0x060C: ("metrics.delete", MetricsSeriesNamed, MetricsDeleted, "call", True),
+    0x060D: ("metrics.flush", Empty, Empty, "call", True),
+    0x060E: ("metrics.instruments", MetricsSession, MetricsAck, "exchange", True),
+    0x060F: ("metrics.ingestPrometheus", MetricsExposition, Empty, "call", True),
+    0x0610: ("metrics.uploadPrometheus", MetricsUpload, Empty, "exchange", True),
+    0x0611: ("metrics.replace", MetricsReplace, Empty, "call", True),
+    0x0612: ("metrics.upload", MetricsIngestUpload, Empty, "exchange", True),
+    0x0613: ("metrics.compare", MetricsCompareAsked, MetricsCompared, "call", False),
+    0x0614: ("metrics.compareGroups", MetricsCompareAsked, MetricsComparedGroups, "download", False),
+    0x0501: ("records.open", RecordsOpen, Handle, "call", False),
+    0x0502: ("records.append", RecordsAppend, RecordsAppended, "call", True),
+    0x0503: ("records.list", RecordsQuery, RecordsPage, "call", False),
+    0x0504: ("records.count", RecordsQuery, RecordsCount, "call", False),
+    0x0505: ("records.top", RecordsTopAsked, RecordsTops, "call", False),
+    0x0506: ("records.aggregate", RecordsAggregateAsked, RecordsRows, "call", False),
+    0x0507: ("records.streams", Empty, RecordsStreams, "call", False),
+    0x0508: ("records.fieldNames", RecordsFieldNamesAsked, RecordsNames, "call", False),
+    0x0509: ("records.poll", RecordsPollAsked, RecordsBatch, "call", False),
+    0x050A: ("records.tail", RecordsQuery, RecordsTailBatch, "download", False),
+    0x050B: ("records.lines", Handle, RecordsDropped, "exchange", True),
+    0x050C: ("records.damaged", Empty, RecordsDamages, "call", False),
+    0x050D: ("records.drop", RecordsDamage, Empty, "call", True),
+    0x050E: ("records.fields", RecordsFieldsAsked, RecordsStreamFields, "call", False),
+    0x050F: ("records.largest", RecordsLargestAsked, RecordsEvents, "call", False),
+    0x0510: ("records.delete", RecordsQuery, RecordsCount, "call", True),
+    0x0511: ("records.sessions", RecordsSessionsAsked, RecordsSessions, "call", False),
+    0x0B01: ("search.open", SearchOpen, Handle, "call", False),
+    0x0B02: ("search.set", SearchSet, Empty, "call", True),
+    0x0B03: ("search.setMany", SearchSetMany, Empty, "call", True),
+    0x0B04: ("search.delete", SearchKey, SearchDeleted, "call", True),
+    0x0B05: ("search.get", SearchKey, SearchGot, "call", False),
+    0x0B06: ("search.search", SearchQuery, SearchFound, "call", False),
+    0x0B07: ("search.status", Handle, SearchStatus, "call", False),
+    0x0B08: ("search.dropIndex", SearchName, SearchDropped, "call", True),
+    0x0B09: ("search.list", Empty, SearchListed, "call", False),
+    0x0B0A: ("search.searchMany", SearchManyQuery, SearchManyFound, "call", False),
+    0x0001: ("server.stop", Empty, Empty, "call", True),
+    0x0002: ("server.clock", ServerClock, ServerClock, "call", True),
+    0x0301: ("sql.open", SqlOpen, Handle, "call", False),
+    0x0302: ("sql.query", SqlQuery, SqlRows, "download", False),
+    0x0303: ("sql.exec", SqlStatement, SqlDone, "call", True),
+    0x0304: ("sql.batch", SqlBatch, SqlBatched, "call", True),
+    0x0305: ("sql.tx", SqlTxOpen, SqlTxAnswer, "exchange", True),
+    0x0306: ("sql.columns", SqlStatement, SqlColumns, "download", False),
+    0x0307: ("sql.describe", SqlStatement, SqlDescribed, "call", False),
+    0x0308: ("sql.mirror", SqlMirror, SqlDiff, "call", True),
+    0x0309: ("sql.begin", SqlBegin, Handle, "call", True),
+    0x030A: ("sql.add", SqlAdd, Empty, "call", True),
+    0x030B: ("sql.commit", SqlRun, SqlDiff, "download", True),
+    0x030C: ("sql.drop", SqlRun, Empty, "call", True),
+    0x030D: ("sql.reader", SqlReader, Handle, "call", False),
+    0x0320: ("sql.live.read", SqlLive, SqlSeen, "download", False),
+    0x0321: ("sql.live.current", SqlLive, SqlCurrent, "call", False),
+    0x0322: ("sql.live.changes", SqlChanges, SqlChange, "download", False),
+    0x0323: ("sql.live.expect", SqlExpect, Empty, "call", False),
+    0x0330: ("sql.log.open", SqlLogOpen, Handle, "call", False),
+    0x0331: ("sql.log.append", SqlLogAppend, SqlLogAppended, "call", True),
+    0x0332: ("sql.log.list", SqlLogRead, SqlLogPage, "call", False),
+    0x0333: ("sql.log.tail", SqlLogRead, SqlLogPage, "download", False),
+    0x0334: ("sql.log.compact", SqlLogCompact, Empty, "call", True),
+    0x0335: ("sql.log.drop", SqlLogDrop, SqlDropped, "call", True),
+    0x0336: ("sql.table.follow", SqlTableFollow, Handle, "call", False),
+    0x0337: ("sql.table.changes", SqlTableRead, SqlTableChanges, "call", False),
+    0x0338: ("sql.table.tail", SqlTableRead, SqlTableChanges, "download", False),
+    0x0339: ("sql.table.unfollow", SqlTableUnfollow, SqlDropped, "call", True),
+    0x033A: ("sql.log.delete", SqlLogDelete, SqlDropped, "call", True),
+    0x0340: ("sql.undoable", SqlUndoable, SqlUndoId, "call", True),
+    0x0341: ("sql.undo", SqlUndo, SqlUndone, "call", True),
+    0x0342: ("sql.preview", Empty, SqlRowChanges, "call", True),
+    0x0343: ("sql.track", SqlTrack, Empty, "call", False),
+    0x0350: ("sql.mirror.diff", SqlMirror, SqlDiff, "download", False),
+    0x0351: ("sql.mirror.part", SqlMirrorPart, Empty, "call", True),
+    0x0360: ("sql.fork", SqlFork, Handle, "call", True),
+    0x0361: ("sql.fork.drop", SqlDropFork, Empty, "call", True),
+}
+"""Every method by its number, as the schema declares it.
+
+Its name, the message that asks it, the one the server sends back, its
+stream's shape, call, download, handover or exchange, and whether it may
+change what a client wrote.
+"""

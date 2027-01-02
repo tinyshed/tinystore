@@ -18,22 +18,6 @@ func Columns[T any](ctx context.Context, from Source, text string, args ...any) 
 
 Columns is what All gives, by its columns: T is a struct whose fields are slices, one a column, by the column's name; a nil pointer where a row holds NULL. For rows by the thousand, a chart's points: they come faster, and nobody turns rows into columns after.
 
-## CoreBound
-
-```go
-func CoreBound(s BoundStatement) (db core.Database, text string, values []any, err error)
-```
-
-CoreBound is a bound statement's database, text and values, or why it could not be made, as this module's packages send it: a stream's Where; a program has no use for it.
-
-## CoreStatement
-
-```go
-func CoreStatement(p Piece) (text string, values []any, err error)
-```
-
-CoreStatement is a piece's text and values, or why it could not be made, as this module's packages send it: a table's index's Where; a program has no use for it.
-
 ## Each
 
 ```go
@@ -66,6 +50,27 @@ func Scalar[T any](ctx context.Context, r Runner, text string, args ...any) (T, 
 
 Scalar is the one value of the one row a statement gives, as count(\*) does; T's zero for NULL.
 
+## Added
+
+```go
+type Added[T any] struct {
+	Before *T
+	After  T
+}
+```
+
+Added is a row that was added, as the source gave it. Before is a row that came back after it was marked gone, as the table held it; nil for a new one.
+
+## AnyLiveQuery
+
+```go
+type AnyLiveQuery interface {
+	// contains filtered or unexported methods
+}
+```
+
+AnyLiveQuery is a live query whatever its rows are read into: a \*LiveQuery.
+
 ## BoundStatement
 
 ```go
@@ -75,6 +80,31 @@ type BoundStatement struct {
 ```
 
 BoundStatement is a statement bound to the database that runs it, from DB.Statement: what a stream's Where keeps a key to, as SQL's in (select …) does. A stream lives in records.db and belongs to no database, so the statement says whose it is. Nothing runs until a query reads it.
+
+## Change
+
+```go
+type Change[T any] struct {
+	// Added is the rows whose keys the answer did not have; every row after a
+	// Reset.
+	Added []T
+	// Changed is the rows of the same key that are not as they were, each as
+	// it is now.
+	Changed []T
+	// Gone is the keys of the rows the answer no longer has: a value each, or
+	// a []any of them for a key of several columns.
+	Gone []any
+	// Reset says to forget what you held: Added is the whole answer. So comes
+	// the first change, unless Since is the answer's tag still, and one that
+	// keys cannot tell: rows that only changed places, or other columns.
+	Reset bool
+	// Tag is the answer's with this change in it: give it to Since to go on
+	// from here.
+	Tag string
+}
+```
+
+Change is what changed of a live query's answer since the change before it.
 
 ## Changed
 
@@ -87,16 +117,56 @@ type Changed[T any] struct {
 
 Changed is a row that changed: as the table held it, and as the source gave it.
 
+## ChangesOption
+
+```go
+type ChangesOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+ChangesOption is how a live query's changes open: Key and Since.
+
+### Key
+
+```go
+func Key(columns ...string) ChangesOption
+```
+
+Key is the column whose value names one row of the answer, or the columns that do together: a table's query knows its primary key.
+
+### Since
+
+```go
+func Since(tag string) ChangesOption
+```
+
+Since is the tag of the answer you hold already, from a Read or the last change: nothing comes first while that is the answer still.
+
 ## Column
 
 ```go
 type Column struct {
+	// Name is its name as the statement's rows name it.
 	Name string
+	// Type is the type its table declares for it where it is a table's own
+	// column, as SQLite keeps it, INTEGER or varchar(80); empty for an
+	// expression.
 	Type string
+	// Nullable says whether a row may hold null there: false where none can,
+	// true where the table's column takes it or the statement may make it, as
+	// a left join that finds no row does, and nil where the statement does not
+	// tell, as of a ?.
+	Nullable *bool
+	// Table is the table whose own column it is, through any view or
+	// subquery; empty for an expression.
+	Table string
+	// Column is the column of that table, whatever the statement calls it.
+	Column string
 }
 ```
 
-Column is a column a statement answers: its name as its rows name it, and the type its table declares for it where it is a table's own column, as SQLite keeps it, INTEGER or varchar(80); empty for an expression.
+Column is a column a statement answers.
 
 ### Describe
 
@@ -146,21 +216,29 @@ Batch runs writes known before they run as one: all of them or none, in a shared
 
 	err = db.Batch(ctx, sqldb.SQL(`update notes set body = ? where id = ?`, body, id), indexing.Adding(Index{NoteID: id}))
 
-### DB.CoreHome
+### DB.Drop
 
 ```go
-func (db *DB) CoreHome() core.HomeOf
+func (db *DB) Drop(ctx context.Context) error
 ```
 
-CoreHome is how this module's packages reach the database as a handle's home; a program has no use for it.
+Drop removes this fork at once, its files with it: every handle of it is ErrClosed from then on, and the database it was made of is as it was. A database that is no fork is ErrInvalid, and stays.
 
-### DB.Describe
+### DB.DropChanges
 
 ```go
-func (db *DB) Describe() string
+func (db *DB) DropChanges(ctx context.Context, table string) (bool, error)
 ```
 
-Describe is the database as an error names it: sql app.
+DropChanges takes the triggers of OpenChanges off a table and forgets its changes, and says whether there were any.
+
+### DB.DropLog
+
+```go
+func (db *DB) DropLog(ctx context.Context, name string) (bool, error)
+```
+
+DropLog drops the log name with every entry of it, and says whether there was one.
 
 ### DB.Exec
 
@@ -170,21 +248,19 @@ func (db *DB) Exec(ctx context.Context, text string, args ...any) (Result, error
 
 Exec runs a write once it is durable; writes from many callers share a commit, each failing alone.
 
-### DB.Handle
+### DB.Fork
 
 ```go
-func (db *DB) Handle(ctx context.Context, c *core.Connection) (uint64, error)
+func (db *DB) Fork(ctx context.Context, name string, opts ForkOptions) (*DB, error)
 ```
 
-Handle is the database's handle on a connection, opened there first.
+Fork copies this database whole, as it stands at one moment, and opens the copy under name, one the store does not hold yet, ErrConflict otherwise: to try something on real data and throw it away. What is written to either after that, the other does not see.
 
-### DB.Keep
+	trial, err := db.Fork(ctx, "app-trial", sqldb.ForkOptions{TTL: 2 * time.Hour})
+	_, err = trial.Exec(ctx, "delete from orders where paid = 0")
+	err = trial.Drop(ctx)
 
-```go
-func (db *DB) Keep(method uint16, body []byte, make func(ctx context.Context, c *core.Connection) ([]byte, error)) *core.Opener
-```
-
-Keep is the opener of a handle kept in the database's file: the one made first for the same open, so that its transaction opens each once, before it holds the writer.
+It is a full copy, made while the database is read and written as before: at once on a disk that shares blocks between files, and else as long as writing the database once takes. All that lives in the file comes along, its buckets, answers of Once, files, logs and tables' indexes. There is no merge: to keep what was tried, run the same statements on the database. After a restart it is opened with Backup(false).
 
 ### DB.Name
 
@@ -193,6 +269,19 @@ func (db *DB) Name() string
 ```
 
 Name is the database's name.
+
+### DB.Preview
+
+```go
+func (db *DB) Preview(ctx context.Context, fn func(tx *Tx) error) ([]RowChange, error)
+```
+
+Preview runs fn as a transaction, says every row it changed, by whatever statement, in the order it first touched each, and rolls it back: what a large update or an import would do, before anybody lets it. Messages, jobs and events of handles in it never leave. What a virtual table keeps, and a change of the schema, run and are not among the changes.
+
+	changes, err := db.Preview(ctx, func(tx *sqldb.Tx) error {
+		_, err := tx.Exec(ctx, "update tasks set status = 'done' where list = ?", 4)
+		return err
+	})
 
 ### DB.Statement
 
@@ -213,27 +302,49 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *Tx) error) error
 
 Tx runs fn in a transaction that holds the writer, for writes that depend on what its reads found: an error fn returns rolls it back, and is Tx's. It runs once, five seconds at most, past which the store rolls it back; inside it, call nothing that waits on the world, and call tx rather than db: fn takes no ctx that would say a call is inside it, so a write on db there is not refused, and waits for the writer the transaction holds.
 
-### DB.Via
+### DB.Undo
 
 ```go
-func (db *DB) Via() core.Via
+func (db *DB) Undo(ctx context.Context, undo string, opts ...UndoOption) (Undone, error)
 ```
 
-Via is how a handle kept in the database's file reaches the store outside a transaction.
+Undo takes back what the transaction that gave undo changed, and only that, in a transaction of its own: a column goes back if it still holds what the transaction left there, a row it inserted goes if nobody touched it, and one it deleted comes back. What others changed since stays, and Skipped says which.
+
+A second undo of one id changes nothing and has no Redo; an id whose time ran out is NotFound.
+
+## DeltaOption
+
+```go
+type DeltaOption func(*[]any)
+```
+
+DeltaOption is what an Upsert writes besides its rows.
+
+### Gone
+
+```go
+func Gone[K any](keys []K) DeltaOption
+```
+
+Gone marks the rows of keys gone in the Upsert's write, or deletes them in a mirror without a mark. A key is a struct or a map that carries the key's columns, a \[]any of their values in the key's order, or the value of a key of one column. One the table does not hold live is ignored, and one among the rows is invalid.
+
+	diff, err := prices.Upsert(ctx, page.Changed, sqldb.Gone(page.Deleted))
 
 ## Diff
 
 ```go
 type Diff[T any] struct {
-	Added   []T
+	Added   []Added[T]
 	Changed []Changed[T]
 	Gone    []T
 	Same    int
 	Suspect bool
+	// Tag is a digest of what was added, changed and gone, as text, for IfSame.
+	Tag string
 }
 ```
 
-Diff is what a mirror's call changed; a Suspect one wrote nothing.
+Diff is what a mirror's call changed, or what Mirror.Diff says it would; a Suspect one wrote nothing.
 
 ## Direction
 
@@ -280,6 +391,24 @@ type Eq map[string]any
 
 Eq is equal values by column, written in the order of the columns' names: nil is is null, and a slice in (...).
 
+## ForkOptions
+
+```go
+type ForkOptions struct {
+	// TTL is how long the fork is kept: once it is over the store removes it
+	// within a minute, in use or not. Zero keeps it until Drop.
+	TTL time.Duration
+	// Backup has backups take the fork, which they do not otherwise.
+	Backup bool
+	// RunJobs has the fork's queues run their jobs. Without it a worker on
+	// one takes nothing: the jobs were copied, and run in the database they
+	// were added to as well.
+	RunJobs bool
+}
+```
+
+ForkOptions are how a fork is kept; the zero value keeps it until Drop.
+
 ## History
 
 ```go
@@ -306,7 +435,7 @@ History keeps each row of a versioned table as it was before an edit of the tabl
 
 	sqldb.History{Table: "tasks_history", Keep: 50, Merge: 10 * time.Minute, By: "updated_by"}
 
-An Update, a Delete that marks, a Restore and an upsert's update keep the rows they change in the same write, both or neither, and a row deleted for good takes its history with it. SQL by hand, a batch and a mirror keep nothing.
+An Update, a Delete that marks, a Restore and an upsert's update keep the rows they change in the same write, both or neither, and a row deleted for good takes its history with it. Once the table is opened so, SQL by hand, a batch, a mirror and a trigger of this store keep the rows they change too: a write that leaves the version as it was has it raised, and one that does not set By leaves it null where it may be.
 
 ## ListOption
 
@@ -334,15 +463,236 @@ func Limit(n int) ListOption
 
 Limit is how many rows a page holds: 100 unless given.
 
-## Mirror
+## LiveQuery
 
 ```go
-type Mirror[T any] struct {
+type LiveQuery[T any] struct {
 	// contains filtered or unexported fields
 }
 ```
 
-Mirror is a table that mirrors another system: its Replace takes the source's list of a scope and its Upsert a change of some rows, and each answers what was added, changed and gone. A row the list gives as it is held is not written at all.
+LiveQuery is a query whose answer can be asked about later, from Live or a table's query: its Read gives the rows with a tag, IsCurrent says whether a tag's answer stands, and Changes waits for what changes of it, whichever statement, batch, job or process wrote.
+
+### Live
+
+```go
+func Live[T any](db *DB, text string, args ...any) *LiveQuery[T]
+```
+
+Live is a query of db whose answer can be asked about later, its rows Ts:
+
+	tree := sqldb.Live[Page](db, "select id, title from pages where space = ? order by id", space)
+	seen, err := tree.Read(ctx)
+	for change, err := range tree.Changes(ctx, sqldb.Key("id"), sqldb.Since(seen.Tag)) { … }
+
+### LiveQuery.Changes
+
+```go
+func (l *LiveQuery[T]) Changes(ctx context.Context, opts ...ChangesOption) iter.Seq2[Change[T], error]
+```
+
+Changes is what changes of the answer: first the whole of it with Reset, unless Since is its tag, then a change for each commit that moved it, those of a burst as one. The next is computed only once its turn of the loop comes, so a slow reader gets fewer and larger ones. The loop waits for as long as it takes, goes on over a lost connection from the last tag, and ends when it is left, when ctx ends or when the store closes. A server that cannot be reached again ends it with a closed error: call it once more with the last tag.
+
+	for change, err := range tree.Changes(ctx, sqldb.Key("id"), sqldb.Since(tag)) {
+		if err != nil {
+			return err
+		}
+		send(change)
+	}
+
+### LiveQuery.IsCurrent
+
+```go
+func (l *LiveQuery[T]) IsCurrent(ctx context.Context, tag string) (bool, error)
+```
+
+IsCurrent is whether the answer is still the one tag is of: the query runs again, and sends no row.
+
+### LiveQuery.Read
+
+```go
+func (l *LiveQuery[T]) Read(ctx context.Context) (Seen[T], error)
+```
+
+Read is the answer as it stands: its rows, and the tag that says later whether it is the answer still.
+
+## Log
+
+```go
+type Log[T any] struct{ TxLog[T] }
+```
+
+Log is an append-only log of values by key, from OpenLog: an entry is never changed, each key numbers its own from 1, and a reader follows one from any number on. It appends and deletes by TxLog's calls.
+
+### OpenLog
+
+```go
+func OpenLog[T any](db *DB, name string, options LogOptions) *Log[T]
+```
+
+OpenLog is a log of values by key kept in db's file, its values Ts: kept as JSON, and \[]byte as its bytes. It costs nothing until its first call.
+
+	edits := sqldb.OpenLog[Edit](db, "edits", sqldb.LogOptions{Keep: 30 * 24 * time.Hour})
+	seq, err := edits.Append(ctx, pageID, edit)
+	for each, err := range edits.Tail(ctx, pageID, seq) { … }
+
+### Log.Append
+
+```go
+func (l *Log[T]) Append(ctx context.Context, key any, value T) (int64, error)
+```
+
+Append appends value under key, text or an integer, and gives its number, the next after the key's newest. Appends made at once share a commit, and a number a transaction's rollback gives back is the next append's.
+
+### Log.AppendIfSeq
+
+```go
+func (l *Log[T]) AppendIfSeq(ctx context.Context, key any, value T, seq int64) (int64, error)
+```
+
+AppendIfSeq appends only while the key's newest entry is the one numbered seq, 0 for none yet: a Conflict when somebody was first.
+
+### Log.Compact
+
+```go
+func (l *Log[T]) Compact(
+	ctx context.Context, key any, work func(state *T, entries []LogEntry[T]) (T, error),
+) (LogReset[T], error)
+```
+
+Compact puts what work makes of a key's entries in their place. Work is given the state it made the last time, nil at first, and the entries after it, and returns the state with them in it; a long log comes in several runs, each given the state the one before made.
+
+The state is written and the entries let go in one commit, or neither. What is appended while work runs stays, and a Conflict says that somebody else compacted the key meanwhile and nothing was written. It gives the state as it stands; a key without entries runs nothing.
+
+	reset, err := edits.Compact(ctx, pageID, func(state *Page, entries []sqldb.LogEntry[Page]) (Page, error) {
+		return merge(state, entries)
+	})
+
+### Log.Delete
+
+```go
+func (l *Log[T]) Delete(ctx context.Context, key any) (bool, error)
+```
+
+Delete deletes every entry of a key and its state in one commit, and says whether it had any: for a page that is deleted, or a person who asks. A reader of the key, one that holds its newest entry too, is given a Reset with no State. The delete takes that number, and what is appended next goes on after it. The key's name and that number stay, so that no number is given twice.
+
+### Log.In
+
+```go
+func (l *Log[T]) In(tx tinystore.InTx) *TxLog[T]
+```
+
+In is the log's appends and deletes inside a transaction of its database: they commit with the rows or not at all. Its reads are made outside one.
+
+	err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+		if _, err := tx.Exec(ctx, "update pages set title = ? where id = ?", title, id); err != nil {
+			return err
+		}
+		_, err := edits.In(tx).Append(ctx, id, edit)
+		return err
+	})
+
+### Log.List
+
+```go
+func (l *Log[T]) List(ctx context.Context, key any, page PageAfter) (LogPage[T], error)
+```
+
+List is a page of a key's entries after a number, without waiting for more: go on with the page's Next, and with Tail from the last entry's Seq.
+
+### Log.Name
+
+```go
+func (l *Log[T]) Name() string
+```
+
+Name is the log's name.
+
+### Log.Tail
+
+```go
+func (l *Log[T]) Tail(ctx context.Context, key any, after int64) iter.Seq2[Tailed[T], error]
+```
+
+Tail is a key's entries after the number after, 0 for the first kept, and then each as its commit makes it: no gap between the two, and none twice. The loop never ends by itself: it waits for the next entry until it is left, ctx ends or the store closes. First comes a Reset where the entries after after were compacted or dropped. A reader slower than the writers holds its place, not the entries, and a lost connection goes on from that place.
+
+	for each, err := range edits.Tail(ctx, pageID, lastEventID) {
+		if err != nil {
+			return err
+		}
+		if each.Reset != nil {
+			begin(each.Reset.State)
+			continue
+		}
+		show(each.Value)
+	}
+
+## LogEntry
+
+```go
+type LogEntry[T any] struct {
+	// Seq is its number among the entries of its key: 1, 2, 3 …, with never a
+	// hole.
+	Seq   int64
+	Value T
+	// At is when it was appended, by the store's clock.
+	At time.Time
+}
+```
+
+LogEntry is an entry of a log.
+
+## LogOptions
+
+```go
+type LogOptions struct {
+	// Keep is how long an entry is kept: the log's own, kept in the file; for
+	// ever until an open says.
+	Keep time.Duration
+}
+```
+
+LogOptions is how a log or a table's changes open.
+
+## LogPage
+
+```go
+type LogPage[T any] struct {
+	Items []LogEntry[T]
+	// Next is the next page's After; 0 once this holds the newest entry.
+	Next int64
+	// Newest is the number of the key's newest entry as the page was read; 0
+	// before the first.
+	Newest int64
+	// Reset stands for the entries asked about that are not there any more;
+	// nil when they are.
+	Reset *LogReset[T]
+}
+```
+
+LogPage is a page of a key's entries, in their order.
+
+## LogReset
+
+```go
+type LogReset[T any] struct {
+	// Seq is the number after which entries follow.
+	Seq int64
+	// State is what Compact made of the entries up to Seq; nil where Keep
+	// dropped them or Delete deleted them.
+	State *T
+}
+```
+
+LogReset says to forget what you held of a key: it stands for the key's entries up to Seq, which are not all there any more.
+
+## Mirror
+
+```go
+type Mirror[T any] struct{ TxMirror[T] }
+```
+
+Mirror is a table that mirrors another system, from OpenMirror, by TxMirror's calls, and by a run, whose list comes in parts.
 
 ### OpenMirror
 
@@ -370,6 +720,33 @@ Begin begins a Replace of the scope whose list comes in parts: each Add gives a 
 	}
 	diff, err := run.Commit(ctx)
 
+### Mirror.Diff
+
+```go
+func (m *Mirror[T]) Diff(ctx context.Context, scope map[string]any, rows []T, options ...ReplaceOption) (Diff[T], error)
+```
+
+Diff is what Replace would change by now, and nothing is written: the same answer, its Tag among it. Show it to a person, and give its Tag back to Replace with IfSame. The list is one message of 64 MiB at most: past it, it fails with a limit, and a narrower scope is the way.
+
+	plan, err := prices.Diff(ctx, scope, list)
+	diff, err := prices.Replace(ctx, scope, list, sqldb.IfSame(plan.Tag)) // a conflict if it is another by now
+
+### Mirror.In
+
+```go
+func (m *Mirror[T]) In(tx tinystore.InTx) *TxMirror[T]
+```
+
+In is the mirror inside a transaction of its database: what its calls write commits with the transaction or not at all, and they see what it wrote. A list of any size is one call there, within the transaction's five seconds, and there is no run, which commits on its own.
+
+	err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+		if _, err := prices.In(tx).Replace(ctx, scope, list); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update syncs set cursor = ? where shop = ?`, cursor, 1)
+		return err
+	})
+
 ### Mirror.Replace
 
 ```go
@@ -381,10 +758,10 @@ Replace makes the scope, the rows whose columns hold its values, nil for the who
 ### Mirror.Upsert
 
 ```go
-func (m *Mirror[T]) Upsert(ctx context.Context, rows []T) (Diff[T], error)
+func (m *Mirror[T]) Upsert(ctx context.Context, rows []T, options ...DeltaOption) (Diff[T], error)
 ```
 
-Upsert writes what rows adds and changes, a delta of the source's; its Gone is always empty.
+Upsert writes what rows adds and changes, a delta of the source's, and marks gone the keys Gone names and no other row, all in one write.
 
 ## MirrorOptions
 
@@ -433,13 +810,23 @@ func Durability(level string) Option
 
 Durability is how far a commit of the database goes before it returns: "full" or "os"; the store's own unless given.
 
+### MigrationCopies
+
+```go
+func MigrationCopies(newest int) Option
+```
+
+MigrationCopies keeps a copy of the database as it was before an open applies migrations that shipped, and of those copies the newest so many: sql/\&lt;name>.before-0007. tinystore migrate \&lt;store> \&lt;database> --take-back takes the database back to the newest, and loses what was written since. Each is a full copy, made while nothing else writes the database; one the disk has no room for is ErrLimit, with nothing applied.
+
 ### MigrationFiles
 
 ```go
 func MigrationFiles(byName map[string]string) Option
 ```
 
-MigrationFiles are a database's migrations as their text by their names.
+MigrationFiles are a database's migrations as their text by their names, each its number and what it does; "0001" alone is Invalid.
+
+	sqldb.MigrationFiles(map[string]string{"0001_notes.sql": "create table notes (id text primary key) strict"})
 
 ### Migrations
 
@@ -460,16 +847,20 @@ type Order struct {
 
 Order is an order a request chooses by name: sqldb.Order{"created\_at", sqldb.Desc}.
 
-## Page
+## PageAfter
 
 ```go
-type Page[T any] struct {
-	Rows []T
-	Next string
+type PageAfter struct {
+	// After is the number the page begins after: the last page's Next, or 0
+	// for the first kept.
+	After int64
+	// Limit is the entries at most: 100 when 0, and never more than 1000 or,
+	// past the first, a megabyte.
+	Limit int
 }
 ```
 
-Page is a page of a query's rows, and the cursor that reads the next: "" when no row follows.
+PageAfter is which page a List reads.
 
 ## Past
 
@@ -649,15 +1040,15 @@ Include gives each row the rows of another query as a list under name, from the 
 ### Query.Join
 
 ```go
-func (q *Query[T]) Join(table string, on any) *Query[T]
+func (q *Query[T]) Join(table any, on any) *Query[T]
 ```
 
-Join joins a table, "users as u", on a condition as SQL text or a piece of SQL.
+Join joins a table on a condition as SQL text or a piece of SQL: by its name, "users as u", which reads every row of it, or by its handle, pages.For(viewer), which reads the rows the handle shows. A table with a rule of who sees its rows is joined by its handle, and is Invalid by its name.
 
 ### Query.LeftJoin
 
 ```go
-func (q *Query[T]) LeftJoin(table string, on any) *Query[T]
+func (q *Query[T]) LeftJoin(table any, on any) *Query[T]
 ```
 
 LeftJoin joins a table whose columns may be NULL where no row of it meets the condition.
@@ -673,10 +1064,18 @@ Limit is how many rows the query reads at most.
 ### Query.List
 
 ```go
-func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error)
+func (q *Query[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[T], error)
 ```
 
 List is a page after the last row of the one before, by the query's order. An order that ends in a unique column, created\_at then id, never repeats or hides a row whatever is written between two pages; an order whose last column rows share still gives every row once, as long as none of those rows is written between the pages. Next reads the next page, and only of this query; it is "" when no row follows the page.
+
+### Query.Live
+
+```go
+func (q *Query[T]) Live() *LiveQuery[T]
+```
+
+Live is the query as one whose answer can be asked about later, as the package's Live makes one: its Changes tell its rows apart by the table's primary key, which the select names. One of a transaction, which ends with it, is Invalid at its first call.
 
 ### Query.Offset
 
@@ -778,10 +1177,18 @@ A name SQL reads as something else is quoted, "my-app".notes. Open it once, besi
 ## ReplaceOption
 
 ```go
-type ReplaceOption func(*float64)
+type ReplaceOption func(*guard)
 ```
 
 ReplaceOption guards a Replace.
+
+### IfSame
+
+```go
+func IfSame(tag string) ReplaceOption
+```
+
+IfSame writes one difference and no other, by the Tag of what Diff answered: when what the Replace would change is another by now, it fails with a conflict and writes nothing.
 
 ### MinKept
 
@@ -809,6 +1216,44 @@ type Row = map[string]any
 ```
 
 Row is a row as SQLite gave it, by its columns' names.
+
+## RowChange
+
+```go
+type RowChange struct {
+	Table string
+	// Key is the values of its primary key in the key's order, or its rowid
+	// in a table without one.
+	Key []any
+	Op  RowOp
+	// Before is the columns an update changes as they are, or the whole row
+	// a delete takes; nil for an insert.
+	Before Row
+	// After is the same columns as they would be, or the whole row an insert
+	// adds; nil for a delete.
+	After Row
+}
+```
+
+RowChange is what a transaction would do to one row.
+
+## RowOp
+
+```go
+type RowOp string
+```
+
+RowOp is whether a row is added, changed or gone: "insert", "update" or "delete".
+
+### RowInsert
+
+```go
+const (
+	RowInsert RowOp = "insert"
+	RowUpdate RowOp = "update"
+	RowDelete RowOp = "delete"
+)
+```
 
 ## Run
 
@@ -854,6 +1299,19 @@ type Runner interface {
 
 Runner reads and writes a database: the database itself, or a transaction of it.
 
+## Seen
+
+```go
+type Seen[T any] struct {
+	Rows []T
+	// Tag is a digest of the answer's rows, columns and order, as text: the
+	// same for the same answer everywhere.
+	Tag string
+}
+```
+
+Seen is an answer of a live query: its rows, and the tag that says later whether this is the answer still.
+
 ## Set
 
 ```go
@@ -861,6 +1319,23 @@ type Set map[string]any
 ```
 
 Set is the columns an update sets: values, or pieces of SQL.
+
+## Skipped
+
+```go
+type Skipped struct {
+	Table string
+	// Key is the values of its primary key in the key's order, or its rowid
+	// in a table without one.
+	Key []any
+	// Columns are those somebody changed since; none when the row as a whole
+	// cannot go back: another holds its key or a unique value of it, other
+	// rows refer to it, or the row it refers to is gone.
+	Columns []string
+}
+```
+
+Skipped is a row that an undo left, or left in part, as others made it since.
 
 ## Source
 
@@ -879,14 +1354,6 @@ type Statement = Piece
 ```
 
 Statement is a write of a batch: a piece of SQL, or a queue's Adding.
-
-### CoreLent
-
-```go
-func CoreLent(write core.Lent) Statement
-```
-
-CoreLent is how this module's packages put a write of their own in a batch, as a queue's Adding and a stream's Appending do; a program has no use for it.
 
 ## Table
 
@@ -909,6 +1376,62 @@ OpenTable is a table of a database, or of a transaction of it, "orders" or "orde
 
 	tasks := sqldb.OpenTable[Task](db, "tasks", sqldb.Deleted("deleted_at"), sqldb.Version("version"))
 
+### Table.All
+
+```go
+func (q Table[T]) All(ctx context.Context) ([]T, error)
+```
+
+All is every row the query reads.
+
+### Table.Count
+
+```go
+func (q Table[T]) Count(ctx context.Context) (int64, error)
+```
+
+Count counts every row the conditions match, without the order and the limit.
+
+### Table.Delete
+
+```go
+func (q Table[T]) Delete(ctx context.Context, opts ...EditOption) (Result, error)
+```
+
+Delete deletes the rows the conditions match, and says how many it deleted. On a table with a deleted column it marks the live ones instead, with the store's time in the mark's unit, and raises a versioned table's version; IfVersion is Update's.
+
+### Table.DeletedOnly
+
+```go
+func (q Table[T]) DeletedOnly() *Query[T]
+```
+
+DeletedOnly is the query of the rows the deleted column marks, and of no other.
+
+### Table.Each
+
+```go
+func (q Table[T]) Each(ctx context.Context) iter.Seq2[T, error]
+```
+
+Each is the rows one at a time, as their parts arrive: for more than fits in memory. The server reads them from one snapshot of five seconds at most; ordered by columns by their names, a unique one last, as List is, it reads on past that after the last row it sent, and any other walk fails Limit there. Inside a transaction it reads the rows All does.
+
+### Table.GroupBy
+
+```go
+func (q Table[T]) GroupBy(columns ...string) *Query[T]
+```
+
+GroupBy groups the rows by columns, quoted as names.
+
+### Table.Having
+
+```go
+func (q Table[T]) Having(conditions ...Condition) *Query[T]
+```
+
+Having is a condition on the groups, as Where takes one.
+
 ### Table.History
 
 ```go
@@ -916,6 +1439,27 @@ func (t *Table[T]) History(ctx context.Context, key ...any) ([]Past[T], error)
 ```
 
 History is the past versions of the row under key, the newest first, from the table the option History names: each the row as it was, as All reads one, and when an edit replaced it. The key is the primary key's value, or the values of a key of several columns in its order: History(ctx, 7, "a"). The row as it is now is not among them, nor need it be there: a marked row's history reads on.
+
+### Table.In
+
+```go
+func (t *Table[T]) In(tx tinystore.InTx) *Table[T]
+```
+
+In is the table inside a transaction of its database, with everything it was opened with, its deleted column and its rule among them, which OpenTable on the transaction would have to be told again: what it writes commits with the transaction or not at all, and it reads what the transaction wrote.
+
+	err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+		_, err := tasks.In(tx).Where(sqldb.Eq{"list": 4}).Delete(ctx)
+		return err
+	})
+
+### Table.Include
+
+```go
+func (q Table[T]) Include(name string, query queried) *Query[T]
+```
+
+Include gives each row the rows of another query as a list under name, from the same statement: a field of that name holds them. The query names the row it belongs to in its where, by this table's alias, names its columns with Select, and has a limit, which counts for each row. Every value comes back as it is kept.
 
 ### Table.Insert
 
@@ -933,6 +1477,46 @@ func (t *Table[T]) InsertMany(ctx context.Context, rows []T) ([]T, error)
 
 InsertMany inserts rows of one shape as one write, all of them or none, and gives them back as the file keeps them.
 
+### Table.Join
+
+```go
+func (q Table[T]) Join(table any, on any) *Query[T]
+```
+
+Join joins a table on a condition as SQL text or a piece of SQL: by its name, "users as u", which reads every row of it, or by its handle, pages.For(viewer), which reads the rows the handle shows. A table with a rule of who sees its rows is joined by its handle, and is Invalid by its name.
+
+### Table.LeftJoin
+
+```go
+func (q Table[T]) LeftJoin(table any, on any) *Query[T]
+```
+
+LeftJoin joins a table whose columns may be NULL where no row of it meets the condition.
+
+### Table.Limit
+
+```go
+func (q Table[T]) Limit(rows int) *Query[T]
+```
+
+Limit is how many rows the query reads at most.
+
+### Table.List
+
+```go
+func (q Table[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[T], error)
+```
+
+List is a page after the last row of the one before, by the query's order. An order that ends in a unique column, created\_at then id, never repeats or hides a row whatever is written between two pages; an order whose last column rows share still gives every row once, as long as none of those rows is written between the pages. Next reads the next page, and only of this query; it is "" when no row follows the page.
+
+### Table.Live
+
+```go
+func (q Table[T]) Live() *LiveQuery[T]
+```
+
+Live is the query as one whose answer can be asked about later, as the package's Live makes one: its Changes tell its rows apart by the table's primary key, which the select names. One of a transaction, which ends with it, is Invalid at its first call.
+
 ### Table.Name
 
 ```go
@@ -940,6 +1524,62 @@ func (t *Table[T]) Name() string
 ```
 
 Name is the table's name.
+
+### Table.Offset
+
+```go
+func (q Table[T]) Offset(rows int) *Query[T]
+```
+
+Offset is how many rows the query skips.
+
+### Table.One
+
+```go
+func (q Table[T]) One(ctx context.Context) (T, bool, error)
+```
+
+One is the one row the query reads, and whether it read one; two are Invalid.
+
+### Table.OrderBy
+
+```go
+func (q Table[T]) OrderBy(column any, direction Direction) *Query[T]
+```
+
+OrderBy orders the rows by a column, quoted as a name, or by a piece of SQL: OrderBy(sqldb.SQL("lower(title)"), sqldb.Asc).
+
+### Table.Purge
+
+```go
+func (q Table[T]) Purge(ctx context.Context) (Result, error)
+```
+
+Purge deletes for good the rows the conditions match of those the query shows: the marked ones of DeletedOnly, or every one of WithDeleted. A query that shows the live rows alone refuses it, so that nothing live is purged by a query that forgot to ask.
+
+### Table.Restore
+
+```go
+func (q Table[T]) Restore(ctx context.Context) (Result, error)
+```
+
+Restore clears the mark of the marked rows the conditions match, whichever rows the query shows, and says how many came back; a versioned table's version goes up by one.
+
+### Table.SQL
+
+```go
+func (q Table[T]) SQL() (string, []any, error)
+```
+
+SQL is the text and the values the query sends, to read or to log.
+
+### Table.Update
+
+```go
+func (q Table[T]) Update(ctx context.Context, set Set, opts ...EditOption) (Result, error)
+```
+
+Update sets columns of the rows the conditions match, and says how many changed. A versioned table's version goes up by one, and with IfVersion the update writes only rows at that version.
 
 ### Table.Upsert
 
@@ -956,6 +1596,102 @@ func (t *Table[T]) UpsertMany(ctx context.Context, rows []T, opts ...UpsertOptio
 ```
 
 UpsertMany upserts rows of one shape as one statement, all of them or none, each as Upsert does one: its Changes is the rows it wrote, without those whose key Where kept. SQLite refuses a list that holds one key twice.
+
+### Table.Where
+
+```go
+func (q Table[T]) Where(conditions ...Condition) *Query[T]
+```
+
+Where adds conditions with and: equal values, sqldb.Eq{"status": "paid"}, nil as is null and a slice as in (...); or a piece of SQL from sqldb.SQL.
+
+### Table.WithDeleted
+
+```go
+func (q Table[T]) WithDeleted() *Query[T]
+```
+
+WithDeleted is the query of every row, those the deleted column marks among them.
+
+## TableChange
+
+```go
+type TableChange struct {
+	// Seq is its number: 1, 2, 3 … of this table, in the order of the commits.
+	Seq int64
+	// Op is insert, update or delete.
+	Op string
+	// Key is the row's primary key: a value, or a []any of them for a key of
+	// several columns.
+	Key any
+	// Reset says to read the table again: the changes after Seq follow.
+	Reset bool
+}
+```
+
+TableChange is a change of one row of a table, or, with Reset, that the changes asked about are not all there any more.
+
+## TableChangePage
+
+```go
+type TableChangePage struct {
+	Items []TableChange
+	// Next is the next page's After; 0 once this holds the newest change.
+	Next int64
+	// Newest is the number of the newest change as the page was read.
+	Newest int64
+	// Reset says that changes asked about are gone: read the table again.
+	// Items are those after the number it holds; nil when none are gone.
+	Reset *int64
+}
+```
+
+TableChangePage is a page of a table's changes, in their order.
+
+## TableChanges
+
+```go
+type TableChanges struct {
+	// contains filtered or unexported fields
+}
+```
+
+TableChanges is every row of a table written since its changes were first read, by any statement, trigger or process, from OpenChanges.
+
+### OpenChanges
+
+```go
+func OpenChanges(db *DB, table string, options LogOptions) *TableChanges
+```
+
+OpenChanges is what is written of a table of db, kept from its first read on: what happened to each row and its primary key, in the order of the commits. It puts three triggers on the table, which stay until DropChanges.
+
+	orders := sqldb.OpenChanges(db, "orders", sqldb.LogOptions{Keep: 7 * 24 * time.Hour})
+	for change, err := range orders.Tail(ctx, cursor) { … } // change.Seq, change.Op, change.Key
+
+### TableChanges.List
+
+```go
+func (t *TableChanges) List(ctx context.Context, page PageAfter) (TableChangePage, error)
+```
+
+List is a page of the changes after a number, without waiting for more: go on with the page's Next.
+
+### TableChanges.Table
+
+```go
+func (t *TableChanges) Table() string
+```
+
+Table is the table's name.
+
+### TableChanges.Tail
+
+```go
+func (t *TableChanges) Tail(ctx context.Context, after int64) iter.Seq2[TableChange, error]
+```
+
+Tail is the changes after the number after, 0 for the first kept, and then each as its commit makes it. The loop never ends by itself: it waits for the next until it is left, ctx ends or the store closes. First comes one with Reset where the changes after after are not all there any more: read the table again.
 
 ## TableOption
 
@@ -983,6 +1719,17 @@ func Version(column string) TableOption
 
 Version counts a row's versions in column, an integer, not null, default 0: every update of the table raises it by one, and an edit with IfVersion writes only rows at the version it names.
 
+## Tailed
+
+```go
+type Tailed[T any] struct {
+	LogEntry[T]
+	Reset *LogReset[T]
+}
+```
+
+Tailed is what a log's Tail gives: an entry, or, where Reset is not nil, what stands for the entries that are not there any more.
+
 ## Tx
 
 ```go
@@ -991,23 +1738,7 @@ type Tx struct {
 }
 ```
 
-Tx is a database's transaction, from db.Tx. Its reads see its writes, a call that fails leaves it as it was before the call, and its calls go one at a time, in order. A bucket, a queue or a channel takes it in with In: bucket.In(tx), and what they write commits with the rows.
-
-### Tx.CoreTx
-
-```go
-func (tx *Tx) CoreTx() core.TxOf
-```
-
-CoreTx is how this module's packages take a handle into the transaction; a program has no use for it.
-
-### Tx.Database
-
-```go
-func (tx *Tx) Database() core.Database
-```
-
-Database is the database the transaction is of.
+Tx is a database's transaction, from db.Tx. Its reads see its writes, a call that fails leaves it as it was before the call, and its calls go one at a time, in order. A bucket, a queue, a mirror or a channel takes it in with In: bucket.In(tx), and what they write commits with the rows.
 
 ### Tx.Exec
 
@@ -1017,21 +1748,152 @@ func (tx *Tx) Exec(ctx context.Context, text string, args ...any) (Result, error
 
 Exec runs a write in the transaction.
 
-### Tx.Nested
+### Tx.ExpectSame
 
 ```go
-func (tx *Tx) Nested(ctx context.Context, method uint16, body []byte) ([]byte, error)
+func (tx *Tx) ExpectSame(ctx context.Context, query AnyLiveQuery, tag string) error
 ```
 
-Nested is a call of kv, jobs or channels in the transaction: its method, its request, and the method's answer.
+ExpectSame fails Conflict when a live query's answer is another now than the one tag is of, its own Read's or one a browser sent back: the query runs again here, where nothing can change it before the commit, and sees what the transaction wrote so far. Returned out of the function, it rolls the transaction back.
 
-### Tx.Via
+	err = db.Tx(ctx, func(tx *sqldb.Tx) error {
+		if err := tx.ExpectSame(ctx, tree, seen.Tag); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "delete from pages where id = ?", id)
+		return err
+	})
+
+### Tx.Undoable
 
 ```go
-func (tx *Tx) Via() core.Via
+func (tx *Tx) Undoable(ctx context.Context, keep time.Duration) (string, error)
 ```
 
-Via is how a handle's calls go inside the transaction, on its stream.
+Undoable has everything the transaction changes from here on be taken back for as long as keep says, by db.Undo with the id it gives: by any statement, a batch, a trigger or a cascade, in every table of rows. Asked twice in a transaction, it gives the same id, kept for the longer of the two.
+
+	var undo string
+	err := db.Tx(ctx, func(tx *sqldb.Tx) (err error) {
+		if undo, err = tx.Undoable(ctx, time.Hour); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "update tasks set status = 'done' where list = ?", 4)
+		return err
+	})
+
+## TxLog
+
+```go
+type TxLog[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxLog is what a log can do inside a transaction of its database too, from In: its appends and its deletes, which there commit with the rows or not at all. Every Log has them.
+
+### TxLog.Append
+
+```go
+func (l *TxLog[T]) Append(ctx context.Context, key any, value T) (int64, error)
+```
+
+Append appends value under key, text or an integer, and gives its number, the next after the key's newest. Appends made at once share a commit, and a number a transaction's rollback gives back is the next append's.
+
+### TxLog.AppendIfSeq
+
+```go
+func (l *TxLog[T]) AppendIfSeq(ctx context.Context, key any, value T, seq int64) (int64, error)
+```
+
+AppendIfSeq appends only while the key's newest entry is the one numbered seq, 0 for none yet: a Conflict when somebody was first.
+
+### TxLog.Delete
+
+```go
+func (l *TxLog[T]) Delete(ctx context.Context, key any) (bool, error)
+```
+
+Delete deletes every entry of a key and its state in one commit, and says whether it had any: for a page that is deleted, or a person who asks. A reader of the key, one that holds its newest entry too, is given a Reset with no State. The delete takes that number, and what is appended next goes on after it. The key's name and that number stay, so that no number is given twice.
+
+### TxLog.Name
+
+```go
+func (l *TxLog[T]) Name() string
+```
+
+Name is the log's name.
+
+## TxMirror
+
+```go
+type TxMirror[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxMirror is what a mirror can do inside a transaction of its database too, from In: its Replace takes the source's list of a scope and its Upsert a change of some rows, and each answers what was added, changed and gone. A row the list gives as it is held is not written at all. Every Mirror has them.
+
+### TxMirror.Diff
+
+```go
+func (m *TxMirror[T]) Diff(ctx context.Context, scope map[string]any, rows []T, options ...ReplaceOption) (Diff[T], error)
+```
+
+Diff is what Replace would change by now, and nothing is written: the same answer, its Tag among it. Show it to a person, and give its Tag back to Replace with IfSame. The list is one message of 64 MiB at most: past it, it fails with a limit, and a narrower scope is the way.
+
+	plan, err := prices.Diff(ctx, scope, list)
+	diff, err := prices.Replace(ctx, scope, list, sqldb.IfSame(plan.Tag)) // a conflict if it is another by now
+
+### TxMirror.Replace
+
+```go
+func (m *TxMirror[T]) Replace(ctx context.Context, scope map[string]any, rows []T, options ...ReplaceOption) (Diff[T], error)
+```
+
+Replace makes the scope, the rows whose columns hold its values, nil for the whole table, what rows lists: it adds what the table lacks, writes what changed, and deletes, or marks gone, what the list leaves out. A row outside the scope is invalid, and so is one whose key holds a null. Values compare as the table keeps them: 4 given to a text column is "4", and a key's text compares by its unique index's collation. A list, or an answer, past one message goes in the parts of a run, as Begin makes one, and writes in one commit all the same.
+
+### TxMirror.Upsert
+
+```go
+func (m *TxMirror[T]) Upsert(ctx context.Context, rows []T, options ...DeltaOption) (Diff[T], error)
+```
+
+Upsert writes what rows adds and changes, a delta of the source's, and marks gone the keys Gone names and no other row, all in one write.
+
+## UndoOption
+
+```go
+type UndoOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+UndoOption is an option of db.Undo.
+
+### IfUnchanged
+
+```go
+func IfUnchanged() UndoOption
+```
+
+IfUnchanged has an undo take back all of it or none: it fails Conflict, and changes nothing, when anything was changed since.
+
+## Undone
+
+```go
+type Undone struct {
+	// Undone is the rows that went back, in whole or in some of their columns.
+	Undone int64
+	// Skipped is what stayed, since somebody changed it after the transaction
+	// did.
+	Skipped []Skipped
+	// Redo takes this undo back in its turn, given to db.Undo; empty when it
+	// changed nothing, as the second undo of one id does.
+	Redo string
+}
+```
+
+Undone is what an undo took back.
 
 ## Unit
 
@@ -1085,5 +1947,67 @@ func Where(c Condition) UpsertOption
 ```
 
 Where is the condition the row that holds an upsert's key must meet, its owner's, so that an id from a request changes nothing of another's row.
+
+## VisibleTable
+
+```go
+type VisibleTable[T, W any] struct {
+	// contains filtered or unexported fields
+}
+```
+
+VisibleTable is a table some of whose rows only some may see, from sqldb.Visible. It has no calls of its own: For gives the table as somebody sees it, and Unscoped every row, so a query that forgot to say who asks does not compile.
+
+### Visible
+
+```go
+func Visible[T, W any](table *Table[T], rule func(who W) Condition) *VisibleTable[T, W]
+```
+
+Visible says which rows of a table somebody may see: a condition on the table's rows, written for who asks. Every query and write of the table that For gives keeps to it, and so does a join, an include and the history of that table. SQL written by hand is not rewritten.
+
+	pages := sqldb.Visible(sqldb.OpenTable[Page](db, "pages", sqldb.Deleted("deleted_at")),
+		func(who Viewer) sqldb.Condition {
+			if who.Editor {
+				return sqldb.SQL("1") // every row
+			}
+			return sqldb.SQL("opens_at is null or opens_at <= ?", time.Now().UnixMilli())
+		})
+	rows, err := pages.For(viewer).Where(sqldb.Eq{"book": book}).All(ctx)
+	all, err := pages.Unscoped().Count(ctx) // a job's, said out loud
+
+The rule names the table's columns plainly, or by the table's own name, pages.book, where a subquery of its own needs it. One that gives nothing, nil, an empty Eq or an empty text, is Invalid at every call, and never every row: a rule that shows every row is sqldb.SQL("1").
+
+### VisibleTable.For
+
+```go
+func (v *VisibleTable[T, W]) For(who W) *Table[T]
+```
+
+For is the table as who sees it. A row they may not see is not there: no query finds or counts it, and an Update, a Delete, a Restore, a Purge and an upsert's update leave it as it is. An Insert is not asked about: it changes no row that is there, and gives back the row it wrote, one who may not see among them. The rule is asked here, once, a time in it too: make a table for each request.
+
+### VisibleTable.In
+
+```go
+func (v *VisibleTable[T, W]) In(tx tinystore.InTx) *VisibleTable[T, W]
+```
+
+In is the table inside a transaction of its database, pages.In(tx), its rule with it: what Table's In is.
+
+### VisibleTable.Name
+
+```go
+func (v *VisibleTable[T, W]) Name() string
+```
+
+Name is the table's name.
+
+### VisibleTable.Unscoped
+
+```go
+func (v *VisibleTable[T, W]) Unscoped() *Table[T]
+```
+
+Unscoped is the table with every row, whoever may see it: a job's, an export's, an administrator's.
 
 <!-- Generated by `bun run reference` in web/ from sdk/go/sqldb/. Edit the doc comments there, not this file. -->

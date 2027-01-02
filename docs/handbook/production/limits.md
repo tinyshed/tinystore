@@ -22,30 +22,40 @@ of repeating them.
 
 ## SQL
 
-| What                               | Limit or default                                           |
-|------------------------------------|------------------------------------------------------------|
-| a transaction                      | 5 seconds                                                  |
-| rows `all` or `columns` holds      | the store's memory, inside a transaction too               |
-| one `each` read                    | 5 seconds of one snapshot, then `limit` naming `list`      |
-| an `each` ordered by a unique key  | a new snapshot every 5 seconds, after its last row         |
-| rows `each` holds                  | a few parts of about 1 MiB                                 |
-| writes in one shared commit        | 1,024, or 8 MiB                                            |
-| values of one statement            | 32,766: an `insert` or `upsert` list's rows times columns  |
-| readers                            | one per processor, 4 to 16, idle ones close after a minute |
-| a mirror's list, and its scope     | 100,000 rows each                                          |
-| statements compiled per connection | 128                                                        |
+| What                                 | Limit or default                                           |
+|--------------------------------------|------------------------------------------------------------|
+| a transaction                        | 5 seconds                                                  |
+| rows `all` or `columns` holds        | the store's memory, inside a transaction too               |
+| one `each` read                      | 5 seconds of one snapshot, then `limit` naming `list`      |
+| an `each` ordered by a unique key    | a new snapshot every 5 seconds, after its last row         |
+| rows `each` holds                    | a few parts of about 1 MiB                                 |
+| writes in one shared commit          | 1,024, or 8 MiB                                            |
+| values of one statement              | 32,766: an `insert` or `upsert` list's rows times columns  |
+| readers                              | one per processor, 4 to 16, idle ones close after a minute |
+| a mirror's list, and its scope       | 100,000 rows each                                          |
+| a live query after a commit          | runs 10 milliseconds later, once for the commits between   |
+| an undo's id                         | as long as `undoable` says; taken out within a minute      |
+| an undo and a preview                | the rows they change, of the store's memory                |
+| rows a live query's changes keep     | each row's key and 16 bytes, of the store's memory         |
+| an entry of a log                    | 1 MiB                                                      |
+| a page of a log's `list`             | 1,000 entries, and 1 MiB past the first                    |
+| what a log's `tail` holds            | its place, and one page while it is read                   |
+| a log's or a table's changes' `keep` | forever; removed within a minute, or a hundredth of `keep` |
+| statements compiled per connection   | 128                                                        |
 
 ## KV
 
-| What                               | Limit or default                            |
-|------------------------------------|---------------------------------------------|
-| a key, with its owners             | 1 KiB                                       |
-| a value                            | 1 MiB                                       |
-| a page of `list`                   | 1,000 keys, and 4 MiB of values             |
-| a quota                            | one to eight windows                        |
-| rate limits and counters in memory | 100,000 keys per name, written every second |
-| an idle key's renewal              | once a thirtieth of its span has passed     |
-| a `once` run's answer, kept        | 1 day unless `keep` says                    |
+| What                               | Limit or default                              |
+|------------------------------------|-----------------------------------------------|
+| a key, with its owners             | 1 KiB                                         |
+| a value                            | 1 MiB                                         |
+| a page of `list`                   | 1,000 keys, and 4 MiB of values               |
+| a raced `update` or transaction    | tried for 30 seconds, and 8 times at least    |
+| a quota                            | one to eight windows; a `charge` has no bound |
+| a rate limit's `pause`             | ends by the year 2262                         |
+| rate limits and counters in memory | 100,000 keys per name, written every second   |
+| an idle key's renewal              | once a thirtieth of its span has passed       |
+| a `once` run's answer, kept        | 1 day unless `keep` says                      |
 
 ## Jobs
 
@@ -56,11 +66,16 @@ of repeating them.
 | `timeout`                | 1 minute per run                                |
 | a lease                  | 30 seconds, renewed every 15 while a run lasts  |
 | `keep` of failed jobs    | 7 days                                          |
+| `keepDone` of done jobs  | 1 hour with a result, not kept without one      |
+| `runs` of a schedule     | not kept                                        |
 | waiting jobs             | 10,000,000 per queue, `maxWaiting`              |
 | an id, a group           | 1 to 1,024 bytes                                |
 | a value, a step's answer | 1 MiB of JSON                                   |
+| a result, an answer      | 1 MiB of JSON                                   |
+| an answer's name         | 1 to 256 bytes                                  |
+| `waitFor`                | no end, unless `timeout`                        |
 | progress                 | 4 KiB of JSON                                   |
-| a page                   | 1,000 jobs or 4 MiB                             |
+| a page                   | 1,000 jobs or runs, or 4 MiB                    |
 | `ahead`                  | exact to 10,000, then 10,000 and `aheadAtLeast` |
 
 ## Blobs
@@ -75,6 +90,11 @@ of repeating them.
 | a file kept as a row    | up to 16 KiB; larger ones are files of their own     |
 | a set's files together  | none, unless `maxSize`, which the set keeps          |
 | a folder of a set       | none, unless `maxFolderSize`, which the handle keeps |
+| builds of a set at once | none, unless `builds`, which the handle keeps        |
+| builds waiting          | none, unless `maxWaiting`; past it `limit` at once   |
+| a `getOrCreate`'s run   | holds its path for 10 minutes unless `timeout` says  |
+| a failed build          | not kept, unless `backoff`                           |
+| a file not kept         | in the store's memory until its last reader is done  |
 | files one write evicts  | 10,000                                               |
 | a use a read records    | once an hour, or a thirtieth of `idle`               |
 
@@ -123,6 +143,7 @@ of repeating them.
 | an aggregate's answer          | the store's memory; a page, 1 to 100,000 buckets           |
 | a metrics query's answer       | the store's memory; a page of a read, 1 to 100,000 samples |
 | earlier windows of a `compare` | 1,000                                                      |
+| the calls kept of a trace      | 7 days, 100 different ones, the rest summed by method      |
 
 ## Nodes
 
@@ -176,6 +197,9 @@ in Rust) carries three facts:
 
 They are fields of the error in Bun, Python and Go, and `error.fact("limit")`
 and its like in Rust.
+
+The error's `fix` says how to go on past the bound, as [Errors and their
+fixes](../../reference/errors.md#limits) lists for each one.
 
 Each SDK exports the same bounds, so a program can size its batches before
 it calls, and can tell which bound an error met without reading its
@@ -235,6 +259,7 @@ Each constant has the name below in its language's case:
 | `JOB_BYTES`          | `job bytes`          | 1 MiB     | a job's payload, result or step's answer, as JSON               |
 | `PROGRESS_BYTES`     | `progress bytes`     | 4 KiB     | a run's progress, as JSON                                       |
 | `MIRROR_ROWS`        | `mirror rows`        | 100,000   | the rows of a mirror's list, and the rows in its scope          |
+| `LOG_ENTRY_BYTES`    | `log entry bytes`    | 1 MiB     | an entry of a log, as JSON or as bytes                          |
 | `EVENT_BYTES`        | `event bytes`        | 256 KiB   | one event                                                       |
 | `APPEND_BYTES`       | `append bytes`       | 4 MiB     | the events of one append                                        |
 | `WHERE_VALUE_BYTES`  | `where value bytes`  | 4 KiB     | a value that a statement of a records `where` gives, as JSON    |

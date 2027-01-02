@@ -4,7 +4,8 @@
 //! `Failure`, the message a stream that failed ends with.
 
 use super::protocol::Failure;
-use crate::{Error, ErrorKind};
+use crate::reason::Reason;
+use crate::{Error, ErrorKind, reasons};
 
 impl Failure {
     pub(crate) fn invalid(message: impl Into<String>) -> Failure {
@@ -16,7 +17,7 @@ impl Failure {
     pub(crate) fn unimplemented(missing: impl Into<String>) -> Failure {
         let missing = missing.into();
         let message = format!("{missing}: not in tinystore {}", env!("CARGO_PKG_VERSION"));
-        Failure { code: "unimplemented".to_owned(), message, what: None }.naming("field", missing)
+        Failure::because(reasons::STORE_OLDER_SERVER, message).naming("field", missing)
     }
 
     pub(crate) fn internal(message: impl Into<String>) -> Failure {
@@ -29,6 +30,15 @@ impl Failure {
 
     pub(crate) fn permission(message: impl Into<String>) -> Failure {
         Failure { code: "permission".to_owned(), message: message.into(), what: None }
+    }
+
+    /// What a connection whose token only reads may not do.
+    pub(crate) fn read_only(message: impl Into<String>) -> Failure {
+        Failure::because(reasons::STORE_READ_ONLY, message)
+    }
+
+    pub(crate) fn because(reason: Reason, message: impl Into<String>) -> Failure {
+        Failure { code: reason.code.to_owned(), message: message.into(), what: None }.naming("reason", reason.name)
     }
 
     pub(crate) fn unavailable(message: impl Into<String>) -> Failure {
@@ -78,5 +88,22 @@ pub(crate) fn code_of(kind: ErrorKind) -> &'static str {
         ErrorKind::Lost => "lost",
         // The wire has no code of its own for a disk's error: the server's fault.
         ErrorKind::Io | ErrorKind::Internal => "internal",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // contract: ERR-08
+    #[test]
+    fn a_failure_carries_the_reason_as_a_fact_and_its_message_as_it_was() {
+        let failure = Failure::from(reasons::TX_BYPASSED.error("a write").within("sql app"));
+        assert_eq!((failure.code.as_str(), failure.message.as_str()), ("invalid", "sql app: a write: invalid"));
+        let what = failure.what.unwrap();
+        assert_eq!(what.len(), 1, "no fix goes over the wire: the server does not know the reader's language");
+        assert_eq!(what["reason"], "tx/bypassed");
+        let refused = Failure::read_only("a read connection writes nothing");
+        assert_eq!((refused.code.as_str(), &*refused.what.unwrap()["reason"]), ("permission", "store/read-only"));
     }
 }

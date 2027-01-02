@@ -5,6 +5,10 @@ method, a file an engine, and `connection.wire` and `server.wire` for what no
 engine owns. The codecs of every language and the test vectors are written
 from them, so a message is declared once, here.
 
+Beside them lie two catalogues, whose first lines say how they are written:
+`errors.catalogue`, the reasons an error may carry with a fix in each language,
+and `gone.catalogue`, the public names that left a release.
+
 This page is the whole language. The bytes a message becomes are
 [docs/wire.md](../docs/wire.md); why the protocol has its shape is
 [docs/wire.md](../docs/wire.md).

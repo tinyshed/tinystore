@@ -227,7 +227,7 @@ fn metrics_held(store: &Store) -> Vec<Holding> {
     let mut held = Vec::new();
     let mut list = metrics.names().limit(MOST_NAMES);
     while let Ok(page) = list.clone().page() {
-        held.extend(page.names.into_iter().map(|info| Holding {
+        held.extend(page.items.into_iter().map(|info| Holding {
             name: info.name,
             count: Some(info.series_count),
             kept: Some(Kept { keep: info.keep, oldest: info.retained_from, newest: info.newest }),
@@ -257,7 +257,7 @@ fn streams(store: &Store) -> Vec<String> {
 
 fn metrics(store: &Store) -> Vec<String> {
     let page = store.metrics().and_then(|metrics| metrics.names().limit(MOST_NAMES).page());
-    page.map(|page| page.names.into_iter().map(|info| info.name).collect()).unwrap_or_default()
+    page.map(|page| page.items.into_iter().map(|info| info.name).collect()).unwrap_or_default()
 }
 
 fn indexes(store: &Store) -> Vec<String> {

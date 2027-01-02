@@ -40,7 +40,9 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, overload
 
 from ._background import say_own
 from ._handles import open_call
+from ._race import Race
 from ._session import ConnectionLostError
+from ._threads import check_plain
 from ._time import moment, ms
 from ._wire.protocol import ConfigOpen, ConfigReset, ConfigUpdate, ConfigValue, Handle, methods
 from .errors import CallCancelledError, ConflictError, InvalidError, UnavailableError
@@ -49,9 +51,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from ._connection import Connection, Idempotence, Link
-
-_ATTEMPTS = 8
-"""The tries a change makes while other changes race it."""
 
 
 class _Missing:
@@ -834,25 +833,6 @@ class Config[T]:
         self._stopped = False
         self._following: asyncio.Task[None] | None = None
 
-    @classmethod
-    async def open(
-        cls,
-        link: Link,
-        name: str,
-        layers: Sequence[Any],
-        validate: Callable[[Any], object] | type | None,
-        strict: bool,
-    ) -> Config[T]:
-        """Opens a config from its list: the declaration first, then its layers in order."""
-        declared, opener = _opening(name, layers, strict)
-        config = cls(link, name, declared, opener, _checker_of(name, validate))
-        await link.run("read", config._handle_on)
-        if config._refused is not None:
-            raise config._refused
-        _say_unknown(name, config._unknown)
-        config._following = asyncio.ensure_future(config._follow())
-        return config
-
     @property
     def value(self) -> T:
         """The settings as they are now: a read of memory, so read it where it is used."""
@@ -866,11 +846,15 @@ class Config[T]:
     async def update(self, changes: Mapping[str, Any], *, if_version: int | None = None) -> None:
         """Changes live settings: kept in the store, over every layer until reset, seen by every handle.
 
-        The value they make passes validate first; all are kept or none. With
-        ``if_version``, one another change came before is ConflictError.
+        The value they make passes validate first; all are kept or none. When
+        another change came first it waits a moment and is made on the newer
+        settings; it is ConflictError only once others came first for 30
+        seconds. With ``if_version``, one another change came before is
+        ConflictError at once.
         """
         given = _json_of(changes, "a change")
-        for tries in range(1, _ATTEMPTS + 1):
+        race = Race()
+        while True:
             version = self._version if if_version is None else if_version
             if self._check is not None:
                 await self._check(self._declared.read(_merged(self._raw, given)))
@@ -881,9 +865,12 @@ class Config[T]:
             try:
                 await self._call("write", methods["config.update"], body)
                 return
-            except ConflictError:
-                if if_version is not None or tries == _ATTEMPTS:
+            except ConflictError as err:
+                if if_version is not None:
                     raise
+                if not await race.next_try():
+                    gave_up = "other changes came first each time it was tried, for 30 seconds"
+                    raise ConflictError(f"config {self.name}: {gave_up}", err.what) from err
                 await self._newer_than(version)
 
     async def reset(self, path: str = "") -> None:
@@ -911,7 +898,11 @@ class Config[T]:
         return Explained(list(self._lines), [*self._notes, *refused])
 
     def on_change(self, watcher: Callable[[T], None]) -> None:
-        """Calls watcher with the settings now and after every change, for what follows a config inside the SDK."""
+        """Calls watcher, a plain function, with the settings now and after every change.
+
+        It is for what follows a config inside the SDK, and an async one is InvalidError.
+        """
+        check_plain(watcher, f"config {self.name}: a watcher")
         self._watchers.add(watcher)
         watcher(self._value)
 
@@ -925,6 +916,14 @@ class Config[T]:
         if self._following is not None:
             with contextlib.suppress(BaseException):
                 await self._following
+
+    async def _begin(self) -> None:
+        """Opens the config on the store, which answers its values, and follows its changes."""
+        await self._link.run("read", self._handle_on)
+        if self._refused is not None:
+            raise self._refused
+        _say_unknown(self.name, self._unknown)
+        self._following = asyncio.ensure_future(self._follow())
 
     async def _call(self, idempotence: Idempotence, method: int, body: Callable[[int], bytes]) -> None:
         async def attempt(connection: Connection) -> None:
@@ -1034,6 +1033,16 @@ class Config[T]:
 
     async def __aexit__(self, *_: object) -> None:
         await self.stop()
+
+
+async def open_config(
+    link: Link, name: str, layers: Sequence[Any], validate: Callable[[Any], object] | type | None, strict: bool
+) -> Config[Any]:
+    """Opens a config from its list: the declaration first, then its layers in order."""
+    declared, opener = _opening(name, layers, strict)
+    config = Config[Any](link, name, declared, opener, _checker_of(name, validate))
+    await config._begin()  # pyright: ignore[reportPrivateUsage]
+    return config
 
 
 def _opening(name: str, layers: Sequence[Any], strict: bool) -> tuple[_Declared, bytes]:

@@ -162,9 +162,8 @@ impl Keyring {
     pub(crate) fn open(&self, place: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
         let id = sealed_with(sealed).ok_or_else(|| Error::corrupt("its value is not one the store sealed"))?;
         let Some(key) = self.keys().find(|key| key.id == id) else {
-            return Err(Error::invalid(format!(
-                "its value was sealed with the key {}, which the store does not hold, and it seals with {}: \
-                 give the store that key among its older encryption keys",
+            return Err(crate::reasons::STORE_ENCRYPTION_KEY.error(format!(
+                "its value was sealed with the key {}, which the store does not hold, and it seals with {}",
                 crate::text::hex(&id),
                 self.id()
             )));

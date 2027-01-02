@@ -119,8 +119,7 @@ func startSidecar(ctx context.Context, serve, log, path string, args []string, s
 // heldElsewhere is why a directory another process kept through the whole
 // wait does not open, and the way to share it.
 func heldElsewhere(serve, said string) error {
-	return Errorf(InUse, "another process holds %s, and no sidecar answered in %s: "+
-		"to share a directory between processes, open it without Embedded in each: %s",
+	return Mistake(ReasonStoreInUse, "another process holds %s, and no sidecar answered in %s: %s",
 		filepath.Dir(filepath.Dir(serve)), startTime, said)
 }
 
@@ -296,7 +295,7 @@ func refuseEmbedded(found *served, serve string) error {
 		return nil
 	}
 	found.connection.Close()
-	return Errorf(InUse, "a program holds %s inside its own process, pid %d, and lets the command line alone in: use the store in that program, or close it there first", filepath.Dir(filepath.Dir(serve)), found.embedded)
+	return Mistake(ReasonStoreInUse, "a program holds %s inside its own process, pid %d, and lets the command line alone in", filepath.Dir(filepath.Dir(serve)), found.embedded)
 }
 
 // reachServe is the sidecar SERVE names once its proof checks, whether SERVE
@@ -351,11 +350,13 @@ const (
 	Parts Field = iota
 	// Now is the store's time as a statement's first ?.
 	Now
+	// Track is what a client's tables declare: the version columns and the histories.
+	Track
 )
 
 // addedIn is the release that added each field: a server before it refuses
 // the field as unimplemented.
-var addedIn = map[Field]string{Parts: "0.11.0", Now: "0.13.1"}
+var addedIn = map[Field]string{Parts: "0.11.0", Now: "0.13.1", Track: "0.16.0"}
 
 // knows says whether a server of this release knows a field; one that is no
 // release, a development copy's, does.

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"tinyshed.org/tinystore"
+	"tinyshed.org/tinystore/internal/core"
 	"tinyshed.org/tinystore/internal/temp"
 )
 
@@ -35,4 +36,25 @@ func Open(t testing.TB, opts ...tinystore.Option) *tinystore.Store {
 		}
 	})
 	return store
+}
+
+// Call is one call a store got.
+type Call = core.Call
+
+// Calls is the calls a store got, in the order they were made.
+type Calls = core.Calls
+
+// RecordCalls runs work and gives every call the store got meanwhile, of
+// whichever goroutine made it, in the order they were made, and work's error,
+// so that a test can say how many a request may make:
+//
+//	calls, err := tinystoretest.RecordCalls(store, func() error { return get(app, "/documents") })
+//	if len(calls) > 10 {
+//		t.Fatal(calls.Summary())
+//	}
+//
+// It counts what the program asked of the store and not what the SDK does for
+// itself: the open of a handle, a logger's write, a lock's renewal.
+func RecordCalls(store *tinystore.Store, work func() error) (Calls, error) {
+	return core.Record(core.HomeIn(store).Store.Link, work)
 }

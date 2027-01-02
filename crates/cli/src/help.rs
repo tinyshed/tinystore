@@ -153,7 +153,7 @@ pub(crate) const JOBS_LIST: Command = Command {
     takes: "[dir] list <queue> [prefix]",
     does: "a queue's jobs, with their state",
     flags: &[
-        flag("--state", "<state>", "scheduled, waiting, running, done or failed alone"),
+        flag("--state", "<state>", "scheduled, waiting, running, blocked, unknown, done or failed alone"),
         flag("--limit", "<count>", "the jobs a page holds, 100 when not given, 1000 at most"),
         flag("--after", "<next>", "the page after this one, as the end of the last one says"),
         flag("--database", "<db>", "a queue the program opened from this database, kept in sql/<db>.db"),
@@ -171,7 +171,7 @@ pub(crate) const JOBS_COUNTS: Command = Command {
     does: "how many jobs a queue holds in each state",
     flags: &[flag("--database", "<db>", "a queue the program opened from this database, kept in sql/<db>.db"), JSON],
     examples: &["tinystore jobs ./data counts emails"],
-    more: "It reads beside the program or server that holds the directory, every state from one snapshot:            scheduled is due later, waiting is due and not running yet, running is in a handler's hands, and failed            waits for the queue's keep. A job done has left the queue and is not counted.",
+    more: "It reads beside the program or server that holds the directory, every state from one snapshot:            scheduled is due later, waiting is due and not running yet, running is in a handler's hands, failed            waits for the queue's keep, blocked waits for an answer, and unknown ended without one and waits to be            settled. A job done has left the queue and is not counted.",
 };
 
 pub(crate) const JOBS_CANCEL: Command = Command {
@@ -304,9 +304,14 @@ pub(crate) const SQL: Command = Command {
     name: "sql",
     takes: "[dir] <db> \"<query>\"",
     does: "a query's rows; reads only unless --write",
-    flags: &[flag("--write", "", "let the statement write, here or through the server that holds the directory"), JSON],
+    flags: &[
+        flag("--write", "", "let the statement write, here or through the server that holds the directory"),
+        flag("--preview", "", "say every row the statement would change, and write nothing"),
+        JSON,
+    ],
     examples: &[
         "tinystore sql ./data app \"select count(*) from users\"",
+        "tinystore sql ./data app \"delete from users where id = 7\" --preview",
         "tinystore sql ./data app \"delete from users where id = 7\" --write",
     ],
     more: "Without --write it reads beside the program or server that holds the directory. With it, a store no one \
@@ -464,7 +469,7 @@ pub(crate) const MCP: Command = Command {
         "claude mcp add tinystore -- tinystore mcp ./data --write kv_set,jobs_add",
     ],
     more: "The Model Context Protocol on stdin and stdout. Its tools that read: status, logs, kv_get, kv_list, \
-           jobs_list, alerts_list, sql_query and search_list. Those that write, a tool an operation, only as --write names them: \
+           jobs_list, alerts_list, sql_query, sql_preview and search_list. Those that write, a tool an operation, only as --write names them: \
            kv_set, kv_delete, jobs_add, jobs_cancel, files_put, files_delete, events_append, channels_publish, \
            config_update, config_reset and sql_exec. Each is marked as writing, and as destructive where it removes \
            or replaces something, so that the agent's host asks for each; they write through the server that holds \
@@ -531,26 +536,99 @@ pub(crate) const WITNESS: Command = Command {
 pub(crate) const MIGRATE: Command = Command {
     name: "migrate",
     takes: "<dir> <db> <migrations>",
-    does: "apply a database's migration files",
-    flags: &[flag(
-        "--redo-drafts",
-        "",
-        "take the database back to its copy from before its drafts, losing what was written since, and apply them again",
-    )],
-    examples: &["tinystore migrate ./data app ./migrations", "tinystore migrate ./data app ./migrations --redo-drafts"],
+    does: "apply a database's migration files, or take them back",
+    flags: &[
+        flag("--copies", "<n>", "keep a copy from before the migrations that shipped, and of those the newest n"),
+        flag(
+            "--take-back",
+            "",
+            "take the database back to the newest copy from before a migration, losing what was written since",
+        ),
+        flag("--yes", "", "with --take-back, take it back without asking"),
+        flag(
+            "--redo-drafts",
+            "",
+            "take the database back to its copy from before its drafts, losing what was written since, and apply them again",
+        ),
+        JSON,
+    ],
+    examples: &[
+        "tinystore migrate ./data app ./migrations",
+        "tinystore migrate ./data app --take-back",
+        "tinystore migrate ./data app ./migrations --redo-drafts",
+    ],
     more: "It applies the files the database has not applied, those that shipped in one transaction and the drafts, \
-           named NNNN_name.draft.sql, in another once the database is copied, and refuses one that applied an \
-           edited, renamed or missing file. A draft edited since it was applied is applied again with --redo-drafts. \
-           No program may hold the directory meanwhile.",
+           named NNNN_name.draft.sql, in another once the database is copied, says how long each took, and refuses one \
+           that applied an edited, renamed or missing file. --take-back needs a copy that an open with migrationCopies, \
+           or --copies, kept: it says what is lost and asks, and takes no migrations. A draft edited since it was \
+           applied is applied again with --redo-drafts. No program may hold the directory meanwhile.",
+};
+
+pub(crate) const REHEARSE: Command = Command {
+    name: "rehearse",
+    takes: "<zip|dir> <db> <migrations>",
+    does: "what a database's new migrations would do, tried on a copy",
+    flags: &[
+        flag("--max", "<span>", "exit 1 when they hold the database's writer longer, as 5s"),
+        flag("--no-loss", "", "exit 1 when a row loses a value that is not null"),
+        JSON,
+    ],
+    examples: &[
+        "tinystore rehearse backup.zip app ./migrations",
+        "tinystore rehearse ./data app ./migrations --max 5s --no-loss",
+    ],
+    more: "It copies the database out of a backup, or out of a store while a program writes it, into the system's \
+           temporary folder, runs the migrations the database has not applied, and removes the copy: neither the \
+           backup nor the store is written. For each statement it says its time, the rows that lose a value and what \
+           the file grows by, and for all of them whether the version before could open the database after. It exits 1 \
+           when a migration fails, or a rule given as a flag is broken. The copy and the work on it take up to three \
+           times the database's size there; TMPDIR, or TEMP on Windows, names another folder.",
 };
 
 pub(crate) const SCHEMA: Command = Command {
     name: "schema",
     takes: "<dir> [db]",
-    does: "a database's tables, columns and indexes",
+    does: "a database's tables, columns, indexes and logs",
     flags: &[JSON],
     examples: &["tinystore schema ./data app", "tinystore schema ./data"],
     more: "Without a database it lists the store's databases.",
+};
+
+pub(crate) const TYPES: Command = Command {
+    name: "types",
+    takes: "<migrations>",
+    does: "a row type of each table, and a program's statements checked against them",
+    flags: &[
+        flag("--out", "<file>", "write the types to this file, in the language of its extension"),
+        flag("--for", "<language>", "ts, py, go or rs, where --out does not say"),
+        flag("--import", "<module>", "where the types that `-- json: Settings` names are, as ./model.ts"),
+        flag("--check", "<path>", "check the statements of the source under this path, and write nothing"),
+        flag("--json", "", "with --check, one JSON document, for scripts"),
+    ],
+    examples: &[
+        "tinystore types ./migrations --out app.gen.ts",
+        "tinystore types ./migrations --for py",
+        "tinystore types ./migrations --check src",
+    ],
+    more: "It opens no store: the migrations, drafts too, run on an empty database in memory. A comment beside a \
+           column says what SQLite cannot: -- bool, -- time, -- json, or -- json: Settings. --check compiles each \
+           statement it finds in TypeScript, Python, Go and Rust, compares the type its rows read into by name and \
+           by null, and exits 1 on a finding; a statement put together as the program runs is counted and not \
+           checked. Give --check more than once for several paths, and several folders of migrations for a program \
+           of several databases.",
+};
+
+pub(crate) const AGENTS: Command = Command {
+    name: "agents",
+    takes: "[project]",
+    does: "tell a project's AGENTS.md where the installed package's skill is",
+    flags: &[flag("--check", "", "write nothing, and exit 1 when AGENTS.md does not say it as it is now")],
+    examples: &["tinystore agents", "tinystore agents ./api", "tinystore agents --check"],
+    more: "The package of each language carries a skill, a page that tells an AI agent how to write code with this \
+           version of TinyStore. The command looks for the package in node_modules, in the Python environment, and by \
+           go.mod and Cargo.lock, from the project's directory up to its repository's. It writes the skill's path \
+           between two marker lines of AGENTS.md, and makes the file when there is none. Nothing outside the markers \
+           changes, and no other command does this by itself. Run it again after an upgrade.",
 };
 
 const WHERE: Flag =
@@ -828,7 +906,7 @@ pub(crate) const METRICS_INGEST: Command = Command {
 /// What each word a command takes stands for, as `help --json` and the
 /// site's explain say it: every `<word>` and `[word]` of a command's `takes`
 /// is here, and nothing else.
-pub(crate) const WORDS: [(&str, &str); 37] = [
+pub(crate) const WORDS: [(&str, &str); 38] = [
     ("<bucket>", "a kv bucket's name"),
     ("<channel>", "a channel's name"),
     ("<command>", "the command to run, with its own arguments"),
@@ -866,6 +944,7 @@ pub(crate) const WORDS: [(&str, &str); 37] = [
     ("[name]", "the event's name; without one, each line of stdin is an event"),
     ("[path]", "a setting or a group; every change when left out"),
     ("[prefix]", "only the names, ids or paths that start with it"),
+    ("[project]", "the directory of a program's source; the current one when left out"),
 ];
 
 /// The commands by what a person does with them.
@@ -920,7 +999,7 @@ pub(crate) const GROUPS: [(&str, &[&Command]); 5] = [
     ),
     ("Run", &[&SERVE, &STOP, &BACKUP, &RESTORE, &VERIFY, &MCP, &TOKEN, &LOCK_HOLD, &COMPLETION]),
     ("Nodes", &[&NODE_STATUS, &NODE_PROMOTE, &NODE_DEMOTE, &WITNESS]),
-    ("Develop", &[&MIGRATE, &SCHEMA]),
+    ("Develop", &[&MIGRATE, &REHEARSE, &SCHEMA, &TYPES, &AGENTS]),
 ];
 
 /// Every command by its name, for `help <command>` and a misspelt one.

@@ -12,7 +12,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from .errors import InvalidError
+from .errors import InvalidError, mistake
 
 Duration = timedelta | str
 """A length of time: a timedelta, or its text, such as ``"30d"``, ``"1h30m"``, ``"15m"``, ``"1s"`` and ``"250ms"``."""
@@ -30,7 +30,7 @@ def ms(d: Duration, of: str = "a duration") -> int:
         text = d.strip()
         parts = _SPELLED.fullmatch(text)
         if parts is None or not text:
-            raise InvalidError(f"{of} {d!r}: write it as 30d, 1h30m, 15m, 1s or 250ms")
+            raise mistake("option/duration", f"{of} {d!r}: no span with its unit")
         total = sum(int(n) * _UNITS[unit] for n, unit in zip(parts.groups(), _UNITS, strict=True) if n is not None)
         if total >= 1 << 63:
             raise InvalidError(f"{of} {d!r}: past what 64 bits of milliseconds hold")
@@ -39,7 +39,7 @@ def ms(d: Duration, of: str = "a duration") -> int:
         if d < timedelta(0):
             raise InvalidError(f"{of} of {d}, before nothing")
         return d // timedelta(milliseconds=1)
-    raise InvalidError(f"{of} {d!r}: a span is a timedelta or its text, such as '30s', never a bare number")
+    raise mistake("option/duration", f"{of} {d!r}: a span is a timedelta or its text, never a bare number")
 
 
 def spelled(milliseconds: int) -> str:

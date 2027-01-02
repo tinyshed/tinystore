@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -476,8 +477,8 @@ func TestAReaderJoinsTwoDatabasesByTheirNamesAndWritesToNeither(t *testing.T) {
 		if titles := ways.Must(sqldb.All[string](ctx, both, statement, 7)); !slices.Equal(titles, []string{"Algebra", "Physics"}) {
 			t.Fatalf("titles %v", titles)
 		}
-		if columns := ways.Must(sqldb.Describe(ctx, both, statement)); !slices.Equal(columns, []sqldb.Column{{Name: "title", Type: "TEXT"}}) {
-			t.Fatalf("columns %+v", columns)
+		if columns := ways.Must(sqldb.Describe(ctx, both, statement)); !slices.Equal(shown(columns), []string{"title TEXT true university.courses.title"}) {
+			t.Fatalf("columns %v", shown(columns))
 		}
 		type titles struct{ Title []string }
 		if columns := ways.Must(sqldb.Columns[titles](ctx, both, statement, 8)); !slices.Equal(columns.Title, []string{"Algebra"}) {
@@ -504,22 +505,42 @@ func TestAReaderJoinsTwoDatabasesByTheirNamesAndWritesToNeither(t *testing.T) {
 	})
 }
 
-// contract: SQL-16
+// shown is each column as a line: its name, its type, whether null, and its
+// table's own column.
+func shown(columns []sqldb.Column) []string {
+	lines := make([]string, len(columns))
+	for i, column := range columns {
+		nullable := "unsaid"
+		if column.Nullable != nil {
+			nullable = strconv.FormatBool(*column.Nullable)
+		}
+		lines[i] = fmt.Sprintf("%s %s %s %s.%s", column.Name, column.Type, nullable, column.Table, column.Column)
+	}
+	return lines
+}
+
+// contract: SQL-16, SQL-38
 func TestDescribeNamesTheColumnsOfAStatementThatAnswersNoRowInItsOrder(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
 		ctx := context.Background()
 		db := app(t, store)
 		statement := `select title, id, length(title) as size from notes where author_id = ?`
-		columns := ways.Must(sqldb.Describe(ctx, db, statement))
-		want := []sqldb.Column{{Name: "title", Type: "TEXT"}, {Name: "id", Type: "TEXT"}, {Name: "size"}}
+		columns := shown(ways.Must(sqldb.Describe(ctx, db, statement)))
+		want := []string{"title TEXT false notes.title", "id TEXT false notes.id", "size  false ."}
 		if !slices.Equal(columns, want) {
-			t.Fatalf("columns %+v, want %+v", columns, want)
+			t.Fatalf("columns %q, want %q", columns, want)
+		}
+		joined := `select n.title as heading, max(n.id) as last, ? as given from notes n`
+		if columns := shown(ways.Must(sqldb.Describe(ctx, db, joined))); !slices.Equal(columns, []string{
+			"heading TEXT true notes.title", "last  true .", "given  unsaid .",
+		}) {
+			t.Fatalf("over no rows, columns %q", columns)
 		}
 		if rows := ways.Must(sqldb.All[map[string]any](ctx, db, statement, 7)); len(rows) != 0 {
 			t.Fatalf("rows %v", rows)
 		}
-		if again := ways.Must(sqldb.Describe(ctx, db, statement, 7)); !slices.Equal(again, want) {
-			t.Fatalf("with its value, columns %+v", again)
+		if again := shown(ways.Must(sqldb.Describe(ctx, db, statement, 7))); !slices.Equal(again, want) {
+			t.Fatalf("with its value, columns %q", again)
 		}
 		_, err := sqldb.Describe(ctx, db, `delete from notes returning id`)
 		is(t, err, tinystore.ErrInvalid)
@@ -555,7 +576,7 @@ func TestAMirrorAnswersWhatWasAddedChangedAndGoneAndItsGuardWritesNothing(t *tes
 			t.Fatalf("first %+v", first)
 		}
 		diff := ways.Must(works.Replace(ctx, scope, []Work{work("a", grade(4), "Essay (v2)"), work("b", grade(5), "Quiz"), work("d", nil, "Exam")}))
-		if len(diff.Added) != 1 || diff.Added[0].ID != "d" || len(diff.Gone) != 1 || diff.Gone[0].ID != "c" || diff.Same != 1 {
+		if len(diff.Added) != 1 || diff.Added[0].After.ID != "d" || len(diff.Gone) != 1 || diff.Gone[0].ID != "c" || diff.Same != 1 {
 			t.Fatalf("diff %+v", diff)
 		}
 		if len(diff.Changed) != 1 || diff.Changed[0].Before.Grade != nil || *diff.Changed[0].After.Grade != 5 {
@@ -576,6 +597,112 @@ func TestAMirrorAnswersWhatWasAddedChangedAndGoneAndItsGuardWritesNothing(t *tes
 		is(t, err, tinystore.ErrInvalid)
 		if !strings.Contains(err.Error(), `sql app: mirror works: row (course_id 1, id "a")`) {
 			t.Fatalf("outside the scope: %v", err)
+		}
+	})
+}
+
+type Price struct {
+	Shop  int64
+	Sku   string
+	Price int64
+}
+
+// prices is a mirror whose shop 1 holds a, b and c.
+func prices(t *testing.T, db *sqldb.DB) *sqldb.Mirror[Price] {
+	t.Helper()
+	ctx := context.Background()
+	ways.Must(db.Exec(ctx, `create table prices (shop integer, sku text, price integer, gone_at integer, primary key (shop, sku))`))
+	mirror := sqldb.OpenMirror[Price](db, "prices", sqldb.MirrorOptions{Key: []string{"shop", "sku"}, Gone: "gone_at"})
+	ways.Must(mirror.Replace(ctx, map[string]any{"shop": 1}, []Price{{1, "a", 10}, {1, "b", 10}, {1, "c", 10}}))
+	return mirror
+}
+
+// contract: SQL-51
+func TestADiffWritesNothingAndIfSameWritesTheDifferenceItShowedOrNone(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := app(t, store)
+		mirror, scope := prices(t, db), map[string]any{"shop": 1}
+		ways.Must(mirror.Replace(ctx, scope, []Price{{1, "a", 10}, {1, "b", 10}})) // c is marked gone
+		list := []Price{{1, "a", 11}, {1, "c", 12}, {1, "d", 10}}
+		plan := ways.Must(mirror.Diff(ctx, scope, list))
+		if len(plan.Added) != 2 || plan.Added[0].Before != nil || plan.Added[1].Before == nil || *plan.Added[1].Before != (Price{1, "c", 10}) {
+			t.Fatalf("added %+v", plan.Added)
+		}
+		if len(plan.Changed) != 1 || len(plan.Gone) != 1 || !ways.Must(mirror.Diff(ctx, scope, nil, sqldb.MinKept(0.5))).Suspect {
+			t.Fatalf("plan %+v", plan)
+		}
+		most := func() int64 { return ways.Must(sqldb.Scalar[int64](ctx, db, `select max(price) from prices`)) }
+		ways.Must(db.Exec(ctx, `update prices set price = 9 where sku = 'b'`))
+		_, err := mirror.Replace(ctx, scope, list, sqldb.IfSame(plan.Tag))
+		is(t, err, tinystore.ErrConflict)
+		if most() != 10 {
+			t.Fatal("a diff, or a conflict, wrote")
+		}
+		tag := ways.Must(mirror.Diff(ctx, scope, list)).Tag
+		if done := ways.Must(mirror.Replace(ctx, scope, list, sqldb.IfSame(tag))); done.Tag != tag || most() != 12 {
+			t.Fatalf("done %+v", done)
+		}
+	})
+}
+
+// contract: SQL-52
+func TestAnUpsertMarksTheKeysItIsGivenGoneInTheSameWrite(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		mirror := prices(t, app(t, store))
+		diff := ways.Must(mirror.Upsert(ctx, []Price{{1, "a", 11}}, sqldb.Gone([]map[string]any{{"shop": 1, "sku": "b"}}), sqldb.Gone([][]any{{1, "c"}, {1, "never"}})))
+		if len(diff.Changed) != 1 || len(diff.Gone) != 2 || diff.Gone[1].Sku != "c" {
+			t.Fatalf("diff %+v", diff)
+		}
+		_, err := mirror.Upsert(ctx, []Price{{1, "a", 10}}, sqldb.Gone([]Price{{1, "a", 10}}))
+		is(t, err, tinystore.ErrInvalid)
+		_, err = mirror.Upsert(ctx, nil, sqldb.Gone([]map[string]any{{"shop": 1}}))
+		if err == nil || !strings.Contains(err.Error(), `gone key 1: it carries no column "sku" of the key`) {
+			t.Fatalf("a key that lacks a column: %v", err)
+		}
+	})
+}
+
+// contract: SQL-50
+func TestAMirrorInATransactionCommitsWithItsRowsWhateverItsListWeighs(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		db := app(t, store)
+		mirror, scope := prices(t, db), map[string]any{"shop": 1}
+		live := func() int64 {
+			return ways.Must(sqldb.Scalar[int64](ctx, db, `select count(*) from prices where gone_at is null`))
+		}
+		stop := errors.New("stop")
+		err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+			ways.Must(mirror.In(tx).Replace(ctx, scope, nil))
+			return stop
+		})
+		if !errors.Is(err, stop) || live() != 3 {
+			t.Fatalf("rolled back: %v, %d live", err, live())
+		}
+		many := make([]Price, 20_000) // ~4 MB, past one DATA
+		for n := range many {
+			many[n] = Price{1, fmt.Sprintf("%d:%s", n, strings.Repeat("x", 160)), 10}
+		}
+		ways.Must(0, db.Tx(ctx, func(tx *sqldb.Tx) error {
+			in := mirror.In(tx)
+			plan, err := in.Diff(ctx, scope, many)
+			if err != nil {
+				return err
+			}
+			diff, err := in.Replace(ctx, scope, many, sqldb.IfSame(plan.Tag))
+			if err != nil {
+				return err
+			}
+			if len(diff.Added) != 20_000 || len(diff.Gone) != 3 {
+				return fmt.Errorf("%d added, %d gone", len(diff.Added), len(diff.Gone))
+			}
+			_, err = in.Upsert(ctx, nil, sqldb.Gone(many[1:]))
+			return err
+		}))
+		if live() != 1 {
+			t.Fatalf("%d live", live())
 		}
 	})
 }
@@ -608,7 +735,7 @@ func TestAReplacePastOneMessageGoesInPartsAndARunWritesOnlyAtItsCommit(t *testin
 		count := func() int64 { return ways.Must(sqldb.Scalar[int64](ctx, db, `select count(*) from items`)) }
 
 		first := ways.Must(items.Replace(ctx, scope, rows)) // ~4 MB, past one 2 MiB message
-		if len(first.Added) != 20_000 || len(first.Gone) != 0 || first.Added[19_999] != item(19_999) {
+		if len(first.Added) != 20_000 || len(first.Gone) != 0 || first.Added[19_999].After != item(19_999) {
 			t.Fatalf("first: %d added, %d gone", len(first.Added), len(first.Gone))
 		}
 		again := ways.Must(items.Replace(ctx, scope, rows[1:]))
@@ -624,7 +751,7 @@ func TestAReplacePastOneMessageGoesInPartsAndARunWritesOnlyAtItsCommit(t *testin
 			t.Fatalf("a part wrote the table: %d rows", n)
 		}
 		diff := ways.Must(run.Commit(ctx))
-		if len(diff.Added) != 1 || diff.Added[0] != item(0) {
+		if len(diff.Added) != 1 || diff.Added[0].After != item(0) {
 			t.Fatalf("added %v", diff.Added)
 		}
 		if len(diff.Changed) != 1 || diff.Changed[0].Before != item(2) || diff.Changed[0].After != item(2, "renamed") {
@@ -752,8 +879,8 @@ func TestAPageReadsAfterTheLastRowOfTheOneBeforeAndOnlyItsOwnQuery(t *testing.T)
 		second := ways.Must(newest.List(ctx, sqldb.Limit(2), sqldb.After(first.Next)))
 		third := ways.Must(newest.List(ctx, sqldb.Limit(2), sqldb.After(second.Next)))
 		var ids []string
-		for _, page := range []sqldb.Page[Note]{first, second, third} {
-			for _, row := range page.Rows {
+		for _, page := range []tinystore.Page[Note]{first, second, third} {
+			for _, row := range page.Items {
 				ids = append(ids, row.ID)
 			}
 		}
@@ -783,7 +910,7 @@ func TestPagesReadOnPastANullAndAnInfinityInTheirOrder(t *testing.T) {
 			var after []sqldb.ListOption
 			for {
 				page := ways.Must(query.List(ctx, append(after, sqldb.Limit(2))...))
-				for _, row := range page.Rows {
+				for _, row := range page.Items {
 					ids = append(ids, fmt.Sprint(row.ID))
 				}
 				if page.Next == "" {
@@ -833,7 +960,7 @@ func TestPagesByAnOrderRowsShareGiveEveryRowOnceAndAUniqueOrderSkipsNonePastARow
 			opts := []sqldb.ListOption{sqldb.Limit(limit)}
 			for pages := 1; ; pages++ {
 				page := ways.Must(query.List(ctx, opts...))
-				read = append(read, ids(page.Rows)...)
+				read = append(read, ids(page.Items)...)
 				if page.Next == "" {
 					return read, pages
 				}
@@ -860,7 +987,7 @@ func TestPagesByAnOrderRowsShareGiveEveryRowOnceAndAUniqueOrderSkipsNonePastARow
 		first := ways.Must(byID.List(ctx, sqldb.Limit(2)))
 		ways.Must(db.Exec(ctx, "delete from orders where id = 2"))
 		second := ways.Must(byID.List(ctx, sqldb.Limit(2), sqldb.After(first.Next)))
-		if got := ids(second.Rows); !slices.Equal(got, []int64{3, 4}) {
+		if got := ids(second.Items); !slices.Equal(got, []int64{3, 4}) {
 			t.Fatalf("second page %v, want [3 4]", got)
 		}
 	})
@@ -1014,7 +1141,7 @@ func TestABucketAndAQueueOpenedFromTheDatabaseCommitWithItsRows(t *testing.T) {
 			}
 			return late.In(tx).Set(ctx, "k", 1)
 		})
-		if !errors.Is(err, tinystore.ErrInvalid) || !strings.Contains(err.Error(), "open it before db.Tx") {
+		if !errors.Is(err, tinystore.ErrInvalid) || !strings.Contains(err.Error(), "(reason tx/new-handle)") {
 			t.Fatalf("a bucket made after the transaction began is refused: %v", err)
 		}
 	})
@@ -1062,8 +1189,8 @@ func TestAStreamOpenedThroughTheDatabaseAppendsWithItsTransactionAndItsBatchOrNe
 		inRecords := ways.Must(records.OpenEvents(store, "notes-audit"))
 		streamed := func() []string {
 			page := ways.Must(inRecords.List(ctx, records.Query{}))
-			ids := make([]string, len(page.Events))
-			for i, event := range page.Events {
+			ids := make([]string, len(page.Items))
+			for i, event := range page.Items {
 				ids[i] = event.ID
 			}
 			return ids
@@ -1288,7 +1415,7 @@ func TestEveryCallOfAHandleWithADeletedColumnPassesTheMarkedRowsByUnlessAsked(t 
 		if got := titles(ways.Must(byID.All(ctx))); !slices.Equal(got, []string{"a", "c"}) {
 			t.Fatalf("all %v", got)
 		}
-		if page := ways.Must(byID.List(ctx, sqldb.Limit(10))); !slices.Equal(titles(page.Rows), []string{"a", "c"}) {
+		if page := ways.Must(byID.List(ctx, sqldb.Limit(10))); !slices.Equal(titles(page.Items), []string{"a", "c"}) {
 			t.Fatalf("list %+v", page)
 		}
 		var walked []Task
@@ -1616,11 +1743,8 @@ func TestEveryEditOfAHandleKeepsTheRowAsItWasAsTheTableReadsOneAndWhen(t *testin
 		if err := db.Batch(ctx, sqldb.SQL(`update tasks set title = 'in a batch' where id = 1`)); err != nil {
 			t.Fatal(err)
 		}
-		if kept := ways.Must(tasks.History(ctx, 1)); len(kept) != 5 {
-			t.Fatalf("a statement by hand kept %q", versions(kept))
-		}
-		ways.Must(one.Update(ctx, sqldb.Set{"title": "v6"}))
-		wantVersions(t, ways.Must(tasks.History(ctx, 1))[:1], "5 in a batch")
+		ways.Must(one.Update(ctx, sqldb.Set{"title": "v8"}))
+		wantVersions(t, ways.Must(tasks.History(ctx, 1))[:2], "7 in a batch", "6 by hand")
 	})
 }
 
@@ -1827,4 +1951,16 @@ func TestAHistoryMergesOneAuthorsEditsWithinItsSpanOnTheStoresClock(t *testing.T
 			}
 		})
 	}
+}
+
+// contract: ERR-08
+func TestAMigrationNamedByItsNumberAloneSaysHowOneIsNamed(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		_, err := sqldb.Open(context.Background(), store, "named", sqldb.MigrationFiles(map[string]string{"0001": "create table notes (id text)"}))
+		var refused *tinystore.Error
+		if !errors.As(err, &refused) || !errors.Is(err, tinystore.ErrInvalid) || refused.Reason != "sql/migration-name" ||
+			!strings.Contains(refused.Fix, `sqldb.MigrationFiles(map[string]string{"0001_notes.sql": "create table …"})`) {
+			t.Fatalf("a migration named 0001: %v", err)
+		}
+	})
 }

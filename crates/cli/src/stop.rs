@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, failed, wrong};
 use crate::{client, help};
 
 /// How long `stop` waits for the server to let go: as long as a closing
@@ -24,7 +24,7 @@ fn stop(asked: Asked) -> Done {
         return Err(wrong(format!("one directory, not {} too", rest.join(" "))));
     }
     let started = Instant::now();
-    let Some(found) = client::found(&dir).map_err(failed)? else {
+    let Some(found) = client::found(&dir).map_err(Refused::from)? else {
         return Err(failed(format!("no server serves {}: it has no server/SERVE", dir.display())));
     };
     if found.embedded {
@@ -34,7 +34,7 @@ fn stop(asked: Asked) -> Done {
     let connection = found
         .connect()
         .map_err(|why| failed(format!("server/SERVE names a server that does not answer, pid {}: {why}", found.pid)))?;
-    connection.stop().map_err(failed)?;
+    connection.stop().map_err(Refused::from)?;
     if !let_go(&dir) {
         return Err(failed(format!(
             "the server agreed to stop but still holds {} after {} s",

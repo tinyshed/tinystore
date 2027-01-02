@@ -428,7 +428,7 @@ fn a_condition_keeps_to_the_values_a_statement_of_a_database_of_this_connection_
     let mut client = Client::open(dir.path());
     let teachers = "create table teachers (id integer primary key) strict";
     let migrations = Some(vec![SqlMigration { name: "0001_teachers.sql".to_owned(), sql: teachers.to_owned() }]);
-    let open_app = SqlOpen { name: "app".to_owned(), migrations, durability: None, backup: None };
+    let open_app = SqlOpen { name: "app".to_owned(), migrations, ..SqlOpen::default() };
     let database = client.call::<Handle>(method::SQL_OPEN, &open_app).unwrap().handle;
     let insert = SqlStatement {
         handle: database,

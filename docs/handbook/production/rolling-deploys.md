@@ -132,6 +132,32 @@ because the call would start another sidecar there.
   database](../../guides/sql/migrations.md#several-programs-one-database) says
   which changes are safe.
 
+## When you have to go back
+
+A deploy that you can undo needs a database that the previous version can
+open. Decide that before the deploy, because afterwards it's too late:
+
+1. Run [`tinystore rehearse`](../../guides/cli/rehearse.md) on last night's
+   backup. Its last line says whether the version before can open the database
+   after the new migrations.
+2. If it says yes, the new migrations are
+   [additive](../../guides/sql/migrations.md#a-migration-the-version-before-can-live-with).
+   Start the previous version, and it opens with a warning. Nothing is lost.
+3. If it says no, set
+   [`migrationCopies`](../../guides/sql/migrations.md#go-back-after-a-deploy)
+   in the new version. To go back, stop your app and the sidecar, take the
+   database back, and start the previous version:
+
+```sh
+tinystore stop /data
+tinystore migrate /data app --take-back   # says what is lost since the copy, and asks
+```
+
+Going back to a copy loses every write since the migration. So when you can,
+split the change in two deploys. First add what is new, in an additive
+migration. Drop what is old in a later deploy, when you no longer need to go
+back.
+
 ## The first deploy after `embedded`
 
 If the old copy opens the store with `embedded`, it holds the directory inside

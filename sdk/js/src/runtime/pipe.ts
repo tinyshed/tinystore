@@ -6,7 +6,7 @@
 
 import { dlopen, FFIType, JSCallback, type Library, type Pointer, ptr } from 'bun:ffi'
 
-import { ClosedError } from '../errors.ts'
+import { mistake } from '../errors.ts'
 import type { Transport } from '../runtime.ts'
 import { bodyLength, headerSize } from '../wire/frame.ts'
 import { openFailure, turning } from './shared.ts'
@@ -93,7 +93,7 @@ export function openPipe(
 			clearInterval(sleeps)
 			lib.symbols.tinystore_close(closing)
 			wake.close()
-			events.end(new ClosedError('the store closed'))
+			events.end(mistake('store/closed', 'the store closed'))
 		},
 	}
 }

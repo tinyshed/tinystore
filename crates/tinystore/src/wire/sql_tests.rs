@@ -7,8 +7,8 @@ use crate::wire::codec::{Cell, Message};
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
     Empty, Handle, Hello, SqlAdd, SqlBatch, SqlBatched, SqlBegin, SqlColumn, SqlColumns, SqlDescribed,
-    SqlDescribedColumn, SqlDiff, SqlDone, SqlMigration, SqlMirror, SqlOpen, SqlOrder, SqlQuery, SqlReader, SqlRows,
-    SqlRun, SqlStatement, SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
+    SqlDescribedColumn, SqlDiff, SqlDone, SqlMigration, SqlMirror, SqlMirrorPart, SqlOpen, SqlOrder, SqlQuery,
+    SqlReader, SqlRows, SqlRun, SqlStatement, SqlText, SqlTxAnswer, SqlTxCall, SqlTxOpen, method,
 };
 
 const NOTES: &str =
@@ -20,6 +20,7 @@ fn open(client: &mut Client) -> u64 {
         migrations: Some(vec![SqlMigration { name: "0001_notes.sql".to_owned(), sql: NOTES.to_owned() }]),
         durability: None,
         backup: None,
+        ..SqlOpen::default()
     };
     client.call::<Handle>(method::SQL_OPEN, &open).unwrap().handle
 }
@@ -377,7 +378,7 @@ fn each_ordered_by_its_key_reads_on_past_its_snapshot_and_without_one_fails_limi
 
 /// Opens a transaction on `handle`, its stream open both ways.
 fn begin(client: &mut Client, handle: u64) -> u32 {
-    let stream = client.open_stream(method::SQL_TX, &SqlTxOpen { handle });
+    let stream = client.open_stream(method::SQL_TX, &SqlTxOpen { handle, preview: false });
     let started = client.next_on(stream);
     assert_eq!((started.kind, started.flags), (Kind::Response, 0), "the transaction stays open");
     stream
@@ -462,7 +463,7 @@ fn a_transactions_call_gives_its_credit_back_once_it_is_answered() {
     // one transaction holds the writer, so that the next waits its turn, its call queued
     let holding = begin(&mut client, handle);
     call(&mut client, holding, "insert into notes (id, title) values ('held', 'a')", Vec::new(), "exec");
-    let waiting = client.open_stream(method::SQL_TX, &SqlTxOpen { handle });
+    let waiting = client.open_stream(method::SQL_TX, &SqlTxOpen { handle, preview: false });
     let insert = SqlTxCall {
         text: "insert into notes (id, title) values ('waited', 'b')".to_owned(),
         want: "exec".to_owned(),
@@ -590,7 +591,7 @@ fn a_read_in_a_transaction_past_one_answer_is_refused_to_a_client_that_reads_one
 /// every call sent before any answer comes, as a client with many in flight
 /// sends them.
 fn insert_in_tx(client: &mut Client, handle: u64, id: &str) -> u32 {
-    let stream = client.open_stream(method::SQL_TX, &SqlTxOpen { handle });
+    let stream = client.open_stream(method::SQL_TX, &SqlTxOpen { handle, preview: false });
     let insert = SqlTxCall {
         text: "insert into notes (id, title) values (?, 'waited')".to_owned(),
         values: vec![text(id)],
@@ -617,7 +618,7 @@ fn committed(client: &mut Client, stream: u32) {
 /// A call a worker answers, while transactions wait for the writer: the
 /// database opened again, which writes nothing.
 fn open_again(client: &mut Client) {
-    let again = SqlOpen { name: "app".to_owned(), migrations: None, durability: None, backup: None };
+    let again = SqlOpen { name: "app".to_owned(), ..SqlOpen::default() };
     client.call::<Handle>(method::SQL_OPEN, &again).expect("a call on a worker is answered");
 }
 
@@ -977,6 +978,7 @@ fn a_client_says_how_far_a_databases_commits_go_and_one_open_keeps_what_it_has()
         migrations: None,
         durability: Some(word.to_owned()),
         backup: None,
+        ..SqlOpen::default()
     };
     client.call::<Handle>(method::SQL_OPEN, &asking("os")).unwrap();
     client.call::<Handle>(method::SQL_OPEN, &asking("os")).unwrap();
@@ -984,8 +986,7 @@ fn a_client_says_how_far_a_databases_commits_go_and_one_open_keeps_what_it_has()
     let other = client.call::<Handle>(method::SQL_OPEN, &asking("full")).unwrap_err();
     assert_eq!(other.code, "invalid");
     assert_eq!(other.message, "sql fast: open with durability os, and asked for full: invalid");
-    let unknown =
-        SqlOpen { name: "other".to_owned(), migrations: None, durability: Some("fast".to_owned()), backup: None };
+    let unknown = SqlOpen { name: "other".to_owned(), durability: Some("fast".to_owned()), ..SqlOpen::default() };
     let refused = client.call::<Handle>(method::SQL_OPEN, &unknown).unwrap_err();
     assert_eq!(refused.message, "sql other: durability \"fast\": it is full or os: invalid");
 }
@@ -999,16 +1000,29 @@ fn describe_names_a_statements_columns_without_its_rows_and_a_read_connection_as
     open(&mut owner);
     let mut reader = Client::admitted(&store, crate::pipe::Capability::Read);
     let read = open(&mut reader);
-    let column = |name: &str, declared: Option<&str>| SqlDescribedColumn {
+    let of_notes = |name: &str, declared: &str, nullable: Option<bool>| SqlDescribedColumn {
         name: name.to_owned(),
-        declared: declared.map(str::to_owned),
+        declared: Some(declared.to_owned()),
+        nullable,
+        table: Some("notes".to_owned()),
+        column: Some(name.to_owned()),
     };
     let asked =
         |text: &str| SqlStatement { handle: read, text: text.to_owned(), values: Vec::new(), now: None, history: None };
     let described: SqlDescribed = reader
         .call(method::SQL_DESCRIBE, &asked("select done, upper(title) as shout, id from notes where id = ?"))
         .unwrap();
-    assert_eq!(described.columns, [column("done", Some("INTEGER")), column("shout", None), column("id", Some("TEXT"))]);
+    let shout = SqlDescribedColumn {
+        name: "shout".to_owned(),
+        declared: None,
+        nullable: Some(false),
+        table: None,
+        column: None,
+    };
+    assert_eq!(
+        described.columns,
+        [of_notes("done", "INTEGER", Some(false)), shout, of_notes("id", "TEXT", Some(false))],
+    );
 
     let copy = dir.path().join("copy.db");
     for text in ["delete from notes returning id".to_owned(), format!("vacuum into '{}'", copy.display())] {
@@ -1034,7 +1048,7 @@ fn a_reader_of_several_databases_answers_a_read_connections_queries_and_takes_no
     for capability in [crate::pipe::Capability::Read, crate::pipe::Capability::Data] {
         let mut client = Client::admitted(&store, capability);
         let mut opened = |name: &str| {
-            let asked = SqlOpen { name: name.to_owned(), migrations: None, durability: None, backup: None };
+            let asked = SqlOpen { name: name.to_owned(), ..SqlOpen::default() };
             client.call::<Handle>(method::SQL_OPEN, &asked).unwrap().handle
         };
         let databases = vec![opened("lms"), opened("university")];
@@ -1089,7 +1103,7 @@ fn a_mirror_answers_what_it_added_changed_and_dropped_and_refuses_what_cannot_be
         scope_values: Some(vec![Cell::Int(1)]),
         rows: SqlRows { columns: vec!["course_id".to_owned(), "id".to_owned(), "grade".to_owned()], rows },
         min_kept: None,
-        gone_unit: None,
+        ..SqlMirror::default()
     };
     let first: SqlDiff = client.call(method::SQL_MIRROR, &asked(vec![row("a", 4.0), row("b", 3.0)])).unwrap();
     assert_eq!((first.added.len(), first.same), (2, 0));
@@ -1182,6 +1196,103 @@ fn begin_run(client: &mut Client, handle: u64) -> u64 {
 fn items(from: usize, to: usize, name: &str) -> SqlRows {
     let rows = (from..to).map(|n| vec![text(&format!("a:{n}")), text(name)]).collect();
     SqlRows { columns: vec!["id".to_owned(), "name".to_owned()], rows }
+}
+
+fn mirror_of_items(handle: u64, rows: SqlRows) -> SqlMirror {
+    SqlMirror {
+        handle,
+        table: "items".to_owned(),
+        key: vec!["id".to_owned()],
+        mode: "replace".to_owned(),
+        rows,
+        ..SqlMirror::default()
+    }
+}
+
+// contract: SQL-51
+#[test]
+fn a_mirrors_difference_is_read_by_a_read_connection_and_its_tag_holds_a_replace_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(dir.path(), crate::Options::default()).unwrap();
+    let mut client = Client::admitted(&store, crate::pipe::Capability::Data);
+    let handle = open(&mut client);
+    exec(&mut client, handle, "create table items (id text primary key, name text, gone_at integer)", vec![]);
+    let marked = |asked: SqlMirror| SqlMirror { gone: Some("gone_at".to_owned()), ..asked };
+    let all = marked(mirror_of_items(handle, items(0, 3, "cup")));
+    client.call::<SqlDiff>(method::SQL_MIRROR, &all).unwrap();
+    let keys = SqlMirror { mode: "upsert".to_owned(), gone_keys: Some(vec![vec![text("a:0")]]), ..all.clone() };
+    let both = client.call::<SqlDiff>(method::SQL_MIRROR, &keys).unwrap_err();
+    assert!(both.message.contains("row (id \"a:0\"): given among the rows, and among the gone"), "{}", both.message);
+    let gone: SqlDiff =
+        client.call(method::SQL_MIRROR, &SqlMirror { rows: SqlRows::default(), ..keys.clone() }).unwrap();
+    assert_eq!(gone.gone.len(), 1);
+
+    let mut reader = Client::admitted(&store, crate::pipe::Capability::Read);
+    let asked = SqlMirror { handle: open(&mut reader), rows: items(0, 2, "mug"), ..all.clone() };
+    let plan: SqlDiff = reader.call(method::SQL_MIRROR_DIFF, &asked).unwrap();
+    assert_eq!((plan.added.len(), plan.returned), (1, vec![vec![text("a:0"), text("cup")]]), "a:0 as it was");
+    assert_eq!((plan.after.len(), plan.gone.len()), (1, 1));
+    let replace = SqlMirror { handle, if_same: Some(plan.tag.clone()), ..asked };
+    assert_eq!(client.call::<SqlDiff>(method::SQL_MIRROR, &replace).unwrap().tag, plan.tag);
+    let again = client.call::<SqlDiff>(method::SQL_MIRROR, &replace).unwrap_err();
+    assert_eq!(again.code, "conflict", "{}", again.message);
+    let refused = client.call::<SqlDiff>(method::SQL_MIRROR_DIFF, &keys).unwrap_err();
+    assert_eq!(refused.message, "mirror items: a difference of mode \"upsert\": it is of a replace");
+}
+
+/// Sends a call of a transaction and joins its answers, as many as say more.
+fn answers_of(client: &mut Client, stream: u32, called: u16, body: Vec<u8>) -> Vec<SqlTxAnswer> {
+    let call = SqlTxCall {
+        want: "call".to_owned(),
+        method: Some(u64::from(called)),
+        body: Some(body),
+        ..SqlTxCall::default()
+    };
+    client.write(Frame::new(Kind::Data, stream, call.encode()));
+    let mut answers = vec![SqlTxAnswer::decode(&client.next_on(stream).body).unwrap()];
+    while answers.last().unwrap().more {
+        answers.push(SqlTxAnswer::decode(&client.next_on(stream).body).unwrap());
+    }
+    answers
+}
+
+// contract: SQL-50
+#[test]
+fn a_mirror_in_a_transaction_takes_its_list_in_parts_and_answers_in_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::connect(dir.path());
+    client.greet(Hello { protocol: 1, stream_credit: Some(64 << 10), ..Hello::default() }).unwrap();
+    let handle = open(&mut client);
+    exec(&mut client, handle, "create table items (id text primary key, name text not null)", vec![]);
+    let name = "x".repeat(100);
+    let part = |parts, from, to| SqlMirrorPart { parts, rows: items(from, to, &name), gone_keys: vec![] }.encode();
+    let take = |parts| SqlMirror { parts: Some(parts), ..mirror_of_items(0, SqlRows::default()) }.encode();
+
+    let stream = begin(&mut client, handle);
+    for from in (0..400).step_by(100) {
+        let kept = answers_of(&mut client, stream, method::SQL_MIRROR_PART, part(1, from, from + 100));
+        assert!(kept[0].failure.is_none(), "{:?}", kept[0].failure);
+    }
+    let answers = answers_of(&mut client, stream, method::SQL_MIRROR, take(1));
+    assert!(answers.len() > 1, "the difference does not fit one answer");
+    let diffs: Vec<SqlDiff> = answers.iter().map(|a| SqlDiff::decode(a.body.as_ref().unwrap()).unwrap()).collect();
+    assert_eq!(diffs.iter().map(|diff| diff.added.len()).sum::<usize>(), 400);
+    assert!(!diffs.last().unwrap().tag.is_empty());
+
+    // a part that fails ends its list: no call replaces the scope by the rest of it
+    let other = SqlRows { columns: vec!["id".to_owned()], rows: vec![vec![text("z")]] };
+    answers_of(&mut client, stream, method::SQL_MIRROR_PART, part(2, 0, 1));
+    let odd = SqlMirrorPart { parts: 2, rows: other, gone_keys: vec![] }.encode();
+    assert!(answers_of(&mut client, stream, method::SQL_MIRROR_PART, odd)[0].failure.is_some());
+    for (called, body) in
+        [(method::SQL_MIRROR_PART, part(2, 1, 2)), (method::SQL_MIRROR, take(2)), (method::SQL_MIRROR, take(1))]
+    {
+        let failure = answers_of(&mut client, stream, called, body).remove(0).failure.unwrap();
+        assert!(failure.message.starts_with("no parts wait under"), "{}", failure.message);
+    }
+    end(&mut client, stream, true);
+    let count = query(&mut client, handle, "select count(*) from items", "scalar").rows[0][0].clone();
+    assert_eq!(count, Cell::Int(400));
 }
 
 // contract: SQL-26
@@ -1296,8 +1407,7 @@ fn a_read_connection_queries_on_a_reader_and_changes_nothing() {
     assert!(!copy.exists() && !other.exists(), "no file was made");
 
     // a file's durability is its writers', which the first open fixes
-    let durable =
-        SqlOpen { name: "later".to_owned(), migrations: None, durability: Some("os".to_owned()), backup: None };
+    let durable = SqlOpen { name: "later".to_owned(), durability: Some("os".to_owned()), ..SqlOpen::default() };
     let refused = reader.call::<Handle>(method::SQL_OPEN, &durable).unwrap_err();
     assert_eq!(refused.code, "permission", "{}", refused.message);
 }

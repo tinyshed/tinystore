@@ -81,8 +81,15 @@ const (
 	MethodJobsGather = 0x0211
 	// An alert's handle takes jobs.work, jobs.cancel and jobs.runNow as a
 	// schedule's does.
-	MethodJobsAlertOpen    = 0x0212
-	MethodJobsAlertGet     = 0x0213
+	MethodJobsAlertOpen = 0x0212
+	MethodJobsAlertGet  = 0x0213
+	// A run that waits for an answer, and the answer given to its job: changed is
+	// whether this answer is the one the job gets. A job that is gone is not_found.
+	MethodJobsAwait  = 0x0220
+	MethodJobsAnswer = 0x0221
+	// Settles a job in the state unknown: changed is whether it was.
+	MethodJobsSettle       = 0x0222
+	MethodJobsRuns         = 0x0223
 	MethodKvBucketOpen     = 0x0101
 	MethodKvGet            = 0x0102
 	MethodKvHas            = 0x0103
@@ -106,11 +113,22 @@ const (
 	MethodKvPeek           = 0x0123
 	MethodKvReset          = 0x0124
 	MethodKvRefund         = 0x0125
-	MethodKvOnceOpen       = 0x0130
-	MethodKvOnceRun        = 0x0131
-	MethodKvOnceGet        = 0x0132
-	MethodKvOnceDelete     = 0x0133
-	MethodKvTx             = 0x0140
+	// Lets no request of a rate limit's key through until expiresAt, or for ttl
+	// from now; on disk as it answers. A shorter pause changes nothing.
+	MethodKvPause = 0x0126
+	// Counts n uses in every window of a quota's key, past their limits too, and
+	// answers how the key stands after it.
+	MethodKvCharge     = 0x0127
+	MethodKvOnceOpen   = 0x0130
+	MethodKvOnceRun    = 0x0131
+	MethodKvOnceGet    = 0x0132
+	MethodKvOnceDelete = 0x0133
+	// Inside a transaction of the database that keeps the answers, as get and
+	// delete are too: the answer kept, or not found, and the run is the client's
+	// until the transaction ends.
+	MethodKvOnceClaim = 0x0135
+	MethodKvOnceKeep  = 0x0136
+	MethodKvTx        = 0x0140
 	// Answers once the key is held, or held past the wait, `in_use`; a CANCEL
 	// takes the ask out of its line.
 	MethodLocksHold = 0x0901
@@ -179,21 +197,60 @@ const (
 	MethodSearchSearchMany = 0x0b0a
 	// Stops the server as its closing does: the streams running finish, every
 	// connection is told GOAWAY, and a sidecar gives back SERVE and its directory.
-	MethodServerStop  = 0x0001
-	MethodServerClock = 0x0002
-	MethodSqlOpen     = 0x0301
-	MethodSqlQuery    = 0x0302
-	MethodSqlExec     = 0x0303
-	MethodSqlBatch    = 0x0304
-	MethodSqlTx       = 0x0305
-	MethodSqlColumns  = 0x0306
-	MethodSqlDescribe = 0x0307
-	MethodSqlMirror   = 0x0308
-	MethodSqlBegin    = 0x0309
-	MethodSqlAdd      = 0x030a
-	MethodSqlCommit   = 0x030b
-	MethodSqlDrop     = 0x030c
-	MethodSqlReader   = 0x030d
+	MethodServerStop     = 0x0001
+	MethodServerClock    = 0x0002
+	MethodSqlOpen        = 0x0301
+	MethodSqlQuery       = 0x0302
+	MethodSqlExec        = 0x0303
+	MethodSqlBatch       = 0x0304
+	MethodSqlTx          = 0x0305
+	MethodSqlColumns     = 0x0306
+	MethodSqlDescribe    = 0x0307
+	MethodSqlMirror      = 0x0308
+	MethodSqlBegin       = 0x0309
+	MethodSqlAdd         = 0x030a
+	MethodSqlCommit      = 0x030b
+	MethodSqlDrop        = 0x030c
+	MethodSqlReader      = 0x030d
+	MethodSqlLiveRead    = 0x0320
+	MethodSqlLiveCurrent = 0x0321
+	// One change after another, as commits make them, until the client cancels or
+	// the store closes. The next is computed only once the client gave back the
+	// credit the last one took: a client gives a change's last part back when its
+	// program asks for the next, so that a slow one is sent fewer and larger.
+	MethodSqlLiveChanges = 0x0322
+	// Inside a transaction alone, as a call of sql.TxCall: a conflict when the
+	// answer is another, and the transaction stays as it was.
+	MethodSqlLiveExpect = 0x0323
+	MethodSqlLogOpen    = 0x0330
+	MethodSqlLogAppend  = 0x0331
+	MethodSqlLogList    = 0x0332
+	// The entries after a number and then each as its commit makes it, until the
+	// client cancels or the store closes. The next page is read only once the
+	// client gave back the credit the last one took.
+	MethodSqlLogTail       = 0x0333
+	MethodSqlLogCompact    = 0x0334
+	MethodSqlLogDrop       = 0x0335
+	MethodSqlTableFollow   = 0x0336
+	MethodSqlTableChanges  = 0x0337
+	MethodSqlTableTail     = 0x0338
+	MethodSqlTableUnfollow = 0x0339
+	MethodSqlLogDelete     = 0x033a
+	// Inside a transaction alone, as a call of sql.TxCall.
+	MethodSqlUndoable = 0x0340
+	MethodSqlUndo     = 0x0341
+	// Inside a transaction opened with preview alone, as a call of sql.TxCall:
+	// every row changed so far, in as many answers as they take.
+	MethodSqlPreview = 0x0342
+	MethodSqlTrack   = 0x0343
+	// What a replace would change, nothing written: its difference in parts, each
+	// within the client's credit. Inside a transaction, a call of sql.TxCall too.
+	MethodSqlMirrorDiff = 0x0350
+	// Inside a transaction alone, as a call of sql.TxCall.
+	MethodSqlMirrorPart = 0x0351
+	MethodSqlFork       = 0x0360
+	// Removes a fork at once: every handle of it is closed from then on.
+	MethodSqlForkDrop = 0x0361
 )
 
 // methodNames is every method by its name in the schema.
@@ -256,6 +313,10 @@ var methodNames = []struct {
 	{"jobs.gather", MethodJobsGather},
 	{"jobs.alert.open", MethodJobsAlertOpen},
 	{"jobs.alert.get", MethodJobsAlertGet},
+	{"jobs.await", MethodJobsAwait},
+	{"jobs.answer", MethodJobsAnswer},
+	{"jobs.settle", MethodJobsSettle},
+	{"jobs.runs", MethodJobsRuns},
 	{"kv.bucket.open", MethodKvBucketOpen},
 	{"kv.get", MethodKvGet},
 	{"kv.has", MethodKvHas},
@@ -279,10 +340,14 @@ var methodNames = []struct {
 	{"kv.peek", MethodKvPeek},
 	{"kv.reset", MethodKvReset},
 	{"kv.refund", MethodKvRefund},
+	{"kv.pause", MethodKvPause},
+	{"kv.charge", MethodKvCharge},
 	{"kv.once.open", MethodKvOnceOpen},
 	{"kv.once.run", MethodKvOnceRun},
 	{"kv.once.get", MethodKvOnceGet},
 	{"kv.once.delete", MethodKvOnceDelete},
+	{"kv.once.claim", MethodKvOnceClaim},
+	{"kv.once.keep", MethodKvOnceKeep},
 	{"kv.tx", MethodKvTx},
 	{"locks.hold", MethodLocksHold},
 	{"locks.renew", MethodLocksRenew},
@@ -350,6 +415,29 @@ var methodNames = []struct {
 	{"sql.commit", MethodSqlCommit},
 	{"sql.drop", MethodSqlDrop},
 	{"sql.reader", MethodSqlReader},
+	{"sql.live.read", MethodSqlLiveRead},
+	{"sql.live.current", MethodSqlLiveCurrent},
+	{"sql.live.changes", MethodSqlLiveChanges},
+	{"sql.live.expect", MethodSqlLiveExpect},
+	{"sql.log.open", MethodSqlLogOpen},
+	{"sql.log.append", MethodSqlLogAppend},
+	{"sql.log.list", MethodSqlLogList},
+	{"sql.log.tail", MethodSqlLogTail},
+	{"sql.log.compact", MethodSqlLogCompact},
+	{"sql.log.drop", MethodSqlLogDrop},
+	{"sql.table.follow", MethodSqlTableFollow},
+	{"sql.table.changes", MethodSqlTableChanges},
+	{"sql.table.tail", MethodSqlTableTail},
+	{"sql.table.unfollow", MethodSqlTableUnfollow},
+	{"sql.log.delete", MethodSqlLogDelete},
+	{"sql.undoable", MethodSqlUndoable},
+	{"sql.undo", MethodSqlUndo},
+	{"sql.preview", MethodSqlPreview},
+	{"sql.track", MethodSqlTrack},
+	{"sql.mirror.diff", MethodSqlMirrorDiff},
+	{"sql.mirror.part", MethodSqlMirrorPart},
+	{"sql.fork", MethodSqlFork},
+	{"sql.fork.drop", MethodSqlForkDrop},
 }
 
 // Methods is every method by its name in the schema.
@@ -373,6 +461,8 @@ func NewMessage(name string) Message {
 		return &BackupWritten{}
 	case "blobs.Open":
 		return &BlobsOpen{}
+	case "blobs.Builds":
+		return &BlobsBuilds{}
 	case "blobs.S3":
 		return &BlobsS3{}
 	case "blobs.At":
@@ -525,6 +615,20 @@ func NewMessage(name string) Message {
 		return &JobsStep{}
 	case "jobs.Kept":
 		return &JobsKept{}
+	case "jobs.Await":
+		return &JobsAwait{}
+	case "jobs.Awaited":
+		return &JobsAwaited{}
+	case "jobs.AnswerTo":
+		return &JobsAnswerTo{}
+	case "jobs.Settle":
+		return &JobsSettle{}
+	case "jobs.Runs":
+		return &JobsRuns{}
+	case "jobs.PastRun":
+		return &JobsPastRun{}
+	case "jobs.RunsPage":
+		return &JobsRunsPage{}
 	case "jobs.Op":
 		return &JobsOp{}
 	case "jobs.Tx":
@@ -567,6 +671,8 @@ func NewMessage(name string) Message {
 		return &KvOnceOpen{}
 	case "kv.Answer":
 		return &KvAnswer{}
+	case "kv.Kept":
+		return &KvKept{}
 	case "kv.Check":
 		return &KvCheck{}
 	case "kv.Op":
@@ -853,8 +959,456 @@ func NewMessage(name string) Message {
 		return &SqlAdd{}
 	case "sql.Run":
 		return &SqlRun{}
+	case "sql.Live":
+		return &SqlLive{}
+	case "sql.Seen":
+		return &SqlSeen{}
+	case "sql.Current":
+		return &SqlCurrent{}
+	case "sql.Changes":
+		return &SqlChanges{}
+	case "sql.Change":
+		return &SqlChange{}
+	case "sql.Expect":
+		return &SqlExpect{}
+	case "sql.LogOpen":
+		return &SqlLogOpen{}
+	case "sql.LogAppend":
+		return &SqlLogAppend{}
+	case "sql.LogAppended":
+		return &SqlLogAppended{}
+	case "sql.LogRead":
+		return &SqlLogRead{}
+	case "sql.LogEntry":
+		return &SqlLogEntry{}
+	case "sql.LogReset":
+		return &SqlLogReset{}
+	case "sql.LogPage":
+		return &SqlLogPage{}
+	case "sql.LogCompact":
+		return &SqlLogCompact{}
+	case "sql.LogDelete":
+		return &SqlLogDelete{}
+	case "sql.LogDrop":
+		return &SqlLogDrop{}
+	case "sql.Dropped":
+		return &SqlDropped{}
+	case "sql.TableFollow":
+		return &SqlTableFollow{}
+	case "sql.TableRead":
+		return &SqlTableRead{}
+	case "sql.TableChange":
+		return &SqlTableChange{}
+	case "sql.TableChanges":
+		return &SqlTableChanges{}
+	case "sql.TableUnfollow":
+		return &SqlTableUnfollow{}
+	case "sql.Undoable":
+		return &SqlUndoable{}
+	case "sql.UndoId":
+		return &SqlUndoId{}
+	case "sql.Undo":
+		return &SqlUndo{}
+	case "sql.Skipped":
+		return &SqlSkipped{}
+	case "sql.Undone":
+		return &SqlUndone{}
+	case "sql.RowChange":
+		return &SqlRowChange{}
+	case "sql.RowChanges":
+		return &SqlRowChanges{}
+	case "sql.Track":
+		return &SqlTrack{}
+	case "sql.Tracked":
+		return &SqlTracked{}
+	case "sql.MirrorPart":
+		return &SqlMirrorPart{}
+	case "sql.Fork":
+		return &SqlFork{}
+	case "sql.DropFork":
+		return &SqlDropFork{}
 	}
 	return nil
+}
+
+// Declared is a method as the schema declares it: its name, the message that
+// asks it and the one the server sends back, by their names, its stream's
+// shape, call, download, handover or exchange, and whether it may change what
+// a client wrote.
+type Declared struct {
+	Name    string
+	Request string
+	Answer  string
+	Shape   string
+	Writes  bool
+}
+
+// Declaration is a method by its number as the schema declares it, false for
+// a number the schema does not have.
+func Declaration(method uint16) (Declared, bool) {
+	switch method {
+	case MethodBackupWrite:
+		return Declared{"backup.write", "backup.Write", "backup.Piece", "download", true}, true
+	case MethodBlobsOpen:
+		return Declared{"blobs.open", "blobs.Open", "Handle", "call", false}, true
+	case MethodBlobsPut:
+		return Declared{"blobs.put", "blobs.Write", "blobs.Written", "call", true}, true
+	case MethodBlobsUpload:
+		return Declared{"blobs.upload", "blobs.Write", "blobs.Written", "exchange", true}, true
+	case MethodBlobsGet:
+		return Declared{"blobs.get", "blobs.At", "blobs.Got", "call", false}, true
+	case MethodBlobsHead:
+		return Declared{"blobs.head", "blobs.At", "blobs.Head", "call", false}, true
+	case MethodBlobsDelete:
+		return Declared{"blobs.delete", "blobs.Delete", "Empty", "call", true}, true
+	case MethodBlobsCopy:
+		return Declared{"blobs.copy", "blobs.Move", "blobs.Info", "call", true}, true
+	case MethodBlobsRename:
+		return Declared{"blobs.rename", "blobs.Move", "blobs.Info", "call", true}, true
+	case MethodBlobsExpire:
+		return Declared{"blobs.expire", "blobs.Expire", "blobs.Found", "call", true}, true
+	case MethodBlobsList:
+		return Declared{"blobs.list", "blobs.List", "blobs.Page", "call", false}, true
+	case MethodBlobsUsage:
+		return Declared{"blobs.usage", "blobs.Folder", "blobs.Usage", "call", false}, true
+	case MethodBlobsClear:
+		return Declared{"blobs.clear", "blobs.Folder", "Empty", "call", true}, true
+	case MethodBlobsRead:
+		return Declared{"blobs.read", "blobs.Read", "blobs.Piece", "download", false}, true
+	case MethodBlobsDirectory:
+		return Declared{"blobs.directory", "blobs.Directory", "Handle", "call", false}, true
+	case MethodBlobsScan:
+		return Declared{"blobs.scan", "blobs.Folder", "blobs.Scanned", "call", true}, true
+	case MethodBlobsChanges:
+		return Declared{"blobs.changes", "blobs.Since", "blobs.Changes", "call", false}, true
+	case MethodBlobsForget:
+		return Declared{"blobs.forget", "blobs.Folder", "Empty", "call", true}, true
+	case MethodBlobsGetOrCreate:
+		return Declared{"blobs.getOrCreate", "blobs.Claim", "blobs.Filled", "handover", true}, true
+	case MethodBlobsSetMaxSize:
+		return Declared{"blobs.setMaxSize", "blobs.SetMaxSize", "Empty", "call", true}, true
+	case MethodBlobsTrim:
+		return Declared{"blobs.trim", "blobs.Trim", "blobs.Trimmed", "call", true}, true
+	case MethodBlobsReserve:
+		return Declared{"blobs.reserve", "blobs.Reserve", "blobs.Slot", "call", true}, true
+	case MethodBlobsSlot:
+		return Declared{"blobs.slot", "blobs.At", "blobs.SlotFound", "call", false}, true
+	case MethodBlobsCommit:
+		return Declared{"blobs.commit", "blobs.SlotAt", "blobs.Info", "call", true}, true
+	case MethodBlobsCancel:
+		return Declared{"blobs.cancel", "blobs.SlotAt", "Empty", "call", true}, true
+	case MethodBlobsLink:
+		return Declared{"blobs.link", "blobs.Link", "blobs.Linked", "call", false}, true
+	case MethodBlobsSlotLink:
+		return Declared{"blobs.slotLink", "blobs.SlotAt", "blobs.Linked", "call", true}, true
+	case MethodBlobsCheck:
+		return Declared{"blobs.check", "blobs.SlotAt", "blobs.Found", "call", true}, true
+	case MethodChannelsPublish:
+		return Declared{"channels.publish", "channels.Publish", "Empty", "call", true}, true
+	case MethodChannelsSubscribe:
+		return Declared{"channels.subscribe", "channels.Subscribe", "channels.Batch", "download", false}, true
+	case MethodChannelsSubscribers:
+		return Declared{"channels.subscribers", "channels.Branch", "channels.Count", "call", false}, true
+	case MethodConfigOpen:
+		return Declared{"config.open", "config.Open", "config.Value", "call", false}, true
+	case MethodConfigFollow:
+		return Declared{"config.follow", "Handle", "config.Value", "download", false}, true
+	case MethodConfigUpdate:
+		return Declared{"config.update", "config.Update", "config.Value", "call", true}, true
+	case MethodConfigReset:
+		return Declared{"config.reset", "config.Reset", "config.Value", "call", true}, true
+	case MethodConfigLoad:
+		return Declared{"config.load", "config.Open", "config.Value", "call", false}, true
+	case MethodJobsQueueOpen:
+		return Declared{"jobs.queue.open", "jobs.QueueOpen", "Handle", "call", false}, true
+	case MethodJobsScheduleOpen:
+		return Declared{"jobs.schedule.open", "jobs.ScheduleOpen", "Handle", "call", true}, true
+	case MethodJobsAdd:
+		return Declared{"jobs.add", "jobs.Call", "jobs.Changed", "call", true}, true
+	case MethodJobsSet:
+		return Declared{"jobs.set", "jobs.Call", "Empty", "call", true}, true
+	case MethodJobsUpdate:
+		return Declared{"jobs.update", "jobs.Call", "jobs.Changed", "call", true}, true
+	case MethodJobsCancel:
+		return Declared{"jobs.cancel", "jobs.Id", "jobs.Changed", "call", true}, true
+	case MethodJobsGet:
+		return Declared{"jobs.get", "jobs.Id", "jobs.Job", "call", false}, true
+	case MethodJobsList:
+		return Declared{"jobs.list", "jobs.List", "jobs.Page", "call", false}, true
+	case MethodJobsWork:
+		return Declared{"jobs.work", "jobs.Work", "jobs.Held", "exchange", true}, true
+	case MethodJobsStep:
+		return Declared{"jobs.step", "jobs.Step", "jobs.Kept", "call", true}, true
+	case MethodJobsKeep:
+		return Declared{"jobs.keep", "jobs.Step", "Empty", "call", true}, true
+	case MethodJobsWatch:
+		return Declared{"jobs.watch", "jobs.Id", "jobs.Job", "download", false}, true
+	case MethodJobsTx:
+		return Declared{"jobs.tx", "jobs.Tx", "jobs.TxResults", "call", true}, true
+	case MethodJobsCounts:
+		return Declared{"jobs.counts", "Handle", "jobs.Counts", "call", false}, true
+	case MethodJobsUpsert:
+		return Declared{"jobs.upsert", "jobs.Call", "jobs.Changed", "call", true}, true
+	case MethodJobsRunNow:
+		return Declared{"jobs.runNow", "Handle", "Empty", "call", true}, true
+	case MethodJobsGather:
+		return Declared{"jobs.gather", "jobs.Gather", "jobs.Gathered", "call", true}, true
+	case MethodJobsAlertOpen:
+		return Declared{"jobs.alert.open", "jobs.AlertOpen", "Handle", "call", true}, true
+	case MethodJobsAlertGet:
+		return Declared{"jobs.alert.get", "Handle", "jobs.Alert", "call", false}, true
+	case MethodJobsAwait:
+		return Declared{"jobs.await", "jobs.Await", "jobs.Awaited", "call", false}, true
+	case MethodJobsAnswer:
+		return Declared{"jobs.answer", "jobs.AnswerTo", "jobs.Changed", "call", true}, true
+	case MethodJobsSettle:
+		return Declared{"jobs.settle", "jobs.Settle", "jobs.Changed", "call", true}, true
+	case MethodJobsRuns:
+		return Declared{"jobs.runs", "jobs.Runs", "jobs.RunsPage", "call", false}, true
+	case MethodKvBucketOpen:
+		return Declared{"kv.bucket.open", "kv.BucketOpen", "Handle", "call", false}, true
+	case MethodKvGet:
+		return Declared{"kv.get", "kv.Call", "kv.Entry", "call", false}, true
+	case MethodKvHas:
+		return Declared{"kv.has", "kv.Call", "kv.Found", "call", false}, true
+	case MethodKvSet:
+		return Declared{"kv.set", "kv.Call", "kv.Written", "call", true}, true
+	case MethodKvCreate:
+		return Declared{"kv.create", "kv.Call", "kv.Written", "call", true}, true
+	case MethodKvTake:
+		return Declared{"kv.take", "kv.Call", "kv.Entry", "call", true}, true
+	case MethodKvDelete:
+		return Declared{"kv.delete", "kv.Call", "kv.Found", "call", true}, true
+	case MethodKvExpire:
+		return Declared{"kv.expire", "kv.Call", "kv.Found", "call", true}, true
+	case MethodKvClear:
+		return Declared{"kv.clear", "kv.Branch", "Empty", "call", true}, true
+	case MethodKvList:
+		return Declared{"kv.list", "kv.List", "kv.Page", "call", false}, true
+	case MethodKvReseal:
+		return Declared{"kv.reseal", "kv.Branch", "kv.Resealed", "call", true}, true
+	case MethodKvCount:
+		return Declared{"kv.count", "kv.Branch", "kv.Count", "call", false}, true
+	case MethodKvCountersOpen:
+		return Declared{"kv.counters.open", "kv.CountersOpen", "Handle", "call", false}, true
+	case MethodKvCountersAdd:
+		return Declared{"kv.counters.add", "kv.Call", "kv.Count", "call", true}, true
+	case MethodKvCountersGet:
+		return Declared{"kv.counters.get", "kv.Call", "kv.Count", "call", false}, true
+	case MethodKvCountersDelete:
+		return Declared{"kv.counters.delete", "kv.Call", "kv.Found", "call", true}, true
+	case MethodKvCountersClear:
+		return Declared{"kv.counters.clear", "kv.Branch", "Empty", "call", true}, true
+	case MethodKvRateLimitOpen:
+		return Declared{"kv.rateLimit.open", "kv.RateLimitOpen", "Handle", "call", false}, true
+	case MethodKvQuotaOpen:
+		return Declared{"kv.quota.open", "kv.QuotaOpen", "Handle", "call", false}, true
+	case MethodKvAllow:
+		return Declared{"kv.allow", "kv.Call", "kv.Allowance", "call", true}, true
+	case MethodKvPeek:
+		return Declared{"kv.peek", "kv.Call", "kv.Allowance", "call", false}, true
+	case MethodKvReset:
+		return Declared{"kv.reset", "kv.Call", "Empty", "call", true}, true
+	case MethodKvRefund:
+		return Declared{"kv.refund", "kv.Call", "Empty", "call", true}, true
+	case MethodKvPause:
+		return Declared{"kv.pause", "kv.Call", "Empty", "call", true}, true
+	case MethodKvCharge:
+		return Declared{"kv.charge", "kv.Call", "kv.Allowance", "call", true}, true
+	case MethodKvOnceOpen:
+		return Declared{"kv.once.open", "kv.OnceOpen", "Handle", "call", false}, true
+	case MethodKvOnceRun:
+		return Declared{"kv.once.run", "kv.Call", "kv.Answer", "handover", true}, true
+	case MethodKvOnceGet:
+		return Declared{"kv.once.get", "kv.Call", "kv.Answer", "call", false}, true
+	case MethodKvOnceDelete:
+		return Declared{"kv.once.delete", "kv.Call", "kv.Found", "call", true}, true
+	case MethodKvOnceClaim:
+		return Declared{"kv.once.claim", "kv.Call", "kv.Answer", "call", true}, true
+	case MethodKvOnceKeep:
+		return Declared{"kv.once.keep", "kv.Kept", "Empty", "call", true}, true
+	case MethodKvTx:
+		return Declared{"kv.tx", "kv.Tx", "kv.TxResults", "call", true}, true
+	case MethodLocksHold:
+		return Declared{"locks.hold", "locks.Hold", "locks.Held", "call", true}, true
+	case MethodLocksRenew:
+		return Declared{"locks.renew", "locks.Renew", "Empty", "call", true}, true
+	case MethodLocksRelease:
+		return Declared{"locks.release", "locks.Lease", "Empty", "call", true}, true
+	case MethodLocksState:
+		return Declared{"locks.state", "locks.StateAsked", "locks.State", "call", false}, true
+	case MethodMetricsRead:
+		return Declared{"metrics.read", "metrics.Query", "metrics.Read", "download", false}, true
+	case MethodMetricsLatest:
+		return Declared{"metrics.latest", "metrics.Query", "metrics.Latest", "download", false}, true
+	case MethodMetricsAggregate:
+		return Declared{"metrics.aggregate", "metrics.AggregateAsked", "metrics.Aggregates", "download", false}, true
+	case MethodMetricsExplain:
+		return Declared{"metrics.explain", "metrics.AggregateAsked", "metrics.Plan", "call", false}, true
+	case MethodMetricsNames:
+		return Declared{"metrics.names", "metrics.PageAsked", "metrics.NamePage", "call", false}, true
+	case MethodMetricsLabelNames:
+		return Declared{"metrics.labelNames", "metrics.PageAsked", "metrics.TextPage", "call", false}, true
+	case MethodMetricsLabelValues:
+		return Declared{"metrics.labelValues", "metrics.PageAsked", "metrics.TextPage", "call", false}, true
+	case MethodMetricsDescription:
+		return Declared{"metrics.description", "metrics.NameAsked", "metrics.Description", "call", false}, true
+	case MethodMetricsDamaged:
+		return Declared{"metrics.damaged", "Empty", "metrics.Damages", "call", false}, true
+	case MethodMetricsIngest:
+		return Declared{"metrics.ingest", "metrics.Ingest", "Empty", "call", true}, true
+	case MethodMetricsDescribe:
+		return Declared{"metrics.describe", "metrics.Description", "Empty", "call", true}, true
+	case MethodMetricsDelete:
+		return Declared{"metrics.delete", "metrics.SeriesNamed", "metrics.Deleted", "call", true}, true
+	case MethodMetricsFlush:
+		return Declared{"metrics.flush", "Empty", "Empty", "call", true}, true
+	case MethodMetricsInstruments:
+		return Declared{"metrics.instruments", "metrics.Session", "metrics.Ack", "exchange", true}, true
+	case MethodMetricsIngestPrometheus:
+		return Declared{"metrics.ingestPrometheus", "metrics.Exposition", "Empty", "call", true}, true
+	case MethodMetricsUploadPrometheus:
+		return Declared{"metrics.uploadPrometheus", "metrics.Upload", "Empty", "exchange", true}, true
+	case MethodMetricsReplace:
+		return Declared{"metrics.replace", "metrics.Replace", "Empty", "call", true}, true
+	case MethodMetricsUpload:
+		return Declared{"metrics.upload", "metrics.IngestUpload", "Empty", "exchange", true}, true
+	case MethodMetricsCompare:
+		return Declared{"metrics.compare", "metrics.CompareAsked", "metrics.Compared", "call", false}, true
+	case MethodMetricsCompareGroups:
+		return Declared{"metrics.compareGroups", "metrics.CompareAsked", "metrics.ComparedGroups", "download", false}, true
+	case MethodRecordsOpen:
+		return Declared{"records.open", "records.Open", "Handle", "call", false}, true
+	case MethodRecordsAppend:
+		return Declared{"records.append", "records.Append", "records.Appended", "call", true}, true
+	case MethodRecordsList:
+		return Declared{"records.list", "records.Query", "records.Page", "call", false}, true
+	case MethodRecordsCount:
+		return Declared{"records.count", "records.Query", "records.Count", "call", false}, true
+	case MethodRecordsTop:
+		return Declared{"records.top", "records.TopAsked", "records.Tops", "call", false}, true
+	case MethodRecordsAggregate:
+		return Declared{"records.aggregate", "records.AggregateAsked", "records.Rows", "call", false}, true
+	case MethodRecordsStreams:
+		return Declared{"records.streams", "Empty", "records.Streams", "call", false}, true
+	case MethodRecordsFieldNames:
+		return Declared{"records.fieldNames", "records.FieldNamesAsked", "records.Names", "call", false}, true
+	case MethodRecordsPoll:
+		return Declared{"records.poll", "records.PollAsked", "records.Batch", "call", false}, true
+	case MethodRecordsTail:
+		return Declared{"records.tail", "records.Query", "records.TailBatch", "download", false}, true
+	case MethodRecordsLines:
+		return Declared{"records.lines", "Handle", "records.Dropped", "exchange", true}, true
+	case MethodRecordsDamaged:
+		return Declared{"records.damaged", "Empty", "records.Damages", "call", false}, true
+	case MethodRecordsDrop:
+		return Declared{"records.drop", "records.Damage", "Empty", "call", true}, true
+	case MethodRecordsFields:
+		return Declared{"records.fields", "records.FieldsAsked", "records.StreamFields", "call", false}, true
+	case MethodRecordsLargest:
+		return Declared{"records.largest", "records.LargestAsked", "records.Events", "call", false}, true
+	case MethodRecordsDelete:
+		return Declared{"records.delete", "records.Query", "records.Count", "call", true}, true
+	case MethodRecordsSessions:
+		return Declared{"records.sessions", "records.SessionsAsked", "records.Sessions", "call", false}, true
+	case MethodSearchOpen:
+		return Declared{"search.open", "search.Open", "Handle", "call", false}, true
+	case MethodSearchSet:
+		return Declared{"search.set", "search.Set", "Empty", "call", true}, true
+	case MethodSearchSetMany:
+		return Declared{"search.setMany", "search.SetMany", "Empty", "call", true}, true
+	case MethodSearchDelete:
+		return Declared{"search.delete", "search.Key", "search.Deleted", "call", true}, true
+	case MethodSearchGet:
+		return Declared{"search.get", "search.Key", "search.Got", "call", false}, true
+	case MethodSearchSearch:
+		return Declared{"search.search", "search.Query", "search.Found", "call", false}, true
+	case MethodSearchStatus:
+		return Declared{"search.status", "Handle", "search.Status", "call", false}, true
+	case MethodSearchDropIndex:
+		return Declared{"search.dropIndex", "search.Name", "search.Dropped", "call", true}, true
+	case MethodSearchList:
+		return Declared{"search.list", "Empty", "search.Listed", "call", false}, true
+	case MethodSearchSearchMany:
+		return Declared{"search.searchMany", "search.ManyQuery", "search.ManyFound", "call", false}, true
+	case MethodServerStop:
+		return Declared{"server.stop", "Empty", "Empty", "call", true}, true
+	case MethodServerClock:
+		return Declared{"server.clock", "server.Clock", "server.Clock", "call", true}, true
+	case MethodSqlOpen:
+		return Declared{"sql.open", "sql.Open", "Handle", "call", false}, true
+	case MethodSqlQuery:
+		return Declared{"sql.query", "sql.Query", "sql.Rows", "download", false}, true
+	case MethodSqlExec:
+		return Declared{"sql.exec", "sql.Statement", "sql.Done", "call", true}, true
+	case MethodSqlBatch:
+		return Declared{"sql.batch", "sql.Batch", "sql.Batched", "call", true}, true
+	case MethodSqlTx:
+		return Declared{"sql.tx", "sql.TxOpen", "sql.TxAnswer", "exchange", true}, true
+	case MethodSqlColumns:
+		return Declared{"sql.columns", "sql.Statement", "sql.Columns", "download", false}, true
+	case MethodSqlDescribe:
+		return Declared{"sql.describe", "sql.Statement", "sql.Described", "call", false}, true
+	case MethodSqlMirror:
+		return Declared{"sql.mirror", "sql.Mirror", "sql.Diff", "call", true}, true
+	case MethodSqlBegin:
+		return Declared{"sql.begin", "sql.Begin", "Handle", "call", true}, true
+	case MethodSqlAdd:
+		return Declared{"sql.add", "sql.Add", "Empty", "call", true}, true
+	case MethodSqlCommit:
+		return Declared{"sql.commit", "sql.Run", "sql.Diff", "download", true}, true
+	case MethodSqlDrop:
+		return Declared{"sql.drop", "sql.Run", "Empty", "call", true}, true
+	case MethodSqlReader:
+		return Declared{"sql.reader", "sql.Reader", "Handle", "call", false}, true
+	case MethodSqlLiveRead:
+		return Declared{"sql.live.read", "sql.Live", "sql.Seen", "download", false}, true
+	case MethodSqlLiveCurrent:
+		return Declared{"sql.live.current", "sql.Live", "sql.Current", "call", false}, true
+	case MethodSqlLiveChanges:
+		return Declared{"sql.live.changes", "sql.Changes", "sql.Change", "download", false}, true
+	case MethodSqlLiveExpect:
+		return Declared{"sql.live.expect", "sql.Expect", "Empty", "call", false}, true
+	case MethodSqlLogOpen:
+		return Declared{"sql.log.open", "sql.LogOpen", "Handle", "call", false}, true
+	case MethodSqlLogAppend:
+		return Declared{"sql.log.append", "sql.LogAppend", "sql.LogAppended", "call", true}, true
+	case MethodSqlLogList:
+		return Declared{"sql.log.list", "sql.LogRead", "sql.LogPage", "call", false}, true
+	case MethodSqlLogTail:
+		return Declared{"sql.log.tail", "sql.LogRead", "sql.LogPage", "download", false}, true
+	case MethodSqlLogCompact:
+		return Declared{"sql.log.compact", "sql.LogCompact", "Empty", "call", true}, true
+	case MethodSqlLogDrop:
+		return Declared{"sql.log.drop", "sql.LogDrop", "sql.Dropped", "call", true}, true
+	case MethodSqlTableFollow:
+		return Declared{"sql.table.follow", "sql.TableFollow", "Handle", "call", false}, true
+	case MethodSqlTableChanges:
+		return Declared{"sql.table.changes", "sql.TableRead", "sql.TableChanges", "call", false}, true
+	case MethodSqlTableTail:
+		return Declared{"sql.table.tail", "sql.TableRead", "sql.TableChanges", "download", false}, true
+	case MethodSqlTableUnfollow:
+		return Declared{"sql.table.unfollow", "sql.TableUnfollow", "sql.Dropped", "call", true}, true
+	case MethodSqlLogDelete:
+		return Declared{"sql.log.delete", "sql.LogDelete", "sql.Dropped", "call", true}, true
+	case MethodSqlUndoable:
+		return Declared{"sql.undoable", "sql.Undoable", "sql.UndoId", "call", true}, true
+	case MethodSqlUndo:
+		return Declared{"sql.undo", "sql.Undo", "sql.Undone", "call", true}, true
+	case MethodSqlPreview:
+		return Declared{"sql.preview", "Empty", "sql.RowChanges", "call", true}, true
+	case MethodSqlTrack:
+		return Declared{"sql.track", "sql.Track", "Empty", "call", false}, true
+	case MethodSqlMirrorDiff:
+		return Declared{"sql.mirror.diff", "sql.Mirror", "sql.Diff", "download", false}, true
+	case MethodSqlMirrorPart:
+		return Declared{"sql.mirror.part", "sql.MirrorPart", "Empty", "call", true}, true
+	case MethodSqlFork:
+		return Declared{"sql.fork", "sql.Fork", "Handle", "call", true}, true
+	case MethodSqlForkDrop:
+		return Declared{"sql.fork.drop", "sql.DropFork", "Empty", "call", true}, true
+	}
+	return Declared{}, false
 }
 
 // BackupWrite is the schema's backup.Write.
@@ -1048,6 +1602,8 @@ type BlobsOpen struct {
 	MaxFolderSize *uint64 `wire:"8,maxFolderSize"`
 	// keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set
 	S3 *BlobsS3 `wire:"9,s3"`
+	// how many getOrCreates of the set run their function at once for this handle, every client's counted
+	Builds *BlobsBuilds `wire:"10,builds"`
 }
 
 func (m BlobsOpen) Write(w *Writer) {
@@ -1098,6 +1654,11 @@ func (m BlobsOpen) Write(w *Writer) {
 		m.S3.Write(w)
 		n++
 	}
+	if m.Builds != nil {
+		w.Uint(10)
+		m.Builds.Write(w)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1133,6 +1694,10 @@ func (m *BlobsOpen) Read(r *Reader) {
 			var v BlobsS3
 			v.Read(r)
 			m.S3 = &v
+		case 10:
+			var v BlobsBuilds
+			v.Read(r)
+			m.Builds = &v
 		default:
 			r.Skip()
 		}
@@ -1150,7 +1715,59 @@ func (m BlobsOpen) IsZero() bool {
 		m.MaxSize == nil &&
 		m.WhenFull == nil &&
 		m.MaxFolderSize == nil &&
-		m.S3 == nil
+		m.S3 == nil &&
+		m.Builds == nil
+}
+
+// BlobsBuilds is the schema's blobs.Builds.
+//
+// The bound of a set's builds: a getOrCreate past it waits for its turn, and
+// one past maxWaiting fails limit at once. One that waits for another's run of
+// its path is no build.
+type BlobsBuilds struct {
+	// one at least
+	Concurrency uint64 `wire:"1,concurrency"`
+	// any number when absent
+	MaxWaiting *uint64 `wire:"2,maxWaiting"`
+}
+
+func (m BlobsBuilds) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Concurrency != 0 {
+		w.Uint(1)
+		w.Uint(m.Concurrency)
+		n++
+	}
+	if m.MaxWaiting != nil {
+		w.Uint(2)
+		w.Uint(*m.MaxWaiting)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *BlobsBuilds) Read(r *Reader) {
+	*m = BlobsBuilds{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Concurrency = r.Uint()
+		case 2:
+			v := r.Uint()
+			m.MaxWaiting = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether BlobsBuilds writes as no field at all.
+func (m BlobsBuilds) IsZero() bool {
+	return m.Concurrency == 0 &&
+		m.MaxWaiting == nil
 }
 
 // BlobsS3 is the schema's blobs.S3.
@@ -1171,6 +1788,8 @@ type BlobsS3 struct {
 	Keep *uint64 `wire:"7,keep"`
 	// takes the prefix over from the store that wrote it first
 	Adopt bool `wire:"8,adopt"`
+	// path, https://host/bucket/key, or virtual, https://bucket.host/key; path when absent
+	Addressing *string `wire:"9,addressing"`
 }
 
 func (m BlobsS3) Write(w *Writer) {
@@ -1216,6 +1835,11 @@ func (m BlobsS3) Write(w *Writer) {
 		w.Bool(m.Adopt)
 		n++
 	}
+	if m.Addressing != nil {
+		w.Uint(9)
+		w.Str(*m.Addressing)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1241,6 +1865,9 @@ func (m *BlobsS3) Read(r *Reader) {
 			m.Keep = &v
 		case 8:
 			m.Adopt = r.Bool()
+		case 9:
+			v := r.Str()
+			m.Addressing = &v
 		default:
 			r.Skip()
 		}
@@ -1257,7 +1884,8 @@ func (m BlobsS3) IsZero() bool {
 		m.AccessKey == "" &&
 		m.SecretKey == "" &&
 		m.Keep == nil &&
-		!m.Adopt
+		!m.Adopt &&
+		m.Addressing == nil
 }
 
 // BlobsAt is the schema's blobs.At.
@@ -1454,6 +2082,8 @@ type BlobsWrite struct {
 	Fill *uint64 `wire:"11,fill"`
 	// the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill
 	Slot *uint64 `wire:"12,slot"`
+	// beside fill, a put's alone: the bytes go to the getOrCreates that waited for the run, as it ends, and are written nowhere; info is what they carry
+	Uncached bool `wire:"13,uncached"`
 }
 
 func (m BlobsWrite) Write(w *Writer) {
@@ -1526,6 +2156,11 @@ func (m BlobsWrite) Write(w *Writer) {
 		w.Uint(*m.Slot)
 		n++
 	}
+	if m.Uncached {
+		w.Uint(13)
+		w.Bool(m.Uncached)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -1578,6 +2213,8 @@ func (m *BlobsWrite) Read(r *Reader) {
 		case 12:
 			v := r.Uint()
 			m.Slot = &v
+		case 13:
+			m.Uncached = r.Bool()
 		default:
 			r.Skip()
 		}
@@ -1598,7 +2235,8 @@ func (m BlobsWrite) IsZero() bool {
 		!m.Create &&
 		len(m.Bytes) == 0 &&
 		m.Fill == nil &&
-		m.Slot == nil
+		m.Slot == nil &&
+		!m.Uncached
 }
 
 // BlobsWritten is the schema's blobs.Written.
@@ -3387,8 +4025,14 @@ type BlobsClaim struct {
 	Handle uint64   `wire:"1,handle"`
 	Folder []string `wire:"2,folder"`
 	Path   string   `wire:"3,path"`
-	// how long the server renews the claim while the run goes; 10 minutes when absent
+	// how long the run holds the path; 10 minutes when absent
 	Timeout *uint64 `wire:"4,timeout"`
+	// the JSON the file is made from: a file made from another, or from nothing the server knows, is made again
+	Input *[]byte `wire:"5,input"`
+	// answers a file made from another input at once, stale; never without input
+	ServeStale bool `wire:"6,serveStale"`
+	// how long the run's failure answers the getOrCreates of its input, which build nothing until then
+	Backoff *uint64 `wire:"7,backoff"`
 }
 
 func (m BlobsClaim) Write(w *Writer) {
@@ -3417,6 +4061,21 @@ func (m BlobsClaim) Write(w *Writer) {
 		w.Uint(*m.Timeout)
 		n++
 	}
+	if m.Input != nil {
+		w.Uint(5)
+		w.Bin(*m.Input)
+		n++
+	}
+	if m.ServeStale {
+		w.Uint(6)
+		w.Bool(m.ServeStale)
+		n++
+	}
+	if m.Backoff != nil {
+		w.Uint(7)
+		w.Uint(*m.Backoff)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -3440,6 +4099,14 @@ func (m *BlobsClaim) Read(r *Reader) {
 		case 4:
 			v := r.Uint()
 			m.Timeout = &v
+		case 5:
+			v := r.Bin()
+			m.Input = &v
+		case 6:
+			m.ServeStale = r.Bool()
+		case 7:
+			v := r.Uint()
+			m.Backoff = &v
 		default:
 			r.Skip()
 		}
@@ -3452,7 +4119,10 @@ func (m BlobsClaim) IsZero() bool {
 	return m.Handle == 0 &&
 		len(m.Folder) == 0 &&
 		m.Path == "" &&
-		m.Timeout == nil
+		m.Timeout == nil &&
+		m.Input == nil &&
+		!m.ServeStale &&
+		m.Backoff == nil
 }
 
 // BlobsFilled is the schema's blobs.Filled.
@@ -3468,6 +4138,10 @@ type BlobsFilled struct {
 	Info    *BlobsInfo `wire:"1,info"`
 	Bytes   []byte     `wire:"2,bytes"`
 	Failure *Failure   `wire:"3,failure"`
+	// the file was made from another input, and a new one is to be made
+	Stale bool `wire:"4,stale"`
+	// the client makes the new one in the background
+	Refresh bool `wire:"5,refresh"`
 }
 
 func (m BlobsFilled) Write(w *Writer) {
@@ -3488,6 +4162,16 @@ func (m BlobsFilled) Write(w *Writer) {
 		m.Failure.Write(w)
 		n++
 	}
+	if m.Stale {
+		w.Uint(4)
+		w.Bool(m.Stale)
+		n++
+	}
+	if m.Refresh {
+		w.Uint(5)
+		w.Bool(m.Refresh)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -3506,6 +4190,10 @@ func (m *BlobsFilled) Read(r *Reader) {
 			var v Failure
 			v.Read(r)
 			m.Failure = &v
+		case 4:
+			m.Stale = r.Bool()
+		case 5:
+			m.Refresh = r.Bool()
 		default:
 			r.Skip()
 		}
@@ -3517,7 +4205,9 @@ func (m *BlobsFilled) Read(r *Reader) {
 func (m BlobsFilled) IsZero() bool {
 	return m.Info == nil &&
 		len(m.Bytes) == 0 &&
-		m.Failure == nil
+		m.Failure == nil &&
+		!m.Stale &&
+		!m.Refresh
 }
 
 // ChannelsPublish is the schema's channels.Publish.
@@ -5399,6 +6089,12 @@ type JobsQueueOpen struct {
 	DedupeCalendar *JobsCalendar `wire:"12,dedupeCalendar"`
 	// hours in which the queue's jobs do not run
 	Quiet *JobsQuiet `wire:"13,quiet"`
+	// a queue's handle, one kept in the same file: a job that failed for good is added to it, in that commit
+	FailedTo *uint64 `wire:"14,failedTo"`
+	// how long a done job with an id is kept to be read, its id free: when absent an hour with a result, not at all without; 0 not at all
+	KeepDone *uint64 `wire:"15,keepDone"`
+	// how long a run is kept, for jobs.runs: not at all when absent
+	KeepRuns *uint64 `wire:"16,keepRuns"`
 }
 
 func (m JobsQueueOpen) Write(w *Writer) {
@@ -5469,6 +6165,21 @@ func (m JobsQueueOpen) Write(w *Writer) {
 		m.Quiet.Write(w)
 		n++
 	}
+	if m.FailedTo != nil {
+		w.Uint(14)
+		w.Uint(*m.FailedTo)
+		n++
+	}
+	if m.KeepDone != nil {
+		w.Uint(15)
+		w.Uint(*m.KeepDone)
+		n++
+	}
+	if m.KeepRuns != nil {
+		w.Uint(16)
+		w.Uint(*m.KeepRuns)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -5521,6 +6232,15 @@ func (m *JobsQueueOpen) Read(r *Reader) {
 			var v JobsQuiet
 			v.Read(r)
 			m.Quiet = &v
+		case 14:
+			v := r.Uint()
+			m.FailedTo = &v
+		case 15:
+			v := r.Uint()
+			m.KeepDone = &v
+		case 16:
+			v := r.Uint()
+			m.KeepRuns = &v
 		default:
 			r.Skip()
 		}
@@ -5542,7 +6262,10 @@ func (m JobsQueueOpen) IsZero() bool {
 		m.Database == nil &&
 		m.GroupRate == nil &&
 		m.DedupeCalendar == nil &&
-		m.Quiet == nil
+		m.Quiet == nil &&
+		m.FailedTo == nil &&
+		m.KeepDone == nil &&
+		m.KeepRuns == nil
 }
 
 // JobsScheduleOpen is the schema's jobs.ScheduleOpen.
@@ -5559,6 +6282,8 @@ type JobsScheduleOpen struct {
 	Attempts *uint64      `wire:"5,attempts"`
 	Backoff  *JobsBackoff `wire:"6,backoff"`
 	Timeout  *uint64      `wire:"7,timeout"`
+	// how long a run is kept, for jobs.runs: not at all when absent
+	KeepRuns *uint64 `wire:"8,keepRuns"`
 }
 
 func (m JobsScheduleOpen) Write(w *Writer) {
@@ -5599,6 +6324,11 @@ func (m JobsScheduleOpen) Write(w *Writer) {
 		w.Uint(*m.Timeout)
 		n++
 	}
+	if m.KeepRuns != nil {
+		w.Uint(8)
+		w.Uint(*m.KeepRuns)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -5628,6 +6358,9 @@ func (m *JobsScheduleOpen) Read(r *Reader) {
 		case 7:
 			v := r.Uint()
 			m.Timeout = &v
+		case 8:
+			v := r.Uint()
+			m.KeepRuns = &v
 		default:
 			r.Skip()
 		}
@@ -5643,7 +6376,8 @@ func (m JobsScheduleOpen) IsZero() bool {
 		m.TimeZone == nil &&
 		m.Attempts == nil &&
 		m.Backoff == nil &&
-		m.Timeout == nil
+		m.Timeout == nil &&
+		m.KeepRuns == nil
 }
 
 // JobsAlertOpen is the schema's jobs.AlertOpen.
@@ -6278,9 +7012,9 @@ type JobsJob struct {
 	Found bool    `wire:"1,found"`
 	Id    *string `wire:"2,id"`
 	Value *string `wire:"3,value"`
-	// scheduled, waiting, running, done, failed or cancelled
+	// scheduled, waiting, running, blocked, unknown, done, failed or cancelled
 	State string `wire:"4,state"`
-	// when it runs next; for one done or failed, when its last run was for
+	// when it runs next; for one done or failed, when its last run was for; for one blocked, when its wait is over
 	At      *int64 `wire:"5,at"`
 	Attempt uint64 `wire:"6,attempt"`
 	// the jobs that run before a waiting one: exactly up to 10,000
@@ -6301,6 +7035,13 @@ type JobsJob struct {
 	ExpiresAt *int64 `wire:"16,expiresAt"`
 	// ahead stopped counting at 10,000, more being there
 	AheadAtLeast bool `wire:"17,aheadAtLeast"`
+	// what a done job's last run answered
+	Result *string `wire:"18,result"`
+	// the name of the answer a blocked job waits for
+	WaitsFor *string `wire:"19,waitsFor"`
+	// the last run of a job that repeats that went well
+	SuccessStartedAt *int64 `wire:"20,successStartedAt"`
+	SuccessEndedAt   *int64 `wire:"21,successEndedAt"`
 }
 
 func (m JobsJob) Write(w *Writer) {
@@ -6391,6 +7132,26 @@ func (m JobsJob) Write(w *Writer) {
 		w.Bool(m.AheadAtLeast)
 		n++
 	}
+	if m.Result != nil {
+		w.Uint(18)
+		w.Str(*m.Result)
+		n++
+	}
+	if m.WaitsFor != nil {
+		w.Uint(19)
+		w.Str(*m.WaitsFor)
+		n++
+	}
+	if m.SuccessStartedAt != nil {
+		w.Uint(20)
+		w.Int(*m.SuccessStartedAt)
+		n++
+	}
+	if m.SuccessEndedAt != nil {
+		w.Uint(21)
+		w.Int(*m.SuccessEndedAt)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6446,6 +7207,18 @@ func (m *JobsJob) Read(r *Reader) {
 			m.ExpiresAt = &v
 		case 17:
 			m.AheadAtLeast = r.Bool()
+		case 18:
+			v := r.Str()
+			m.Result = &v
+		case 19:
+			v := r.Str()
+			m.WaitsFor = &v
+		case 20:
+			v := r.Int()
+			m.SuccessStartedAt = &v
+		case 21:
+			v := r.Int()
+			m.SuccessEndedAt = &v
 		default:
 			r.Skip()
 		}
@@ -6471,7 +7244,11 @@ func (m JobsJob) IsZero() bool {
 		m.Row == nil &&
 		m.Failure == nil &&
 		m.ExpiresAt == nil &&
-		!m.AheadAtLeast
+		!m.AheadAtLeast &&
+		m.Result == nil &&
+		m.WaitsFor == nil &&
+		m.SuccessStartedAt == nil &&
+		m.SuccessEndedAt == nil
 }
 
 // JobsList is the schema's jobs.List.
@@ -6483,7 +7260,7 @@ func (m JobsJob) IsZero() bool {
 type JobsList struct {
 	Handle uint64  `wire:"1,handle"`
 	Prefix *string `wire:"2,prefix"`
-	// scheduled, waiting, running or failed
+	// scheduled, waiting, running, blocked, unknown, done or failed
 	State *string `wire:"3,state"`
 	// the page before's next
 	After *string `wire:"4,after"`
@@ -6634,6 +7411,10 @@ type JobsCounts struct {
 	Running uint64 `wire:"3,running"`
 	// kept for the queue's keep
 	Failed uint64 `wire:"4,failed"`
+	// waiting for an answer
+	Blocked uint64 `wire:"5,blocked"`
+	// ended without an answer, and not settled yet
+	Unknown uint64 `wire:"6,unknown"`
 }
 
 func (m JobsCounts) Write(w *Writer) {
@@ -6659,6 +7440,16 @@ func (m JobsCounts) Write(w *Writer) {
 		w.Uint(m.Failed)
 		n++
 	}
+	if m.Blocked != 0 {
+		w.Uint(5)
+		w.Uint(m.Blocked)
+		n++
+	}
+	if m.Unknown != 0 {
+		w.Uint(6)
+		w.Uint(m.Unknown)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6675,6 +7466,10 @@ func (m *JobsCounts) Read(r *Reader) {
 			m.Running = r.Uint()
 		case 4:
 			m.Failed = r.Uint()
+		case 5:
+			m.Blocked = r.Uint()
+		case 6:
+			m.Unknown = r.Uint()
 		default:
 			r.Skip()
 		}
@@ -6687,7 +7482,9 @@ func (m JobsCounts) IsZero() bool {
 	return m.Scheduled == 0 &&
 		m.Waiting == 0 &&
 		m.Running == 0 &&
-		m.Failed == 0
+		m.Failed == 0 &&
+		m.Blocked == 0 &&
+		m.Unknown == 0
 }
 
 // JobsWork is the schema's jobs.Work.
@@ -6704,6 +7501,8 @@ type JobsWork struct {
 	Concurrency *uint64 `wire:"2,concurrency"`
 	// runDue: the server ends the stream once no job is due and none is held
 	UntilIdle bool `wire:"3,untilIdle"`
+	// a job whose last run ended without an answer: ask, its held job asks the client's check first; unknown, it is left unknown; run again when absent
+	Check *string `wire:"4,check"`
 }
 
 func (m JobsWork) Write(w *Writer) {
@@ -6724,6 +7523,11 @@ func (m JobsWork) Write(w *Writer) {
 		w.Bool(m.UntilIdle)
 		n++
 	}
+	if m.Check != nil {
+		w.Uint(4)
+		w.Str(*m.Check)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6739,6 +7543,9 @@ func (m *JobsWork) Read(r *Reader) {
 			m.Concurrency = &v
 		case 3:
 			m.UntilIdle = r.Bool()
+		case 4:
+			v := r.Str()
+			m.Check = &v
 		default:
 			r.Skip()
 		}
@@ -6750,7 +7557,8 @@ func (m *JobsWork) Read(r *Reader) {
 func (m JobsWork) IsZero() bool {
 	return m.Handle == 0 &&
 		m.Concurrency == nil &&
-		!m.UntilIdle
+		!m.UntilIdle &&
+		m.Check == nil
 }
 
 // JobsHeld is the schema's jobs.Held.
@@ -6768,6 +7576,12 @@ type JobsHeld struct {
 	Attempt   uint64  `wire:"5,attempt"`
 	Group     *string `wire:"6,group"`
 	Cancelled bool    `wire:"7,cancelled"`
+	// a run that fails now fails its job for good
+	LastAttempt bool `wire:"8,lastAttempt"`
+	// its last run ended without an answer: ask the check before the handler
+	Ask bool `wire:"9,ask"`
+	// with ask: no attempt is left, and the handler does not run
+	Spent bool `wire:"10,spent"`
 }
 
 func (m JobsHeld) Write(w *Writer) {
@@ -6808,6 +7622,21 @@ func (m JobsHeld) Write(w *Writer) {
 		w.Bool(m.Cancelled)
 		n++
 	}
+	if m.LastAttempt {
+		w.Uint(8)
+		w.Bool(m.LastAttempt)
+		n++
+	}
+	if m.Ask {
+		w.Uint(9)
+		w.Bool(m.Ask)
+		n++
+	}
+	if m.Spent {
+		w.Uint(10)
+		w.Bool(m.Spent)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6833,6 +7662,12 @@ func (m *JobsHeld) Read(r *Reader) {
 			m.Group = &v
 		case 7:
 			m.Cancelled = r.Bool()
+		case 8:
+			m.LastAttempt = r.Bool()
+		case 9:
+			m.Ask = r.Bool()
+		case 10:
+			m.Spent = r.Bool()
 		default:
 			r.Skip()
 		}
@@ -6848,7 +7683,10 @@ func (m JobsHeld) IsZero() bool {
 		m.At == 0 &&
 		m.Attempt == 0 &&
 		m.Group == nil &&
-		!m.Cancelled
+		!m.Cancelled &&
+		!m.LastAttempt &&
+		!m.Ask &&
+		!m.Spent
 }
 
 // JobsAnswer is the schema's jobs.Answer.
@@ -6858,7 +7696,7 @@ func (m JobsHeld) IsZero() bool {
 // cancel took settles nothing.
 type JobsAnswer struct {
 	Run uint64 `wire:"1,run"`
-	// done, retry, snooze, fail, back, progress or stop
+	// done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop
 	How string `wire:"2,how"`
 	// when a retry or a snooze runs again; a retry without one waits its backoff
 	At *int64 `wire:"3,at"`
@@ -6870,6 +7708,14 @@ type JobsAnswer struct {
 	Delay *uint64 `wire:"6,delay"`
 	// with done, an alert's: whether its condition holds, which an alert's done says and no other's
 	Holds *bool `wire:"7,holds"`
+	// with done: what came of the job, 1 MiB at most
+	Result *string `wire:"8,result"`
+	// with retry: the run ended without an answer, as a throw does, and nobody knows what it did
+	Unanswered bool `wire:"9,unanswered"`
+	// with wait: the answer the job waits for
+	Name *string `wire:"10,name"`
+	// with wait: for how long from its first wait; without an end when absent
+	Timeout *uint64 `wire:"11,timeout"`
 }
 
 func (m JobsAnswer) Write(w *Writer) {
@@ -6910,6 +7756,26 @@ func (m JobsAnswer) Write(w *Writer) {
 		w.Bool(*m.Holds)
 		n++
 	}
+	if m.Result != nil {
+		w.Uint(8)
+		w.Str(*m.Result)
+		n++
+	}
+	if m.Unanswered {
+		w.Uint(9)
+		w.Bool(m.Unanswered)
+		n++
+	}
+	if m.Name != nil {
+		w.Uint(10)
+		w.Str(*m.Name)
+		n++
+	}
+	if m.Timeout != nil {
+		w.Uint(11)
+		w.Uint(*m.Timeout)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -6937,6 +7803,17 @@ func (m *JobsAnswer) Read(r *Reader) {
 		case 7:
 			v := r.Bool()
 			m.Holds = &v
+		case 8:
+			v := r.Str()
+			m.Result = &v
+		case 9:
+			m.Unanswered = r.Bool()
+		case 10:
+			v := r.Str()
+			m.Name = &v
+		case 11:
+			v := r.Uint()
+			m.Timeout = &v
 		default:
 			r.Skip()
 		}
@@ -6952,7 +7829,11 @@ func (m JobsAnswer) IsZero() bool {
 		m.Error == nil &&
 		m.Progress == nil &&
 		m.Delay == nil &&
-		m.Holds == nil
+		m.Holds == nil &&
+		m.Result == nil &&
+		!m.Unanswered &&
+		m.Name == nil &&
+		m.Timeout == nil
 }
 
 // JobsStep is the schema's jobs.Step.
@@ -7057,6 +7938,473 @@ func (m *JobsKept) Read(r *Reader) {
 func (m JobsKept) IsZero() bool {
 	return !m.Found &&
 		m.Answer == nil
+}
+
+// JobsAwait is the schema's jobs.Await.
+//
+// Looks for the answer a held job's run waits for.
+type JobsAwait struct {
+	Run uint64 `wire:"1,run"`
+	// 1 to 256 bytes
+	Name string `wire:"2,name"`
+}
+
+func (m JobsAwait) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Run != 0 {
+		w.Uint(1)
+		w.Uint(m.Run)
+		n++
+	}
+	if m.Name != "" {
+		w.Uint(2)
+		w.Str(m.Name)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsAwait) Read(r *Reader) {
+	*m = JobsAwait{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Run = r.Uint()
+		case 2:
+			m.Name = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsAwait writes as no field at all.
+func (m JobsAwait) IsZero() bool {
+	return m.Run == 0 &&
+		m.Name == ""
+}
+
+// JobsAwaited is the schema's jobs.Awaited.
+//
+// What a run that comes to a wait finds: the answer; or the wait over, without
+// one; or neither, and the client ends the run with how wait.
+type JobsAwaited struct {
+	Found  bool    `wire:"1,found"`
+	Answer *string `wire:"2,answer"`
+	Over   bool    `wire:"3,over"`
+}
+
+func (m JobsAwaited) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Found {
+		w.Uint(1)
+		w.Bool(m.Found)
+		n++
+	}
+	if m.Answer != nil {
+		w.Uint(2)
+		w.Str(*m.Answer)
+		n++
+	}
+	if m.Over {
+		w.Uint(3)
+		w.Bool(m.Over)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsAwaited) Read(r *Reader) {
+	*m = JobsAwaited{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Found = r.Bool()
+		case 2:
+			v := r.Str()
+			m.Answer = &v
+		case 3:
+			m.Over = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsAwaited writes as no field at all.
+func (m JobsAwaited) IsZero() bool {
+	return !m.Found &&
+		m.Answer == nil &&
+		!m.Over
+}
+
+// JobsAnswerTo is the schema's jobs.AnswerTo.
+//
+// An answer given to the job under an id, which its run waits for by name.
+type JobsAnswerTo struct {
+	Handle uint64 `wire:"1,handle"`
+	Id     string `wire:"2,id"`
+	// 1 to 256 bytes
+	Name string `wire:"3,name"`
+	// 1 MiB at most
+	Answer string `wire:"4,answer"`
+}
+
+func (m JobsAnswerTo) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Id != "" {
+		w.Uint(2)
+		w.Str(m.Id)
+		n++
+	}
+	if m.Name != "" {
+		w.Uint(3)
+		w.Str(m.Name)
+		n++
+	}
+	if m.Answer != "" {
+		w.Uint(4)
+		w.Str(m.Answer)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsAnswerTo) Read(r *Reader) {
+	*m = JobsAnswerTo{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Id = r.Str()
+		case 3:
+			m.Name = r.Str()
+		case 4:
+			m.Answer = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsAnswerTo writes as no field at all.
+func (m JobsAnswerTo) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Id == "" &&
+		m.Name == "" &&
+		m.Answer == ""
+}
+
+// JobsSettle is the schema's jobs.Settle.
+//
+// What a person says of a job in the state unknown: done, with a result, or
+// not done, after which it runs again or, with no attempt left, fails.
+type JobsSettle struct {
+	Handle uint64 `wire:"1,handle"`
+	Id     string `wire:"2,id"`
+	Done   bool   `wire:"3,done"`
+	// with done alone
+	Result *string `wire:"4,result"`
+}
+
+func (m JobsSettle) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Id != "" {
+		w.Uint(2)
+		w.Str(m.Id)
+		n++
+	}
+	if m.Done {
+		w.Uint(3)
+		w.Bool(m.Done)
+		n++
+	}
+	if m.Result != nil {
+		w.Uint(4)
+		w.Str(*m.Result)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsSettle) Read(r *Reader) {
+	*m = JobsSettle{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Id = r.Str()
+		case 3:
+			m.Done = r.Bool()
+		case 4:
+			v := r.Str()
+			m.Result = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsSettle writes as no field at all.
+func (m JobsSettle) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Id == "" &&
+		!m.Done &&
+		m.Result == nil
+}
+
+// JobsRuns is the schema's jobs.Runs.
+//
+// The runs of a queue or a schedule that keeps them, the last started first.
+type JobsRuns struct {
+	Handle uint64 `wire:"1,handle"`
+	// one job's
+	Id *string `wire:"2,id"`
+	// the page before's next
+	After *string `wire:"3,after"`
+	// 100 when absent, 1000 at most
+	Limit *uint64 `wire:"4,limit"`
+}
+
+func (m JobsRuns) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Id != nil {
+		w.Uint(2)
+		w.Str(*m.Id)
+		n++
+	}
+	if m.After != nil {
+		w.Uint(3)
+		w.Str(*m.After)
+		n++
+	}
+	if m.Limit != nil {
+		w.Uint(4)
+		w.Uint(*m.Limit)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsRuns) Read(r *Reader) {
+	*m = JobsRuns{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := r.Str()
+			m.Id = &v
+		case 3:
+			v := r.Str()
+			m.After = &v
+		case 4:
+			v := r.Uint()
+			m.Limit = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsRuns writes as no field at all.
+func (m JobsRuns) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Id == nil &&
+		m.After == nil &&
+		m.Limit == nil
+}
+
+// JobsPastRun is the schema's jobs.PastRun.
+type JobsPastRun struct {
+	Id *string `wire:"1,id"`
+	// when it was due
+	At        int64  `wire:"2,at"`
+	Attempt   uint64 `wire:"3,attempt"`
+	StartedAt int64  `wire:"4,startedAt"`
+	// absent while it runs
+	EndedAt *int64 `wire:"5,endedAt"`
+	// running, done, failed, retried, snoozed, blocked, unknown, died or cancelled
+	Outcome string  `wire:"6,outcome"`
+	Error   *string `wire:"7,error"`
+	Result  *string `wire:"8,result"`
+}
+
+func (m JobsPastRun) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Id != nil {
+		w.Uint(1)
+		w.Str(*m.Id)
+		n++
+	}
+	if m.At != 0 {
+		w.Uint(2)
+		w.Int(m.At)
+		n++
+	}
+	if m.Attempt != 0 {
+		w.Uint(3)
+		w.Uint(m.Attempt)
+		n++
+	}
+	if m.StartedAt != 0 {
+		w.Uint(4)
+		w.Int(m.StartedAt)
+		n++
+	}
+	if m.EndedAt != nil {
+		w.Uint(5)
+		w.Int(*m.EndedAt)
+		n++
+	}
+	if m.Outcome != "" {
+		w.Uint(6)
+		w.Str(m.Outcome)
+		n++
+	}
+	if m.Error != nil {
+		w.Uint(7)
+		w.Str(*m.Error)
+		n++
+	}
+	if m.Result != nil {
+		w.Uint(8)
+		w.Str(*m.Result)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsPastRun) Read(r *Reader) {
+	*m = JobsPastRun{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := r.Str()
+			m.Id = &v
+		case 2:
+			m.At = r.Int()
+		case 3:
+			m.Attempt = r.Uint()
+		case 4:
+			m.StartedAt = r.Int()
+		case 5:
+			v := r.Int()
+			m.EndedAt = &v
+		case 6:
+			m.Outcome = r.Str()
+		case 7:
+			v := r.Str()
+			m.Error = &v
+		case 8:
+			v := r.Str()
+			m.Result = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsPastRun writes as no field at all.
+func (m JobsPastRun) IsZero() bool {
+	return m.Id == nil &&
+		m.At == 0 &&
+		m.Attempt == 0 &&
+		m.StartedAt == 0 &&
+		m.EndedAt == nil &&
+		m.Outcome == "" &&
+		m.Error == nil &&
+		m.Result == nil
+}
+
+// JobsRunsPage is the schema's jobs.RunsPage.
+type JobsRunsPage struct {
+	Runs []JobsPastRun `wire:"1,runs"`
+	Next *string       `wire:"2,next"`
+}
+
+func (m JobsRunsPage) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Runs) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Runs))
+		for _, item0 := range m.Runs {
+			item0.Write(w)
+		}
+		n++
+	}
+	if m.Next != nil {
+		w.Uint(2)
+		w.Str(*m.Next)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *JobsRunsPage) Read(r *Reader) {
+	*m = JobsRunsPage{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []JobsPastRun{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 JobsPastRun
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Runs = v
+		case 2:
+			v := r.Str()
+			m.Next = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether JobsRunsPage writes as no field at all.
+func (m JobsRunsPage) IsZero() bool {
+	return len(m.Runs) == 0 &&
+		m.Next == nil
 }
 
 // JobsOp is the schema's jobs.Op.
@@ -7306,14 +8654,16 @@ type KvCall struct {
 	Key   string   `wire:"3,key"`
 	// what a set or a create writes
 	Value *Raw `wire:"4,value"`
-	// the expiry a write gives, from now
+	// the expiry a write gives, or how long a pause lasts, from now
 	Ttl *uint64 `wire:"5,ttl"`
-	// the expiry a write gives, as a time
+	// the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
 	ExpiresAt *int64 `wire:"6,expiresAt"`
 	// the version the key must still be at
 	IfVersion *[]byte `wire:"7,ifVersion"`
-	// what a counter adds; the requests or uses a limit is asked for, 1 when absent
+	// what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
 	N *int64 `wire:"8,n"`
+	// the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
+	Input *[]byte `wire:"9,input"`
 }
 
 func (m KvCall) Write(w *Writer) {
@@ -7362,6 +8712,11 @@ func (m KvCall) Write(w *Writer) {
 		w.Int(*m.N)
 		n++
 	}
+	if m.Input != nil {
+		w.Uint(9)
+		w.Bin(*m.Input)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -7397,6 +8752,9 @@ func (m *KvCall) Read(r *Reader) {
 		case 8:
 			v := r.Int()
 			m.N = &v
+		case 9:
+			v := r.Bin()
+			m.Input = &v
 		default:
 			r.Skip()
 		}
@@ -7413,7 +8771,8 @@ func (m KvCall) IsZero() bool {
 		m.Ttl == nil &&
 		m.ExpiresAt == nil &&
 		m.IfVersion == nil &&
-		m.N == nil
+		m.N == nil &&
+		m.Input == nil
 }
 
 // KvEntry is the schema's kv.Entry.
@@ -7980,12 +9339,18 @@ func (m KvRateLimitOpen) IsZero() bool {
 
 // KvWindow is the schema's kv.Window.
 //
-// One window of a quota: a key may use up to limit every per from its first use.
+// One window of a quota: a key may use up to limit every per from its first
+// use, or every local day, week or month of a time zone.
 type KvWindow struct {
 	// [a-z][a-z0-9_]{0,31}
 	Name  string `wire:"1,name"`
 	Limit uint64 `wire:"2,limit"`
-	Per   uint64 `wire:"3,per"`
+	// 0 beside a calendar
+	Per uint64 `wire:"3,per"`
+	// day, week or month, in the place of per; with timeZone
+	Calendar *string `wire:"4,calendar"`
+	// an IANA name, Europe/Moscow
+	TimeZone *string `wire:"5,timeZone"`
 }
 
 func (m KvWindow) Write(w *Writer) {
@@ -8006,6 +9371,16 @@ func (m KvWindow) Write(w *Writer) {
 		w.Uint(m.Per)
 		n++
 	}
+	if m.Calendar != nil {
+		w.Uint(4)
+		w.Str(*m.Calendar)
+		n++
+	}
+	if m.TimeZone != nil {
+		w.Uint(5)
+		w.Str(*m.TimeZone)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -8020,6 +9395,12 @@ func (m *KvWindow) Read(r *Reader) {
 			m.Limit = r.Uint()
 		case 3:
 			m.Per = r.Uint()
+		case 4:
+			v := r.Str()
+			m.Calendar = &v
+		case 5:
+			v := r.Str()
+			m.TimeZone = &v
 		default:
 			r.Skip()
 		}
@@ -8031,7 +9412,9 @@ func (m *KvWindow) Read(r *Reader) {
 func (m KvWindow) IsZero() bool {
 	return m.Name == "" &&
 		m.Limit == 0 &&
-		m.Per == 0
+		m.Per == 0 &&
+		m.Calendar == nil &&
+		m.TimeZone == nil
 }
 
 // KvQuotaOpen is the schema's kv.QuotaOpen.
@@ -8097,7 +9480,7 @@ type KvWindowUse struct {
 	Used  uint64 `wire:"2,used"`
 	Limit uint64 `wire:"3,limit"`
 	Left  uint64 `wire:"4,left"`
-	// absent for a window not started
+	// absent for a span not started
 	ResetsAt *int64 `wire:"5,resetsAt"`
 }
 
@@ -8257,6 +9640,8 @@ type KvOnceOpen struct {
 	Aged bool `wire:"4,aged"`
 	// its answers are sealed with the server's encryption key; a read connection opens none
 	Encrypted bool `wire:"5,encrypted"`
+	// a database's handle: the answers live in its file, and join its transactions; kv.db when absent
+	Database *uint64 `wire:"6,database"`
 }
 
 func (m KvOnceOpen) Write(w *Writer) {
@@ -8287,6 +9672,11 @@ func (m KvOnceOpen) Write(w *Writer) {
 		w.Bool(m.Encrypted)
 		n++
 	}
+	if m.Database != nil {
+		w.Uint(6)
+		w.Uint(*m.Database)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -8307,6 +9697,9 @@ func (m *KvOnceOpen) Read(r *Reader) {
 			m.Aged = r.Bool()
 		case 5:
 			m.Encrypted = r.Bool()
+		case 6:
+			v := r.Uint()
+			m.Database = &v
 		default:
 			r.Skip()
 		}
@@ -8320,7 +9713,8 @@ func (m KvOnceOpen) IsZero() bool {
 		m.Keep == nil &&
 		m.Fresh == nil &&
 		!m.Aged &&
-		!m.Encrypted
+		!m.Encrypted &&
+		m.Database == nil
 }
 
 // KvAnswer is the schema's kv.Answer.
@@ -8404,6 +9798,91 @@ func (m KvAnswer) IsZero() bool {
 		m.Age == nil &&
 		!m.Stale &&
 		!m.Refresh
+}
+
+// KvKept is the schema's kv.Kept.
+//
+// The end of a run a database's transaction claimed: what it answered, kept in
+// the transaction's commit, or not found when its function failed, which lets
+// the transaction run the key again.
+type KvKept struct {
+	Handle uint64   `wire:"1,handle"`
+	Under  []string `wire:"2,under"`
+	Key    string   `wire:"3,key"`
+	Found  bool     `wire:"4,found"`
+	Value  *Raw     `wire:"5,value"`
+}
+
+func (m KvKept) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if len(m.Under) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Under))
+		for _, item0 := range m.Under {
+			w.Key(item0)
+		}
+		n++
+	}
+	if m.Key != "" {
+		w.Uint(3)
+		w.Key(m.Key)
+		n++
+	}
+	if m.Found {
+		w.Uint(4)
+		w.Bool(m.Found)
+		n++
+	}
+	if m.Value != nil {
+		w.Uint(5)
+		w.Raw(*m.Value)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *KvKept) Read(r *Reader) {
+	*m = KvKept{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Key()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Under = v
+		case 3:
+			m.Key = r.Key()
+		case 4:
+			m.Found = r.Bool()
+		case 5:
+			v := r.Raw()
+			m.Value = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether KvKept writes as no field at all.
+func (m KvKept) IsZero() bool {
+	return m.Handle == 0 &&
+		len(m.Under) == 0 &&
+		m.Key == "" &&
+		!m.Found &&
+		m.Value == nil
 }
 
 // KvCheck is the schema's kv.Check.
@@ -16147,8 +17626,8 @@ func (m SearchMark) IsZero() bool {
 // Where a search's word matched a hit: a range of a field's text, or of a
 // string of a field that holds a list, counted in the unit the query asked:
 // bytes of UTF-8, units of UTF-16 or code points. The whole word for a word
-// found as written, by its stem or once corrected; the letters typed for a
-// word a prefix began.
+// found as written, by its stem, in another form or once corrected; the
+// letters typed for a word a prefix began.
 type SearchMatch struct {
 	// the field's path or the table's column; empty for a document that is its own text
 	Field string `wire:"1,field"`
@@ -16226,7 +17705,7 @@ func (m SearchMatch) IsZero() bool {
 // SearchFound is the schema's search.Found.
 type SearchFound struct {
 	Hits []SearchHit `wire:"1,hits"`
-	// the text the search read in fact, when a word was read as another
+	// the text the search read in fact, when a word was misspelt
 	Corrected *string `wire:"2,corrected"`
 	// the columns of a table's index's rows
 	Columns *[]string `wire:"3,columns"`
@@ -17079,6 +18558,10 @@ type SqlOpen struct {
 	Durability *string `wire:"3,durability"`
 	// false: no backup takes it, nor any node; true when absent
 	Backup *bool `wire:"4,backup"`
+	// a fork a client made, opened again after its connection was lost: one that is gone is not_found rather than made
+	Fork bool `wire:"5,fork"`
+	// a copy of the file is kept from before migrations that shipped are applied, and of those the newest so many; none when absent
+	MigrationCopies *uint64 `wire:"6,migrationCopies"`
 }
 
 func (m SqlOpen) Write(w *Writer) {
@@ -17107,6 +18590,16 @@ func (m SqlOpen) Write(w *Writer) {
 		w.Bool(*m.Backup)
 		n++
 	}
+	if m.Fork {
+		w.Uint(5)
+		w.Bool(m.Fork)
+		n++
+	}
+	if m.MigrationCopies != nil {
+		w.Uint(6)
+		w.Uint(*m.MigrationCopies)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -17132,6 +18625,11 @@ func (m *SqlOpen) Read(r *Reader) {
 		case 4:
 			v := r.Bool()
 			m.Backup = &v
+		case 5:
+			m.Fork = r.Bool()
+		case 6:
+			v := r.Uint()
+			m.MigrationCopies = &v
 		default:
 			r.Skip()
 		}
@@ -17144,7 +18642,9 @@ func (m SqlOpen) IsZero() bool {
 	return m.Name == "" &&
 		m.Migrations == nil &&
 		m.Durability == nil &&
-		m.Backup == nil
+		m.Backup == nil &&
+		!m.Fork &&
+		m.MigrationCopies == nil
 }
 
 // SqlText is the schema's sql.Text.
@@ -18020,6 +19520,8 @@ func (m SqlBatched) IsZero() bool {
 // DATA, five seconds at most.
 type SqlTxOpen struct {
 	Handle uint64 `wire:"1,handle"`
+	// never commits, whatever its last DATA says: sql.preview tells what its calls changed
+	Preview bool `wire:"2,preview"`
 }
 
 func (m SqlTxOpen) Write(w *Writer) {
@@ -18028,6 +19530,11 @@ func (m SqlTxOpen) Write(w *Writer) {
 	if m.Handle != 0 {
 		w.Uint(1)
 		w.Uint(m.Handle)
+		n++
+	}
+	if m.Preview {
+		w.Uint(2)
+		w.Bool(m.Preview)
 		n++
 	}
 	w.CloseMap(head, n)
@@ -18040,6 +19547,8 @@ func (m *SqlTxOpen) Read(r *Reader) {
 		switch r.Field(&seen) {
 		case 1:
 			m.Handle = r.Uint()
+		case 2:
+			m.Preview = r.Bool()
 		default:
 			r.Skip()
 		}
@@ -18049,7 +19558,8 @@ func (m *SqlTxOpen) Read(r *Reader) {
 
 // IsZero says whether SqlTxOpen writes as no field at all.
 func (m SqlTxOpen) IsZero() bool {
-	return m.Handle == 0
+	return m.Handle == 0 &&
+		!m.Preview
 }
 
 // SqlTxCall is the schema's sql.TxCall.
@@ -18198,7 +19708,7 @@ type SqlTxAnswer struct {
 	Failure *Failure `wire:"3,failure"`
 	// what a method answered, as its own answer
 	Body *[]byte `wire:"4,body"`
-	// rows of the same call follow in the next answer
+	// more of the same call's rows, or of a mirror's difference, follow in the next answer
 	More bool `wire:"5,more"`
 }
 
@@ -18273,12 +19783,19 @@ func (m SqlTxAnswer) IsZero() bool {
 
 // SqlDescribedColumn is the schema's sql.DescribedColumn.
 //
-// A column a statement answers, without its rows: its name, and the type its
-// table declares for it where it is a table's own column, as SQLite keeps it.
+// A column a statement answers, without its rows: its name, the type its table
+// declares for it where it is a table's own column, as SQLite keeps it, which
+// table and column that is, and whether a row may hold null there.
 type SqlDescribedColumn struct {
 	Name string `wire:"1,name"`
 	// absent for an expression
 	Declared *string `wire:"2,declared"`
+	// false: no row holds null there; absent where the statement does not tell, and from a server older than the field
+	Nullable *bool `wire:"3,nullable"`
+	// the table whose own column it is, through any view or subquery; absent for an expression
+	Table *string `wire:"4,table"`
+	// the column of that table, whatever the statement calls it
+	Column *string `wire:"5,column"`
 }
 
 func (m SqlDescribedColumn) Write(w *Writer) {
@@ -18294,6 +19811,21 @@ func (m SqlDescribedColumn) Write(w *Writer) {
 		w.Str(*m.Declared)
 		n++
 	}
+	if m.Nullable != nil {
+		w.Uint(3)
+		w.Bool(*m.Nullable)
+		n++
+	}
+	if m.Table != nil {
+		w.Uint(4)
+		w.Str(*m.Table)
+		n++
+	}
+	if m.Column != nil {
+		w.Uint(5)
+		w.Str(*m.Column)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -18307,6 +19839,15 @@ func (m *SqlDescribedColumn) Read(r *Reader) {
 		case 2:
 			v := r.Str()
 			m.Declared = &v
+		case 3:
+			v := r.Bool()
+			m.Nullable = &v
+		case 4:
+			v := r.Str()
+			m.Table = &v
+		case 5:
+			v := r.Str()
+			m.Column = &v
 		default:
 			r.Skip()
 		}
@@ -18317,7 +19858,10 @@ func (m *SqlDescribedColumn) Read(r *Reader) {
 // IsZero says whether SqlDescribedColumn writes as no field at all.
 func (m SqlDescribedColumn) IsZero() bool {
 	return m.Name == "" &&
-		m.Declared == nil
+		m.Declared == nil &&
+		m.Nullable == nil &&
+		m.Table == nil &&
+		m.Column == nil
 }
 
 // SqlDescribed is the schema's sql.Described.
@@ -18374,7 +19918,9 @@ func (m SqlDescribed) IsZero() bool {
 // makes the scope, the rows whose columns hold its values, what the list
 // lists, and upsert writes what the list adds and changes. The table's key,
 // the columns that name a row at the source, is covered by a unique index or
-// its primary key. A row the same as held is not written.
+// its primary key. A row the same as held is not written. Inside a
+// transaction, as a call of sql.TxCall, it is the transaction's own, and its
+// handle is not read.
 type SqlMirror struct {
 	Handle uint64   `wire:"1,handle"`
 	Table  string   `wire:"2,table"`
@@ -18395,6 +19941,12 @@ type SqlMirror struct {
 	MinKept *float64 `wire:"10,minKept"`
 	// s or ms: the unit gone marks the store's time in; ms when absent
 	GoneUnit *string `wire:"11,goneUnit"`
+	// replace: the tag of the one difference it may write; another is a conflict, and nothing written
+	IfSame *string `wire:"12,ifSame"`
+	// upsert: the keys of rows to mark gone in the same write, each its values in the key's order
+	GoneKeys *[][]Cell `wire:"13,goneKeys"`
+	// inside a transaction: the number of the parts sent before it, whose rows and keys come before its own
+	Parts *uint64 `wire:"14,parts"`
 }
 
 func (m SqlMirror) Write(w *Writer) {
@@ -18467,6 +20019,27 @@ func (m SqlMirror) Write(w *Writer) {
 		w.Str(*m.GoneUnit)
 		n++
 	}
+	if m.IfSame != nil {
+		w.Uint(12)
+		w.Str(*m.IfSame)
+		n++
+	}
+	if m.GoneKeys != nil {
+		w.Uint(13)
+		w.Array(len(*m.GoneKeys))
+		for _, item0 := range *m.GoneKeys {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	if m.Parts != nil {
+		w.Uint(14)
+		w.Uint(*m.Parts)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -18524,6 +20097,25 @@ func (m *SqlMirror) Read(r *Reader) {
 		case 11:
 			v := r.Str()
 			m.GoneUnit = &v
+		case 12:
+			v := r.Str()
+			m.IfSame = &v
+		case 13:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.GoneKeys = &v
+		case 14:
+			v := r.Uint()
+			m.Parts = &v
 		default:
 			r.Skip()
 		}
@@ -18543,7 +20135,10 @@ func (m SqlMirror) IsZero() bool {
 		m.ScopeValues == nil &&
 		m.Rows.IsZero() &&
 		m.MinKept == nil &&
-		m.GoneUnit == nil
+		m.GoneUnit == nil &&
+		m.IfSame == nil &&
+		m.GoneKeys == nil &&
+		m.Parts == nil
 }
 
 // SqlDiff is the schema's sql.Diff.
@@ -18551,14 +20146,19 @@ func (m SqlMirror) IsZero() bool {
 // What a mirror's call changed, each row by columns: the list's, or the
 // table's when the list names none. A changed row is before as it was held
 // and after as the list gave it, in the same order; suspect wrote nothing.
+// The last of added, as many as returned has, were held marked gone, as
+// returned has them, in the same order. The tag digests the difference, the
+// same for the same one in every language; in parts, the last has it.
 type SqlDiff struct {
-	Columns []string `wire:"1,columns"`
-	Added   [][]Cell `wire:"2,added"`
-	Before  [][]Cell `wire:"3,before"`
-	After   [][]Cell `wire:"4,after"`
-	Gone    [][]Cell `wire:"5,gone"`
-	Same    uint64   `wire:"6,same"`
-	Suspect bool     `wire:"7,suspect"`
+	Columns  []string `wire:"1,columns"`
+	Added    [][]Cell `wire:"2,added"`
+	Before   [][]Cell `wire:"3,before"`
+	After    [][]Cell `wire:"4,after"`
+	Gone     [][]Cell `wire:"5,gone"`
+	Same     uint64   `wire:"6,same"`
+	Suspect  bool     `wire:"7,suspect"`
+	Returned [][]Cell `wire:"8,returned"`
+	Tag      string   `wire:"9,tag"`
 }
 
 func (m SqlDiff) Write(w *Writer) {
@@ -18624,6 +20224,22 @@ func (m SqlDiff) Write(w *Writer) {
 	if m.Suspect {
 		w.Uint(7)
 		w.Bool(m.Suspect)
+		n++
+	}
+	if len(m.Returned) > 0 {
+		w.Uint(8)
+		w.Array(len(m.Returned))
+		for _, item0 := range m.Returned {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	if m.Tag != "" {
+		w.Uint(9)
+		w.Str(m.Tag)
 		n++
 	}
 	w.CloseMap(head, n)
@@ -18698,6 +20314,21 @@ func (m *SqlDiff) Read(r *Reader) {
 			m.Same = r.Uint()
 		case 7:
 			m.Suspect = r.Bool()
+		case 8:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Returned = v
+		case 9:
+			m.Tag = r.Str()
 		default:
 			r.Skip()
 		}
@@ -18713,7 +20344,9 @@ func (m SqlDiff) IsZero() bool {
 		len(m.After) == 0 &&
 		len(m.Gone) == 0 &&
 		m.Same == 0 &&
-		!m.Suspect
+		!m.Suspect &&
+		len(m.Returned) == 0 &&
+		m.Tag == ""
 }
 
 // SqlBegin is the schema's sql.Begin.
@@ -18741,6 +20374,8 @@ type SqlBegin struct {
 	ScopeValues *[]Cell `wire:"8,scopeValues"`
 	// the commit writes nothing, and answers suspect, when fewer than this fraction would stay live
 	MinKept *float64 `wire:"9,minKept"`
+	// as sql.Mirror's: the commit is a conflict when its difference is another
+	IfSame *string `wire:"10,ifSame"`
 }
 
 func (m SqlBegin) Write(w *Writer) {
@@ -18803,6 +20438,11 @@ func (m SqlBegin) Write(w *Writer) {
 		w.Float(*m.MinKept)
 		n++
 	}
+	if m.IfSame != nil {
+		w.Uint(10)
+		w.Str(*m.IfSame)
+		n++
+	}
 	w.CloseMap(head, n)
 }
 
@@ -18856,6 +20496,9 @@ func (m *SqlBegin) Read(r *Reader) {
 		case 9:
 			v := r.Float()
 			m.MinKept = &v
+		case 10:
+			v := r.Str()
+			m.IfSame = &v
 		default:
 			r.Skip()
 		}
@@ -18873,7 +20516,8 @@ func (m SqlBegin) IsZero() bool {
 		m.ChangeOn == nil &&
 		m.Scope == nil &&
 		m.ScopeValues == nil &&
-		m.MinKept == nil
+		m.MinKept == nil &&
+		m.IfSame == nil
 }
 
 // SqlAdd is the schema's sql.Add.
@@ -18959,4 +20603,2192 @@ func (m *SqlRun) Read(r *Reader) {
 // IsZero says whether SqlRun writes as no field at all.
 func (m SqlRun) IsZero() bool {
 	return m.Run == 0
+}
+
+// SqlLive is the schema's sql.Live.
+//
+// A live query: a query whose answer is asked about later. A tag is a digest
+// of an answer's columns, rows and order, as text, the same for the same
+// answer on every platform and in every process.
+type SqlLive struct {
+	Handle uint64 `wire:"1,handle"`
+	Text   string `wire:"2,text"`
+	Values []Cell `wire:"3,values"`
+	// with sql.live.current: the tag asked about
+	Tag string `wire:"4,tag"`
+}
+
+func (m SqlLive) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Text != "" {
+		w.Uint(2)
+		w.Str(m.Text)
+		n++
+	}
+	if len(m.Values) > 0 {
+		w.Uint(3)
+		w.Array(len(m.Values))
+		for _, item0 := range m.Values {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if m.Tag != "" {
+		w.Uint(4)
+		w.Str(m.Tag)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLive) Read(r *Reader) {
+	*m = SqlLive{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Text = r.Str()
+		case 3:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Values = v
+		case 4:
+			m.Tag = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLive writes as no field at all.
+func (m SqlLive) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Text == "" &&
+		len(m.Values) == 0 &&
+		m.Tag == ""
+}
+
+// SqlSeen is the schema's sql.Seen.
+//
+// A part of a live query's answer, and, in the last, its tag.
+type SqlSeen struct {
+	Rows SqlRows `wire:"1,rows"`
+	Tag  string  `wire:"2,tag"`
+}
+
+func (m SqlSeen) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if !m.Rows.IsZero() {
+		w.Uint(1)
+		m.Rows.Write(w)
+		n++
+	}
+	if m.Tag != "" {
+		w.Uint(2)
+		w.Str(m.Tag)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlSeen) Read(r *Reader) {
+	*m = SqlSeen{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Rows.Read(r)
+		case 2:
+			m.Tag = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlSeen writes as no field at all.
+func (m SqlSeen) IsZero() bool {
+	return m.Rows.IsZero() &&
+		m.Tag == ""
+}
+
+// SqlCurrent is the schema's sql.Current.
+//
+// Whether a live query's answer is the one of the tag asked about.
+type SqlCurrent struct {
+	Same bool `wire:"1,same"`
+}
+
+func (m SqlCurrent) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Same {
+		w.Uint(1)
+		w.Bool(m.Same)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlCurrent) Read(r *Reader) {
+	*m = SqlCurrent{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Same = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlCurrent writes as no field at all.
+func (m SqlCurrent) IsZero() bool {
+	return !m.Same
+}
+
+// SqlChanges is the schema's sql.Changes.
+//
+// A live query's changes, its rows told apart by the columns key names, or by
+// the primary key of table. With since, the tag of the answer the client
+// holds, nothing comes first while that is the answer still.
+type SqlChanges struct {
+	Handle uint64   `wire:"1,handle"`
+	Text   string   `wire:"2,text"`
+	Values []Cell   `wire:"3,values"`
+	Key    []string `wire:"4,key"`
+	// without key: the table whose primary key it is
+	Table string  `wire:"5,table"`
+	Since *string `wire:"6,since"`
+}
+
+func (m SqlChanges) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Text != "" {
+		w.Uint(2)
+		w.Str(m.Text)
+		n++
+	}
+	if len(m.Values) > 0 {
+		w.Uint(3)
+		w.Array(len(m.Values))
+		for _, item0 := range m.Values {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if len(m.Key) > 0 {
+		w.Uint(4)
+		w.Array(len(m.Key))
+		for _, item0 := range m.Key {
+			w.Str(item0)
+		}
+		n++
+	}
+	if m.Table != "" {
+		w.Uint(5)
+		w.Str(m.Table)
+		n++
+	}
+	if m.Since != nil {
+		w.Uint(6)
+		w.Str(*m.Since)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlChanges) Read(r *Reader) {
+	*m = SqlChanges{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Text = r.Str()
+		case 3:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Values = v
+		case 4:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Key = v
+		case 5:
+			m.Table = r.Str()
+		case 6:
+			v := r.Str()
+			m.Since = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlChanges writes as no field at all.
+func (m SqlChanges) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Text == "" &&
+		len(m.Values) == 0 &&
+		len(m.Key) == 0 &&
+		m.Table == "" &&
+		m.Since == nil
+}
+
+// SqlChange is the schema's sql.Change.
+//
+// What moved of an answer since the change before: the rows added and
+// changed as they are now, and the keys of those gone, each key's values in
+// the key's order. With reset, added is the whole answer, and what the client
+// held is to be forgotten. A change past one message goes in parts, each but
+// the last with more; only the first names the columns, and only the last
+// has the tag.
+type SqlChange struct {
+	Columns []string `wire:"1,columns"`
+	Added   [][]Cell `wire:"2,added"`
+	Changed [][]Cell `wire:"3,changed"`
+	Gone    [][]Cell `wire:"4,gone"`
+	Reset   bool     `wire:"5,reset"`
+	Tag     string   `wire:"6,tag"`
+	More    bool     `wire:"7,more"`
+	// in the first part: the columns whose values gone holds
+	Key []string `wire:"8,key"`
+}
+
+func (m SqlChange) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Columns) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Columns))
+		for _, item0 := range m.Columns {
+			w.Str(item0)
+		}
+		n++
+	}
+	if len(m.Added) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Added))
+		for _, item0 := range m.Added {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	if len(m.Changed) > 0 {
+		w.Uint(3)
+		w.Array(len(m.Changed))
+		for _, item0 := range m.Changed {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	if len(m.Gone) > 0 {
+		w.Uint(4)
+		w.Array(len(m.Gone))
+		for _, item0 := range m.Gone {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	if m.Reset {
+		w.Uint(5)
+		w.Bool(m.Reset)
+		n++
+	}
+	if m.Tag != "" {
+		w.Uint(6)
+		w.Str(m.Tag)
+		n++
+	}
+	if m.More {
+		w.Uint(7)
+		w.Bool(m.More)
+		n++
+	}
+	if len(m.Key) > 0 {
+		w.Uint(8)
+		w.Array(len(m.Key))
+		for _, item0 := range m.Key {
+			w.Str(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlChange) Read(r *Reader) {
+	*m = SqlChange{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Columns = v
+		case 2:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Added = v
+		case 3:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Changed = v
+		case 4:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Gone = v
+		case 5:
+			m.Reset = r.Bool()
+		case 6:
+			m.Tag = r.Str()
+		case 7:
+			m.More = r.Bool()
+		case 8:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Key = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlChange writes as no field at all.
+func (m SqlChange) IsZero() bool {
+	return len(m.Columns) == 0 &&
+		len(m.Added) == 0 &&
+		len(m.Changed) == 0 &&
+		len(m.Gone) == 0 &&
+		!m.Reset &&
+		m.Tag == "" &&
+		!m.More &&
+		len(m.Key) == 0
+}
+
+// SqlExpect is the schema's sql.Expect.
+//
+// What a transaction expects of a live query: that its answer, read inside
+// the transaction, is the one of this tag still.
+type SqlExpect struct {
+	Text   string `wire:"1,text"`
+	Values []Cell `wire:"2,values"`
+	Tag    string `wire:"3,tag"`
+}
+
+func (m SqlExpect) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Text != "" {
+		w.Uint(1)
+		w.Str(m.Text)
+		n++
+	}
+	if len(m.Values) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Values))
+		for _, item0 := range m.Values {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if m.Tag != "" {
+		w.Uint(3)
+		w.Str(m.Tag)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlExpect) Read(r *Reader) {
+	*m = SqlExpect{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Text = r.Str()
+		case 2:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Values = v
+		case 3:
+			m.Tag = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlExpect writes as no field at all.
+func (m SqlExpect) IsZero() bool {
+	return m.Text == "" &&
+		len(m.Values) == 0 &&
+		m.Tag == ""
+}
+
+// SqlLogOpen is the schema's sql.LogOpen.
+//
+// Opens a log of the database's, made the first time: entries appended under a
+// key, each key numbering its own from 1. A connection that only reads makes
+// none, and is refused one the file does not hold.
+type SqlLogOpen struct {
+	Handle uint64 `wire:"1,handle"`
+	// [a-z0-9][a-z0-9_-]{0,63}
+	Log string `wire:"2,log"`
+	// how long the log keeps an entry, its own, kept in the file; absent changes nothing
+	Keep *uint64 `wire:"3,keep"`
+}
+
+func (m SqlLogOpen) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Log != "" {
+		w.Uint(2)
+		w.Str(m.Log)
+		n++
+	}
+	if m.Keep != nil {
+		w.Uint(3)
+		w.Uint(*m.Keep)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogOpen) Read(r *Reader) {
+	*m = SqlLogOpen{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Log = r.Str()
+		case 3:
+			v := r.Uint()
+			m.Keep = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogOpen writes as no field at all.
+func (m SqlLogOpen) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Log == "" &&
+		m.Keep == nil
+}
+
+// SqlLogAppend is the schema's sql.LogAppend.
+//
+// Appends a value under a key. Inside a transaction, as a call of sql.TxCall,
+// it commits with the rows.
+type SqlLogAppend struct {
+	// the handle its open answered
+	Log uint64 `wire:"1,log"`
+	Key string `wire:"2,key"`
+	// its JSON as str, or bytes as bin; always there, no bytes being a value too
+	Value *Cell `wire:"3,value"`
+	// only while the key's newest entry has this number, 0 for none: a conflict otherwise
+	IfSeq *uint64 `wire:"4,ifSeq"`
+}
+
+func (m SqlLogAppend) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Log != 0 {
+		w.Uint(1)
+		w.Uint(m.Log)
+		n++
+	}
+	if m.Key != "" {
+		w.Uint(2)
+		w.Str(m.Key)
+		n++
+	}
+	if m.Value != nil {
+		w.Uint(3)
+		w.Cell(*m.Value)
+		n++
+	}
+	if m.IfSeq != nil {
+		w.Uint(4)
+		w.Uint(*m.IfSeq)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogAppend) Read(r *Reader) {
+	*m = SqlLogAppend{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Log = r.Uint()
+		case 2:
+			m.Key = r.Str()
+		case 3:
+			v := r.Cell()
+			m.Value = &v
+		case 4:
+			v := r.Uint()
+			m.IfSeq = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogAppend writes as no field at all.
+func (m SqlLogAppend) IsZero() bool {
+	return m.Log == 0 &&
+		m.Key == "" &&
+		m.Value == nil &&
+		m.IfSeq == nil
+}
+
+// SqlLogAppended is the schema's sql.LogAppended.
+type SqlLogAppended struct {
+	// the entry's number, the next of its key
+	Seq uint64 `wire:"1,seq"`
+}
+
+func (m SqlLogAppended) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Seq != 0 {
+		w.Uint(1)
+		w.Uint(m.Seq)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogAppended) Read(r *Reader) {
+	*m = SqlLogAppended{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Seq = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogAppended writes as no field at all.
+func (m SqlLogAppended) IsZero() bool {
+	return m.Seq == 0
+}
+
+// SqlLogRead is the schema's sql.LogRead.
+//
+// The entries of a key after a number, 0 for the first.
+type SqlLogRead struct {
+	Log   uint64 `wire:"1,log"`
+	Key   string `wire:"2,key"`
+	After uint64 `wire:"3,after"`
+	// sql.log.list: the entries at most, 1000 or past the first a megabyte whatever it says
+	Limit uint64 `wire:"4,limit"`
+}
+
+func (m SqlLogRead) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Log != 0 {
+		w.Uint(1)
+		w.Uint(m.Log)
+		n++
+	}
+	if m.Key != "" {
+		w.Uint(2)
+		w.Str(m.Key)
+		n++
+	}
+	if m.After != 0 {
+		w.Uint(3)
+		w.Uint(m.After)
+		n++
+	}
+	if m.Limit != 0 {
+		w.Uint(4)
+		w.Uint(m.Limit)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogRead) Read(r *Reader) {
+	*m = SqlLogRead{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Log = r.Uint()
+		case 2:
+			m.Key = r.Str()
+		case 3:
+			m.After = r.Uint()
+		case 4:
+			m.Limit = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogRead writes as no field at all.
+func (m SqlLogRead) IsZero() bool {
+	return m.Log == 0 &&
+		m.Key == "" &&
+		m.After == 0 &&
+		m.Limit == 0
+}
+
+// SqlLogEntry is the schema's sql.LogEntry.
+type SqlLogEntry struct {
+	Seq   uint64 `wire:"1,seq"`
+	At    int64  `wire:"2,at"`
+	Value *Cell  `wire:"3,value"`
+}
+
+func (m SqlLogEntry) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Seq != 0 {
+		w.Uint(1)
+		w.Uint(m.Seq)
+		n++
+	}
+	if m.At != 0 {
+		w.Uint(2)
+		w.Int(m.At)
+		n++
+	}
+	if m.Value != nil {
+		w.Uint(3)
+		w.Cell(*m.Value)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogEntry) Read(r *Reader) {
+	*m = SqlLogEntry{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Seq = r.Uint()
+		case 2:
+			m.At = r.Int()
+		case 3:
+			v := r.Cell()
+			m.Value = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogEntry writes as no field at all.
+func (m SqlLogEntry) IsZero() bool {
+	return m.Seq == 0 &&
+		m.At == 0 &&
+		m.Value == nil
+}
+
+// SqlLogReset is the schema's sql.LogReset.
+//
+// What stands for the entries a log has no more: those after seq follow.
+type SqlLogReset struct {
+	Seq uint64 `wire:"1,seq"`
+	// what they were compacted to; absent where they were dropped, or none were there
+	State *[]byte `wire:"2,state"`
+	// the state is bytes; its JSON as UTF-8 when not
+	Bytes bool `wire:"3,bytes"`
+}
+
+func (m SqlLogReset) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Seq != 0 {
+		w.Uint(1)
+		w.Uint(m.Seq)
+		n++
+	}
+	if m.State != nil {
+		w.Uint(2)
+		w.Bin(*m.State)
+		n++
+	}
+	if m.Bytes {
+		w.Uint(3)
+		w.Bool(m.Bytes)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogReset) Read(r *Reader) {
+	*m = SqlLogReset{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Seq = r.Uint()
+		case 2:
+			v := r.Bin()
+			m.State = &v
+		case 3:
+			m.Bytes = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogReset writes as no field at all.
+func (m SqlLogReset) IsZero() bool {
+	return m.Seq == 0 &&
+		m.State == nil &&
+		!m.Bytes
+}
+
+// SqlLogPage is the schema's sql.LogPage.
+//
+// Entries of a key in their order. A reset comes before them, where what was
+// asked for is not all there. A tail gives a state past one message in parts,
+// each but the last with more, the last with the entries.
+type SqlLogPage struct {
+	Entries []SqlLogEntry `wire:"1,entries"`
+	// sql.log.list: the next page's after; absent once this holds the newest
+	Next *uint64 `wire:"2,next"`
+	// the number of the key's newest entry; 0 before the first
+	Newest uint64       `wire:"3,newest"`
+	Reset  *SqlLogReset `wire:"4,reset"`
+	More   bool         `wire:"5,more"`
+}
+
+func (m SqlLogPage) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Entries) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Entries))
+		for _, item0 := range m.Entries {
+			item0.Write(w)
+		}
+		n++
+	}
+	if m.Next != nil {
+		w.Uint(2)
+		w.Uint(*m.Next)
+		n++
+	}
+	if m.Newest != 0 {
+		w.Uint(3)
+		w.Uint(m.Newest)
+		n++
+	}
+	if m.Reset != nil {
+		w.Uint(4)
+		m.Reset.Write(w)
+		n++
+	}
+	if m.More {
+		w.Uint(5)
+		w.Bool(m.More)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogPage) Read(r *Reader) {
+	*m = SqlLogPage{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []SqlLogEntry{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 SqlLogEntry
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Entries = v
+		case 2:
+			v := r.Uint()
+			m.Next = &v
+		case 3:
+			m.Newest = r.Uint()
+		case 4:
+			var v SqlLogReset
+			v.Read(r)
+			m.Reset = &v
+		case 5:
+			m.More = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogPage writes as no field at all.
+func (m SqlLogPage) IsZero() bool {
+	return len(m.Entries) == 0 &&
+		m.Next == nil &&
+		m.Newest == 0 &&
+		m.Reset == nil &&
+		!m.More
+}
+
+// SqlLogCompact is the schema's sql.LogCompact.
+//
+// Puts a state in the place of the entries it was made of: a conflict when
+// the key was compacted since they were read.
+type SqlLogCompact struct {
+	Log uint64 `wire:"1,log"`
+	Key string `wire:"2,key"`
+	// the seq of the reset the entries were read with, 0 without one
+	Began uint64 `wire:"3,began"`
+	// the last entry the state holds
+	Through uint64 `wire:"4,through"`
+	// as an entry's value
+	State *Cell `wire:"5,state"`
+}
+
+func (m SqlLogCompact) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Log != 0 {
+		w.Uint(1)
+		w.Uint(m.Log)
+		n++
+	}
+	if m.Key != "" {
+		w.Uint(2)
+		w.Str(m.Key)
+		n++
+	}
+	if m.Began != 0 {
+		w.Uint(3)
+		w.Uint(m.Began)
+		n++
+	}
+	if m.Through != 0 {
+		w.Uint(4)
+		w.Uint(m.Through)
+		n++
+	}
+	if m.State != nil {
+		w.Uint(5)
+		w.Cell(*m.State)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogCompact) Read(r *Reader) {
+	*m = SqlLogCompact{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Log = r.Uint()
+		case 2:
+			m.Key = r.Str()
+		case 3:
+			m.Began = r.Uint()
+		case 4:
+			m.Through = r.Uint()
+		case 5:
+			v := r.Cell()
+			m.State = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogCompact writes as no field at all.
+func (m SqlLogCompact) IsZero() bool {
+	return m.Log == 0 &&
+		m.Key == "" &&
+		m.Began == 0 &&
+		m.Through == 0 &&
+		m.State == nil
+}
+
+// SqlLogDelete is the schema's sql.LogDelete.
+//
+// Deletes every entry of a key and its state in one commit. Inside a
+// transaction, as a call of sql.TxCall, it commits with the rows.
+type SqlLogDelete struct {
+	Log uint64 `wire:"1,log"`
+	Key string `wire:"2,key"`
+}
+
+func (m SqlLogDelete) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Log != 0 {
+		w.Uint(1)
+		w.Uint(m.Log)
+		n++
+	}
+	if m.Key != "" {
+		w.Uint(2)
+		w.Str(m.Key)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogDelete) Read(r *Reader) {
+	*m = SqlLogDelete{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Log = r.Uint()
+		case 2:
+			m.Key = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogDelete writes as no field at all.
+func (m SqlLogDelete) IsZero() bool {
+	return m.Log == 0 &&
+		m.Key == ""
+}
+
+// SqlLogDrop is the schema's sql.LogDrop.
+type SqlLogDrop struct {
+	Handle uint64 `wire:"1,handle"`
+	Log    string `wire:"2,log"`
+}
+
+func (m SqlLogDrop) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Log != "" {
+		w.Uint(2)
+		w.Str(m.Log)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlLogDrop) Read(r *Reader) {
+	*m = SqlLogDrop{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Log = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlLogDrop writes as no field at all.
+func (m SqlLogDrop) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Log == ""
+}
+
+// SqlDropped is the schema's sql.Dropped.
+type SqlDropped struct {
+	// whether there was one
+	Dropped bool `wire:"1,dropped"`
+}
+
+func (m SqlDropped) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Dropped {
+		w.Uint(1)
+		w.Bool(m.Dropped)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlDropped) Read(r *Reader) {
+	*m = SqlDropped{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Dropped = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlDropped writes as no field at all.
+func (m SqlDropped) IsZero() bool {
+	return !m.Dropped
+}
+
+// SqlTableFollow is the schema's sql.TableFollow.
+//
+// Follows a table, and reads its changes: a log its own triggers write.
+type SqlTableFollow struct {
+	Handle uint64 `wire:"1,handle"`
+	Table  string `wire:"2,table"`
+	// as a log's
+	Keep *uint64 `wire:"3,keep"`
+}
+
+func (m SqlTableFollow) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Table != "" {
+		w.Uint(2)
+		w.Str(m.Table)
+		n++
+	}
+	if m.Keep != nil {
+		w.Uint(3)
+		w.Uint(*m.Keep)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTableFollow) Read(r *Reader) {
+	*m = SqlTableFollow{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Table = r.Str()
+		case 3:
+			v := r.Uint()
+			m.Keep = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTableFollow writes as no field at all.
+func (m SqlTableFollow) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Table == "" &&
+		m.Keep == nil
+}
+
+// SqlTableRead is the schema's sql.TableRead.
+type SqlTableRead struct {
+	// the handle its follow answered
+	Changes uint64 `wire:"1,changes"`
+	After   uint64 `wire:"2,after"`
+	// as sql.LogRead's
+	Limit uint64 `wire:"3,limit"`
+}
+
+func (m SqlTableRead) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Changes != 0 {
+		w.Uint(1)
+		w.Uint(m.Changes)
+		n++
+	}
+	if m.After != 0 {
+		w.Uint(2)
+		w.Uint(m.After)
+		n++
+	}
+	if m.Limit != 0 {
+		w.Uint(3)
+		w.Uint(m.Limit)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTableRead) Read(r *Reader) {
+	*m = SqlTableRead{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Changes = r.Uint()
+		case 2:
+			m.After = r.Uint()
+		case 3:
+			m.Limit = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTableRead writes as no field at all.
+func (m SqlTableRead) IsZero() bool {
+	return m.Changes == 0 &&
+		m.After == 0 &&
+		m.Limit == 0
+}
+
+// SqlTableChange is the schema's sql.TableChange.
+type SqlTableChange struct {
+	Seq uint64 `wire:"1,seq"`
+	// insert, update or delete
+	Op string `wire:"2,op"`
+	// the row's primary key's values, in the key's order
+	Key []Cell `wire:"3,key"`
+}
+
+func (m SqlTableChange) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Seq != 0 {
+		w.Uint(1)
+		w.Uint(m.Seq)
+		n++
+	}
+	if m.Op != "" {
+		w.Uint(2)
+		w.Str(m.Op)
+		n++
+	}
+	if len(m.Key) > 0 {
+		w.Uint(3)
+		w.Array(len(m.Key))
+		for _, item0 := range m.Key {
+			w.Cell(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTableChange) Read(r *Reader) {
+	*m = SqlTableChange{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Seq = r.Uint()
+		case 2:
+			m.Op = r.Str()
+		case 3:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Key = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTableChange writes as no field at all.
+func (m SqlTableChange) IsZero() bool {
+	return m.Seq == 0 &&
+		m.Op == "" &&
+		len(m.Key) == 0
+}
+
+// SqlTableChanges is the schema's sql.TableChanges.
+//
+// A table's changes in their order. With reset, those asked for are not all
+// there, and these come after the number it gives.
+type SqlTableChanges struct {
+	Changes []SqlTableChange `wire:"1,changes"`
+	Next    *uint64          `wire:"2,next"`
+	Newest  uint64           `wire:"3,newest"`
+	Reset   *uint64          `wire:"4,reset"`
+}
+
+func (m SqlTableChanges) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Changes) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Changes))
+		for _, item0 := range m.Changes {
+			item0.Write(w)
+		}
+		n++
+	}
+	if m.Next != nil {
+		w.Uint(2)
+		w.Uint(*m.Next)
+		n++
+	}
+	if m.Newest != 0 {
+		w.Uint(3)
+		w.Uint(m.Newest)
+		n++
+	}
+	if m.Reset != nil {
+		w.Uint(4)
+		w.Uint(*m.Reset)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTableChanges) Read(r *Reader) {
+	*m = SqlTableChanges{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []SqlTableChange{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 SqlTableChange
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Changes = v
+		case 2:
+			v := r.Uint()
+			m.Next = &v
+		case 3:
+			m.Newest = r.Uint()
+		case 4:
+			v := r.Uint()
+			m.Reset = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTableChanges writes as no field at all.
+func (m SqlTableChanges) IsZero() bool {
+	return len(m.Changes) == 0 &&
+		m.Next == nil &&
+		m.Newest == 0 &&
+		m.Reset == nil
+}
+
+// SqlTableUnfollow is the schema's sql.TableUnfollow.
+type SqlTableUnfollow struct {
+	Handle uint64 `wire:"1,handle"`
+	Table  string `wire:"2,table"`
+}
+
+func (m SqlTableUnfollow) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Table != "" {
+		w.Uint(2)
+		w.Str(m.Table)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTableUnfollow) Read(r *Reader) {
+	*m = SqlTableUnfollow{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Table = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTableUnfollow writes as no field at all.
+func (m SqlTableUnfollow) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Table == ""
+}
+
+// SqlUndoable is the schema's sql.Undoable.
+//
+// Has everything the transaction changes from here on be taken back for as
+// long as keep says. A call of sql.TxCall alone; asked twice in a
+// transaction, it answers the same id, kept for the longer of the two.
+type SqlUndoable struct {
+	Keep uint64 `wire:"1,keep"`
+}
+
+func (m SqlUndoable) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Keep != 0 {
+		w.Uint(1)
+		w.Uint(m.Keep)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlUndoable) Read(r *Reader) {
+	*m = SqlUndoable{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Keep = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlUndoable writes as no field at all.
+func (m SqlUndoable) IsZero() bool {
+	return m.Keep == 0
+}
+
+// SqlUndoId is the schema's sql.UndoId.
+type SqlUndoId struct {
+	// what sql.undo takes
+	Undo string `wire:"1,undo"`
+}
+
+func (m SqlUndoId) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Undo != "" {
+		w.Uint(1)
+		w.Str(m.Undo)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlUndoId) Read(r *Reader) {
+	*m = SqlUndoId{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Undo = r.Str()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlUndoId writes as no field at all.
+func (m SqlUndoId) IsZero() bool {
+	return m.Undo == ""
+}
+
+// SqlUndo is the schema's sql.Undo.
+//
+// Takes back what a transaction changed, in a transaction of its own: a
+// column goes back if it still holds what the transaction left there, a row it
+// inserted goes if nobody touched it, and one it deleted comes back. An id
+// whose time ran out is not_found.
+type SqlUndo struct {
+	Handle uint64 `wire:"1,handle"`
+	Undo   string `wire:"2,undo"`
+	// all of it or none: a conflict when anything was changed since
+	IfUnchanged bool `wire:"3,ifUnchanged"`
+}
+
+func (m SqlUndo) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Undo != "" {
+		w.Uint(2)
+		w.Str(m.Undo)
+		n++
+	}
+	if m.IfUnchanged {
+		w.Uint(3)
+		w.Bool(m.IfUnchanged)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlUndo) Read(r *Reader) {
+	*m = SqlUndo{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Undo = r.Str()
+		case 3:
+			m.IfUnchanged = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlUndo writes as no field at all.
+func (m SqlUndo) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Undo == "" &&
+		!m.IfUnchanged
+}
+
+// SqlSkipped is the schema's sql.Skipped.
+//
+// A row that stayed, in whole or in the columns somebody changed since.
+type SqlSkipped struct {
+	Table string `wire:"1,table"`
+	// its primary key's values in the key's order, or its rowid
+	Key []Cell `wire:"2,key"`
+	// none when the row as a whole cannot go back
+	Columns []string `wire:"3,columns"`
+}
+
+func (m SqlSkipped) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Table != "" {
+		w.Uint(1)
+		w.Str(m.Table)
+		n++
+	}
+	if len(m.Key) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Key))
+		for _, item0 := range m.Key {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if len(m.Columns) > 0 {
+		w.Uint(3)
+		w.Array(len(m.Columns))
+		for _, item0 := range m.Columns {
+			w.Str(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlSkipped) Read(r *Reader) {
+	*m = SqlSkipped{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Table = r.Str()
+		case 2:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Key = v
+		case 3:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Columns = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlSkipped writes as no field at all.
+func (m SqlSkipped) IsZero() bool {
+	return m.Table == "" &&
+		len(m.Key) == 0 &&
+		len(m.Columns) == 0
+}
+
+// SqlUndone is the schema's sql.Undone.
+//
+// What an undo took back: nothing, and no redo, at the second of one id.
+type SqlUndone struct {
+	// the rows that went back
+	Undone  uint64       `wire:"1,undone"`
+	Skipped []SqlSkipped `wire:"2,skipped"`
+	// takes this undo back; absent when it changed nothing
+	Redo *string `wire:"3,redo"`
+}
+
+func (m SqlUndone) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Undone != 0 {
+		w.Uint(1)
+		w.Uint(m.Undone)
+		n++
+	}
+	if len(m.Skipped) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Skipped))
+		for _, item0 := range m.Skipped {
+			item0.Write(w)
+		}
+		n++
+	}
+	if m.Redo != nil {
+		w.Uint(3)
+		w.Str(*m.Redo)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlUndone) Read(r *Reader) {
+	*m = SqlUndone{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Undone = r.Uint()
+		case 2:
+			v := []SqlSkipped{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 SqlSkipped
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Skipped = v
+		case 3:
+			v := r.Str()
+			m.Redo = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlUndone writes as no field at all.
+func (m SqlUndone) IsZero() bool {
+	return m.Undone == 0 &&
+		len(m.Skipped) == 0 &&
+		m.Redo == nil
+}
+
+// SqlRowChange is the schema's sql.RowChange.
+//
+// What a transaction did to a row: insert, update or delete in op, with the
+// columns an update changed, or the whole row. A row that ended as it began
+// is not among them.
+type SqlRowChange struct {
+	Table string `wire:"1,table"`
+	Key   []Cell `wire:"2,key"`
+	// insert, update or delete
+	Op      string   `wire:"3,op"`
+	Columns []string `wire:"4,columns"`
+	// absent for an insert
+	Before *[]Cell `wire:"5,before"`
+	// absent for a delete
+	After *[]Cell `wire:"6,after"`
+}
+
+func (m SqlRowChange) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Table != "" {
+		w.Uint(1)
+		w.Str(m.Table)
+		n++
+	}
+	if len(m.Key) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Key))
+		for _, item0 := range m.Key {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if m.Op != "" {
+		w.Uint(3)
+		w.Str(m.Op)
+		n++
+	}
+	if len(m.Columns) > 0 {
+		w.Uint(4)
+		w.Array(len(m.Columns))
+		for _, item0 := range m.Columns {
+			w.Str(item0)
+		}
+		n++
+	}
+	if m.Before != nil {
+		w.Uint(5)
+		w.Array(len(*m.Before))
+		for _, item0 := range *m.Before {
+			w.Cell(item0)
+		}
+		n++
+	}
+	if m.After != nil {
+		w.Uint(6)
+		w.Array(len(*m.After))
+		for _, item0 := range *m.After {
+			w.Cell(item0)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlRowChange) Read(r *Reader) {
+	*m = SqlRowChange{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Table = r.Str()
+		case 2:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Key = v
+		case 3:
+			m.Op = r.Str()
+		case 4:
+			v := []string{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Str()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Columns = v
+		case 5:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Before = &v
+		case 6:
+			v := []Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := r.Cell()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.After = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlRowChange writes as no field at all.
+func (m SqlRowChange) IsZero() bool {
+	return m.Table == "" &&
+		len(m.Key) == 0 &&
+		m.Op == "" &&
+		len(m.Columns) == 0 &&
+		m.Before == nil &&
+		m.After == nil
+}
+
+// SqlRowChanges is the schema's sql.RowChanges.
+type SqlRowChanges struct {
+	Changes []SqlRowChange `wire:"1,changes"`
+}
+
+func (m SqlRowChanges) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if len(m.Changes) > 0 {
+		w.Uint(1)
+		w.Array(len(m.Changes))
+		for _, item0 := range m.Changes {
+			item0.Write(w)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlRowChanges) Read(r *Reader) {
+	*m = SqlRowChanges{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			v := []SqlRowChange{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 SqlRowChange
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Changes = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlRowChanges writes as no field at all.
+func (m SqlRowChanges) IsZero() bool {
+	return len(m.Changes) == 0
+}
+
+// SqlTrack is the schema's sql.Track.
+//
+// What the client's handles declare of their tables, so that a write of
+// anybody's keeps their histories and an undo raises their versions: until
+// the store closes, the last said of a table standing.
+type SqlTrack struct {
+	Handle uint64       `wire:"1,handle"`
+	Tables []SqlTracked `wire:"2,tables"`
+}
+
+func (m SqlTrack) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if len(m.Tables) > 0 {
+		w.Uint(2)
+		w.Array(len(m.Tables))
+		for _, item0 := range m.Tables {
+			item0.Write(w)
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTrack) Read(r *Reader) {
+	*m = SqlTrack{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			v := []SqlTracked{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				var item0 SqlTracked
+				item0.Read(r)
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.Tables = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTrack writes as no field at all.
+func (m SqlTrack) IsZero() bool {
+	return m.Handle == 0 &&
+		len(m.Tables) == 0
+}
+
+// SqlTracked is the schema's sql.Tracked.
+type SqlTracked struct {
+	Table string `wire:"1,table"`
+	// its version column
+	Version string      `wire:"2,version"`
+	History *SqlHistory `wire:"3,history"`
+}
+
+func (m SqlTracked) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Table != "" {
+		w.Uint(1)
+		w.Str(m.Table)
+		n++
+	}
+	if m.Version != "" {
+		w.Uint(2)
+		w.Str(m.Version)
+		n++
+	}
+	if m.History != nil {
+		w.Uint(3)
+		m.History.Write(w)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlTracked) Read(r *Reader) {
+	*m = SqlTracked{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Table = r.Str()
+		case 2:
+			m.Version = r.Str()
+		case 3:
+			var v SqlHistory
+			v.Read(r)
+			m.History = &v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlTracked writes as no field at all.
+func (m SqlTracked) IsZero() bool {
+	return m.Table == "" &&
+		m.Version == "" &&
+		m.History == nil
+}
+
+// SqlMirrorPart is the schema's sql.MirrorPart.
+//
+// A part of the list of a mirror's call inside a transaction, which one
+// message does not carry: its rows, of the first part's columns, and its keys
+// to mark gone. The sql.mirror or sql.mirror.diff that names parts by the
+// same number takes them, and ends them; a part that fails ends them too.
+type SqlMirrorPart struct {
+	// a number of the client's own, one a call
+	Parts    uint64   `wire:"1,parts"`
+	Rows     SqlRows  `wire:"2,rows"`
+	GoneKeys [][]Cell `wire:"3,goneKeys"`
+}
+
+func (m SqlMirrorPart) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Parts != 0 {
+		w.Uint(1)
+		w.Uint(m.Parts)
+		n++
+	}
+	if !m.Rows.IsZero() {
+		w.Uint(2)
+		m.Rows.Write(w)
+		n++
+	}
+	if len(m.GoneKeys) > 0 {
+		w.Uint(3)
+		w.Array(len(m.GoneKeys))
+		for _, item0 := range m.GoneKeys {
+			w.Array(len(item0))
+			for _, item1 := range item0 {
+				w.Cell(item1)
+			}
+		}
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlMirrorPart) Read(r *Reader) {
+	*m = SqlMirrorPart{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Parts = r.Uint()
+		case 2:
+			m.Rows.Read(r)
+		case 3:
+			v := [][]Cell{}
+			for k0 := r.Array(); k0 > 0; k0-- {
+				item0 := []Cell{}
+				for k1 := r.Array(); k1 > 0; k1-- {
+					item1 := r.Cell()
+					item0 = append(item0, item1)
+				}
+				r.Leave()
+				v = append(v, item0)
+			}
+			r.Leave()
+			m.GoneKeys = v
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlMirrorPart writes as no field at all.
+func (m SqlMirrorPart) IsZero() bool {
+	return m.Parts == 0 &&
+		m.Rows.IsZero() &&
+		len(m.GoneKeys) == 0
+}
+
+// SqlFork is the schema's sql.Fork.
+//
+// Copies a database whole, as it stands at one moment, under a name the store
+// does not hold, conflict otherwise, and opens the copy. It lies in local/,
+// in no backup and no node's to copy, unless backup says; its queues' workers
+// take no job unless runJobs does.
+type SqlFork struct {
+	Handle uint64 `wire:"1,handle"`
+	Name   string `wire:"2,name"`
+	// the store removes it once it is this old; kept until dropped when absent
+	Ttl     *uint64 `wire:"3,ttl"`
+	Backup  bool    `wire:"4,backup"`
+	RunJobs bool    `wire:"5,runJobs"`
+}
+
+func (m SqlFork) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	if m.Name != "" {
+		w.Uint(2)
+		w.Str(m.Name)
+		n++
+	}
+	if m.Ttl != nil {
+		w.Uint(3)
+		w.Uint(*m.Ttl)
+		n++
+	}
+	if m.Backup {
+		w.Uint(4)
+		w.Bool(m.Backup)
+		n++
+	}
+	if m.RunJobs {
+		w.Uint(5)
+		w.Bool(m.RunJobs)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlFork) Read(r *Reader) {
+	*m = SqlFork{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		case 2:
+			m.Name = r.Str()
+		case 3:
+			v := r.Uint()
+			m.Ttl = &v
+		case 4:
+			m.Backup = r.Bool()
+		case 5:
+			m.RunJobs = r.Bool()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlFork writes as no field at all.
+func (m SqlFork) IsZero() bool {
+	return m.Handle == 0 &&
+		m.Name == "" &&
+		m.Ttl == nil &&
+		!m.Backup &&
+		!m.RunJobs
+}
+
+// SqlDropFork is the schema's sql.DropFork.
+//
+// A fork, by its handle: any other database is invalid, and stays.
+type SqlDropFork struct {
+	Handle uint64 `wire:"1,handle"`
+}
+
+func (m SqlDropFork) Write(w *Writer) {
+	head := w.OpenMap()
+	n := 0
+	if m.Handle != 0 {
+		w.Uint(1)
+		w.Uint(m.Handle)
+		n++
+	}
+	w.CloseMap(head, n)
+}
+
+func (m *SqlDropFork) Read(r *Reader) {
+	*m = SqlDropFork{}
+	var seen Seen
+	for n := r.Map(); n > 0; n-- {
+		switch r.Field(&seen) {
+		case 1:
+			m.Handle = r.Uint()
+		default:
+			r.Skip()
+		}
+	}
+	r.Leave()
+}
+
+// IsZero says whether SqlDropFork writes as no field at all.
+func (m SqlDropFork) IsZero() bool {
+	return m.Handle == 0
 }

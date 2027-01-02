@@ -67,48 +67,16 @@ def bucket(
 
 A bucket of values of one type by key; without a type, any JSON value, or keys alone as a set:
 
-sessions = store.bucket("sessions", Session, idle="30d")
-codes = store.bucket("login-codes", int, ttl="15m")
-seen = store.bucket("stripe-events", ttl="7d")
+    sessions = store.bucket("sessions", Session, idle="30d")
+    codes = store.bucket("login-codes", int, ttl="15m")
+    seen = store.bucket("stripe-events", ttl="7d")
 
 A str, bytes, int, float or bool is kept as itself; a dataclass, a
 TypedDict, a pydantic model or a list or dict of them as JSON.
 ``encrypted=True`` keeps every value sealed with the store's
-encryption key.
-
-### Store.counters
-
-```python
-def counters(
-    name: str,
-    *,
-    ttl: Duration | None = None,
-    flush_every: Duration | None = None,
-) -> Counters: ...
-```
-
-Numbers by key that only add up: ``store.counters("login-attempts", ttl="15m")``.
-
-``flush_every`` keeps counts in memory and writes them that often, so
-that an add costs no commit and a crash loses at most that span.
-
-### Store.rate_limit
-
-```python
-def rate_limit(name: str, *, rate: str, burst: int | None = None) -> RateLimit: ...
-```
-
-A smooth rate of requests a key: ``store.rate_limit("api", rate="100/s", burst=20)``.
-
-### Store.quota
-
-```python
-def quota(name: str, **windows: str) -> Quota: ...
-```
-
-Uses by key in named windows, each counted from a key's first use, all or none.
-
-``store.quota("ai", daily="100/1d", weekly="300/7d")``
+encryption key. One of a database, ``db.bucket``, is kept in its file
+beside its tables, and its writes commit with the rows in ``db.tx``,
+through ``tx.with_(sessions)``.
 
 ### Store.once
 
@@ -141,12 +109,20 @@ def once(
 ) -> Once[Any]: ...
 ```
 
-A function run once a key, its JSON answer kept a day unless keep says.
+Functions run once a key, their JSON answers kept a day unless keep says.
 
-``store.once("charges", Receipt)``; with fresh, shorter than keep, an answer
-older than it is answered at once while one new one is made in the background.
-With encrypted, every answer is sealed with the store's encryption key, as an
-encrypted bucket's values are, and a name keeps whether it is encrypted.
+``store.once("charges", Receipt)``; with fresh, shorter than keep, an
+answer older than it is answered at once while one new one is made in
+the background. With encrypted, every answer is sealed with the store's
+encryption key, as an encrypted bucket's values are, and a name keeps
+whether it is encrypted.
+
+Those of a database, ``db.once``, are kept in its file: inside
+``db.tx``, ``tx.with_(orders).run(…)`` keeps the answer in the commit of
+the rows its function writes, or neither, so a request sent twice makes
+one row whenever the process dies:
+
+    orders = db.once("orders", Order, keep="1d")
 
 ### Store.queue
 
@@ -166,6 +142,9 @@ def queue[T](
     max_waiting: int | None = None,
     group_rate: str | None = None,
     quiet: Quiet | None = None,
+    failed_to: Queue[Any] | None = None,
+    keep_done: Duration | None = None,
+    keep_runs: Duration | None = None,
 ) -> Queue[T]: ...
 @overload
 def queue(
@@ -182,6 +161,9 @@ def queue(
     max_waiting: int | None = None,
     group_rate: str | None = None,
     quiet: Quiet | None = None,
+    failed_to: Queue[Any] | None = None,
+    keep_done: Duration | None = None,
+    keep_runs: Duration | None = None,
 ) -> Queue[Any]: ...
 def queue(
     name: str,
@@ -197,20 +179,106 @@ def queue(
     max_waiting: int | None = None,
     group_rate: str | None = None,
     quiet: Quiet | None = None,
+    failed_to: Queue[Any] | None = None,
+    keep_done: Duration | None = None,
+    keep_runs: Duration | None = None,
 ) -> Queue[Any]: ...
 ```
 
 A queue of jobs of one type, JSON, run in the order of their time:
 
-emails = store.queue("emails", Email, attempts=20, backoff=Backoff(initial="5s", max="30m"))
-refreshes = store.queue("refreshes", Refresh, concurrency=Concurrency(total=8, group=2))
+    emails = store.queue("emails", Email, attempts=20, backoff=Backoff(initial="5s", max="30m"))
+    refreshes = store.queue("refreshes", Refresh, concurrency=Concurrency(total=8, group=2))
+
+``failed_to`` is another queue kept in the same file, of
+``Failed[Email]``, which a job that failed for good is added to in the
+commit that fails it. ``keep_done`` is how long a done job with an id is
+kept to be read: without it or ``dedupe``, an hour for a job with a
+result, and not at all for one without. ``keep_runs`` keeps each run,
+for ``runs``.
+
+One of a database, ``db.queue``, is kept in its file, and its jobs
+commit with the rows in ``db.tx``, through ``tx.with_(queue)``. It
+shares the database's writer, which is the point and its cost.
+
+### Store.files
+
+```python
+def files(
+    name: str,
+    *,
+    ttl: Duration | None = None,
+    idle: Duration | None = None,
+    max_file_size: Size | None = None,
+    max_size: Size | None = None,
+    when_full: WhenFull | None = None,
+    max_folder_size: Size | None = None,
+    builds: Builds | None = None,
+    s3: S3 | None = None,
+) -> Files: ...
+```
+
+A named set of files by path, written whole and replaced whole:
+
+    avatars = store.files("avatars")
+    reports = store.files("reports", ttl="24h", max_file_size="2GiB")
+
+``idle`` counts a file's term from its last get or head; ``max_size``
+is the ceiling of the set's files together, kept in the set, past
+which a write evicts the files used least recently, or with
+``when_full="refuse"`` fails LimitError. ``max_folder_size`` is the
+most each folder directly in the set may hold, its files and its
+slots together, for writes through this handle: a write past it fails
+LimitError and removes nothing. ``builds`` bounds how many of its
+get_or_creates run at once. ``s3`` keeps the files' bytes in a bucket,
+their rows in the store as ever.
+
+Those of a database, ``db.files``, are kept in its file, a file's bytes
+past 16 KiB in the folder beside it, and their writes commit with the
+rows in ``db.tx``, through ``tx.with_(files)``.
+
+### Store.counters
+
+```python
+def counters(
+    name: str,
+    *,
+    ttl: Duration | None = None,
+    flush_every: Duration | None = None,
+) -> Counters: ...
+```
+
+Numbers by key that only add up: ``store.counters("login-attempts", ttl="15m")``.
+
+``flush_every`` keeps counts in memory and writes them that often, so
+that an add costs no commit and a crash loses at most that span.
+
+### Store.rate_limit
+
+```python
+def rate_limit(name: str, *, rate: str, burst: int | None = None) -> RateLimit: ...
+```
+
+A smooth rate of requests a key: ``store.rate_limit("api", rate="100/s", burst=20)``.
+
+### Store.quota
+
+```python
+def quota(name: str, **windows: str | CalendarWindow) -> Quota: ...
+```
+
+Uses by key in named windows, all or none, each counted from a key's first use.
+
+``store.quota("ai", daily="100/1d", weekly="300/7d")``; or in a local day,
+week or month: ``daily=tinystore.CalendarWindow(100, calendar="day", time_zone="Europe/Moscow")``.
 
 ### Store.schedule
 
 ```python
+@overload
 def schedule(
     name: str,
-    handler: Callable[[Run], Awaitable[Outcome | None]],
+    handler: Callable[[Run], Awaitable[Outcome | None]] | Callable[[SyncRun], Outcome | None],
     *,
     every: Duration | None = None,
     cron: str | None = None,
@@ -218,22 +286,80 @@ def schedule(
     attempts: int | None = None,
     backoff: Backoff | None = None,
     timeout: Duration | None = None,
+    keep_runs: Duration | None = None,
+) -> Schedule: ...
+@overload
+def schedule(
+    name: str,
+    handler: Callable[[], Awaitable[Outcome | None]] | Callable[[], Outcome | None],
+    *,
+    every: Duration | None = None,
+    cron: str | None = None,
+    time_zone: str | None = None,
+    attempts: int | None = None,
+    backoff: Backoff | None = None,
+    timeout: Duration | None = None,
+    keep_runs: Duration | None = None,
+) -> Schedule: ...
+def schedule(
+    name: str,
+    handler: Callable[..., Any],
+    *,
+    every: Duration | None = None,
+    cron: str | None = None,
+    time_zone: str | None = None,
+    attempts: int | None = None,
+    backoff: Backoff | None = None,
+    timeout: Duration | None = None,
+    keep_runs: Duration | None = None,
 ) -> Schedule: ...
 ```
 
 A repeat the code owns: one repeating job under name, and handler run at each of its times.
 
-It starts at once, as a queue's work does. The code's repeat replaces
-the one kept each time the program opens it:
+It starts at once, as a queue's work does, and a plain handler runs in
+a thread as one of ``work`` does. The code's repeat replaces the one
+kept each time the program opens it. A handler that has no use for its
+run takes no parameter:
 
     cleanup = store.schedule("cleanup", cleanup_deleted, cron="10 3 * * *", time_zone="Europe/Berlin")
+
+``keep_runs="90d"`` keeps each run that long, for its ``runs``.
 
 ### Store.alert
 
 ```python
+@overload
 def alert(
     name: str,
-    check: Callable[[Run], Awaitable[bool]],
+    check: Callable[[Run], Awaitable[bool]] | Callable[[SyncRun], bool],
+    *,
+    every: Duration | None = None,
+    cron: str | None = None,
+    time_zone: str | None = None,
+    for_: Duration | None = None,
+    notify: Queue[Notice],
+    attempts: int | None = None,
+    backoff: Backoff | None = None,
+    timeout: Duration | None = None,
+) -> Alert: ...
+@overload
+def alert(
+    name: str,
+    check: Callable[[], Awaitable[bool]] | Callable[[], bool],
+    *,
+    every: Duration | None = None,
+    cron: str | None = None,
+    time_zone: str | None = None,
+    for_: Duration | None = None,
+    notify: Queue[Notice],
+    attempts: int | None = None,
+    backoff: Backoff | None = None,
+    timeout: Duration | None = None,
+) -> Alert: ...
+def alert(
+    name: str,
+    check: Callable[..., Any],
     *,
     every: Duration | None = None,
     cron: str | None = None,
@@ -260,7 +386,8 @@ finds it. What the checks found is kept through a restart:
 
 - ``check``: whether the condition holds now. One that raises, or
   answers no bool, runs again after its backoff and leaves the alert
-  as it was.
+  as it was. A plain one runs in a thread, as a handler of ``work``.
+  It may take no parameter, when it has no use for its run.
 - ``for_``: how long the condition holds before the alert fires; the
   first check that finds it fires without one.
 - ``notify``: one queue may take the notices of many alerts. One kept
@@ -327,35 +454,6 @@ async with uploads.hold(user.id):
 ``background`` is how many of a key's places background holds may take
 at once, 1 to limit; every place unless given. ``breaker`` puts a key
 down for a pause once its holds failed so many times in a row.
-
-### Store.files
-
-```python
-def files(
-    name: str,
-    *,
-    ttl: Duration | None = None,
-    idle: Duration | None = None,
-    max_file_size: Size | None = None,
-    max_size: Size | None = None,
-    when_full: WhenFull | None = None,
-    max_folder_size: Size | None = None,
-    s3: S3 | None = None,
-) -> Files: ...
-```
-
-A named set of files by path, written whole and replaced whole:
-
-avatars = store.files("avatars")
-reports = store.files("reports", ttl="24h", max_file_size="2GiB")
-
-``idle`` counts a file's term from its last get or head; ``max_size``
-is the ceiling of the set's files together, kept in the set, past
-which a write evicts the files used least recently, or with
-``when_full="refuse"`` fails LimitError. ``max_folder_size`` is the
-most each folder directly in the set may hold, its files and its
-slots together: a write past it fails LimitError. ``s3`` keeps the
-files' bytes in a bucket, their rows in the store as ever.
 
 ### Store.directory
 
@@ -459,6 +557,7 @@ async def database(
     migrations: Migrations | None = None,
     durability: Durability | None = None,
     backup: bool = True,
+    migration_copies: int = 0,
 ) -> Database: ...
 ```
 
@@ -470,6 +569,12 @@ empty one when there is none:
 
     db = await store.database("app", migrations=Path(__file__).parent / "migrations")
 
+``migrations`` is a directory of .sql files, or the files themselves
+by name. Each is named by its number and what it does, in code too:
+
+    notes = {"0001_notes.sql": "create table notes (id integer primary key, title text not null)"}
+    db = await store.database("app", migrations=notes)
+
 ``backup=False`` keeps its file and the bytes of its files in
 local/&lt;name>.db rather than sql/, where no backup looks, open or not,
 and no node copies it: each node that opens it writes its own. A name
@@ -477,6 +582,14 @@ lives in one folder: one whose file lies in the other is InvalidError,
 naming both:
 
     uploads = await store.database("uploads", backup=False)
+
+``migration_copies=2`` keeps a copy of the database as it was before an
+open applies migrations that shipped, and of those copies the newest
+two, ``sql/&lt;name>.before-0007``. ``tinystore migrate &lt;store>
+&lt;database> --take-back`` takes the database back to the newest, and
+loses what was written since. Each is a full copy, made while nothing
+else writes the database; one the disk has no room for is LimitError,
+with nothing applied.
 
 ### Store.reader
 
@@ -558,7 +671,10 @@ and never version its name.
 Opening an index with other settings than it holds changes it, and
 one that needs every document read again does so beside it, the old
 rows answering until the new ones switch in; ``rebuild="manual"``
-waits for ``store.reindex``. With ``layouts=["ru", "en"]``, a word
+waits for ``store.reindex``. A word the index holds nowhere as written
+is read as another English form of it, "pear" as "pears", or as the
+nearest to a misspelt one; ``typo_tolerance=False`` reads words as
+written alone, as for codes and ids. With ``layouts=["ru", "en"]``, a word
 that finds nothing as typed is read as the same keys type in the
 other keyboard layout, when it finds something there, and
 ``corrected`` says so. With ``synonyms={"ml": "machine learning"}``,
@@ -622,14 +738,21 @@ Every index the store holds: its documents and vectors, when it was last opened,
 ### Store.tx
 
 ```python
+@overload
 async def tx[R](fn: Callable[[Tx], Awaitable[R]]) -> R: ...
+@overload
+async def tx[R](fn: Callable[[SyncTx], R]) -> R: ...
+async def tx(fn: Callable[[Any], Any]) -> Any: ...
 ```
 
 Runs fn as one transaction over the handles it takes in with ``tx.with_(handle)``, and gives what it returns.
 
 Reads go at once; writes commit together when fn returns, after a check
-that nothing it read has changed, and fn runs again when something did,
-five times at most, so it does nothing else that must happen once.
+that nothing it read has changed, and fn runs again a moment later when
+something did, so it does nothing else that must happen once. It raises
+ConflictError only once other writes came first for 30 seconds. A plain
+function runs in a thread, its tx that of ``tinystore.sync``,
+whose calls it makes without await.
 
 ### Store.config
 
@@ -706,6 +829,23 @@ What the server this store reaches is: its version, protocol, engines and capabi
 A client newer than its server learns here what it may ask for; a call
 past it is UnimplementedError, naming the server's version.
 
+### Store.calls
+
+```python
+async def calls(*, trace_id: str) -> TraceCalls: ...
+```
+
+The calls made inside a trace, summed by what they are, of whichever process made them.
+
+Kept by a store opened with ``trace_calls``, for seven days. A trace
+nothing was kept of has a ``count`` of 0:
+
+    seen = await store.calls(trace_id=trace_id)
+    print(seen.summary())
+    # 51 calls, 14 ms
+    #   ×50 sql.one app select title from pages where id = ?  (9 ms)
+    #    ×1 sql.all app select id from pages  (1 ms)
+
 ### Store.close
 
 ```python
@@ -738,6 +878,7 @@ async def open(
     self_metrics: bool | SelfMetrics = False,
     max_series: int | None = None,
     memory: Size | None = None,
+    trace_calls: bool | TraceCallsOptions = False,
 ) -> Store: ...
 ```
 
@@ -790,6 +931,12 @@ InUseError, naming that process. A cancel or a timeout around it, such as
   ``"1GiB"``: a call that alone wants more is a LimitError naming
   ``store memory``. 256 MiB unless given; a sidecar found running keeps
   its own.
+- ``trace_calls``: keeps the calls this program makes inside
+  ``tinystore.trace``, for ``store.calls(trace_id=…)`` to read: a
+  statement's text and never its values. ``True`` keeps every trace's, for
+  development; ``{"sample": 0.01, "slower_than": "200ms"}`` one trace in a
+  hundred and every slow one. They are kept seven days in the stream
+  ``tinystore_calls``. Off unless asked for.
 
 ## load_config
 
@@ -849,6 +996,7 @@ async def connect(
     *,
     token: str,
     tls: ssl.SSLContext | None = None,
+    trace_calls: bool | TraceCallsOptions = False,
 ) -> Store: ...
 ```
 
@@ -857,6 +1005,21 @@ Connects to a remote server.
 ``tls://`` checks the server's certificate before the token leaves;
 ``tcp://`` sends the token in the clear, for a network its operator trusts.
 A cancel or a timeout around it stops it as it stops ``open``.
+``trace_calls`` keeps the calls of its traces, as ``open``'s does.
+
+## Page
+
+```python
+@dataclass(frozen=True, slots=True)
+class Page[T]:
+    items: list[T]
+    next: str | None  # where the next page starts, the list's ``after``; None on the last page
+```
+
+One page of a list: a bucket's entries, files, jobs, runs, events, a table's rows, metrics' names.
+
+    def shown[T](page: tinystore.Page[T]) -> str:
+        return f"{page.items}{', and more' if page.next else ''}"
 
 ## Clock
 
@@ -1127,6 +1290,7 @@ SUBSCRIPTIONS = Limit('subscriptions', 10000)
 JOB_BYTES = Limit('job bytes', 1 << 20)
 PROGRESS_BYTES = Limit('progress bytes', 4 << 10)
 MIRROR_ROWS = Limit('mirror rows', 100000)
+LOG_ENTRY_BYTES = Limit('log entry bytes', 1 << 20)
 EVENT_BYTES = Limit('event bytes', 256 << 10)
 APPEND_BYTES = Limit('append bytes', 4 << 20)
 WHERE_VALUE_BYTES = Limit('where value bytes', 4 << 10)
@@ -1169,4 +1333,4 @@ A bound the store's options set, its memory (``store memory``) or its
 ``max_series`` (``series in a store``), is named the same way and is not here.
 ``tinystore.limits`` is another thing: rate limits and quotas.
 
-<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/store.py, sdk/python/src/tinystore/clock.py, sdk/python/src/tinystore/errors.py, sdk/python/src/tinystore/bounds.py. Edit the doc comments there, not this file. -->
+<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/store.py, sdk/python/src/tinystore/_page.py, sdk/python/src/tinystore/clock.py, sdk/python/src/tinystore/errors.py, sdk/python/src/tinystore/bounds.py. Edit the doc comments there, not this file. -->

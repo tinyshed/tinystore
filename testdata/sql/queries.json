@@ -1,5 +1,5 @@
 {
-  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}, which reads one row more than its limit: the row says whether another page follows. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version, history}, are the column it marks a deleted row in, a name or {column, unit}, the column it counts a row's versions in, and where it keeps their past versions, {table, keep, merge, by}, merge a duration's text; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in. A query whose write keeps the rows it changes has a history: what its statement carries of it, {table, history, version, keep, merge, by, unit}, its names unquoted, merge in milliseconds and unit always said; the statement of a query without one carries none.",
+  "about": "Every SDK's query builder writes these statements from these steps: the text and the values, a bool as SQLite keeps it, 0 or 1. A condition is {equal: {column: value}}, {sql: [text, ...values]}, {or: [conditions]}, {and: [conditions]} or {has: [column, value]}. A row, and an update's columns, are [name, value] pairs, in their order. An include step is [name, {table, steps}], the query whose rows the row holds under the name. An orderBy step is [column, direction], or [{sql: [text, ...values]}, direction] for a piece of SQL. A list is the statement of a page's first read, {limit}, which reads one row more than its limit: the row says whether another page follows. A query with refused in place of its text and values is refused invalid, by its steps or by the call it ends in, and its error holds those words. A table's options, {deleted, version, history}, are the column it marks a deleted row in, a name or {column, unit}, the column it counts a row's versions in, and where it keeps their past versions, {table, keep, merge, by}, merge a duration's text; a withDeleted or a deletedOnly step shows the marked rows too or alone; restore and purge are calls a query ends in. A query whose write keeps the rows it changes has a history: what its statement carries of it, {table, history, version, keep, merge, by, unit}, its names unquoted, merge in milliseconds and unit always said; the statement of a query without one carries none. A table's options may have visible, a condition: the rule of who sees its rows, as it reads for whoever asks. Such a query is asked for a viewer unless asked says unscoped, every row, or nobody, which a language whose types refuse it leaves out. A join's table may be {table, options, asked}, a handle, and an include's {table, options, asked, steps}.",
   "queries": [
     {
       "name": "equal values in the order of their names, a group of alternatives, an order and a limit",
@@ -1970,6 +1970,905 @@
         ]
       ],
       "refused": "a history keeps a row's versions: open the table with a version column"
+    },
+    {
+      "name": "a left join of a handle gives a row it hides as it gives one that is not there",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "leftJoin": [
+            {
+              "table": "pages",
+              "options": {
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              }
+            },
+            {
+              "sql": [
+                "pages.id = notes.page and pages.book = ?",
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "select": "notes.id, pages.title"
+        }
+      ],
+      "text": "select notes.id, pages.title from \"notes\" left join (select * from \"pages\" where opens_at is null or opens_at <= ?) as \"pages\" on pages.id = notes.page and pages.book = ?",
+      "values": [
+        1790000000000,
+        1
+      ]
+    },
+    {
+      "name": "a join of a table with a rule is refused until it is told who asks",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "join": [
+            {
+              "table": "pages",
+              "options": {
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "asked": "nobody"
+            },
+            "pages.id = notes.page"
+          ]
+        }
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "an included query keeps to its table's rule",
+      "table": "books as b",
+      "options": {},
+      "steps": [
+        {
+          "include": [
+            "pages",
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at",
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "steps": [
+                {
+                  "select": "p.id, p.title"
+                },
+                {
+                  "where": {
+                    "sql": [
+                      "p.book = b.id"
+                    ]
+                  }
+                },
+                {
+                  "limit": 3
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "text": "select \"b\".*, (select group_concat('(' || case when typeof(\"id\") = 'text' and instr(cast(\"id\" as blob), x'00') > 0 then 'T' || quote(cast(\"id\" as blob)) else quote(\"id\") end || ',' || case when typeof(\"title\") = 'text' and instr(cast(\"title\" as blob), x'00') > 0 then 'T' || quote(cast(\"title\" as blob)) else quote(\"title\") end || ')', ',') from (select p.id, p.title from (select * from \"pages\" where opens_at is null or opens_at <= ?) as \"p\" where p.book = b.id and \"p\".\"deleted_at\" is null limit cast(? as integer))) as \"pages\" from \"books\" as \"b\"",
+      "values": [
+        1790000000000,
+        3
+      ]
+    },
+    {
+      "name": "an include of a table with a rule is refused until it is told who asks",
+      "table": "books as b",
+      "options": {},
+      "steps": [
+        {
+          "include": [
+            "pages",
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at",
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "steps": [
+                {
+                  "select": "p.id, p.title"
+                },
+                {
+                  "where": {
+                    "sql": [
+                      "p.book = b.id"
+                    ]
+                  }
+                },
+                {
+                  "limit": 3
+                }
+              ],
+              "asked": "nobody"
+            }
+          ]
+        }
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "a table with a rule reads the rows it shows, the rule in a group of its own after the mark",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "text": "select * from \"pages\" where \"book\" = ? and \"deleted_at\" is null and (opens_at is null or opens_at <= ?)",
+      "values": [
+        1,
+        1790000000000
+      ]
+    },
+    {
+      "name": "an or of the query's own beside the rule's widens neither",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "sql": [
+              "book = 1 or 1"
+            ]
+          }
+        }
+      ],
+      "count": true,
+      "text": "select count(*) from \"pages\" where (book = 1 or 1) and (opens_at is null or opens_at <= ?)",
+      "values": [
+        1790000000000
+      ]
+    },
+    {
+      "name": "a rule of equal values, and no condition beside it",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "equal": {
+            "shop": 3,
+            "closed": false
+          }
+        }
+      },
+      "text": "select * from \"pages\" where (\"closed\" = ? and \"shop\" = ?)",
+      "values": [
+        0,
+        3
+      ]
+    },
+    {
+      "name": "a rule that ends in a comment hides nothing written after it",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "closed = 0 -- to all"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        },
+        {
+          "limit": 5
+        }
+      ],
+      "text": "select * from \"pages\" where \"book\" = ? and closed = 0 -- to all\n limit cast(? as integer)",
+      "values": [
+        1,
+        5
+      ]
+    },
+    {
+      "name": "a table with a rule reads every row unscoped",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "asked": "unscoped",
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "text": "select * from \"pages\" where \"book\" = ? and \"deleted_at\" is null",
+      "values": [
+        1
+      ]
+    },
+    {
+      "name": "a table with a rule reads nothing until it is told who asks",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "asked": "nobody",
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "a table with a rule writes nothing until it is told who asks",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "asked": "nobody",
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "delete": true,
+      "refused": "read for somebody"
+    },
+    {
+      "name": "a table with a rule inserts nothing until it is told who asks",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "asked": "nobody",
+      "insert": [
+        [
+          [
+            "id",
+            1
+          ]
+        ]
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "a rule that gives no SQL is refused, and is never every row",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            " "
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "refused": "it gave no SQL"
+    },
+    {
+      "name": "a page's first read keeps to the rule",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        },
+        {
+          "orderBy": [
+            "id",
+            "asc"
+          ]
+        }
+      ],
+      "list": {
+        "limit": 2
+      },
+      "text": "select * from \"pages\" where \"book\" = ? and (opens_at is null or opens_at <= ?) order by \"id\" asc limit cast(? as integer)",
+      "values": [
+        1,
+        1790000000000,
+        3
+      ]
+    },
+    {
+      "name": "under an alias the rule reads where its table has its own name",
+      "table": "pages as p",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "exists (select 1 from members where members.book = pages.book and user = ?)",
+            7
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "sql": [
+              "p.book = ?",
+              1
+            ]
+          }
+        }
+      ],
+      "text": "select * from (select * from \"pages\" where exists (select 1 from members where members.book = pages.book and user = ?)) as \"p\" where p.book = ? and \"p\".\"deleted_at\" is null",
+      "values": [
+        7,
+        1
+      ]
+    },
+    {
+      "name": "a join of a handle reads the rows the handle shows, and its own table's rule stays its own",
+      "table": "notes",
+      "options": {
+        "visible": {
+          "sql": [
+            "owner = ? or shared",
+            7
+          ]
+        }
+      },
+      "steps": [
+        {
+          "join": [
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at",
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              }
+            },
+            "p.id = notes.page"
+          ]
+        },
+        {
+          "where": {
+            "equal": {
+              "p.book": 1
+            }
+          }
+        }
+      ],
+      "text": "select \"notes\".* from (select * from \"notes\" where owner = ? or shared) as \"notes\" join (select * from \"pages\" where \"deleted_at\" is null and (opens_at is null or opens_at <= ?)) as \"p\" on p.id = notes.page where \"p\".\"book\" = ?",
+      "values": [
+        7,
+        1790000000000,
+        1
+      ]
+    },
+    {
+      "name": "a left join of a handle gives a row it hides as it gives one that is not there",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "leftJoin": [
+            {
+              "table": "pages",
+              "options": {
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              }
+            },
+            {
+              "sql": [
+                "pages.id = notes.page and pages.book = ?",
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "select": "notes.id, pages.title"
+        }
+      ],
+      "text": "select notes.id, pages.title from \"notes\" left join (select * from \"pages\" where opens_at is null or opens_at <= ?) as \"pages\" on pages.id = notes.page and pages.book = ?",
+      "values": [
+        1790000000000,
+        1
+      ]
+    },
+    {
+      "name": "a join of a handle with a deleted column reads its live rows",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "join": [
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at"
+              }
+            },
+            "p.id = notes.page"
+          ]
+        }
+      ],
+      "text": "select \"notes\".* from \"notes\" join (select * from \"pages\" where \"deleted_at\" is null) as \"p\" on p.id = notes.page",
+      "values": []
+    },
+    {
+      "name": "a join of a handle that keeps to nothing is a join of its name",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "join": [
+            {
+              "table": "pages as p",
+              "options": {}
+            },
+            "p.id = notes.page"
+          ]
+        }
+      ],
+      "text": "select \"notes\".* from \"notes\" join \"pages\" as \"p\" on p.id = notes.page",
+      "values": []
+    },
+    {
+      "name": "a join of a table with a rule is refused until it is told who asks",
+      "table": "notes",
+      "options": {},
+      "steps": [
+        {
+          "join": [
+            {
+              "table": "pages",
+              "options": {
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "asked": "nobody"
+            },
+            "pages.id = notes.page"
+          ]
+        }
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "an included query keeps to its table's rule",
+      "table": "books as b",
+      "options": {},
+      "steps": [
+        {
+          "include": [
+            "pages",
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at",
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "steps": [
+                {
+                  "select": "p.id, p.title"
+                },
+                {
+                  "where": {
+                    "sql": [
+                      "p.book = b.id"
+                    ]
+                  }
+                },
+                {
+                  "limit": 3
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "text": "select \"b\".*, (select group_concat('(' || case when typeof(\"id\") = 'text' and instr(cast(\"id\" as blob), x'00') > 0 then 'T' || quote(cast(\"id\" as blob)) else quote(\"id\") end || ',' || case when typeof(\"title\") = 'text' and instr(cast(\"title\" as blob), x'00') > 0 then 'T' || quote(cast(\"title\" as blob)) else quote(\"title\") end || ')', ',') from (select p.id, p.title from (select * from \"pages\" where opens_at is null or opens_at <= ?) as \"p\" where p.book = b.id and \"p\".\"deleted_at\" is null limit cast(? as integer))) as \"pages\" from \"books\" as \"b\"",
+      "values": [
+        1790000000000,
+        3
+      ]
+    },
+    {
+      "name": "an include of a table with a rule is refused until it is told who asks",
+      "table": "books as b",
+      "options": {},
+      "steps": [
+        {
+          "include": [
+            "pages",
+            {
+              "table": "pages as p",
+              "options": {
+                "deleted": "deleted_at",
+                "visible": {
+                  "sql": [
+                    "opens_at is null or opens_at <= ?",
+                    1790000000000
+                  ]
+                }
+              },
+              "steps": [
+                {
+                  "select": "p.id, p.title"
+                },
+                {
+                  "where": {
+                    "sql": [
+                      "p.book = b.id"
+                    ]
+                  }
+                },
+                {
+                  "limit": 3
+                }
+              ],
+              "asked": "nobody"
+            }
+          ]
+        }
+      ],
+      "refused": "read for somebody"
+    },
+    {
+      "name": "an update changes the rows the rule shows alone",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "update": [
+        [
+          "title",
+          "a"
+        ]
+      ],
+      "text": "update \"pages\" set \"title\" = ? where \"book\" = ? and \"deleted_at\" is null and (opens_at is null or opens_at <= ?)",
+      "values": [
+        "a",
+        1,
+        1790000000000
+      ]
+    },
+    {
+      "name": "a delete for good deletes the rows the rule shows alone",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "delete": true,
+      "text": "delete from \"pages\" where \"book\" = ? and (opens_at is null or opens_at <= ?)",
+      "values": [
+        1,
+        1790000000000
+      ]
+    },
+    {
+      "name": "a rule is no condition of a delete's: every row is still refused",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "delete": true,
+      "refused": "a delete without a condition"
+    },
+    {
+      "name": "a restore brings back the rows the rule shows alone",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "restore": true,
+      "text": "update \"pages\" set \"deleted_at\" = null where \"book\" = ? and \"deleted_at\" is not null and (opens_at is null or opens_at <= ?)",
+      "values": [
+        1,
+        1790000000000
+      ]
+    },
+    {
+      "name": "a purge of marked and live rows deletes those the rule shows alone",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "steps": [
+        {
+          "withDeleted": true
+        },
+        {
+          "where": {
+            "equal": {
+              "book": 1
+            }
+          }
+        }
+      ],
+      "purge": true,
+      "text": "delete from \"pages\" where \"book\" = ? and (opens_at is null or opens_at <= ?)",
+      "values": [
+        1,
+        1790000000000
+      ]
+    },
+    {
+      "name": "an upsert updates the row that holds its key when the rule shows it",
+      "table": "pages",
+      "options": {
+        "deleted": "deleted_at",
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "upsert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "a"
+          ]
+        ],
+        {
+          "conflict": "id",
+          "update": [
+            "title"
+          ]
+        }
+      ],
+      "text": "insert into \"pages\" (\"id\", \"title\") values (?, ?) on conflict (\"id\") do update set \"title\" = excluded.\"title\", \"deleted_at\" = null where opens_at is null or opens_at <= ? returning *",
+      "values": [
+        1,
+        "a",
+        1790000000000
+      ]
+    },
+    {
+      "name": "an upsert's own condition and the rule must both hold",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "upsert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "a"
+          ]
+        ],
+        {
+          "conflict": "id",
+          "update": [
+            "title"
+          ],
+          "where": {
+            "sql": [
+              "locked = 0 or by = ?",
+              7
+            ]
+          }
+        }
+      ],
+      "text": "insert into \"pages\" (\"id\", \"title\") values (?, ?) on conflict (\"id\") do update set \"title\" = excluded.\"title\" where (locked = 0 or by = ?) and (opens_at is null or opens_at <= ?) returning *",
+      "values": [
+        1,
+        "a",
+        7,
+        1790000000000
+      ]
+    },
+    {
+      "name": "an insert is not asked about by the rule",
+      "table": "pages",
+      "options": {
+        "visible": {
+          "sql": [
+            "opens_at is null or opens_at <= ?",
+            1790000000000
+          ]
+        }
+      },
+      "insert": [
+        [
+          [
+            "id",
+            1
+          ],
+          [
+            "title",
+            "a"
+          ]
+        ]
+      ],
+      "text": "insert into \"pages\" (\"id\", \"title\") values (?, ?) returning *",
+      "values": [
+        1,
+        "a"
+      ]
     }
   ]
 }

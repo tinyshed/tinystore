@@ -6,26 +6,26 @@ samples, every value bit for bit. `latest` gives each series' newest sample.
 menus of a dashboard, without reading a sample.
 
 ```ts
-const { series } = await store.metrics.read({ name: 'cpu', where: { host: 'web-1' }, since: '1h' })
+const { items: series } = await store.metrics.read({ name: 'cpu', where: { host: 'web-1' }, since: '1h' })
 for (const { labels, times, values } of series) chart.line(labels.host, times, values)
 ```
 
 ```python
-series = (await store.metrics.read(name="cpu", where={"host": "web-1"}, since="1h")).series
+series = (await store.metrics.read(name="cpu", where={"host": "web-1"}, since="1h")).items
 for s in series:
     chart.line(s.labels["host"], s.times, s.values)
 ```
 
 ```go
 page, err := metrics.Read(ctx, store, metrics.Query{Name: "cpu", Where: metrics.Where{"host": "web-1"}, Since: time.Hour})
-for _, s := range page.Series {
+for _, s := range page.Items {
 	chart.Line(s.Labels["host"], s.Samples)
 }
 ```
 
 ```rust
 let stats = store.metrics()?;
-let series = stats.query().name("cpu").filter("host", "web-1").since(Duration::from_hours(1)).read()?.series;
+let series = stats.query().name("cpu").filter("host", "web-1").since(Duration::from_hours(1)).read()?.items;
 ```
 
 A series comes back with its samples as two columns: `times`, unix
@@ -37,12 +37,12 @@ value that was stored, never a missing one.
 ## Conditions
 
 ```ts
-const { series: failing } = await store.metrics.read({
+const { items: failing } = await store.metrics.read({
 	name: 'http_requests_total',
 	since: '1h',
 	where: { status: ['500', '502'], env: { not: 'dev' }, host: { prefix: 'api-' } },
 })
-const { series: host } = await store.metrics.read({ where: { host: 'web-1' }, since: '10m' }) // every name of one host
+const { items: host } = await store.metrics.read({ where: { host: 'web-1' }, since: '10m' }) // every name of one host
 ```
 
 ```python
@@ -50,8 +50,8 @@ failing = (await store.metrics.read(
     name="http_requests_total",
     since="1h",
     where={"status": ["500", "502"], "env": {"not": "dev"}, "host": {"prefix": "api-"}},
-)).series
-host = (await store.metrics.read(where={"host": "web-1"}, since="10m")).series
+)).items
+host = (await store.metrics.read(where={"host": "web-1"}, since="10m")).items
 ```
 
 ```go
@@ -69,7 +69,7 @@ let failing = stats
     .filter("env", Not("dev"))
     .filter("host", Prefix("api-"))
     .read()?
-    .series;
+    .items;
 ```
 
 | In a query           | Finds                                                  |
@@ -121,17 +121,17 @@ piece of each, however long the range.
 
 ```ts
 const page = await store.metrics.names({ prefix: 'http_' })
-// { names: [{ name, kind, seriesCount, unit, help, keep, retainedFrom, newest }, …], next }
-const { labels } = await store.metrics.labelNames('http_requests_total') // ['route', 'status']
-const { values } = await store.metrics.labelValues('http_requests_total', 'route', { prefix: '/api' })
+// { items: [{ name, kind, seriesCount, unit, help, keep, retainedFrom, newest }, …], next }
+const { items: labels } = await store.metrics.labelNames('http_requests_total') // ['route', 'status']
+const { items: routes } = await store.metrics.labelValues('http_requests_total', 'route', { prefix: '/api' })
 
 await store.metrics.describe('cpu', { unit: '%', help: 'Busy time of a core.' })
 ```
 
 ```python
 page = await store.metrics.names(prefix="http_")
-labels = (await store.metrics.label_names("http_requests_total")).labels
-values = (await store.metrics.label_values("http_requests_total", "route", prefix="/api")).values
+labels = (await store.metrics.label_names("http_requests_total")).items
+values = (await store.metrics.label_values("http_requests_total", "route", prefix="/api")).items
 
 await store.metrics.describe("cpu", unit="%", help="Busy time of a core.")
 ```
@@ -146,8 +146,8 @@ err = metrics.Describe(ctx, store, "cpu", metrics.Description{Unit: "%", Help: "
 
 ```rust
 let page = stats.names().prefix("http_").page()?;
-let labels = stats.label_names("http_requests_total").page()?.labels;
-let routes = stats.label_values("http_requests_total", "route").prefix("/api").page()?.values;
+let labels = stats.label_names("http_requests_total").page()?.items;
+let routes = stats.label_values("http_requests_total", "route").prefix("/api").page()?.items;
 
 stats.describe("cpu", Description { unit: "%".into(), help: "Busy time of a core.".into() })?;
 ```
@@ -267,7 +267,7 @@ Otherwise a restart reads everything again:
 let saved = await loadCursor() // { after: undefined, done: false } on the first run
 while (!saved.done) {
 	const page = await store.metrics.read({ name: 'ping_rtt_ms', since: '30d', limit: 10_000, after: saved.after })
-	await writeOut(page.series)
+	await writeOut(page.items)
 	saved = { after: page.next, done: page.next === undefined }
 	await saveCursor(saved)
 }
@@ -277,7 +277,7 @@ while (!saved.done) {
 saved = load_cursor()  # {"after": None, "done": False} on the first run
 while not saved["done"]:
     page = await store.metrics.read(name="ping_rtt_ms", since="30d", limit=10_000, after=saved["after"])
-    write_out(page.series)
+    write_out(page.items)
     saved = {"after": page.next, "done": page.next is None}
     save_cursor(saved)
 ```
@@ -289,7 +289,7 @@ for !saved.Done {
 	if err != nil {
 		return err
 	}
-	writeOut(page.Series)
+	writeOut(page.Items)
 	saved = Saved{After: page.Next, Done: page.Next == ""}
 	saveCursor(saved)
 }
@@ -303,7 +303,7 @@ while !saved.done {
         query = query.after(after);
     }
     let page = query.read()?;
-    write_out(&page.series);
+    write_out(&page.items);
     saved = Saved { done: page.next.is_none(), after: page.next };
     save_cursor(&saved);
 }

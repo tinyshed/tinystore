@@ -28,7 +28,7 @@ use tinystore::mcp::jobs::alert_json;
 use tinystore::replication::{FileStatus, Links};
 
 use crate::alerts;
-use crate::asked::{self, Asked, Done, failed};
+use crate::asked::{self, Asked, Done, Refused, failed};
 use crate::client;
 use crate::help;
 use crate::lines::{Terminal, paint};
@@ -98,7 +98,7 @@ enum Served {
 
 impl Report {
     fn of(dir: &Path, holdings: bool) -> Result<Report, asked::Refused> {
-        let served = match client::found(dir).map_err(failed)? {
+        let served = match client::found(dir).map_err(Refused::from)? {
             None => Served::No,
             Some(found) => match found.connect() {
                 Ok(connection) => Served::By {

@@ -9,6 +9,7 @@
 //! | [`read`]              | on the store's pool, under a token of its own        | stops; its reader goes back     |
 //! | [`write`]             | a submit in the first poll, its commit on the pool   | commits; its answer is let go   |
 //! | [`reserve`]           | a waiter in the store's memory, on no thread         | leaves the line                 |
+//! | [`next_try`]          | an alarm of the store's timer, on no thread          | no next try starts              |
 //! | [`blocking`]          | blocking code on the store's pool, in a line or not  | runs to its end                 |
 //! | [`passed_on`]         | a call to a copy's home, on a thread of its own      | runs to its end                 |
 //! | [`passed_on_in_line`] | its turn in a line of the pool, then as `passed_on`  | runs to its end                 |
@@ -43,12 +44,18 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(feature = "kv")]
+use std::time::Instant;
 
 use super::oneshot::{Answer, pending};
 use crate::cancel::{self, Captured};
 use crate::memory::PATIENCE;
 use crate::polled::{self, Lead};
 use crate::pool::Pool;
+#[cfg(feature = "kv")]
+use crate::race::Race;
+#[cfg(feature = "kv")]
+use crate::timer::{Rang, Timer};
 use crate::{CancellationToken, Error, Memory, Reservation, Result};
 
 /// A point read, as a key's value or a counter: tried in the future's first
@@ -178,6 +185,22 @@ pub(crate) fn reserve(
         let _waiting = memory.reserve_then(bytes, &what, patience, move |reserved| answer.send(reserved));
         answered.await
     }
+}
+
+/// Waits before the next try of a write that lost one in `race`, as
+/// [`Race::wait`] does, but on no thread: the store's timer wakes it. False
+/// once the race gives up; `Closed`, naming `what`, once the store closed.
+#[cfg(feature = "kv")]
+pub(crate) async fn next_try(race: &mut Race, timer: Arc<Timer>, what: String) -> Result<bool> {
+    let Some(pause) = race.pause() else { return Ok(false) };
+    let (answer, answered) = pending(what);
+    timer.at(Instant::now() + pause, move |rang| {
+        // dropped unsent, the answer says the store closed
+        if rang == Rang::Due {
+            answer.send(Ok(true));
+        }
+    });
+    answered.await
 }
 
 /// Runs `submit` in the future's first poll, on the polling thread, with
@@ -413,9 +436,8 @@ pub(crate) fn refuse_inside_a_transaction(what: &str) -> Result<()> {
     if !crate::sqlite::in_a_transaction() {
         return Ok(());
     }
-    Err(Error::invalid(format!(
-        "{what}: an awaited call from inside a transaction would wait for the writer the transaction holds: \
-         make it through the transaction, tx.with(&handle)"
+    Err(crate::reasons::TX_BYPASSED.error(format!(
+        "{what}: an awaited call from inside a transaction would wait for the writer the transaction holds"
     )))
 }
 

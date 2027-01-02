@@ -20,7 +20,9 @@ The SDK starts a small `tinystore` server next to your program, called the
 sidecar, and talks to it over a local connection, so that several processes
 share one store. With `embedded=True` the core runs inside your process
 instead. The server and the core come with the wheel, so there is nothing
-else to install. It runs on Python 3.12 or later, on asyncio.
+else to install. It runs on Python 3.12 or later, on asyncio. A program
+without an event loop, such as Django, Flask or a script, imports
+`tinystore.sync` and makes the same calls without `await`.
 
 <!-- landing:sample -->
 
@@ -68,9 +70,17 @@ pip install tinyshed-tinystore
 
 <!-- /landing:engines -->
 
+## For AI agents
+
+The package carries a skill, `tinystore/.agents/skills/tinystore/SKILL.md`, a
+short page that tells an AI agent how to write code with this version.
+[`tinystore agents`](https://github.com/tinyshed/tinystore/blob/main/docs/guides/cli/agents.md)
+writes where it is into your project's `AGENTS.md`.
+
 ## Documentation
 
 - [Your first store](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/first-store.md): install it and write a first program
+- [Python without asyncio](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/python-sync.md): `tinystore.sync` for Django, Flask, Celery and scripts
 - [One directory, many engines](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/directory.md): the files, and the ways to reach a store
 - [The documentation](https://github.com/tinyshed/tinystore/blob/main/docs/README.md): the book, each example in TypeScript, Python, Go and Rust
 - [Python API](https://github.com/tinyshed/tinystore/blob/main/docs/reference/python/store.md): every call, by engine

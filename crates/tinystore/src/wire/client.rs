@@ -27,7 +27,7 @@ use super::message::kind_of;
 use super::protocol::{self as wire, Empty, Failure, GoAway, Hello, method};
 use super::session::method_name;
 use crate::limits::REQUEST_BYTES;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
 /// The protocol this client speaks.
 const PROTOCOL: u64 = 1;
@@ -647,7 +647,7 @@ fn unreachable(error: io::Error) -> Error {
 }
 
 fn unanswered(error: io::Error) -> Error {
-    Error::new(ErrorKind::OutcomeUnknown, "the server's connection, after the call was sent").with_source(error)
+    reasons::STORE_OUTCOME_UNKNOWN.error("the server's connection, after the call was sent").with_source(error)
 }
 
 /// The error a stream's failure says.

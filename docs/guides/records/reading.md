@@ -6,7 +6,7 @@ text anywhere in them, a page at a time. The same query counts them, finds a
 key's most frequent values, and aggregates them by span and key.
 
 ```ts
-const page = await store.events().list({ since: '1h', minLevel: 'warn' }) // { events, next }
+const page = await store.events().list({ since: '1h', minLevel: 'warn' }) // { items, next }
 const more = await store.events().list({ since: '1h', minLevel: 'warn', after: page.next })
 
 for await (const event of store.events().all({ since: '24h', search: 'connection reset' })) show(event)
@@ -14,7 +14,7 @@ const mine = await audit.list({ where: { user: 42 }, newest: true, limit: 50 })
 ```
 
 ```python
-page = await store.events().list(since="1h", min_level="warn")  # EventPage(events, next)
+page = await store.events().list(since="1h", min_level="warn")  # Page(items, next)
 more = await store.events().list(since="1h", min_level="warn", after=page.next)
 
 async for event in store.events().all(since="24h", search="connection reset"):

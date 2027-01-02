@@ -12,6 +12,7 @@ import { FailureLog, messageOf } from './background.ts'
 import type { Link } from './connection.ts'
 import { InvalidError, OutcomeUnknownError, UnavailableError } from './errors.ts'
 import { sayOwn } from './logger.ts'
+import { named } from './options.ts'
 import { ConnectionLostError, type Stream } from './session.ts'
 import { type Duration, ms } from './time.ts'
 import { MetricsAck, MetricsBatch, MetricsSession, methods } from './wire/protocol.ts'
@@ -31,6 +32,13 @@ export interface InstrumentOptions {
 	maxSeries?: number | undefined
 }
 
+export const instrumentNames = named<InstrumentOptions>({
+	unit: true,
+	help: true,
+	keep: true,
+	maxSeries: true,
+})
+
 /** A timer's or a histogram's upper bounds, ascending, or the store's grid. */
 export type Buckets = readonly number[] | 'exponential'
 
@@ -43,14 +51,36 @@ export interface TimerOptions {
 	buckets?: Buckets | undefined
 }
 
+export const timerNames = named<TimerOptions>({
+	help: true,
+	keep: true,
+	maxSeries: true,
+	buckets: true,
+})
+
 export interface HistogramOptions extends InstrumentOptions {
 	buckets?: Buckets | undefined
 }
+
+export const histogramNames = named<HistogramOptions>({
+	unit: true,
+	help: true,
+	keep: true,
+	maxSeries: true,
+	buckets: true,
+})
 
 export interface GaugeFuncOptions extends Omit<InstrumentOptions, 'maxSeries'> {
 	/** the set of labels its function reads; another set of the name takes a function of its own */
 	labels?: InstrumentLabels | undefined
 }
+
+export const gaugeFuncNames = named<GaugeFuncOptions>({
+	unit: true,
+	help: true,
+	keep: true,
+	labels: true,
+})
 
 /**
  * The labels `with` takes: any, or, when the instrument was made with their

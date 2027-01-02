@@ -2,6 +2,14 @@
 
 Every public class, function and type of the Metrics engine in `tinystore`, generated from its source. The [Metrics guide](../../guides/metrics/README.md) explains how to use them, and the [Bun and Node](../bun/metrics.md), [Go](../go/metrics.md) and [Rust](../rust/metrics.md) pages list the same API.
 
+## Condition
+
+```python
+Condition = LabelValue | Sequence[LabelValue] | Mapping[str, Any]
+```
+
+What a label's value must be: a value, one of a list, {"not": …} (or the label absent), or {"prefix": "api-"}.
+
 ## SeriesQuery
 
 ```python
@@ -164,15 +172,6 @@ class NameInfo:
 ```
 
 A name the store holds samples of.
-
-## NamePage
-
-```python
-@dataclass(frozen=True, slots=True)
-class NamePage:
-    names: list[NameInfo]
-    next: str | None  # where the next page starts; none on the last
-```
 
 ## MetricsDamage
 
@@ -344,7 +343,7 @@ async def names(
     prefix: str | None = None,
     limit: int | None = None,
     after: str | None = None,
-) -> NamePage: ...
+) -> Page[NameInfo]: ...
 ```
 
 A page of the names the store holds samples of, in the byte order of their text.
@@ -358,7 +357,7 @@ async def label_names(
     prefix: str | None = None,
     limit: int | None = None,
     after: str | None = None,
-) -> LabelPage: ...
+) -> Page[str]: ...
 ```
 
 A page of a name's label names, but the store's own.
@@ -373,7 +372,7 @@ async def label_values(
     prefix: str | None = None,
     limit: int | None = None,
     after: str | None = None,
-) -> ValuePage: ...
+) -> Page[str]: ...
 ```
 
 A page of the values a label of a name's series holds.
@@ -517,102 +516,6 @@ def exponential_buckets(start: float, factor: float, count: int) -> list[float]:
 
 Upper bounds from start, each factor times the one before: exponential_buckets(1, 2, 14) is 1, 2, 4 … 8192.
 
-## Instruments
-
-```python
-class Instruments:
-    ...
-```
-
-The instruments of a store's handle, and what sends their changes; ``store.metrics`` makes them.
-
-### Instruments.declare
-
-```python
-def declare(
-    name: str,
-    form: Form,
-    *,
-    unit: str | None = None,
-    help_: str | None = None,
-    keep: Duration | None = None,
-    buckets: Sequence[float] | Literal['exponential'] | None = None,
-    max_series: int | None = None,
-    read: bool = False,
-) -> _Declared: ...
-```
-
-An instrument of name, made the first time; another form or other options than it has are refused.
-
-### Instruments.reader
-
-```python
-def reader(
-    name: str,
-    labels: dict[str, str],
-    read: Callable[[], float | Awaitable[float]],
-    **told: Any,
-) -> None: ...
-```
-
-A gauge of name whose set of labels read gives every 15 seconds; each set has a function of its own.
-
-### Instruments.set_of
-
-```python
-def set_of(instrument: _Declared, labels: dict[str, str]) -> _Set: ...
-```
-
-The set of labels of an instrument, made the first time; past the sets it holds, its __overflow.
-
-### Instruments.pending
-
-```python
-def pending(set_: _Set) -> _Change | None: ...
-```
-
-### Instruments.change
-
-```python
-def change(set_: _Set) -> _Change: ...
-```
-
-What a call changes of a set, kept for the next batch.
-
-### Instruments.flush
-
-```python
-async def flush() -> bool: ...
-```
-
-Sends what changed now and has the store write its totals; says whether there was anything to send.
-
-One the store cannot be reached for fails as a call does, and what it
-carried goes once the store can be. What the store refused since the
-flush before, and what a store that started again may have lost, fail
-it, each once.
-
-### Instruments.sent
-
-```python
-async def sent() -> None: ...
-```
-
-Sends what changed and waits for the store to apply it, without asking it to write.
-
-The store writes its totals before a read that finds an instrument
-that changed, so a read after this sees what the calls counted. It
-waits for nothing when nothing is on its way, and raises never, since
-the read meets what kept the batch from the store.
-
-### Instruments.stop
-
-```python
-async def stop() -> None: ...
-```
-
-Stops the timers, sends what is left, and ends the stream; the store's close calls it.
-
 ## Counter
 
 ```python
@@ -625,10 +528,10 @@ A total that only goes up, which the store keeps: processes counting into one se
 ### Counter.labels
 
 ```python
-def labels(**labels: LabelValue) -> Counter: ...
+def labels(**labels: LabelValue) -> Self: ...
 ```
 
-The same counter with more labels, a series of its own; the same labels in any order are one.
+The same instrument with more labels, a series of its own; the same labels in any order are one.
 
 ### Counter.inc
 
@@ -656,8 +559,10 @@ A value that goes up and down, written while this program is connected.
 ### Gauge.labels
 
 ```python
-def labels(**labels: LabelValue) -> Gauge: ...
+def labels(**labels: LabelValue) -> Self: ...
 ```
+
+The same instrument with more labels, a series of its own; the same labels in any order are one.
 
 ### Gauge.set
 
@@ -697,8 +602,10 @@ How many things took how long: their count, sum and longest in milliseconds, and
 ### Timer.labels
 
 ```python
-def labels(**labels: LabelValue) -> Timer: ...
+def labels(**labels: LabelValue) -> Self: ...
 ```
+
+The same instrument with more labels, a series of its own; the same labels in any order are one.
 
 ### Timer.record
 
@@ -753,8 +660,10 @@ A timer of numbers that are not durations: a response's size in bytes.
 ### Histogram.labels
 
 ```python
-def labels(**labels: LabelValue) -> Histogram: ...
+def labels(**labels: LabelValue) -> Self: ...
 ```
+
+The same instrument with more labels, a series of its own; the same labels in any order are one.
 
 ### Histogram.record
 

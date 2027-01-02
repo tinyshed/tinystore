@@ -67,7 +67,7 @@ pub(crate) fn write_once<T: Send + 'static>(
     call: impl FnOnce(&mut Client<Box<dyn Stream>>) -> tinystore::Result<T> + Send + 'static,
 ) -> Result<T, Refused> {
     let (_, answer) = connected(dir, command)?.call(command, call);
-    answer.map_err(failed)
+    answer.map_err(Refused::from)
 }
 
 /// Writes through the server of `dir` one call after another on one
@@ -126,7 +126,7 @@ impl Writer {
         &mut self,
         call: impl Fn(&mut Client<Box<dyn Stream>>) -> tinystore::Result<T> + Send + Sync + 'static,
     ) -> Result<T, Refused> {
-        self.try_write(call)?.map_err(failed)
+        self.try_write(call)?.map_err(Refused::from)
     }
 
     /// Writes with `call`, sending it again on a new connection when the
@@ -164,7 +164,7 @@ pub(crate) fn stream<T>(
     command: &str,
     call: impl FnOnce(&mut Client<Box<dyn Stream>>) -> tinystore::Result<T>,
 ) -> Result<T, Refused> {
-    connected(dir, command)?.run(call).map_err(failed)
+    connected(dir, command)?.run(call).map_err(Refused::from)
 }
 
 /// Refuses a directory that holds no store, before anything is read or
@@ -190,7 +190,7 @@ pub(crate) fn connected(dir: &Path, command: &str) -> Result<Connection, Refused
 /// The server `SERVE` names, when one answers and proves itself; none when
 /// `SERVE` is missing or was left by a server gone.
 fn served(dir: &Path) -> Result<Option<Connection>, Refused> {
-    let Some(found) = client::found(dir).map_err(failed)? else {
+    let Some(found) = client::found(dir).map_err(Refused::from)? else {
         return Ok(None);
     };
     Ok(found.connect().ok())
@@ -204,7 +204,7 @@ fn started(dir: &Path, command: &str) -> Result<Connection, Refused> {
     let began = Instant::now();
     let mut stopped_at = None;
     loop {
-        if let Some(found) = client::found(dir).map_err(failed)?
+        if let Some(found) = client::found(dir).map_err(Refused::from)?
             && let Ok(connection) = found.connect()
         {
             if found.pid == u64::from(sidecar.child.id()) {

@@ -116,6 +116,10 @@ async function demo(at: string) {
 		const ran = run(args, at, input)
 		if (ran.status !== 0) throw new Error(`tinystore ${args.join(' ')}: ${ran.stderr}`)
 	}
+	// a repository of its own, so that `agents` looks no further up, with the package installed
+	mkdirSync(join(at, '.git'))
+	mkdirSync(join(at, 'node_modules/@tinyshed/tinystore/skills/tinystore'), { recursive: true })
+	writeFileSync(join(at, 'node_modules/@tinyshed/tinystore/skills/tinystore/SKILL.md'), '# TinyStore in Bun and Node\n')
 	mkdirSync(join(at, 'migrations'))
 	writeFileSync(join(at, 'migrations', '0001_users.sql'), 'create table users (id integer primary key, email text);\n')
 	// avatar.png is left for `files get` to write, and `files put` to read after it

@@ -7,6 +7,7 @@
   "job bytes": 1048576,
   "progress bytes": 4096,
   "mirror rows": 100000,
+  "log entry bytes": 1048576,
   "event bytes": 262144,
   "append bytes": 4194304,
   "where value bytes": 4096,

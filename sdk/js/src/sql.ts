@@ -15,12 +15,12 @@ import {
 	filesParts,
 	type Slot,
 	slotParts,
-	type TxSlot,
+	TxSlot,
 } from './blobs.ts'
-import { type Channel, channelParts, type TxChannel, txChannel } from './channels.ts'
+import { type Channel, channelParts, TxChannel } from './channels.ts'
 import type { Connection, Durability, Idempotence, Link } from './connection.ts'
 import { checkDurability, download, serverKnows } from './connection.ts'
-import { CancelledError, errorOf, InvalidError, OutcomeUnknownError } from './errors.ts'
+import { CancelledError, errorOf, InvalidError, mistake } from './errors.ts'
 import {
 	askByCall,
 	checkName,
@@ -38,18 +38,34 @@ import {
 	type QueueOptions,
 	queueParts,
 	queueVia,
-	type TxQueue,
+	TxQueue,
 	type Worker,
 } from './jobs.ts'
 import { Bucket, type BucketOptions, bucketOpen, partsOf, type Values, valuesOf } from './kv.ts'
+import { expecting, Live, type LiveLink } from './live.ts'
+import { keepOf, Log, type LogLink, type LogOptions, logParts, TableChanges, TxLog } from './log.ts'
 import {
 	Mirror,
 	type MirrorBegin,
 	type MirrorCall,
 	type MirrorOptions,
+	mirrorInTx,
+	mirrorParts,
 	type RunLink,
+	TxMirror,
 } from './mirror.ts'
-import { Table, type TableOptions } from './query.ts'
+import { type Once, type OnceOptions, onceIn, onceParts, TxOnce } from './once.ts'
+import { checkOptions, named } from './options.ts'
+import {
+	inside,
+	openTable,
+	Query,
+	runnerOf,
+	Table,
+	type TableOptions,
+	type VisibleOptions,
+	type VisibleTable,
+} from './query.ts'
 import {
 	Appending,
 	appendingIn,
@@ -62,10 +78,23 @@ import {
 import type { StandardSchemaV1 } from './schema.ts'
 import { TableIndex, type TableIndexOptions, tableIndexOpen } from './search.ts'
 import { ConnectionLostError, type Stream } from './session.ts'
+import { type Duration, ms } from './time.ts'
+import { TxCalls, unguarded } from './tx-calls.ts'
+import {
+	type Preview,
+	type RowChange,
+	rowChangeOf,
+	type Undone,
+	type UndoOptions,
+	undoNames,
+	undoneOf,
+} from './undo.ts'
 import type { SqlArg, SqlValue } from './wire/codec.ts'
 import { int64Of } from './wire/msgpack.ts'
 import {
+	Empty,
 	Handle,
+	type Method,
 	methods,
 	SearchDropped,
 	SearchName,
@@ -74,14 +103,28 @@ import {
 	SqlColumns,
 	SqlDescribed,
 	SqlDone,
+	SqlDropFork,
+	SqlDropped,
+	SqlFork,
+	SqlLogDrop,
+	SqlLogOpen,
+	SqlMirror,
 	SqlOpen,
 	SqlQuery,
 	SqlReader,
+	SqlRowChanges,
 	SqlRows,
 	SqlStatement,
+	SqlTableFollow,
+	SqlTableUnfollow,
+	SqlTrack,
 	SqlTxAnswer,
 	SqlTxCall,
 	SqlTxOpen,
+	SqlUndo,
+	SqlUndoable,
+	SqlUndoId,
+	SqlUndone,
 } from './wire/protocol.ts'
 
 export type { SqlArg, SqlValue }
@@ -93,14 +136,65 @@ export type Columns<T> = { [K in keyof T]: T[K][] }
 export type Row = Record<string, SqlValue>
 
 /**
- * A database's migrations: a directory of .sql files named 0001_notes.sql,
- * 0002_tags.sql, or the files themselves by name, for a program bundled into
- * one file. A relative directory is the working directory's.
+ * The tables of a database whose program names none: any name opens, and a
+ * table's row is the type its caller gives. `any`, so that a database that
+ * does name its tables goes wherever one is taken.
  */
-export type Migrations = string | Record<string, string> | readonly { name: string; sql: string }[]
+// biome-ignore lint/suspicious/noExplicitAny: a typed Database is assignable to a plain one through it alone
+export type AnyTables = any
+
+/** A table's name, or the name with an alias: `'files as f'`. */
+type Aliased<Name extends string> = Name | `${Name} as ${string}`
+type NameOf<Tables> = Aliased<keyof Tables & string>
+
+/** Stands for the row type a call left out, on a database that has its tables' own. */
+declare const unsaid: unique symbol
+interface Unsaid {
+	readonly [unsaid]: never
+}
+type RowUnlessSaid<Tables> = string extends keyof Tables ? Row : Unsaid
+
+/** The names `db.table<Mine>(…)` takes with a row type of the caller's; none, on a typed database, without one. */
+type NameFor<Tables, T> = string extends keyof Tables
+	? string
+	: [T] extends [Unsaid]
+		? 0 extends 1 & T // any, which is a type said
+			? NameOf<Tables>
+			: never
+		: NameOf<Tables>
+
+/** The row of a table in what `tinystore types` writes, `{ row: Files; types: typeof filesTypes }`. */
+type RowIn<Entry> = Entry extends { row: infer T } ? T : Row
+/** Its handle's options: the `types` its row stands on must be given where it has some. */
+type OptionsFor<Entry> = Entry extends { types: infer Types }
+	? [options: TableOptions & { types: Types }]
+	: [options?: TableOptions]
+type TypesFor<Entry> = Entry extends { types: infer Types } ? { types: Types } : unknown
+
+/** Who a rule is asked for where a call says its row's type and not who: `db.table<Page, Viewer>(…)` says both. */
+// biome-ignore lint/suspicious/noExplicitAny: a rule written for a Viewer takes none but a Viewer or any
+type Anyone = any
+
+/**
+ * A database's migrations: a directory of .sql files, or the files themselves
+ * by name, for a program bundled into one file. Each is named by its number
+ * and what it does; one given in code may leave .sql out:
+ *
+ *     { '0001_notes.sql': 'create table notes (…)', '0002_tags.sql': 'create table tags (…)' }
+ *
+ * A relative directory is the working directory's.
+ */
+export type Migrations =
+	| string
+	| Record<`${number}_${string}`, string>
+	| readonly { name: string; sql: string }[]
 
 export interface DatabaseOptions {
-	/** applied when the file has not, and checked at every open; without them the file opens as it is */
+	/**
+	 * Applied when the file has not, and checked at every open; without them
+	 * the file opens as it is. A directory, or each by its name, its number and
+	 * what it does: `{ '0001_notes.sql': 'create table notes (…)' }`
+	 */
 	migrations?: Migrations
 	/**
 	 * How far this database's commits go before they return, where the
@@ -117,16 +211,60 @@ export interface DatabaseOptions {
 	 * other is InvalidError, naming both.
 	 */
 	backup?: boolean
+	/**
+	 * Keeps a copy of the database as it was before an open applies
+	 * migrations that shipped, and of those copies the newest so many:
+	 * `sql/<name>.before-0007`. `tinystore migrate <store> <database>
+	 * --take-back` takes the database back to the newest, and loses what was
+	 * written since. Each is a full copy, made while nothing else writes the
+	 * database; one the disk has no room for is LimitError, with nothing
+	 * applied.
+	 */
+	migrationCopies?: number
 }
 
-/**
- * A column a statement answers: its name as its rows name it, and the type
- * its table declares for it where it is a table's own column, as SQLite keeps
- * it, `INTEGER` or `varchar(80)`; none for an expression.
- */
+const databaseNames = named<DatabaseOptions>({
+	migrations: true,
+	durability: true,
+	backup: true,
+	migrationCopies: true,
+})
+
+export interface ForkOptions {
+	/**
+	 * How long the fork is kept: once it is over the store removes it within
+	 * a minute, in use or not. Without it the fork stays until `drop`.
+	 */
+	ttl?: Duration
+	/** whether backups take the fork; they do not unless `true` */
+	backup?: boolean
+	/**
+	 * Whether the fork's queues run their jobs. Unless `true` a worker on one
+	 * takes nothing: the jobs were copied, and run in the database they were
+	 * added to as well.
+	 */
+	runJobs?: boolean
+}
+
+const forkNames = named<ForkOptions>({ ttl: true, backup: true, runJobs: true })
+
+/** A column a statement answers. */
 export interface Column {
+	/** its name as the statement's rows name it */
 	name: string
+	/** the type its table declares for it where it is a table's own column, as SQLite keeps it, `INTEGER` or `varchar(80)`; none for an expression */
 	type?: string
+	/**
+	 * whether a row may hold null there: `false` where none can, `true` where
+	 * the table's column takes it or the statement may make it, as a left
+	 * join that finds no row does, and absent where the statement does not
+	 * tell, as of a `?`
+	 */
+	nullable?: boolean
+	/** the table whose own column it is, through any view or subquery; none for an expression */
+	table?: string
+	/** the column of that table, whatever the statement calls it */
+	column?: string
 }
 
 /** What a write changed: the rows, and SQLite's rowid of the row it inserted, 0 when none. */
@@ -221,6 +359,7 @@ function stampedOn(
  * whose it is. Nothing runs until a query reads it.
  */
 export class BoundStatement {
+	/** @internal */
 	readonly database: Home
 	readonly text: string
 	readonly values: readonly SqlArg[]
@@ -377,8 +516,11 @@ function commentAtEnd(text: string): 'line' | 'block' | undefined {
 }
 
 /** Something that writes itself as SQL inside another piece: a table's query. */
-export interface Embeddable {
-	/** its text and values, wrapped as a subquery is */
+interface Embeddable {
+	/**
+	 * its text and values, wrapped as a subquery is
+	 * @internal
+	 */
 	embedded(): Sql
 }
 
@@ -398,7 +540,8 @@ function piece(first: TemplateStringsArray | string, values: unknown[]): Sql {
 			throw new InvalidError(`a piece of SQL takes its values at ? alone: ${first}`)
 		}
 		if (counted.positional !== values.length) {
-			throw new InvalidError(
+			throw mistake(
+				'sql/placeholders',
 				`${counted.positional} placeholders and ${values.length} values: each ? takes one value`,
 			)
 		}
@@ -686,20 +829,36 @@ async function migrationFiles(given: Migrations): Promise<{ name: string; sql: s
 	)
 }
 
+/** How many copies an open keeps; none, which an older server takes too, for 0. */
+function copiesOf(copies: number | undefined, name: string): number | undefined {
+	if (copies !== undefined && (!Number.isSafeInteger(copies) || copies < 0)) {
+		throw new InvalidError(`sql ${name}: migrationCopies ${copies}: a count, 0 or more`)
+	}
+	return copies || undefined
+}
+
 /** Opens a database by its name, its migrations applied and checked before it resolves. */
-export async function openDatabase(
+export async function openDatabase<Tables = AnyTables>(
 	link: Link,
 	workers: Set<Worker>,
 	name: string,
 	options: DatabaseOptions = {},
-): Promise<Database> {
+): Promise<Database<Tables>> {
 	checkName(name, 'database')
+	checkOptions(`sql ${name}`, options, databaseNames)
 	checkDurability(options.durability, `sql ${name}`)
 	const migrations =
 		options.migrations === undefined ? undefined : await migrationFiles(options.migrations)
 	const backup = options.backup === false ? false : undefined
-	const open = SqlOpen.encode({ name, migrations, durability: options.durability, backup })
-	const db = new Database(link, workers, name, open)
+	const migrationCopies = copiesOf(options.migrationCopies, name)
+	const open = SqlOpen.encode({
+		name,
+		migrations,
+		durability: options.durability,
+		backup,
+		migrationCopies,
+	})
+	const db = new Database<Tables>(link, workers, name, open)
 	await link.run('read', connection => db.handle(connection))
 	return db
 }
@@ -837,30 +996,34 @@ export interface Ordered {
 /** The database's walk of a statement's rows, which its table's `each` reads; a transaction has none. */
 export const walk: unique symbol = Symbol('walk')
 
+/** What a database gives its live queries to ask it with. */
+export const live: unique symbol = Symbol('live')
+
+/** What a table's handle declares of its table: the version column, and the history its rows leave. */
+export interface Tracked {
+	table: string
+	version: string
+	history?: Keeping | undefined
+}
+
+/** Where a table's handle says what it declares, which then stands for every write of the table. */
+export const tracks: unique symbol = Symbol('tracks')
+
+/** The tables of a database that a handle gave a rule of who sees their rows: a join that names one alone is refused. */
+export const ruled: unique symbol = Symbol('ruled')
+
 /** What reads and writes a database: the database itself, or a transaction of it. */
 export interface Runner {
 	readonly label: string
+	/** @internal */
 	rows(statement: Sql, want: Want): Promise<Answered>
 	exec(statement: Sql): Promise<Done>
 	[walk]?<T = Row>(statement: Sql, order: readonly Ordered[] | undefined): AsyncGenerator<T>
+	[live]?(): LiveLink
+	[tracks]?(tracked: Tracked): void
+	readonly [ruled]?: Set<string>
 	/** the database's transaction, which a table's edit with `ifVersion` runs in; a transaction is one already */
 	tx?<T>(fn: (tx: Runner) => Promise<T>): Promise<T>
-}
-
-/** The reads every runner shares: all, one and scalar over its rows. */
-async function all<T>(runner: Runner, statement: Sql): Promise<T[]> {
-	const answered = await runner.rows(statement, 'all')
-	return rowsOf<T>(answered.columns, answered.rows)
-}
-
-async function one<T>(runner: Runner, statement: Sql): Promise<T | undefined> {
-	const answered = await runner.rows(statement, 'one')
-	return rowsOf<T>(answered.columns, answered.rows)[0]
-}
-
-async function scalar<T>(runner: Runner, statement: Sql): Promise<T> {
-	const answered = await runner.rows(statement, 'scalar')
-	return answered.rows[0]?.[0] as T
 }
 
 /** A transaction whose function is running. */
@@ -879,43 +1042,235 @@ export function insideDatabaseTx(): boolean {
 	return running.getStore()?.some(each => !each.ended) === true
 }
 
+/** The reads that a database, a reader of several and a transaction have alike. */
+abstract class Statements {
+	/** @internal */
+	abstract rows(statement: Sql, want: Want): Promise<Answered>
+
+	/** Every row a statement gives: `db.all<Note>\`select * from notes where author_id = ${id}\`` */
+	async all<T = Row>(...statement: Statement): Promise<T[]> {
+		const answered = await this.rows(statementOf(statement), 'all')
+		return rowsOf<T>(answered.columns, answered.rows)
+	}
+
+	/** The one row a statement gives, or undefined; two are InvalidError, and a write that gave them rolls back. */
+	async one<T = Row>(...statement: Statement): Promise<T | undefined> {
+		const answered = await this.rows(statementOf(statement), 'one')
+		return rowsOf<T>(answered.columns, answered.rows)[0]
+	}
+
+	/** The one value of the one row a statement gives, as count(*) does; null as SQL answers it. */
+	async scalar<T = SqlValue>(...statement: Statement): Promise<T> {
+		const answered = await this.rows(statementOf(statement), 'scalar')
+		return answered.rows[0]?.[0] as T
+	}
+}
+
+/** The reads that a database and a reader of several have alike, outside a transaction. */
+abstract class DatabaseReads extends Statements {
+	readonly #link: Link
+
+	constructor(link: Link) {
+		super()
+		this.#link = link
+	}
+
+	/** @internal */
+	abstract handle(connection: Connection): Promise<number>
+
+	/**
+	 * Refuses a call made around a transaction of the database from inside it.
+	 * @internal
+	 */
+	protected abstract refuseAround(what: string): void
+
+	/**
+	 * The columns a statement answers, in its order, whether or not it
+	 * answers a row: the server compiles it and runs nothing. Values of its
+	 * ?s are not read and may be left out; a statement that writes is
+	 * InvalidError.
+	 *
+	 *     const columns = await db.describe`select title, max(at) as last from notes group by title`
+	 *     // [{ name: 'title', type: 'TEXT', nullable: false, table: 'notes', column: 'title' }, { name: 'last', nullable: true }]
+	 */
+	async describe(...statement: Statement): Promise<Column[]> {
+		this.refuseAround('a read')
+		// text alone is described as it is, its ?s without values
+		const [first] = statement
+		const piece =
+			statement.length === 1 && typeof first === 'string'
+				? new Sql(first, [])
+				: statementOf(statement)
+		const answered = await this.#link.run('read', async connection => {
+			const handle = await this.handle(connection)
+			const body = SqlStatement.encode({ handle, text: piece.text, values: [...piece.values] })
+			return connection.session.call(methods['sql.describe'], body)
+		})
+		return (SqlDescribed.decode(answered).columns ?? []).map(
+			({ name = '', declared, nullable, table, column }) => ({
+				name,
+				...(declared === undefined ? {} : { type: declared }),
+				...(nullable === undefined ? {} : { nullable }),
+				...(table === undefined ? {} : { table }),
+				...(column === undefined ? {} : { column }),
+			}),
+		)
+	}
+
+	/**
+	 * What `all` gives, by its columns: an array a column where `all` gives
+	 * an object a row, for rows by the thousand, a chart's points. It comes
+	 * faster, and a chart takes it as it is.
+	 *
+	 *     const { ts, cpu } = await db.columns<Sample>`select ts, cpu from samples where host = ${host} order by ts`
+	 */
+	async columns<T = Row>(...statement: Statement): Promise<Columns<T>> {
+		const piece = statementOf(statement)
+		const parts = await this.#answered(piece, methods['sql.columns'], handle =>
+			SqlStatement.encode({ handle, text: piece.text, values: [...piece.values] }),
+		)
+		return columnsOf(parts) as Columns<T>
+	}
+
+	/**
+	 * The rows a statement gives, one at a time as their parts arrive: an
+	 * export that holds a part, not every row, however many there are. The
+	 * server reads them a part at a time from one snapshot, which lasts five
+	 * seconds at most: a walk that takes longer fails `limit`, and is read a
+	 * page at a time with a table's `list`, or ordered by its key with a
+	 * table's `each`, which reads on past it.
+	 */
+	async *each<T = Row>(...statement: Statement): AsyncGenerator<T> {
+		yield* this[walk]<T>(statementOf(statement), undefined)
+	}
+
+	/**
+	 * A statement's rows as the server reads them, `want: each`; ordered by
+	 * `order`, a unique column last, the server reads on past one snapshot.
+	 * @internal
+	 */
+	async *[walk]<T = Row>(piece: Sql, order: readonly Ordered[] | undefined): AsyncGenerator<T> {
+		this.refuseAround('a read')
+		const connection = await this.#link.connection()
+		const handle = await this.handle(connection)
+		const body = SqlQuery.encode({
+			handle,
+			text: piece.text,
+			values: [...piece.values],
+			want: 'each',
+			order: order === undefined ? undefined : [...order],
+		})
+		const stream = await connection.session.open(methods['sql.query'], body, true)
+		this.#link.followToEnd(stream)
+		try {
+			const head = await stream.next()
+			if (head.end) {
+				const whole = joined([head.body])
+				yield* rowsOf<T>(whole.columns, whole.rows)
+				return
+			}
+			let columns: string[] = []
+			for (;;) {
+				const event = await stream.next()
+				stream.consumed(event.body.length)
+				const part = joined([event.body])
+				if (columns.length === 0) {
+					columns = part.columns
+				}
+				yield* rowsOf<T>(columns, part.rows)
+				if (event.end) {
+					return
+				}
+			}
+		} finally {
+			stream.cancel()
+		}
+	}
+
+	/** @internal */
+	async rows(statement: Sql, want: Want): Promise<Answered> {
+		const { text, values, history } = statement
+		const parts = await this.#answered(statement, methods['sql.query'], handle =>
+			SqlQuery.encode({ handle, text, values: [...values], want, history }),
+		)
+		return joined(parts)
+	}
+
+	/** The parts of a statement's answer, all of them: a read may be asked again of another connection, a write not. */
+	async #answered(
+		statement: Sql,
+		method: number,
+		asked: (handle: number) => Uint8Array,
+	): Promise<Uint8Array[]> {
+		this.refuseAround('a statement')
+		const idempotence: Idempotence = mayWrite(statement.text) ? 'write' : 'read'
+		return this.#link.run(idempotence, async connection => {
+			const body = asked(await this.handle(connection))
+			const { items, trailer } = await download(connection, method, body)
+			return [...items, trailer]
+		})
+	}
+}
+
 /**
  * An application's database: `await store.database('app', { migrations })`.
  * The verb says what comes back: all the rows, one or none, one value, or
  * what a write changed. A write with `returning` goes through a read's verb
  * and runs on the writer, its rows given once it is durable.
  */
-export class Database implements Runner, Home {
+export class Database<Tables = AnyTables> extends DatabaseReads {
 	readonly name: string
 	readonly label: string
 	readonly #link: Link
 	readonly #open: Open
-	readonly #openMethod: number
 	readonly #workers: Set<Worker>
 	/** the buckets and queues kept in the file, by their open: a transaction opens them first */
 	readonly #guests = new Map<string, { method: number; open: Open }>()
+	/** what the database's tables declared, each once, and what each connection was told of it */
+	readonly #tracked = new Map<string, Tracked>()
+	/** @internal */
+	readonly [ruled] = new Set<string>()
+	readonly #told = new WeakMap<Connection, { count: number; handle: Promise<number> }>()
 
 	/** Databases come from `store.database`. */
-	constructor(
-		link: Link,
-		workers: Set<Worker>,
-		name: string,
-		open: Open,
-		openMethod: number = methods['sql.open'],
-	) {
+	constructor(link: Link, workers: Set<Worker>, name: string, open: Open) {
+		super(link)
 		this.#link = link
-		this.#openMethod = openMethod
 		this.#workers = workers
 		this.name = name
 		this.label = `sql ${name}`
 		this.#open = open
-		reaches.set(this, { link, refuseAround: what => this.#refuseAround(what) })
+		reaches.set(this, { link, refuseAround: what => this.refuseAround(what) })
 	}
 
+	/** @internal */
 	handle(connection: Connection): Promise<number> {
-		return handleOn(connection, this.#openMethod, this.#open)
+		const opening = handleOn(connection, methods['sql.open'], this.#open)
+		const count = this.#tracked.size
+		if (count === 0 || !serverKnows(connection, 'track')) {
+			return opening
+		}
+		const told = this.#told.get(connection)
+		if (told?.count === count) {
+			return told.handle
+		}
+		const handle = opening.then(async handle => {
+			const tables = [...this.#tracked.values()]
+			await connection.session.call(methods['sql.track'], SqlTrack.encode({ handle, tables }))
+			return handle
+		})
+		this.#told.set(connection, { count, handle })
+		// told again by the next call when this one could not be
+		handle.catch(() => this.#told.delete(connection))
+		return handle
 	}
 
+	/** @internal */
+	[tracks](tracked: Tracked): void {
+		this.#tracked.set(JSON.stringify(tracked), tracked)
+	}
+
+	/** @internal */
 	keep(
 		method: number,
 		bytes: Uint8Array,
@@ -930,18 +1285,19 @@ export class Database implements Runner, Home {
 		return make
 	}
 
+	/** @internal */
 	via(what: string): Via {
 		const link = viaLink(this.#link)
 		return {
 			call: async (openMethod, open, method, body, idempotence) => {
-				this.#refuseAround(what)
+				this.refuseAround(what)
 				return link.call(openMethod, open, method, body, idempotence)
 			},
 			ask: async (openMethod, open, method, write, read, idempotence) => {
-				this.#refuseAround(what)
+				this.refuseAround(what)
 				return link.ask(openMethod, open, method, write, read, idempotence)
 			},
-			refuse: () => this.#refuseAround(what),
+			refuse: () => this.refuseAround(what),
 		}
 	}
 
@@ -949,11 +1305,13 @@ export class Database implements Runner, Home {
 	 * Refuses a call made around the database's transaction from inside its
 	 * function. It would wait for the writer the transaction holds until the
 	 * server rolled the transaction back, and then commit alone.
+	 * @internal
 	 */
-	#refuseAround(what: string): void {
+	protected refuseAround(what: string): void {
 		if (running.getStore()?.some(each => each.database === this && !each.ended)) {
-			throw new InvalidError(
-				`${this.label}: ${what}: made around the database's transaction from inside it, where it would wait for the writer the transaction holds: make it through the transaction, as tx.exec or tx.with(queue).add`,
+			throw mistake(
+				'tx/bypassed',
+				`${this.label}: ${what}: made around the database's transaction from inside it, where it would wait for the writer the transaction holds`,
 			)
 		}
 	}
@@ -986,6 +1344,105 @@ export class Database implements Runner, Home {
 	}
 
 	/**
+	 * Functions run once a key, their answers kept in this database's file, as
+	 * `store.once` keeps them in kv.db: inside `db.tx` an answer commits with
+	 * the rows its function writes, or neither does, so that a request sent
+	 * twice makes one row whenever the process dies.
+	 *
+	 *     const orders = db.once<Order>('orders', { keep: '1d' })
+	 *     const order = await db.tx(tx => tx.with(orders).run(key, { input: body }, () => insert(tx, body)))
+	 */
+	once<T = unknown>(name: string, options?: OnceOptions): Once<T> {
+		return onceIn<T>(this.#link, this, name, options)
+	}
+
+	/**
+	 * A log of values by key kept in this database's file: entries are
+	 * appended and never changed, each key numbers its own 1, 2, 3 … with no
+	 * hole, and a reader follows one from any number on. Inside `db.tx` an
+	 * append commits with the rows, through `tx.with(edits)`. A value is kept
+	 * as JSON, and a Uint8Array as its bytes.
+	 *
+	 *     const edits = db.log<Edit>('edits', { keep: '30d' })
+	 *     const { seq } = await edits.append(pageId, edit)
+	 *     for await (const e of edits.tail(pageId, { after: seq })) show(e)
+	 */
+	log<T = unknown>(name: string, options?: LogOptions): Log<T> {
+		const keep = keepOf(`${this.label}: log ${name}`, options)
+		const bytes = SqlLogOpen.encode({ handle: 0, log: name, keep })
+		const open = this.keep(methods['sql.log.open'], bytes, async connection =>
+			SqlLogOpen.encode({ handle: await this.handle(connection), log: name, keep }),
+		)
+		return new Log<T>(this.#logLink('a log'), name, open)
+	}
+
+	/** Drops the log `name` with every entry of it; says whether there was one. */
+	async dropLog(name: string): Promise<boolean> {
+		return this.#dropped('sql.log.drop', handle => SqlLogDrop.encode({ handle, log: name }))
+	}
+
+	/**
+	 * Every row written of a table from the first read of this on, kept:
+	 * what happened to it and its primary key, in the order of the commits, by
+	 * any statement, batch, trigger, cascade or process. It puts three
+	 * triggers on the table, which stay until `dropChanges`.
+	 *
+	 *     const orders = db.changes('orders', { keep: '7d' })
+	 *     for await (const c of orders.tail({ after: cursor })) … // { seq, op, key }
+	 */
+	changes(table: string, options?: LogOptions): TableChanges {
+		const keep = keepOf(`${this.label}: changes of ${table}`, options)
+		const open: Open = async connection =>
+			SqlTableFollow.encode({ handle: await this.handle(connection), table, keep })
+		return new TableChanges(this.#logLink("a table's changes"), table, open)
+	}
+
+	/** Takes the triggers of `changes` off a table and forgets its changes; says whether there were any. */
+	async dropChanges(table: string): Promise<boolean> {
+		return this.#dropped('sql.table.unfollow', handle => SqlTableUnfollow.encode({ handle, table }))
+	}
+
+	async #dropped(method: Method, body: (handle: number) => Uint8Array): Promise<boolean> {
+		this.refuseAround('a drop')
+		const answered = await this.#link.run('write', async connection =>
+			connection.session.call(methods[method], body(await this.handle(connection))),
+		)
+		return SqlDropped.decode(answered).dropped === true
+	}
+
+	#logLink(what: string): LogLink {
+		return {
+			home: this,
+			via: this.via(what),
+			follow: (openMethod, open, method, body) =>
+				this.#follow(what, method, async connection =>
+					body(await handleOn(connection, methods[openMethod], open)),
+				),
+		}
+	}
+
+	/** Opens a stream that stays open, its RESPONSE read, and what lets go of it at the store's close. */
+	async #follow(
+		what: string,
+		method: Method,
+		asked: (connection: Connection) => Promise<Uint8Array>,
+	): Promise<{ stream: Stream; unfollow: () => void }> {
+		this.refuseAround(what)
+		const stream = await this.#link.run('read', async connection => {
+			const body = await asked(connection)
+			const opened = await connection.session.open(methods[method], body, true)
+			try {
+				await opened.next()
+				return opened
+			} catch (err) {
+				opened.cancel()
+				throw err
+			}
+		})
+		return { stream, unfollow: this.#link.follow(stream) }
+	}
+
+	/**
 	 * A queue of jobs kept in this database's file, as `store.queue` keeps one
 	 * in jobs.db: the same calls and workers, and its jobs commit with the
 	 * rows in `db.tx`, through `tx.with(queue)`. It shares the database's
@@ -995,9 +1452,9 @@ export class Database implements Runner, Home {
 	 */
 	queue<S extends StandardSchemaV1>(
 		name: string,
-		options: QueueOptions & { schema: S },
+		options: QueueOptions<StandardSchemaV1.InferOutput<S>> & { schema: S },
 	): Queue<StandardSchemaV1.InferOutput<S>>
-	queue<T = unknown>(name: string, options?: QueueOptions): Queue<T>
+	queue<T = unknown>(name: string, options?: QueueOptions<T>): Queue<T>
 	queue(name: string, options: QueueOptions & { schema?: StandardSchemaV1 } = {}): Queue<unknown> {
 		return openQueue(this.#link, this.#workers, name, options, this)
 	}
@@ -1064,15 +1521,17 @@ export class Database implements Runner, Home {
 	 *     const works = db.mirror<Work>('works', { key: ['course_id', 'id'], gone: 'gone_at', changeOn: ['grade'] })
 	 */
 	mirror<T = Row>(table: string, options: MirrorOptions): Mirror<T> {
-		const call: MirrorCall = async asked => {
-			this.#refuseAround(`mirror ${table}`)
-			return this.#link.run('write', async connection =>
-				connection.session.call(methods['sql.mirror'], asked(await this.handle(connection))),
-			)
+		const call: MirrorCall = async (method, asked) => {
+			this.refuseAround(`mirror ${table}`)
+			return this.#link.run(method === 'sql.mirror' ? 'write' : 'read', async connection => {
+				const body = SqlMirror.encode({ ...asked, handle: await this.handle(connection) })
+				const { items, trailer } = await download(connection, methods[method], body)
+				return [...items, trailer]
+			})
 		}
 		// a run is its connection's: every call of it goes on the one it began on, never again on another
 		const begin: MirrorBegin = async asked => {
-			this.#refuseAround(`mirror ${table}`)
+			this.refuseAround(`mirror ${table}`)
 			const connection = await this.#link.connection()
 			const begun = await connection.session.call(
 				methods['sql.begin'],
@@ -1087,7 +1546,7 @@ export class Database implements Runner, Home {
 			}
 			return { run: Handle.decode(begun).handle ?? 0, link }
 		}
-		return new Mirror<T>(table, options, call, begin)
+		return new Mirror<T>(this, table, options, call, begin)
 	}
 
 	/** Drops a table's index this database keeps, its triggers off the table; says whether there was one. */
@@ -1101,113 +1560,44 @@ export class Database implements Runner, Home {
 		return SearchDropped.decode(answer).dropped ?? false
 	}
 
-	/** Every row a statement gives: `db.all<Note>\`select * from notes where author_id = ${id}\`` */
-	async all<T = Row>(...statement: Statement): Promise<T[]> {
-		return all<T>(this, statementOf(statement))
-	}
-
-	/** The one row a statement gives, or undefined; two are InvalidError, and a write that gave them rolls back. */
-	async one<T = Row>(...statement: Statement): Promise<T | undefined> {
-		return one<T>(this, statementOf(statement))
-	}
-
-	/** The one value of the one row a statement gives, as count(*) does; null as SQL answers it. */
-	async scalar<T = SqlValue>(...statement: Statement): Promise<T> {
-		return scalar<T>(this, statementOf(statement))
-	}
-
 	/**
-	 * The columns a statement answers, in its order, whether or not it
-	 * answers a row: the server compiles it and runs nothing. Values of its
-	 * ?s are not read and may be left out; a statement that writes is
-	 * InvalidError.
+	 * A query whose answer can be asked about later: its `read` gives the rows
+	 * with a tag, `isCurrent` says whether a tag's answer stands, and
+	 * `changes` waits for what changes of it, whoever wrote.
 	 *
-	 *     const columns = await db.describe`select id, title from notes where author_id = ${id}`
-	 *     // [{ name: 'id', type: 'TEXT' }, { name: 'title', type: 'TEXT' }]
+	 *     const tree = db.live<Page>`select id, title from pages where space = ${space} order by id`
+	 *     const { rows, tag } = await tree.read()
 	 */
-	async describe(...statement: Statement): Promise<Column[]> {
-		this.#refuseAround('a read')
-		// text alone is described as it is, its ?s without values
-		const [first] = statement
-		const piece =
-			statement.length === 1 && typeof first === 'string'
-				? new Sql(first, [])
-				: statementOf(statement)
-		const answered = await this.#link.run('read', async connection => {
-			const handle = await this.handle(connection)
-			const body = SqlStatement.encode({ handle, text: piece.text, values: [...piece.values] })
-			return connection.session.call(methods['sql.describe'], body)
+	live<T = Row>(...statement: Statement): Live<T> {
+		return new Live<T>(this[live](), statementOf(statement), {
+			rows: rowsOf<T>,
+			key: (_, key) => [...key],
 		})
-		return (SqlDescribed.decode(answered).columns ?? []).map(({ name = '', declared }) =>
-			declared === undefined ? { name } : { name, type: declared },
-		)
 	}
 
-	/**
-	 * What `all` gives, by its columns: an array a column where `all` gives
-	 * an object a row, for rows by the thousand, a chart's points. It comes
-	 * faster, and a chart takes it as it is.
-	 *
-	 *     const { ts, cpu } = await db.columns<Sample>`select ts, cpu from samples where host = ${host} order by ts`
-	 */
-	async columns<T = Row>(...statement: Statement): Promise<Columns<T>> {
-		const piece = statementOf(statement)
-		const parts = await this.#answered(piece, methods['sql.columns'], handle =>
-			SqlStatement.encode({ handle, text: piece.text, values: [...piece.values] }),
-		)
-		return columnsOf(parts) as Columns<T>
-	}
-
-	/**
-	 * The rows a statement gives, one at a time as their parts arrive: an
-	 * export that holds a part, not every row, however many there are. The
-	 * server reads them a part at a time from one snapshot, which lasts five
-	 * seconds at most: a walk that takes longer fails `limit`, and is read a
-	 * page at a time with a table's `list`, or ordered by its key with a
-	 * table's `each`, which reads on past it.
-	 */
-	async *each<T = Row>(...statement: Statement): AsyncGenerator<T> {
-		yield* this[walk]<T>(statementOf(statement), undefined)
-	}
-
-	/**
-	 * A statement's rows as the server reads them, `want: each`; ordered by
-	 * `order`, a unique column last, the server reads on past one snapshot.
-	 */
-	async *[walk]<T = Row>(piece: Sql, order: readonly Ordered[] | undefined): AsyncGenerator<T> {
-		this.#refuseAround('a read')
-		const connection = await this.#link.connection()
-		const handle = await this.handle(connection)
-		const body = SqlQuery.encode({
-			handle,
-			text: piece.text,
-			values: [...piece.values],
-			want: 'each',
-			order: order === undefined ? undefined : [...order],
-		})
-		const stream = await connection.session.open(methods['sql.query'], body, true)
-		try {
-			const head = await stream.next()
-			if (head.end) {
-				const whole = joined([head.body])
-				yield* rowsOf<T>(whole.columns, whole.rows)
-				return
-			}
-			let columns: string[] = []
-			for (;;) {
-				const event = await stream.next()
-				stream.consumed(event.body.length)
-				const part = joined([event.body])
-				if (columns.length === 0) {
-					columns = part.columns
-				}
-				yield* rowsOf<T>(columns, part.rows)
-				if (event.end) {
-					return
-				}
-			}
-		} finally {
-			stream.cancel()
+	/** @internal */
+	[live](): LiveLink {
+		const session = async (asked: (handle: number) => Uint8Array, connection: Connection) =>
+			asked(await this.handle(connection))
+		return {
+			database: this,
+			label: this.label,
+			call: async (method, asked) => {
+				this.refuseAround('a live query')
+				return this.#link.run('read', async connection =>
+					connection.session.call(methods[method], await session(asked, connection)),
+				)
+			},
+			parts: async (method, asked) => {
+				this.refuseAround('a live query')
+				return this.#link.run('read', async connection => {
+					const body = await session(asked, connection)
+					const { items, trailer } = await download(connection, methods[method], body)
+					return [...items, trailer]
+				})
+			},
+			follow: (method, asked) =>
+				this.#follow("a live query's changes", method, connection => session(asked, connection)),
 		}
 	}
 
@@ -1217,14 +1607,39 @@ export class Database implements Runner, Home {
 	 * first call; open each once, in the module that owns it.
 	 *
 	 *     const notes = db.table<Note>('notes', { types: { done: 'bool', created_at: 'time' } })
+	 *
+	 * On a database opened as `store.database<App>`, with the types that
+	 * `tinystore types` writes from its migrations, a table has its row's type
+	 * by its name, and a name no migration makes does not compile.
+	 *
+	 *     const files = db.table('files')
 	 */
 	table<S extends StandardSchemaV1>(
-		name: string,
+		name: string extends keyof Tables ? string : NameOf<Tables>,
 		options: TableOptions & { schema: S },
 	): Table<StandardSchemaV1.InferOutput<S>>
-	table<T = Row>(name: string, options?: TableOptions): Table<T>
-	table(name: string, options?: TableOptions): Table<unknown> {
-		return new Table(this, name, options)
+	table<S extends StandardSchemaV1, W = Anyone>(
+		name: string extends keyof Tables ? string : NameOf<Tables>,
+		options: VisibleOptions<W> & { schema: S },
+	): VisibleTable<StandardSchemaV1.InferOutput<S>, W>
+	table<T = RowUnlessSaid<Tables>, W = Anyone>(
+		name: NameFor<Tables, T>,
+		options: VisibleOptions<W>,
+	): VisibleTable<T, W>
+	table<Name extends keyof Tables & string, W = Anyone>(
+		name: Aliased<Name>,
+		options: VisibleOptions<W> & TypesFor<Tables[Name]>,
+	): VisibleTable<RowIn<Tables[Name]>, W>
+	table<T = RowUnlessSaid<Tables>>(name: NameFor<Tables, T>, options?: TableOptions): Table<T>
+	table<Name extends keyof Tables & string>(
+		name: Aliased<Name>,
+		...options: OptionsFor<Tables[Name]>
+	): Table<RowIn<Tables[Name]>>
+	table(
+		name: string,
+		options?: TableOptions | VisibleOptions<unknown>,
+	): Table<unknown> | VisibleTable<unknown, unknown> {
+		return openTable(this, name, options)
 	}
 
 	/**
@@ -1252,7 +1667,7 @@ export class Database implements Runner, Home {
 				"a batch takes pieces of SQL, sql`…`, a queue's adding and a stream's appending",
 			)
 		})
-		this.#refuseAround('a batch')
+		this.refuseAround('a batch')
 		const answered = await this.#link.run('write', async connection => {
 			const handle = await this.handle(connection)
 			const statements = []
@@ -1276,30 +1691,134 @@ export class Database implements Runner, Home {
 	 *       await tx.exec`update items set stock = stock - 1 where sku = ${sku}`
 	 *     })
 	 */
-	async tx<T>(fn: (tx: SqlTx) => T | Promise<T>): Promise<T> {
-		this.#refuseAround('a transaction')
+	async tx<T>(fn: (tx: SqlTx<Tables>) => T | Promise<T>): Promise<T> {
+		return this.#inTx(false, fn, async (_, value) => value)
+	}
+
+	/**
+	 * Runs fn as a transaction, says every row it changed, by whatever
+	 * statement, and rolls it back: what a large update or an import would do,
+	 * before anybody lets it. Messages, jobs and events of handles in it never
+	 * leave. What a virtual table keeps, and a change of the schema, run and
+	 * are not among the changes.
+	 *
+	 *     const { changes } = await db.preview(tx => tx.exec`update tasks set status = 'done' where list = ${4}`)
+	 *     // [{ table: 'tasks', key: 3, op: 'update', before: { status: 'open' }, after: { status: 'done' } }]
+	 */
+	async preview<T>(fn: (tx: SqlTx<Tables>) => T | Promise<T>): Promise<Preview<T>> {
+		return this.#inTx(true, fn, async (tx, value) => ({ value, changes: await tx[changed]() }))
+	}
+
+	/**
+	 * Takes back what the transaction that gave `undo` changed, and only that,
+	 * in a transaction of its own: a column goes back if it still holds what
+	 * the transaction left there, a row it inserted goes if nobody touched it,
+	 * and one it deleted comes back. What others changed since stays, and
+	 * `skipped` says which.
+	 *
+	 *     const back = await db.undo(undo)
+	 *     // { undone: 11, skipped: [{ table: 'tasks', key: 3, columns: ['status'] }], redo: '9f86…' }
+	 *
+	 * A second undo of one id changes nothing and has no `redo`; an id whose
+	 * time ran out is NotFoundError.
+	 */
+	async undo(undo: string, options: UndoOptions = {}): Promise<Undone> {
+		checkOptions(`${this.label}: undo`, options, undoNames)
+		this.refuseAround('an undo')
+		const answered = await this.#link.run('write', async connection => {
+			const handle = await this.handle(connection)
+			const body = SqlUndo.encode({ handle, undo, ifUnchanged: options.ifUnchanged === true })
+			return connection.session.call(methods['sql.undo'], body)
+		})
+		return undoneOf(SqlUndone.decode(answered))
+	}
+
+	/**
+	 * Copies this database whole, as it stands at one moment, and opens the
+	 * copy under `name`, one the store does not hold yet, ConflictError
+	 * otherwise: to try something on real data and throw it away. What is
+	 * written to either after that, the other does not see.
+	 *
+	 *     const trial = await db.fork('app-trial', { ttl: '2h' })
+	 *     await trial.exec`delete from orders where paid = 0`
+	 *     await trial.drop()
+	 *
+	 * It is a full copy, made while the database is read and written as
+	 * before: at once on a disk that shares blocks between files, and else as
+	 * long as writing the database once takes.
+	 * All that lives in the file comes along, its buckets, answers of `once`,
+	 * files, logs and tables' indexes. There is no merge: to keep what was
+	 * tried, run the same statements on the database. After a restart it is
+	 * `store.database(name, { backup: false })`.
+	 */
+	async fork(name: string, options: ForkOptions = {}): Promise<Database<Tables>> {
+		checkName(name, 'database')
+		checkOptions(`${this.label}: fork`, options, forkNames)
+		this.refuseAround('a fork')
+		const backup = options.backup === true
+		const ttl = options.ttl === undefined ? undefined : ms(options.ttl)
+		await this.#link.run('write', async connection => {
+			const handle = await this.handle(connection)
+			const body = SqlFork.encode({ handle, name, ttl, backup, runJobs: options.runJobs === true })
+			return connection.session.call(methods['sql.fork'], body)
+		})
+		// on another connection it is opened again, and not made
+		const open = SqlOpen.encode({ name, backup: backup ? undefined : false, fork: true })
+		return new Database<Tables>(this.#link, this.#workers, name, open)
+	}
+
+	/**
+	 * Removes this fork at once, its files with it: every handle of it is
+	 * ClosedError from then on, and the database it was made of is as it was.
+	 * A database that is no fork is InvalidError, and stays.
+	 */
+	async drop(): Promise<void> {
+		this.refuseAround('a drop')
+		await this.#link.run('write', async connection => {
+			const handle = await this.handle(connection)
+			return connection.session.call(methods['sql.fork.drop'], SqlDropFork.encode({ handle }))
+		})
+	}
+
+	/**
+	 * Runs fn in a transaction and answers what `after` makes of what it
+	 * returned, still inside: a preview then rolls back. A call that fn left
+	 * rolls back too, whatever it did.
+	 */
+	async #inTx<T, A>(
+		preview: boolean,
+		fn: (tx: SqlTx<Tables>) => T | Promise<T>,
+		after: (tx: SqlTx<Tables>, value: T) => Promise<A>,
+	): Promise<A> {
+		this.refuseAround(preview ? 'a preview' : 'a transaction')
 		const connection = await this.#link.connection()
 		const handle = await this.handle(connection)
 		const guests = await this.#openGuests(connection)
 		const stream = await connection.session.open(
 			methods['sql.tx'],
-			SqlTxOpen.encode({ handle }),
+			// left out of a transaction, which a server before 0.16 runs still
+			SqlTxOpen.encode({ handle, preview: preview || undefined }),
 			false,
 		)
 		await stream.next()
-		const tx = new SqlTx(stream, this, connection, guests)
+		const tx = new SqlTx<Tables>(stream, this, connection, guests)
+		const calls = new TxCalls(this.label, inTransaction())
 		const inside: Running = { database: this, ended: false }
-		let value: T
+		let answer: A
 		try {
-			value = await running.run([...(running.getStore() ?? []), inside], () => fn(tx))
+			const value = await running.run([...(running.getStore() ?? []), inside], () =>
+				fn(calls.guard(tx, 'tx')),
+			)
+			inside.ended = true
+			calls.check()
+			answer = await after(tx, value)
 		} catch (err) {
 			inside.ended = true
 			await tx.end(false).catch(() => {})
 			throw err
 		}
-		inside.ended = true
-		await tx.end(true)
-		return value
+		await tx.end(!preview)
+		return answer
 	}
 
 	/**
@@ -1323,32 +1842,9 @@ export class Database implements Runner, Home {
 		return guests
 	}
 
-	async rows(statement: Sql, want: Want): Promise<Answered> {
-		const { text, values, history } = statement
-		const parts = await this.#answered(statement, methods['sql.query'], handle =>
-			SqlQuery.encode({ handle, text, values: [...values], want, history }),
-		)
-		return joined(parts)
-	}
-
-	/** The parts of a statement's answer, all of them: a read may be asked again of another connection, a write not. */
-	async #answered(
-		statement: Sql,
-		method: number,
-		asked: (handle: number) => Uint8Array,
-	): Promise<Uint8Array[]> {
-		this.#refuseAround('a statement')
-		const idempotence: Idempotence = mayWrite(statement.text) ? 'write' : 'read'
-		return this.#link.run(idempotence, async connection => {
-			const body = asked(await this.handle(connection))
-			const { items, trailer } = await download(connection, method, body)
-			return [...items, trailer]
-		})
-	}
-
 	/** Runs a write once it is durable; writes from many callers share a commit, each failing alone. */
 	async exec(...statement: Statement): Promise<Done> {
-		this.#refuseAround('a write')
+		this.refuseAround('a write')
 		const piece = statementOf(statement)
 		const answered = await this.#link.run('write', async connection => {
 			const handle = await this.handle(connection)
@@ -1360,11 +1856,7 @@ export class Database implements Runner, Home {
 }
 
 /** Opens a reader of `databases`, each a database of the store `link` reaches. */
-export function openReader(
-	link: Link,
-	workers: Set<Worker>,
-	databases: readonly Database[],
-): DatabaseReader {
+export function openReader(link: Link, databases: readonly Database[]): DatabaseReader {
 	const name = databases.map(database => database.name).join(', ')
 	for (const database of databases) {
 		if (reachOf(database)?.link !== link) {
@@ -1377,8 +1869,7 @@ export function openReader(
 		SqlReader.encode({
 			databases: await Promise.all(databases.map(each => each.handle(connection))),
 		})
-	const joined = new Database(link, workers, name, open, methods['sql.reader'])
-	return new DatabaseReader(joined, databases)
+	return new DatabaseReader(link, open, databases)
 }
 
 /**
@@ -1386,64 +1877,61 @@ export function openReader(
  * name as SQL's schema. It only reads: a write goes through a database of
  * its own.
  */
-export class DatabaseReader {
-	readonly #joined: Database
+export class DatabaseReader extends DatabaseReads {
+	readonly #open: Open
 	readonly #databases: readonly Database[]
 
 	/** Readers come from `store.reader`. */
-	constructor(joined: Database, databases: readonly Database[]) {
-		this.#joined = joined
+	constructor(link: Link, open: Open, databases: readonly Database[]) {
+		super(link)
+		this.#open = open
 		this.#databases = databases
 	}
 
-	/** What reads them, refused inside a transaction of one of them, whose writes it would not see. */
-	#reads(): Database {
+	/** @internal */
+	handle(connection: Connection): Promise<number> {
+		return handleOn(connection, methods['sql.reader'], this.#open)
+	}
+
+	/**
+	 * Refuses a read inside a transaction of one of its databases, whose writes it would not see.
+	 * @internal
+	 */
+	protected refuseAround(): void {
 		for (const database of this.#databases) {
 			reachOf(database)?.refuseAround('a read of several databases')
 		}
-		return this.#joined
-	}
-
-	/** Every row a statement gives, as a database's `all` reads them. */
-	async all<T = Row>(...statement: Statement): Promise<T[]> {
-		return this.#reads().all<T>(...statement)
-	}
-
-	/** The one row a statement gives, or undefined, as a database's `one` reads it. */
-	async one<T = Row>(...statement: Statement): Promise<T | undefined> {
-		return this.#reads().one<T>(...statement)
-	}
-
-	/** The one value of the one row a statement gives, as a database's `scalar` reads it. */
-	async scalar<T = SqlValue>(...statement: Statement): Promise<T> {
-		return this.#reads().scalar<T>(...statement)
-	}
-
-	/** What `all` gives, by its columns, as a database's `columns` reads them. */
-	async columns<T = Row>(...statement: Statement): Promise<Columns<T>> {
-		return this.#reads().columns<T>(...statement)
-	}
-
-	/** The columns a statement answers, its rows unread, as a database's `describe` says them. */
-	async describe(...statement: Statement): Promise<Column[]> {
-		return this.#reads().describe(...statement)
-	}
-
-	/** The rows a statement gives, one at a time, as a database's `each` walks them: five seconds at most. */
-	async *each<T = Row>(...statement: Statement): AsyncGenerator<T> {
-		yield* this.#reads().each<T>(...statement)
 	}
 }
 
+/** What a transaction's `with` and `table` give, and their steps: the calls of each are the transaction's. */
+const inTransaction = () => [
+	Query,
+	Bucket,
+	TxOnce,
+	TxQueue,
+	TxChannel,
+	Files,
+	TxSlot,
+	TxEvents,
+	TxLog,
+	TxMirror,
+]
+
+/** Every row a preview's transaction changed so far, which `db.preview` reads. */
+const changed: unique symbol = Symbol('changed')
+
 /** The buckets and queues a transaction opened before it began, each with why its open failed, if it did. */
 type Guests = Map<Open, unknown>
+
+type TxAnswer = ReturnType<typeof SqlTxAnswer.decode>
 
 /**
  * A database's transaction, from `db.tx`: its reads see its writes, and a
  * call that fails leaves it as it was before the call. Its calls go one at a
  * time, in order.
  */
-export class SqlTx implements Runner {
+export class SqlTx<Tables = AnyTables> extends Statements {
 	readonly label: string
 	readonly #stream: Stream
 	readonly #database: Database
@@ -1451,9 +1939,11 @@ export class SqlTx implements Runner {
 	readonly #guests: Guests
 	readonly #via: Via
 	#last: Promise<unknown> = Promise.resolve()
+	#ended = false
 
 	/** Transactions come from `db.tx`. */
 	constructor(stream: Stream, database: Database, connection: Connection, guests: Guests) {
+		super()
 		this.#stream = stream
 		this.#database = database
 		this.#connection = connection
@@ -1467,9 +1957,11 @@ export class SqlTx implements Runner {
 	}
 
 	/**
-	 * A bucket or a queue opened from this database, inside the transaction:
-	 * what it writes commits with the rows or not at all, and what it reads
-	 * sees what the transaction wrote.
+	 * A bucket, a queue or a table opened from this database, inside the
+	 * transaction: what it writes commits with the rows or not at all, and
+	 * what it reads sees what the transaction wrote. A table comes with all it
+	 * was opened with, its deleted column and its rule among them, which
+	 * `tx.table` would have to be told again.
 	 *
 	 *     await db.tx(async tx => {
 	 *       const order = await tx.table<Order>('orders').insert({ user_id, total })
@@ -1477,26 +1969,62 @@ export class SqlTx implements Runner {
 	 *     })
 	 */
 	with<T>(bucket: Bucket<T>): Bucket<T>
+	with<T>(answers: Once<T>): TxOnce<T>
 	with<T>(queue: Queue<T>): TxQueue<T>
 	with<T>(channel: Channel<T>): TxChannel<T>
 	with(files: Files): Files
 	with(slot: Slot): TxSlot
 	with(events: Events): TxEvents
+	with<T>(log: Log<T>): TxLog<T>
+	with<T>(mirror: Mirror<T>): TxMirror<T>
+	with<T>(table: Table<T>): Table<T>
+	with<T, W>(table: VisibleTable<T, W>): VisibleTable<T, W>
 	with(
-		handle: Bucket<unknown> | Queue<unknown> | Channel<unknown> | Files | Slot | Events,
-	): Bucket<unknown> | TxQueue<unknown> | TxChannel<unknown> | Files | TxSlot | TxEvents {
+		given:
+			| Bucket<unknown>
+			| Once<unknown>
+			| Queue<unknown>
+			| Channel<unknown>
+			| Files
+			| Slot
+			| Events
+			| Log<unknown>
+			| Mirror<unknown>
+			| Table<unknown>
+			| VisibleTable<unknown, never>,
+	):
+		| Bucket<unknown>
+		| TxOnce<unknown>
+		| TxQueue<unknown>
+		| TxChannel<unknown>
+		| Files
+		| TxSlot
+		| TxEvents
+		| TxLog<unknown>
+		| TxMirror<unknown>
+		| Table<unknown>
+		| VisibleTable<unknown, never> {
+		const handle = unguarded(given)
+		if (handle instanceof Table) {
+			return this.#tableIn(handle)
+		}
 		const channel = channelParts(handle)
 		if (channel !== undefined) {
 			// a message published here is handed over once the transaction commits, at the writer
-			return txChannel(channel.name, channel.branch, async body => {
+			return new TxChannel(channel.name, channel.branch, async body => {
 				await this.#nested(methods['channels.publish'], body)
 			})
 		}
 		const bucket = partsOf(handle)
-		if (bucket?.values !== undefined && bucket.openMethod === 'kv.bucket.open') {
+		if (bucket?.openMethod === 'kv.bucket.open') {
 			this.#takes(bucket.home, bucket.open, `kv bucket ${bucket.name}`)
 			const { link, name, open, values, under, home } = bucket
 			return new Bucket(link, name, open, values, under, home, this.#via)
+		}
+		const answers = onceParts(handle)
+		if (answers !== undefined) {
+			this.#takes(answers.home, answers.open, `kv once ${answers.name}`)
+			return answers.inside(this.#via)
 		}
 		const queue = queueParts(handle)
 		if (queue !== undefined) {
@@ -1518,32 +2046,116 @@ export class SqlTx implements Runner {
 			this.#takes(events.home, events.open, `events ${events.stream}`)
 			return new TxEvents(events, this.#via)
 		}
+		const log = logParts(handle)
+		if (log !== undefined) {
+			this.#takes(log.home, log.open, `log ${log.name}`)
+			return log.inside(this.#via)
+		}
+		const mirror = mirrorParts(handle)
+		if (mirror !== undefined) {
+			this.#belongs(mirror.home as Home, `mirror ${mirror.table}`)
+			return mirror.inside((...asked) => this.#mirrored(...asked))
+		}
 		throw new InvalidError(
-			`${this.label}: a transaction takes in a bucket, a queue, files, a slot or events opened from its database`,
+			`${this.label}: a transaction takes in a bucket, once's answers, a queue, files, a slot, events, a mirror or a table opened from its database`,
 		)
 	}
 
-	async all<T = Row>(...statement: Statement): Promise<T[]> {
-		return all<T>(this, statementOf(statement))
-	}
-
-	async one<T = Row>(...statement: Statement): Promise<T | undefined> {
-		return one<T>(this, statementOf(statement))
-	}
-
-	async scalar<T = SqlValue>(...statement: Statement): Promise<T> {
-		return scalar<T>(this, statementOf(statement))
+	#tableIn(table: Table<unknown>): Table<unknown> {
+		const runner = table[runnerOf]
+		if (runner !== this && runner !== this.#database) {
+			throw mistake(
+				'tx/other-file',
+				`table ${table.name}: kept in ${runner.label}, outside this transaction of ${this.label}`,
+			)
+		}
+		return table[inside](this)
 	}
 
 	async exec(...statement: Statement): Promise<Done> {
 		return this.#call(statementOf(statement), 'exec').then(answer => doneOf(answer.done ?? {}))
 	}
 
-	/** A table inside the transaction: its calls are the transaction's. */
-	table<T = Row>(name: string, options?: TableOptions): Table<T> {
-		return new Table<T>(this, name, options)
+	/**
+	 * Fails ConflictError when a live query's answer is another now than the
+	 * one `tag` is of, its own read's or one a browser sent back: the query
+	 * runs again here, where nothing can change it before the commit, and sees
+	 * what the transaction wrote so far. Thrown out of the function, it rolls
+	 * the transaction back.
+	 *
+	 *     const { rows, tag } = await tree.read()
+	 *     await db.tx(async tx => {
+	 *       await tx.expectSame(tree, tag)
+	 *       await tx.exec`delete from pages where id = ${id}`
+	 *     })
+	 */
+	async expectSame(query: Live<unknown>, tag: string): Promise<void> {
+		const body = expecting(query, tag, this.#database, this.label)
+		await this.#nested(methods['sql.live.expect'], body)
 	}
 
+	/**
+	 * Has everything the transaction changes from here on be taken back for as
+	 * long as `keep` says, by `db.undo` with the id this gives: by any
+	 * statement, a batch, a trigger or a cascade, in every table of rows.
+	 * Asked twice in a transaction, it gives the same id, kept for the longer.
+	 *
+	 *     const undo = await db.tx(async tx => {
+	 *       const undo = await tx.undoable('1h')
+	 *       await tx.table<Task>('tasks').where({ list: 4 }).update({ status: 'done' })
+	 *       return undo
+	 *     })
+	 */
+	async undoable(keep: Duration): Promise<string> {
+		const body = SqlUndoable.encode({ keep: ms(keep) })
+		return SqlUndoId.decode(await this.#nested(methods['sql.undoable'], body)).undo ?? ''
+	}
+
+	/** @internal */
+	async [changed](): Promise<RowChange[]> {
+		const call = { want: 'call', method: methods['sql.preview'], body: Empty.encode({}) }
+		const answers = await this.#answers(SqlTxCall.encode(call))
+		return answers.flatMap(answer =>
+			(SqlRowChanges.decode(answer.body ?? new Uint8Array(0)).changes ?? []).map(rowChangeOf),
+		)
+	}
+
+	/** @internal */
+	[tracks](tracked: Tracked): void {
+		this.#database[tracks](tracked)
+	}
+
+	/** @internal */
+	get [ruled](): Set<string> {
+		return this.#database[ruled]
+	}
+
+	/** A table inside the transaction: its calls are the transaction's. */
+	table<S extends StandardSchemaV1, W = Anyone>(
+		name: string extends keyof Tables ? string : NameOf<Tables>,
+		options: VisibleOptions<W> & { schema: S },
+	): VisibleTable<StandardSchemaV1.InferOutput<S>, W>
+	table<T = RowUnlessSaid<Tables>, W = Anyone>(
+		name: NameFor<Tables, T>,
+		options: VisibleOptions<W>,
+	): VisibleTable<T, W>
+	table<Name extends keyof Tables & string, W = Anyone>(
+		name: Aliased<Name>,
+		options: VisibleOptions<W> & TypesFor<Tables[Name]>,
+	): VisibleTable<RowIn<Tables[Name]>, W>
+	table<T = RowUnlessSaid<Tables>>(name: NameFor<Tables, T>, options?: TableOptions): Table<T>
+	table<Name extends keyof Tables & string>(
+		name: Aliased<Name>,
+		...options: OptionsFor<Tables[Name]>
+	): Table<RowIn<Tables[Name]>>
+	table(
+		name: string,
+		options?: TableOptions | VisibleOptions<unknown>,
+	): Table<unknown> | VisibleTable<unknown, unknown> {
+		return openTable(this, name, options)
+	}
+
+	/** @internal */
 	async rows(statement: Sql, want: Want): Promise<Answered> {
 		const answer = await this.#call(statement, want)
 		return {
@@ -1558,9 +2170,11 @@ export class SqlTx implements Runner {
 	 * its wait cancelled, may have committed: its outcome is unknown. One that
 	 * never left, its signal aborted or its connection lost first, was rolled
 	 * back by the server, and fails as it ended.
+	 * @internal
 	 */
 	async end(commit: boolean): Promise<void> {
 		await this.#last.catch(() => {})
+		this.#ended = true
 		if (this.#stream.cancelled) {
 			// the signal's CANCEL leaves ahead of a commit sent now, and the server rolls back at it
 			throw new CancelledError(
@@ -1572,8 +2186,9 @@ export class SqlTx implements Runner {
 			await this.#stream.next()
 		} catch (err) {
 			if (commit && (err instanceof ConnectionLostError || err instanceof CancelledError)) {
-				throw new OutcomeUnknownError(
-					`${this.label}: the transaction's commit left with no answer; read what it wrote before running it again: ${err.message}`,
+				throw mistake(
+					'store/outcome-unknown',
+					`${this.label}: the transaction's commit left with no answer: ${err.message}`,
 				)
 			}
 			throw err
@@ -1586,18 +2201,23 @@ export class SqlTx implements Runner {
 	 * wait for the writer the transaction holds.
 	 */
 	#takes(home: Home | undefined, open: Open, what: string): void {
-		if (home !== this.#database) {
-			const kept = home === undefined ? 'the store' : home.label
-			throw new InvalidError(`${what}: kept in ${kept}, outside this transaction of ${this.label}`)
-		}
+		this.#belongs(home, what)
 		if (!this.#guests.has(open)) {
-			throw new InvalidError(
-				`${this.label}: ${what}: made after the transaction began; make it before db.tx, which opens it first`,
-			)
+			throw mistake('tx/new-handle', `${this.label}: ${what}: made after the transaction began`)
 		}
 		const failed = this.#guests.get(open)
 		if (failed !== undefined) {
 			throw failed
+		}
+	}
+
+	#belongs(home: Home | undefined, what: string): void {
+		if (home !== this.#database) {
+			const kept = home === undefined ? 'the store' : home.label
+			throw mistake(
+				'tx/other-file',
+				`${what}: kept in ${kept}, outside this transaction of ${this.label}`,
+			)
 		}
 	}
 
@@ -1607,6 +2227,18 @@ export class SqlTx implements Runner {
 		return answer.body ?? new Uint8Array(0)
 	}
 
+	/** A mirror's call in the transaction, a list past one DATA in parts, and the parts of its answer. */
+	#mirrored(...asked: Parameters<MirrorCall>): Promise<Uint8Array[]> {
+		const agreed = this.#connection.session.agreed
+		// the server may hold back half a stream's credit before it grants it again
+		const most = Math.min(agreed?.maxBody ?? 0, agreed?.streamCredit ?? 0) / 2
+		const send = async (method: number, body: Uint8Array) => {
+			const answers = await this.#answers(SqlTxCall.encode({ want: 'call', method, body }))
+			return answers.map(answer => answer.body ?? new Uint8Array(0))
+		}
+		return mirrorInTx(send, most - 64, ...asked)
+	}
+
 	#call(statement: Sql, want: Want | 'exec') {
 		// rows past one answer come in several, from a server that knows parts
 		const parts = want === 'all' && serverKnows(this.#connection, 'parts')
@@ -1614,25 +2246,37 @@ export class SqlTx implements Runner {
 	}
 
 	/** Sends a call and reads its answer, the rows of every part joined into one. */
-	#send(body: Uint8Array) {
-		const call = async () => {
-			await this.#stream.send(body, false)
-			const answer = await this.#answer()
-			const rows = answer.rows?.rows
-			for (let more = answer.more; more; ) {
-				const part = await this.#answer()
-				// a row at a time: a part of a hundred thousand rows is past what a spread passes
-				for (const row of part.rows?.rows ?? []) rows?.push(row)
-				more = part.more
+	async #send(body: Uint8Array) {
+		const [answer, ...parts] = await this.#answers(body)
+		const rows = answer.rows?.rows
+		for (const part of parts) {
+			// a row at a time: a part of a hundred thousand rows is past what a spread passes
+			for (const row of part.rows?.rows ?? []) rows?.push(row)
+		}
+		return answer
+	}
+
+	/** Sends a call once those before it were answered, and reads its answers: one, or as many as it says follow. */
+	#answers(body: Uint8Array): Promise<[TxAnswer, ...TxAnswer[]]> {
+		const call = async (): Promise<[TxAnswer, ...TxAnswer[]]> => {
+			if (this.#ended) {
+				throw mistake('tx/ended', `${this.label}: a call of a transaction after its function ended`)
 			}
-			return answer
+			await this.#stream.send(body, false)
+			let last = await this.#answer()
+			const answers: [TxAnswer, ...TxAnswer[]] = [last]
+			while (last.more) {
+				last = await this.#answer()
+				answers.push(last)
+			}
+			return answers
 		}
 		const next = this.#last.catch(() => {}).then(call)
 		this.#last = next
 		return next
 	}
 
-	async #answer() {
+	async #answer(): Promise<TxAnswer> {
 		const event = await this.#stream.next()
 		this.#stream.consumed(event.body.length)
 		const answer = SqlTxAnswer.decode(event.body)

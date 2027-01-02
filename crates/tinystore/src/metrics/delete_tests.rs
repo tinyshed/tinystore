@@ -30,15 +30,15 @@ fn a_series_is_deleted_whole_and_its_neighbours_keep_theirs() {
     assert!(stats.delete("cpu", [("host", "a"), ("zone", "eu")]).unwrap());
     assert!(!stats.delete("cpu", [("zone", "eu"), ("host", "a")]).unwrap(), "nothing left of it");
     assert!(!stats.delete("cpu", [("host", "b")]).unwrap(), "exactly these labels, no fewer");
-    let read = stats.query().name("cpu").read().unwrap().series;
+    let read = stats.query().name("cpu").read().unwrap().items;
     assert_eq!((read.len(), bits(&read[0])), (1, bits(&stays)));
-    assert_eq!(stats.label_values("cpu", "host").page().unwrap().values, ["b"]);
-    assert_eq!(stats.names().page().unwrap().names[0].series_count, 1);
+    assert_eq!(stats.label_values("cpu", "host").page().unwrap().items, ["b"]);
+    assert_eq!(stats.names().page().unwrap().items[0].series_count, 1);
     // the last series takes everything with it, the name's kind among them
     assert!(stats.delete("cpu", stays.labels()).unwrap());
     assert_eq!(left(&f), [0; 9]);
     assert_eq!(f.value("select series_count from store_state"), 0);
-    assert!(stats.names().page().unwrap().names.is_empty());
+    assert!(stats.names().page().unwrap().items.is_empty());
     stats.ingest(&[Series::counter("cpu").sample(f.now(), 1.0)]).unwrap();
 }
 
@@ -50,9 +50,9 @@ fn a_name_whose_newest_series_is_deleted_finds_its_newest_among_the_rest() {
     let host = |host: &str, at| Series::gauge("cpu").label("host", host).sample(at, 1.0);
     stats.ingest(&[host("a", now), host("b", now - MINUTE), host("c", now - 2 * MINUTE)]).unwrap();
     assert!(stats.delete("cpu", [("host", "b")]).unwrap());
-    assert_eq!(stats.names().page().unwrap().names[0].newest, now, "another series' time");
+    assert_eq!(stats.names().page().unwrap().items[0].newest, now, "another series' time");
     assert!(stats.delete("cpu", [("host", "a")]).unwrap());
-    assert_eq!(stats.names().page().unwrap().names[0].newest, now - 2 * MINUTE);
+    assert_eq!(stats.names().page().unwrap().items[0].newest, now - 2 * MINUTE);
 }
 
 // contract: MET-13
@@ -63,15 +63,15 @@ fn a_series_of_the_stores_own_labels_and_one_an_instrument_writes_again_are_dele
     let latency = stats.timer("db_ms").buckets(Buckets::Exponential).open().unwrap();
     latency.record(Duration::from_millis(1));
     stats.flush().unwrap();
-    let bins = stats.query().name("db_ms_bucket").read().unwrap().series;
+    let bins = stats.query().name("db_ms_bucket").read().unwrap().items;
     assert_eq!(bins.len(), 1);
     assert!(stats.delete("db_ms_bucket", bins[0].labels()).unwrap());
-    assert!(stats.query().name("db_ms_bucket").read().unwrap().series.is_empty());
+    assert!(stats.query().name("db_ms_bucket").read().unwrap().items.is_empty());
     // the instrument's next write starts a new series
     latency.record(Duration::from_millis(1));
     f.pass(15 * SECOND);
     stats.flush().unwrap();
-    assert_eq!(stats.query().name("db_ms_bucket").read().unwrap().series.len(), 1);
+    assert_eq!(stats.query().name("db_ms_bucket").read().unwrap().items.len(), 1);
 }
 
 // contract: MET-13

@@ -6,7 +6,7 @@ Reads the source with ast and imports nothing, so the SDK's dependencies need
 not be installed. A name is public when the package's __all__ exports it or
 the Store class keeps an instance of it, as store.kv keeps a Kv. Each item has
 the shape web/reference/go prints: its code without bodies, its docstring as
-markdown, and its members.
+markdown, and its members, those a class of the package gives it among them.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ def main() -> None:
     public |= unpacked(trees, public)
     for tree in trees.values():
         read_fields(tree)
+    classes = Classes(package, public)
     for module, tree in trees.items():
         if module in whole:
             items.append(constants(module, tree))
@@ -35,7 +36,7 @@ def main() -> None:
         for at, node in enumerate(tree.body):
             if named(node) in public:
                 following = tree.body[at + 1] if at + 1 < len(tree.body) else None
-                items.append(item(node, following))
+                items.append(item(node, following, classes, module))
     json.dump({"doc": "", "items": items}, sys.stdout, indent="\t", ensure_ascii=False)
     sys.stdout.write("\n")
 
@@ -75,13 +76,13 @@ def exported_whole(package: Path) -> set[str]:
 
 
 def kept_by_store(package: Path) -> set[str]:
-    """The classes whose instances Store sets in __init__: self.kv = Kv(link)."""
+    """The classes whose instances Store sets for a program in __init__: self.kv = Kv(link), and not self._link."""
     tree = ast.parse((package / "store.py").read_text(encoding="utf-8"))
     kept = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             target = node.targets[0]
-            if isinstance(target, ast.Attribute) and getattr(target.value, "id", "") == "self":
+            if isinstance(target, ast.Attribute) and getattr(target.value, "id", "") == "self" and public(target.attr):
                 kept.add(getattr(node.value.func, "id", ""))
     return kept
 
@@ -96,9 +97,9 @@ def named(node: ast.stmt) -> str:
     return ""
 
 
-def item(node: ast.stmt, following: ast.stmt | None) -> dict:
+def item(node: ast.stmt, following: ast.stmt | None, classes: Classes, module: str) -> dict:
     if isinstance(node, ast.ClassDef):
-        return klass(node)
+        return klass(node, classes, module)
     if isinstance(node, ast.Assign | ast.AnnAssign):
         return {"name": named(node), "code": ast.unparse(node), "doc": markdown(docstring_after(following))}
     return {"name": node.name, "code": signature(node), "doc": markdown(ast.get_docstring(node))}  # type: ignore[attr-defined]
@@ -117,28 +118,83 @@ def constants(module: str, tree: ast.Module) -> dict:
     return {"name": module, "code": "\n".join(lines), "doc": markdown(ast.get_docstring(tree))}
 
 
-def klass(node: ast.ClassDef) -> dict:
-    lines = [head(node)]
-    members: list[dict] = []
-    body = node.body
-    annotated = {
-        child.target.id for child in body if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name)
-    }
-    for at, child in enumerate(body):
-        if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name) and public(child.target.id):
-            lines.append("    " + field(child, body[at + 1] if at + 1 < len(body) else None))
-        elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and public(child.name):
-            add_method(members, node.name, child)
-        elif isinstance(child, ast.FunctionDef) and child.name == "__init__":
-            lines.extend("    " + line for line in set_in_init(child, annotated))
+class Classes:
+    """The package's classes, each found by the name a module knows it by, so that a class shows what its bases give it."""
+
+    def __init__(self, package: Path, public: set[str]) -> None:
+        self._trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in package.glob("*.py")}
+        self._public = public
+
+    def bases(self, node: ast.ClassDef, module: str) -> list[tuple[ast.ClassDef, str]]:
+        """The classes of the package that node extends, each with its module."""
+        found = (self._find(base_name(base), module) for base in node.bases)
+        return [base for base in found if base is not None]
+
+    def unlisted(self, node: ast.ClassDef, module: str) -> set[str]:
+        """Those of its bases no page lists: the class is written without them, and with their fields."""
+        return {base.name for base, _ in self.bases(node, module) if base.name not in self._public}
+
+    def _find(self, name: str, module: str) -> tuple[ast.ClassDef, str] | None:
+        tree = self._trees.get(module)
+        for node in tree.body if tree else []:
+            if isinstance(node, ast.ClassDef) and node.name == name:
+                return node, module
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+                for alias in node.names:
+                    if (alias.asname or alias.name) == name:
+                        return self._find(alias.name, node.module)
+        return None
+
+
+def base_name(base: ast.expr) -> str:
+    """`TxQueue` of `class Queue[T](TxQueue[T])`."""
+    return getattr(base.value if isinstance(base, ast.Subscript) else base, "id", "")
+
+
+def klass(node: ast.ClassDef, classes: Classes, module: str) -> dict:
+    unlisted = classes.unlisted(node, module)
+    lines = [head(node, unlisted), *("    " + line for line in fields(node, classes, module))]
     if len(lines) == 1:
         lines.append("    ...")
     return {
         "name": node.name,
         "code": "\n".join(lines),
         "doc": markdown(ast.get_docstring(node)),
-        "members": members,
+        "members": methods(node, node.name, classes, module),
     }
+
+
+def fields(node: ast.ClassDef, classes: Classes, module: str) -> list[str]:
+    """A class's public fields, after those of its bases no page lists, each once."""
+    unlisted = classes.unlisted(node, module)
+    lines = [
+        line for base, where in classes.bases(node, module) if base.name in unlisted for line in fields(base, classes, where)
+    ]
+    body = node.body
+    annotated = {
+        child.target.id for child in body if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name)
+    }
+    for at, child in enumerate(body):
+        if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name) and public(child.target.id):
+            lines.append(field(child, body[at + 1] if at + 1 < len(body) else None))
+        elif isinstance(child, ast.FunctionDef) and child.name == "__init__":
+            lines.extend(set_in_init(child, annotated))
+    # what a class says of a field stands over what its base said
+    return list({line.partition(":")[0]: line for line in lines}.values())
+
+
+def methods(node: ast.ClassDef, owner: str, classes: Classes, module: str) -> list[dict]:
+    """A class's public calls, its bases' first, each as the class nearest to it writes it."""
+    own: list[dict] = []
+    for child in node.body:
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and public(child.name):
+            add_method(own, owner, child)
+    members = {
+        member["name"]: member
+        for base, where in reversed(classes.bases(node, module))
+        for member in methods(base, owner, classes, where)
+    }
+    return list((members | {member["name"]: member for member in own}).values())
 
 
 def set_in_init(init: ast.FunctionDef, annotated: set[str]) -> list[str]:
@@ -189,9 +245,10 @@ def read_fields(tree: ast.Module) -> None:
             }
 
 
-def head(node: ast.ClassDef) -> str:
-    """The class line and its decorators, the body left out."""
+def head(node: ast.ClassDef, unlisted: set[str]) -> str:
+    """The class line and its decorators, the body and the bases no page lists left out."""
     shell = copy.copy(node)
+    shell.bases = [base for base in node.bases if base_name(base) not in unlisted]
     shell.body = [ast.Expr(ast.Constant(...))]
     text = ast.unparse(shell)
     return text[: text.rindex("\n")]
@@ -263,10 +320,10 @@ def public(name: str) -> bool:
 
 
 def markdown(text: str | None) -> str:
-    """A docstring as markdown: reST's literal block, after ::, becomes an indented code block."""
+    """A docstring as markdown: reST's literal block, after ::, becomes an indented code block; a :: alone on its line says nothing."""
     if not text:
         return ""
-    return re.sub(r"::\n", ":\n", text).strip()
+    return re.sub(r"::\n", ":\n", re.sub(r"(?m)^::\n\n", "", text)).strip()
 
 
 if __name__ == "__main__":

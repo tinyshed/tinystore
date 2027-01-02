@@ -20,7 +20,7 @@ fn a_description_is_kept_by_name_replaced_by_the_next_and_removed_by_an_empty_on
     assert_eq!(stats.description("cpu").unwrap(), description("", "Busy time."), "the next replaces both");
     // the name's, through its series, their deletion and a restart
     stats.ingest(&[Series::gauge("cpu").label("host", "a").sample(f.now(), 1.0)]).unwrap();
-    assert_eq!(stats.names().page().unwrap().names[0].help, "Busy time.");
+    assert_eq!(stats.names().page().unwrap().items[0].help, "Busy time.");
     assert!(stats.delete("cpu", [("host", "a")]).unwrap());
     let f = f.reopen();
     assert_eq!(f.metrics().description("cpu").unwrap(), description("", "Busy time."));

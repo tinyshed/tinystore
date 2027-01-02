@@ -2,11 +2,14 @@
 //! store's directory to other processes and machines over the wire protocol;
 //! `status`, `logs`, `alerts`, `console`, `kv`, `sql`, `schema`, `search` and `mcp` read a store
 //! beside whoever holds it; `migrate` and `search drop` change one nothing
-//! holds, and `sql --write` one nothing holds or through its server; `kv`,
+//! holds, and `sql --write` one nothing holds or through its server;
+//! `rehearse` tries a database's migrations on a copy; `kv`,
 //! `jobs`, `files`, `channels`, `config`, `metrics` and `events` write
 //! through the server that holds one, or a sidecar they start, and `lock` holds a key of
 //! one while a command runs; `stop` ends a server and `token`
-//! makes its tokens; `backup` and `restore` keep a store; `node` and
+//! makes its tokens; `types` prints a program's row types from its
+//! migrations and checks its statements; `agents` points AGENTS.md at the
+//! installed package's skill; `backup` and `restore` keep a store; `node` and
 //! `witness` run the nodes of a network. `help` lists them all, and
 //! docs/guides/cli/README.md is their guide.
 
@@ -29,6 +32,7 @@ macro_rules! outln {
     };
 }
 
+mod agents;
 mod alerts;
 mod args;
 mod asked;
@@ -57,6 +61,7 @@ mod logs;
 mod mcp;
 mod mcp_writes;
 mod metrics;
+mod migrate;
 mod names;
 mod node;
 mod node_config;
@@ -66,6 +71,7 @@ mod own_handles;
 #[cfg(windows)]
 mod pipe_server;
 mod reach;
+mod rehearse;
 mod remote;
 mod search;
 mod serve;
@@ -73,6 +79,7 @@ mod sql;
 mod status;
 mod stop;
 mod token;
+mod types;
 mod window;
 mod witness;
 
@@ -108,8 +115,11 @@ fn main() -> ExitCode {
         Some("token") => token::run(rest),
         Some("node") => node::run(rest),
         Some("witness") => witness::run(rest),
-        Some("migrate") => sql::migrate(rest),
+        Some("migrate") => migrate::run(rest),
+        Some("rehearse") => rehearse::run(rest),
         Some("schema") => sql::schema(rest),
+        Some("types") => types::run(rest),
+        Some("agents") => agents::run(rest),
         Some("completion") => complete::completion(rest),
         Some("__complete") => complete::run(rest),
         Some("version" | "--version" | "-V") => asked::exit("", outln!("tinystore {}", env!("CARGO_PKG_VERSION"))),

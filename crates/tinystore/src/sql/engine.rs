@@ -1,11 +1,20 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
+use super::applying::{Applied, Applying};
+use super::changes::Changes;
+use super::database::Database;
+use super::facts::{Commits, Tables};
+use super::fork::Mark;
+use super::live::Hub;
+use super::log::Readers;
 use super::tx::{BOUND, HELD};
-use crate::engine::{Claim, Engine, Host, SharedFile};
+use super::visible::Ruled;
+use super::way_back::KeptCopies;
+use crate::engine::{Claim, Engine, Forked, Guest, Host, SharedFile};
 use crate::limits::READER_DATABASES;
-use crate::sqlite::{Config, Drafts, File, Migration};
+use crate::sqlite::{Config, Drafts, File, Migrating, Migration, Settle, Tx};
 use crate::sync::lock;
 use crate::{Clock, Durability, Error, Memory, Result, Store};
 
@@ -34,6 +43,11 @@ pub(crate) struct Databases {
     read: Mutex<HashMap<String, Arc<Base>>>,
     /// Those read beside each other, by their names in the order given.
     joined: Mutex<HashMap<String, Arc<Base>>>,
+    /// What the commits of each one open tell, by its file. Apart from `open`,
+    /// which an open on a node's copy holds while it waits for the file to
+    /// come: the thread that applies what the home sent tells these meanwhile,
+    /// and would wait for the open that waits for it.
+    told: Mutex<HashMap<String, Arc<Commits>>>,
 }
 
 /// What an open of a database asks: its name, whether backups take it, the
@@ -41,8 +55,23 @@ pub(crate) struct Databases {
 pub(crate) struct Opening<'a> {
     pub(crate) name: &'a str,
     pub(crate) backup: bool,
-    pub(crate) migrations: Option<(Drafts, Vec<Migration>)>,
+    pub(crate) migrations: Option<Asked>,
     pub(crate) durability: Option<Durability>,
+}
+
+/// The migrations an open asks of a database, and the copies it keeps.
+pub(crate) struct Asked {
+    pub(crate) steps: Vec<Migration>,
+    pub(crate) drafts: Drafts,
+    /// The copies from before a migration that are kept, the newest so many.
+    pub(crate) copies: Option<usize>,
+}
+
+impl<'a> Opening<'a> {
+    /// An open that asks nothing of the file but that it opens.
+    pub(super) fn as_it_is(name: &'a str, backup: bool) -> Opening<'a> {
+        Opening { name, backup, migrations: None, durability: None }
+    }
 }
 
 /// One application database: `sql/<name>.db`, or `local/<name>.db` for one
@@ -59,13 +88,23 @@ pub(crate) struct Base {
     /// Statements known to write, by their text. SQLite says whether one
     /// writes when it compiles it, and a read call sends those to the writer.
     writes: Mutex<HashSet<String>>,
+    /// What its statements do, and which tables its commits write.
+    pub(crate) commits: Arc<Commits>,
+    /// The statements followed for whoever reads their changes.
+    pub(crate) live: Arc<Hub>,
+    /// Who waits for the next entry of its logs.
+    pub(crate) readers: Readers,
+    /// The tables a handle gave a rule of who sees their rows.
+    pub(crate) ruled: Ruled,
     durability: Durability,
     /// The databases it reads beside each other, where it is no database of
     /// its own: it keeps them open, and takes no write.
     joins: Vec<Arc<Base>>,
+    /// What the file says of itself where it is a fork.
+    pub(super) fork: Option<Mark>,
     /// Held by the database that writes its file; one read through a file
-    /// of its own holds none.
-    _claim: Option<Claim>,
+    /// of its own holds none, nor one that was dropped.
+    claim: Mutex<Option<Claim>>,
 }
 
 impl Databases {
@@ -73,8 +112,12 @@ impl Databases {
     /// on the store's background thread.
     pub(crate) fn of(store: &Store) -> Result<Arc<Databases>> {
         store.engine(|store| {
-            let databases =
-                Arc::new(Databases { open: Mutex::default(), read: Mutex::default(), joined: Mutex::default() });
+            let databases = Arc::new(Databases {
+                open: Mutex::default(),
+                read: Mutex::default(),
+                joined: Mutex::default(),
+                told: Mutex::default(),
+            });
             let weak = Arc::downgrade(&databases);
             store.every("sql: idle readers", SWEEP, move || {
                 if let Some(databases) = weak.upgrade() {
@@ -82,7 +125,32 @@ impl Databases {
                 }
                 Ok(())
             })?;
+            let weak = Arc::downgrade(&databases);
+            store.every("sql: undos past their time", SWEEP, move || {
+                weak.upgrade().map_or(Ok(()), |databases| databases.expire_undos())
+            })?;
+            databases.end_forks(store);
+            let (weak, of) = (Arc::downgrade(&databases), store.downgrade());
+            store.every("sql: forks past their time", SWEEP, move || {
+                if let (Some(databases), Some(store)) = (weak.upgrade(), of.upgrade()) {
+                    databases.end_forks(&store);
+                }
+                Ok(())
+            })?;
+            let weak = Arc::downgrade(&databases);
+            store.every("sql: logs past their time", SWEEP, move || {
+                weak.upgrade().map_or(Ok(()), |databases| databases.expire_logs())
+            })?;
             Ok(databases)
+        })
+    }
+
+    /// Takes out what each open database's logs keep no longer.
+    pub(crate) fn expire_logs(&self) -> Result<()> {
+        let open: Vec<Arc<Base>> = lock(&self.open).values().cloned().collect();
+        open.into_iter().try_for_each(|base| {
+            let shown = base.describe();
+            Database::over(base).expire_logs().map_err(|error| error.within(shown))
         })
     }
 
@@ -96,6 +164,15 @@ impl Databases {
         }
     }
 
+    /// Takes out each open database's undos whose time ran out.
+    pub(crate) fn expire_undos(&self) -> Result<()> {
+        let open: Vec<Arc<Base>> = lock(&self.open).values().cloned().collect();
+        open.into_iter().try_for_each(|base| {
+            let shown = base.describe();
+            Database::over(base).expire_undos().map_err(|error| error.within(shown))
+        })
+    }
+
     /// The database `name`, opened when it is not, after `migrations` are
     /// applied and checked; one already open applies what it lacks of them.
     /// Its commits go as far as `durability` says, or the store's options
@@ -103,6 +180,11 @@ impl Databases {
     /// another. Its file lies where `backup` says, and a name whose file lies
     /// in the other folder, open or not, is refused.
     pub(crate) fn open(&self, store: &Store, asked: Opening<'_>) -> Result<Arc<Base>> {
+        self.open_applying(store, asked).map(|(base, _)| base)
+    }
+
+    /// [`open`](Self::open), and the migrations it applied.
+    pub(crate) fn open_applying(&self, store: &Store, asked: Opening<'_>) -> Result<(Arc<Base>, Vec<Applied>)> {
         let Opening { name, backup, migrations, durability } = asked;
         let mut open = lock(&self.open);
         if let Some(base) = open.get(name) {
@@ -113,24 +195,56 @@ impl Databases {
             }
             if let Some(asked) = durability.filter(|asked| *asked != base.durability) {
                 let opened = base.durability;
-                return Err(Error::invalid(format!("open with durability {opened}, and asked for {asked}")));
+                return Err(crate::reasons::STORE_OPENED_OTHERWISE
+                    .error(format!("open with durability {opened}, and asked for {asked}")));
             }
-            if let Some((drafts, migrations)) = migrations {
-                base.file().migrate_checked(HISTORY, &migrations, Some(&drafts))?;
-            }
-            return Ok(base);
+            let Some(asked) = migrations else { return Ok((base, Vec::new())) };
+            let migrated = migrate(store, (name, backup), base.file(), &asked, &base.shared.guests());
+            // drafts taken back to their copy put the file's rows back beside its writer
+            base.commits.tell(&Tables::Every);
+            return Ok((base, migrated?));
         }
         refuse_the_other_folder(store, name, backup)?;
         let claim = store.claim(&file_in(name, backup))?;
         let config = config(durability.or(store.durability()));
         let durability = config.durability;
-        let file = store.open_file(claim.name(), config)?;
-        if let Some((drafts, migrations)) = migrations {
-            file.migrate_checked(HISTORY, &migrations, Some(&drafts))?;
-        }
-        let base = Arc::new(Base { _claim: Some(claim), backup, ..Base::opened(store, name, file, durability) });
+        let (file, fork) = self.open_file(store, (name, backup), &config)?;
+        let applied = match &migrations {
+            Some(asked) => migrate(store, (name, backup), &file, asked, &[])?,
+            None => Vec::new(),
+        };
+        let base = Base { claim: Mutex::new(Some(claim)), backup, ..Base::opened(store, name, file, durability) };
+        let base = Arc::new(base.forked(fork));
+        lock(&self.told).insert(file_in(name, backup), Arc::clone(&base.commits));
         open.insert(name.to_owned(), Arc::clone(&base));
-        Ok(base)
+        Ok((base, applied))
+    }
+
+    /// The database `name` while an open that writes holds it.
+    pub(super) fn opened(&self, name: &str) -> Option<Arc<Base>> {
+        lock(&self.open).get(name).cloned()
+    }
+
+    /// Forgets `base`, which is being dropped, and closes what reads its file
+    /// beside it, so that nobody is given it again.
+    pub(super) fn forget(&self, base: &Arc<Base>) {
+        lock(&self.open).retain(|_, held| !Arc::ptr_eq(held, base));
+        lock(&self.told).remove(&file_in(&base.name, base.backup));
+        let mut reading: Vec<Arc<Base>> = lock(&self.read).remove(&base.name).into_iter().collect();
+        lock(&self.joined).retain(|_, joined| {
+            let reads_it = joined.joins.iter().any(|held| Arc::ptr_eq(held, base));
+            if reads_it {
+                reading.push(Arc::clone(joined));
+            }
+            !reads_it
+        });
+        for beside in reading {
+            beside.stop();
+            if let Err(error) = beside.file().close() {
+                let beside = beside.describe();
+                tracing::debug!(target: "tinystore", %error, "{beside}: closed as a database it reads was dropped");
+            }
+        }
     }
 
     /// The database `name` as the store holds it, for a connection that may
@@ -156,7 +270,9 @@ impl Databases {
         let config = config(store.durability());
         let durability = config.durability;
         let file = store.open_to_read(&file_in(name, backup), config)?;
-        let base = Arc::new(Base { backup, ..Base::opened(store, name, file, durability) });
+        let fork = Mark::of_file(&file)?;
+        let base = Base { backup, ..Base::opened(store, name, file, durability) };
+        let base = Arc::new(base.forked(fork));
         read.insert(name.to_owned(), Arc::clone(&base));
         Ok(base)
     }
@@ -207,6 +323,14 @@ fn check_joined(names: &[&str]) -> Result<()> {
 const TEMPORARY: &str = "temp";
 
 impl Engine for Databases {
+    /// Ends every live query's changes and every log's tail, before a file
+    /// they read closes.
+    fn stop(&self) {
+        let mut open: Vec<Arc<Base>> = lock(&self.open).values().cloned().collect();
+        open.extend(lock(&self.read).values().cloned());
+        open.iter().for_each(|base| base.stop());
+    }
+
     /// Closes every database; the first that fails is the error, and the
     /// others close either way.
     fn close(&self) -> Result<()> {
@@ -221,6 +345,15 @@ impl Engine for Databases {
             }
         }
         first_failure.map_or(Ok(()), Err)
+    }
+
+    /// A commit of its home reached a copy: which tables it wrote is not
+    /// known here.
+    fn applied(&self, file: &str) {
+        let told = lock(&self.told).get(file).cloned();
+        if let Some(commits) = told {
+            commits.tell(&Tables::Every);
+        }
     }
 
     /// Names each database open that backups take, the buckets and queues it
@@ -239,6 +372,8 @@ impl Base {
     /// The database `name` in `file`, its commits going as far as
     /// `durability` says, holding no claim yet.
     fn opened(store: &Store, name: &str, file: File, durability: Durability) -> Base {
+        let changes = Arc::new(Changes::new(store.clock(), Arc::clone(store.memory())));
+        file.settle_with(Arc::downgrade(&changes) as Weak<dyn Settle>);
         Base {
             name: name.to_owned(),
             backup: true,
@@ -246,10 +381,39 @@ impl Base {
             clock: store.clock(),
             memory: Arc::clone(store.memory()),
             writes: Mutex::new(HashSet::new()),
+            commits: Arc::new(Commits::new(changes)),
+            live: Arc::default(),
+            readers: Readers::default(),
+            ruled: Ruled::default(),
             durability,
             joins: Vec::new(),
-            _claim: None,
+            fork: None,
+            claim: Mutex::default(),
         }
+    }
+
+    /// The database as the fork `mark` says it is, and as it was without one.
+    fn forked(self, mark: Option<Mark>) -> Base {
+        if let Some(mark) = &mark {
+            self.shared.is_a_fork(Forked { sealed_as: described(&mark.of), runs_jobs: mark.runs_jobs });
+        }
+        Base { fork: mark, ..self }
+    }
+
+    /// Ends its live queries' changes and its logs' tails.
+    pub(super) fn stop(&self) {
+        self.live.close();
+        self.readers.close();
+    }
+
+    pub(super) fn durability(&self) -> Durability {
+        self.durability
+    }
+
+    /// Gives back the name of a database that was dropped, whoever holds a
+    /// handle of it still.
+    pub(super) fn let_go(&self) {
+        drop(lock(&self.claim).take());
     }
 
     /// The databases it reads beside each other, by name; none for a
@@ -317,6 +481,28 @@ impl Base {
     }
 }
 
+/// Applies and checks the migrations an open asks of the database in `file`,
+/// whose engines open now are `guests`: each timed, and a copy kept from
+/// before the first where the open asks for copies.
+fn migrate(
+    store: &Store,
+    (name, backup): (&str, bool),
+    file: &File,
+    asked: &Asked,
+    guests: &[Guest],
+) -> Result<Vec<Applied>> {
+    let applying = Applying::of(&described(name));
+    let keep = asked.copies.map(|most| {
+        let copies = KeptCopies { store, name, backup, most };
+        let applying = &applying;
+        move |version: u32| copies.keep(version, (file, guests), applying)
+    });
+    let run = |tx: &Tx<'_>, step: &Migration| applying.run(tx, step);
+    let keep_a_copy = keep.as_ref().map(|keep| keep as &dyn Fn(u32) -> Result<()>);
+    file.migrate_checked(HISTORY, &asked.steps, &Migrating { drafts: Some(&asked.drafts), keep_a_copy, run: &run })?;
+    Ok(applying.into_applied())
+}
+
 /// The file a database's name keeps, by its path in the store's directory:
 /// `sql/<name>.db`, or `local/<name>.db` for one no backup takes.
 pub(crate) fn file_in(name: &str, backup: bool) -> String {
@@ -364,5 +550,5 @@ pub(super) fn described(name: &str) -> String {
 /// A database's connections: every file's, their cache of prepared statements
 /// 128 deep, with room for an application's.
 fn config(durability: Option<Durability>) -> Config {
-    Config { statements: 128, ..Config::committing(durability) }
+    Config { statements: 128, plans_by_values: true, ..Config::committing(durability) }
 }

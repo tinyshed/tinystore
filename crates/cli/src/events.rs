@@ -23,9 +23,9 @@ use serde_json::{Map, Value, json};
 use tinystore::client::Event;
 use tinystore::mcp::logs::json;
 use tinystore::records::{Aggregate, AllEvents, List, Number, Row, Session, Sessions};
-use tinystore::{ErrorKind, Store};
+use tinystore::{ErrorKind, Page, Store};
 
-use crate::asked::{self, Asked, Done, Refused, Verb, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, Verb, wrong};
 use crate::logs::{Printer, level_named};
 use crate::window::{self, Window};
 use crate::{exported, help, reach};
@@ -136,16 +136,16 @@ fn list(asked: Asked) -> Done {
     };
     let json = asked.has("--json");
     let printer = Printer::new(json);
-    for event in &page.events {
+    for event in &page.items {
         printer.print(event)?;
     }
     match page.next {
         Some(next) if json => outln!("{}", next_line(&next))?,
         Some(next) => asked::say("events list", format!("a page of {most} events at most; --after {next} reads on")),
-        None if page.events.is_empty() && (asked.has("--where") || asked.has("--level")) => {
+        None if page.items.is_empty() && (asked.has("--where") || asked.has("--level")) => {
             outln!("no events of {stream} match in {}", window.shown())?;
         }
-        None if page.events.is_empty() => {
+        None if page.items.is_empty() => {
             outln!("no events of {stream} in {}", window.shown())?;
             say_newest(&asked, &all, stream, "list")?;
         }
@@ -156,7 +156,7 @@ fn list(asked: Asked) -> Done {
 
 /// A page of a stream's events, and what it was read by.
 struct Listed {
-    page: tinystore::records::Page,
+    page: Page<tinystore::records::Event>,
     all: AllEvents,
     window: Window,
     most: usize,
@@ -196,7 +196,7 @@ pub(crate) fn lines(dir: &Path, stream: &str, asked: &Asked) -> Result<Result<St
         Ok(listed) => listed.page,
         Err(none) => return Ok(Err(none)),
     };
-    let events = page.events.iter().map(json);
+    let events = page.items.iter().map(json);
     Ok(Ok(events.chain(page.next.map(|next| next_line(&next))).map(|line| line + "\n").collect()))
 }
 
@@ -459,14 +459,14 @@ fn table(rows: &[Vec<String>]) -> Done {
 /// `stream`; otherwise what says it holds none.
 fn beside(dir: &Path, stream: &str) -> Result<Result<(Store, AllEvents), String>, Refused> {
     asked::existing(dir)?;
-    let store = Store::open_beside(dir).map_err(failed)?;
+    let store = Store::open_beside(dir).map_err(Refused::from)?;
     // opening the stream itself would make it, which a read beside cannot
     let all = match store.all_events() {
         Ok(all) => all,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(Err(format!("{} holds no events yet", dir.display())));
         }
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(error.into()),
     };
     if !all.streams()?.iter().any(|held| held.name == stream) {
         return Ok(Err(format!("{} holds no stream {stream}", dir.display())));
