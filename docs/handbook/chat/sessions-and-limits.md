@@ -433,6 +433,11 @@ If the function throws, nothing is kept, so a retry after the database was
 briefly unavailable runs it again. [What `run`
 does](../../guides/kv/once.md#what-run-does) has every case.
 
+One gap is left: the message is in `chat.db` and the answer in `kv.db`, so a
+crash between the two commits makes the retry save the message again. Where
+that matters, keep the answer in the database and [commit it with the
+row](../../guides/kv/once.md#commit-the-answer-with-your-rows).
+
 ## Why this design?
 
 **Why the keys are digests.** A sign-in code or a session token in a file is a

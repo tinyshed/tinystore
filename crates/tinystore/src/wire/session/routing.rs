@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::{ClientRun, HELLO_MOST, Input, OUTPUT_LOW, OUTPUT_MOST, Shared, guarded, method_name};
 use crate::clock::from_unix_millis;
+use crate::kv::OnceEnd;
 use crate::pipe::Capability;
 use crate::sync::lock;
 use crate::wire::Route;
@@ -64,7 +65,7 @@ impl Shared {
             return self.answer(frame.stream, Err(Failure::invalid(refused)));
         }
         if let Some(refused) = refused_to(input.capability, frame.method) {
-            return self.answer(frame.stream, Err(Failure::permission(refused)));
+            return self.answer(frame.stream, Err(refused));
         }
         if frame.method >> 8 == 0x00 {
             return self.server_call(frame.stream, frame.method, &frame.body);
@@ -114,6 +115,8 @@ impl Shared {
             Route::Download => self.download(input, stream, method, body),
             #[cfg(feature = "sql")]
             Route::Transaction => self.transaction(input, stream, &body),
+            #[cfg(feature = "sql")]
+            Route::Changes => self.follow_sql(input, stream, method, &body),
             #[cfg(feature = "blobs")]
             Route::Read => self.read(input, stream, body),
             #[cfg(feature = "blobs")]
@@ -253,29 +256,23 @@ impl Shared {
         }
     }
 
-    /// Starts a client's run of a once key: its kept answer ends the stream, a
-    /// run handed over waits for the client's last DATA, and a run held
-    /// elsewhere asks again once it ends, unless it ends with an answer it
-    /// could not keep, which is this client's. A run cancelled meanwhile goes
-    /// back.
-    fn run_once(self: &Arc<Self>, stream: u32, asked: u64, body: Vec<u8>, unkept: Option<Arc<crate::kv::Raw>>) {
+    /// Starts a client's run of a once key, or goes on with it once its wait
+    /// `ended`: its kept answer ends the stream, a run handed over waits for
+    /// the client's last DATA, and a run held elsewhere goes on once it ends.
+    /// A run cancelled meanwhile goes back.
+    fn run_once(self: &Arc<Self>, stream: u32, asked: u64, body: Vec<u8>, ended: Option<OnceEnd>) {
         if !still_asking(&self.lock_runs(), stream, asked) {
             return;
         }
-        let started = match unkept {
-            Some(raw) => Ok(kv::unkept(&raw)),
-            None => {
-                let again = {
-                    let (shared, body) = (Arc::clone(self), body.clone());
-                    Box::new(move |unkept| {
-                        let asking = Arc::clone(&shared);
-                        shared.workers.run(Box::new(move || asking.run_once(stream, asked, body, unkept)));
-                    })
-                };
-                catch_unwind(AssertUnwindSafe(|| kv::run(&self.kv, &body, again)))
-                    .unwrap_or_else(|_| Err(Failure::internal("a call panicked")))
-            }
+        let again = {
+            let (shared, body) = (Arc::clone(self), body.clone());
+            Box::new(move |end| {
+                let asking = Arc::clone(&shared);
+                shared.workers.run(Box::new(move || asking.run_once(stream, asked, body, Some(end))));
+            })
         };
+        let started = catch_unwind(AssertUnwindSafe(|| kv::run(&self.kv, &body, ended, again)))
+            .unwrap_or_else(|_| Err(Failure::internal("a call panicked")));
         // the answer leaves under the lock, so that a CANCEL either finds the
         // run or comes after this stream's frames
         let mut runs = self.lock_runs();
@@ -394,10 +391,14 @@ fn loads_a_config(_method: u16) -> bool {
 }
 
 /// Why a connection admitted as `capability` may not call `method`, if it may not.
-fn refused_to(capability: Option<Capability>, method: u16) -> Option<&'static str> {
+fn refused_to(capability: Option<Capability>, method: u16) -> Option<Failure> {
     match method::access(method) {
-        Some(Access::Admin) if capability != Some(Capability::Admin) => Some("the server's own calls are an admin's"),
-        Some(Access::Write) if capability == Some(Capability::Read) => Some("a read connection writes nothing"),
+        Some(Access::Admin) if capability != Some(Capability::Admin) => {
+            Some(Failure::permission("the server's own calls are an admin's"))
+        }
+        Some(Access::Write) if capability == Some(Capability::Read) => {
+            Some(Failure::read_only("a read connection writes nothing"))
+        }
         _ => None,
     }
 }

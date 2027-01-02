@@ -244,6 +244,8 @@ fn every_method_runs_as_the_shape_its_schema_line_says() {
             Route::Download => "download",
             #[cfg(feature = "sql")]
             Route::Transaction => "exchange",
+            #[cfg(feature = "sql")]
+            Route::Changes => "download",
             #[cfg(feature = "blobs")]
             Route::Read => "download",
             #[cfg(feature = "blobs")]

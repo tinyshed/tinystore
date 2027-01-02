@@ -391,6 +391,8 @@ impl Session {
         self.shared.records.go_away(why);
         #[cfg(feature = "config")]
         self.shared.config.go_away(why);
+        #[cfg(feature = "sql")]
+        self.shared.sql.go_away(why);
         #[cfg(feature = "channels")]
         self.shared.channels.go_away(why);
         let _ = why;

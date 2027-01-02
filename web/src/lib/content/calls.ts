@@ -185,12 +185,13 @@ function member(index: LanguageIndex, owner: string, entry: ApiEntry): void {
 
 /**
  * What a type has every method of: Rust's `impl Deref<Target = Query>`,
- * Python's `class Table(Query[T])`, Go's embedded `*Query[T]`.
+ * Python's `class Table(Query[T])`, Go's embedded `*Query[T]`, TypeScript's
+ * `interface SeriesPage extends Page<Series>`.
  */
 function baseOf(code: string, language: ApiLanguage): string | undefined {
 	const found =
 		language === 'bun'
-			? /^(?:export )?(?:declare )?class \w+(?:<[^>]*>)? extends (\w+)/m.exec(code)
+			? /^(?:export )?(?:declare )?(?:class|interface) \w+(?:<[^>]*>)? extends (\w+)/m.exec(code)
 			: language === 'rust'
 				? /^impl Deref<Target = ([\w:]+)/m.exec(code)
 				: language === 'python'
@@ -297,12 +298,13 @@ export function returnType(entry: ApiEntry, language: ApiLanguage): string | und
 	return returned(entry, language)?.name
 }
 
-/** What a call gives back: its type's name and its first type argument, `Builder` and `Timer`. */
+/** What a call gives back: its type's name and its first type argument, `Builder` and `Timer`; `given` says it has arguments. */
 function returned(
 	entry: ApiEntry,
 	language: ApiLanguage,
+	given = false,
 ): { name: string; arg?: string } | undefined {
-	const written = entry.fieldType ?? resultOf(firstLine(entry.code, language), language)
+	const written = entry.fieldType ?? resultOf(formOf(entry.code, language, given), language)
 	if (written === undefined) {
 		return undefined
 	}
@@ -314,6 +316,10 @@ function returned(
 			break
 		}
 		type = (unwrapped[1] ?? '').split(/,(?![^<[]*[>\]])/)[0]?.trim() ?? ''
+	}
+	// a list's own calls are in no reference, and its items' are not the list's
+	if (language === 'bun' && type.endsWith('[]')) {
+		return undefined
 	}
 	type = type.replace(/^&(?:mut\s+)?/, '').replace(/^\*/, '')
 	const name = /^[\w.:]+/.exec(type)?.[0]
@@ -329,20 +335,30 @@ function returned(
 	return arg === undefined ? { name: own } : { name: own, arg }
 }
 
-// an overloaded method lists every form, and the first is the common one
-function firstLine(code: string, language: ApiLanguage): string {
+/** Every form of an overloaded method, in the order the reference lists them. */
+function formsOf(code: string, language: ApiLanguage): string[] {
 	if (language === 'bun') {
-		return code.split('\n')[0] ?? ''
+		return code.split('\n')
 	}
 	if (language === 'python') {
-		const defs = code
-			.split('\n')
-			.filter(line => !line.startsWith('@'))
-			.join('\n')
-		const second = defs.indexOf('\ndef ', 1)
-		return second === -1 ? defs : defs.slice(0, second)
+		const defs = code.split('\n').filter(line => !line.startsWith('@'))
+		return defs.join('\n').split(/\n(?=(?:async )?def )/)
 	}
-	return code
+	return [code]
+}
+
+/**
+ * The form a call takes: the first, which is the common one, unless it takes
+ * nothing and the call gives something, as `store.events('audit')` is not
+ * `events(): AllEvents`.
+ */
+function formOf(code: string, language: ApiLanguage, given: boolean): string {
+	const forms = formsOf(code, language)
+	const takes = (form: string) => {
+		const open = paramsStart(form, language)
+		return open !== -1 && form.slice(open + 1, matching(form, open)).trim() !== ''
+	}
+	return (given ? forms.find(takes) : undefined) ?? forms[0] ?? ''
 }
 
 function resultOf(code: string, language: ApiLanguage): string | undefined {
@@ -528,6 +544,7 @@ const derived = new Set([
 	'unwrap_or',
 	'unwrap_or_default',
 	'unwrap_or_else',
+	'and_then',
 	'is_some',
 	'is_none',
 	'map',
@@ -571,13 +588,20 @@ function follow(
 		return undefined
 	}
 	out.marks.push({ start: at, end: at + name.length, entry })
-	const type = returned(entry, language)
+	const type = returned(entry, language, hasArguments(text, at + name.length, language))
 	if (type === undefined) {
 		return undefined
 	}
 	// a builder's `Self` keeps what it builds: `Builder<Timer>.buckets(…)` still builds a Timer
 	const kept = receiver.kind === 'type' && type.name === receiver.name && type.arg === undefined
 	return kept ? { ...receiver } : { kind: 'type', ...type }
+}
+
+// whether the call whose name ends at `from` is given anything, a string that was blanked among it
+function hasArguments(text: string, from: number, language: ApiLanguage): boolean {
+	const call = text.slice(from, skipCall(text, from, language))
+	const open = call.endsWith(')') ? paramsStart(call, language) : -1
+	return open !== -1 && matching(call, open) > open + 1
 }
 
 // `Builder<Timer>.open` is the form of `open` that gives a Timer, not the first one listed

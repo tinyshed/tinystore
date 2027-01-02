@@ -127,6 +127,21 @@ impl Shared {
         }
     }
 
+    /// Starts what a client follows, a live query's changes or a log's tail:
+    /// the stream's RESPONSE, then a page at a time, the next once the client
+    /// gave the last back.
+    #[cfg(feature = "sql")]
+    pub(super) fn follow_sql(self: &Arc<Self>, input: &Input, stream: u32, called: u16, body: &[u8]) {
+        let (link, read_only) = (self.stream_link(input, stream), self.read_only.load(Ordering::Relaxed));
+        match guarded(|| sql::follow(&self.sql, (stream, called, body), link, read_only)) {
+            Ok(following) => {
+                self.send(&[Frame::new(Kind::Response, stream, Empty {}.encode())]);
+                following.begin();
+            }
+            Err(failure) => self.answer(stream, Err(failure)),
+        }
+    }
+
     /// Answers a read of a file's bytes on a worker: its first piece in the
     /// RESPONSE, and the rest as pieces within the client's credit.
     #[cfg(feature = "blobs")]

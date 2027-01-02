@@ -77,7 +77,7 @@ describe('a block of a guide', () => {
 		])
 	})
 
-	test("finds a table's query calls on the query it derefs to, extends or embeds", () => {
+	test("finds a table's query calls on the table, which has its query's", () => {
 		expect(
 			calls('rust', 'let page = messages.filter(sql::eq("chat_id", &id)).list(50, None)?;'),
 		).toEqual([])
@@ -91,8 +91,8 @@ describe('a block of a guide', () => {
 			'database → Store.database',
 			'open → DatabaseBuilder.open',
 			'table → Database.table',
-			'filter → Query.filter',
-			'order_by → Query.order_by',
+			'filter → Table.filter',
+			'order_by → Table.order_by',
 			'Desc → Direction.Desc',
 		])
 		expect(
@@ -100,7 +100,7 @@ describe('a block of a guide', () => {
 				'python',
 				'db = await store.database("chat")\nmessages = db.table("messages", Message)\nnewest = messages.where(chat_id=1)',
 			),
-		).toEqual(['database → Store.database', 'table → Database.table', 'where → Query.where'])
+		).toEqual(['database → Store.database', 'table → Database.table', 'where → Table.where'])
 		expect(
 			calls(
 				'go',
@@ -108,7 +108,7 @@ describe('a block of a guide', () => {
 			),
 		).toEqual([
 			'OpenTable → OpenTable',
-			'Where → Query.Where',
+			'Where → Table.Where',
 			'OrderBy → Query.OrderBy',
 			'Desc → Asc',
 		])
@@ -129,6 +129,22 @@ describe('a block of a guide', () => {
 		])
 	})
 
+	test('takes the form of an overload that the call gives arguments to', () => {
+		const events = ['events → Store.events']
+		expect(calls('bun', "const audit = store.events('audit')\naudit.append('x')")).toEqual([
+			...events,
+			'append → Events.append',
+		])
+		expect(calls('python', 'audit = store.events("audit")\naudit.append("x")')).toEqual([
+			...events,
+			'append → Events.append',
+		])
+		expect(calls('bun', 'const all = store.events()\nall.streams()')).toEqual([
+			...events,
+			'streams → AllEvents.streams',
+		])
+	})
+
 	test("leaves alone what a snapshot of the program's own type holds", () => {
 		expect(
 			calls(
@@ -144,19 +160,28 @@ describe('a block of a guide', () => {
 		])
 	})
 
-	test("finds a file's reads on the class it extends, and Python's fields set in __init__", () => {
+	test("finds a file's reads, its base's among them, and Python's fields set in __init__", () => {
 		expect(
 			calls(
 				'bun',
 				"const files = store.files('attachments')\nconst file = await files.get('41/1')\nfile.stream()",
 			),
-		).toEqual(['files → Store.files', 'get → Files.get', 'stream → FileBytes.stream'])
+		).toEqual(['files → Store.files', 'get → Files.get', 'stream → StoredFile.stream'])
 		expect(
 			calls(
 				'python',
 				'files = store.files("attachments")\nfile = await files.get("41/1")\nfile.etag',
 			),
 		).toEqual(['files → Store.files', 'get → Files.get', 'etag → StoredFile.etag'])
+	})
+
+	test('finds the fields every page has on a page with a type of its own', () => {
+		const read = "const page = await store.metrics.read({ name: 'cpu' })\n"
+		expect(calls('bun', `${read}page.items.map(draw)`)).toEqual([
+			'metrics → Store.metrics',
+			'read → Metrics.read',
+			'items → Page.items',
+		])
 	})
 
 	test('leaves a call on a variable of unknown type alone', () => {

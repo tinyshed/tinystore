@@ -30,3 +30,16 @@ export function withTrace<T>(trace: Trace, fn: () => T): T {
 export function currentTrace(): Trace | undefined {
 	return carried.getStore()
 }
+
+/**
+ * A trace's ids as lowercase hex, its span's when it has one; undefined for
+ * an id that is no trace's, as a traceparent of another length is ignored.
+ */
+export function hexOf(trace: Trace): { traceId: string; spanId: string | undefined } | undefined {
+	const hex = (id: Uint8Array | string | undefined, digits: number) => {
+		const text = typeof id === 'object' ? Buffer.from(id).toString('hex') : id?.toLowerCase()
+		return text?.length === digits && /^[0-9a-f]+$/.test(text) ? text : undefined
+	}
+	const traceId = hex(trace.traceId, 32)
+	return traceId === undefined ? undefined : { traceId, spanId: hex(trace.spanId, 16) }
+}

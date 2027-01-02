@@ -12,10 +12,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
+from ._background import say_own
 from ._wire import frame as f
 from ._wire.protocol import Failure, GoAway, Hello, Welcome, methods
 from .bounds import REQUEST_BYTES
@@ -27,6 +28,7 @@ from .errors import (
     TinystoreError,
     UnavailableError,
     error_of,
+    mistake,
 )
 
 if TYPE_CHECKING:
@@ -45,6 +47,9 @@ A server that agrees none, released before them, takes and sends a message of on
 
 _WELCOME_MOST = 1 << 20
 """The largest body a WELCOME may come in, before a body is agreed."""
+
+LONG_WAIT = 10.0
+"""How long a call waits for a stream of the connection before the log says what holds them, in seconds."""
 
 _METHOD_NAMES = {number: name for name, number in methods.items()}
 """Each method's name by its number, as the schema spells it: ``search.setMany``."""
@@ -97,6 +102,42 @@ class Event:
     end: bool
 
 
+class Watcher(Protocol):
+    """What looks on as a connection's calls go by, a recording or a trace.
+
+    It is told of a request and of a stream's DATA in the caller's own
+    context, as they are made.
+    """
+
+    def asked(self, stream: int, method: int, body: bytes) -> None:
+        """A stream opens with this request."""
+        ...
+
+    def sent(self, stream: int, body: bytes, end: bool) -> None:
+        """The client sends this DATA on it."""
+        ...
+
+    def answered(self, stream: int, body: bytes, end: bool, failed: bool) -> None:
+        """The server sent a part of its answer, the last with end; an error is a last one that failed."""
+        ...
+
+    def ended(self) -> None:
+        """The connection ended, and every stream with it."""
+        ...
+
+
+class Gate(Protocol):
+    """What stands between a session and its transport and lets frames through in an order of its own.
+
+    Whole frames that leave, which it hands on with ``Session.let_out``, and
+    each frame that arrives, with ``Session.let_in``.
+    """
+
+    def leaving(self, frames: bytes) -> None: ...
+
+    def arriving(self, header: f.Header, body: bytes) -> None: ...
+
+
 class Stream:
     """A client's REQUEST from its frame to the server's final frame.
 
@@ -142,9 +183,11 @@ class Stream:
             waiter: asyncio.Future[None] = self._session.loop.create_future()
             self._credit_waiters.append(waiter)
             await waiter
-        if self.finished:
+        if self.finished or self.cancelled:
             raise self._failure or ClosedError("the stream ended before its upload did")
         self._upload_credit -= len(body)
+        for watcher in self._session.watchers:
+            watcher.sent(self.id, body, end)
         self._session.enqueue(self, f.frame(f.DATA, f.END if end else 0, 0, self.id, body), len(body))
 
     def consumed(self, n: int) -> None:
@@ -156,8 +199,17 @@ class Stream:
             return
         self._granting += n
         if self._granting >= DOWNLOAD_WINDOW // 2:
-            self._session.post(f.credit(self.id, self._granting))
-            self._granting = 0
+            self._grant()
+
+    def give_back(self, n: int) -> None:
+        """``consumed``, its grant sent at once: the store waits for it before it sends what comes next."""
+        if not self.finished:
+            self._granting += n
+            self._grant()
+
+    def _grant(self) -> None:
+        self._session.post(f.credit(self.id, self._granting))
+        self._granting = 0
 
     def cancel(self, failure: BaseException | None = None) -> None:
         """Asks the server to stop.
@@ -262,6 +314,7 @@ class Session:
         self._streams: dict[int, Stream] = {}
         self._next = 0
         self._waiting_to_open: deque[asyncio.Future[None]] = deque()
+        self._said_full = False
         self._queue: deque[_Queued] = deque()
         self._credit = 0
         # the bytes of the requests in pieces whose streams have not ended,
@@ -276,6 +329,10 @@ class Session:
         self.going_away = False
         self.ended: BaseException | None = None
         self._end_listeners: list[Callable[[BaseException], None]] = []
+        self.watchers: tuple[Watcher, ...] = ()
+        """who is told of every call: nobody unless a test or a trace asked"""
+        self.gate: Gate | None = None
+        """what every frame after the handshake goes through, when a test orders them"""
         hello = Hello.encode(
             protocol=PROTOCOL,
             client=client,
@@ -297,6 +354,36 @@ class Session:
             return
         self._end_listeners.append(listener)
 
+    def watch(self, watcher: Watcher) -> Callable[[], None]:
+        """Tells watcher of every call from now on, until what it returns is called."""
+        self.watchers = (*self.watchers, watcher)
+
+        def stop() -> None:
+            self.watchers = tuple(each for each in self.watchers if each is not watcher)
+
+        return stop
+
+    def let_out(self, frames: bytes) -> None:
+        """Lets frames the gate held leave."""
+        if self.ended is None:
+            self._send(frames)
+
+    def let_in(self, header: f.Header, body: bytes) -> None:
+        """Takes a frame the gate held, as if it arrived now."""
+        if self.ended is not None:
+            return
+        try:
+            self._take(header, body)
+        except TinystoreError as err:
+            self.fault(err)
+
+    def lose(self, number: int) -> None:
+        """Ends one stream as a lost connection ends them all, its request sent and its answer never to come."""
+        stream = self._streams.get(number)
+        if stream is not None:
+            self._release(stream)
+            stream.fail(ConnectionLostError("the connection ended: a test lost this answer", sent=True))
+
     async def open(self, method: int, body: bytes, end: bool) -> Stream:
         """Opens a stream with its REQUEST, waiting while every stream in flight is in use.
 
@@ -314,21 +401,48 @@ class Session:
             room: asyncio.Future[None] = self.loop.create_future()
             self._room_for_pieces.append(room)
             await room
-        while len(self._streams) >= agreed.in_flight and self._refused() is None:
-            waiter: asyncio.Future[None] = self.loop.create_future()
-            self._waiting_to_open.append(waiter)
-            await waiter
+        if len(self._streams) >= agreed.in_flight:
+            await self._room_to_open(agreed.in_flight)
         refused = self._refused()
         if refused is not None:
             raise refused
         stream = Stream(self, self._next_id(), method, agreed.stream_credit)
         self._streams[stream.id] = stream
+        for watcher in self.watchers:
+            watcher.asked(stream.id, method, body)
         if in_pieces:
             self._send_in_pieces(stream, body, f.END if end else 0, agreed.max_body)
             return stream
         request = f.frame(f.REQUEST, f.END if end else 0, method, stream.id, body)
         self._enqueue(_Queued(stream, request, len(body), True))
         return stream
+
+    async def _room_to_open(self, in_flight: int) -> None:
+        """Waits while every stream in flight is in use, which the log says once the wait is long.
+
+        A loop over an answer that the program keeps and no longer reads holds
+        its stream until the store closes, and enough of them stop every call.
+        """
+        said = self.loop.call_later(LONG_WAIT, self._say_full)
+        try:
+            while len(self._streams) >= in_flight and self._refused() is None:
+                waiter: asyncio.Future[None] = self.loop.create_future()
+                self._waiting_to_open.append(waiter)
+                await waiter
+        finally:
+            said.cancel()
+
+    def _say_full(self) -> None:
+        if self._said_full:
+            return
+        self._said_full = True
+        held = Counter(_method_name(stream.method) for stream in self._streams.values())
+        say_own(
+            "warn",
+            "a call waits, since every stream of the connection is in use: "
+            "read an answer's loop to its end, or close the iterator that is kept",
+            {"streams": len(self._streams), "in_use": ", ".join(f"{name} ×{n}" for name, n in held.most_common(3))},
+        )
 
     def _room_in_pieces(self, length: int, agreed: Agreed) -> bool:
         """Whether a request of length bytes may go in pieces now.
@@ -430,7 +544,10 @@ class Session:
             return
         out = self._out[0] if len(self._out) == 1 else b"".join(self._out)
         self._out = []
-        self._send(out)
+        if self.gate is None:
+            self._send(out)
+        else:
+            self.gate.leaving(out)
 
     def cancel(self, stream: Stream) -> None:
         if not stream.sent:
@@ -466,7 +583,10 @@ class Session:
                 stop = at + f.HEADER_SIZE + h.length
                 if stop > len(data):
                     break
-                self._take(h, data[at + f.HEADER_SIZE : stop])
+                if self.gate is None or self.agreed is None:
+                    self._take(h, data[at + f.HEADER_SIZE : stop])
+                else:
+                    self.gate.arriving(h, data[at + f.HEADER_SIZE : stop])
                 at = stop
         except TinystoreError as err:
             self.fault(err)
@@ -547,6 +667,8 @@ class Session:
         if stream is None:
             raise ProtocolError(f"a {f.kind_name(kind)} on stream {number}, which is not in use")
         end = bool(flags & f.END)
+        for watcher in self.watchers:
+            watcher.answered(number, body, end, bool(flags & f.ERROR))
         if end:
             self._release(stream)
         if flags & f.ERROR:
@@ -604,6 +726,8 @@ class Session:
             waiter = self._waiting_to_open.popleft()
             if not waiter.done():
                 waiter.set_exception(ConnectionLostError(f"the connection ended: {err}", sent=False))
+        for watcher in self.watchers:
+            watcher.ended()
         listeners, self._end_listeners = self._end_listeners, []
         for listener in listeners:
             listener(err)
@@ -612,6 +736,9 @@ class Session:
 def failure_of(body: bytes) -> TinystoreError:
     """The error a final frame with ERROR carries."""
     failure: dict[str, Any] = Failure.decode(body)
+    if failure.get("code") == "unimplemented":
+        # the server knows no such method, so it could not say the reason either
+        return mistake("store/older-server", failure.get("message", ""), failure.get("what"))
     return error_of(failure.get("code", "internal"), failure.get("message", ""), failure.get("what"))
 
 

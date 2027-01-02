@@ -13,6 +13,7 @@ import {
 	errorOf,
 	LimitError,
 	limits,
+	mistake,
 	ProtocolError,
 	type TinystoreError,
 	UnavailableError,
@@ -25,6 +26,7 @@ import {
 	Flag,
 	frame,
 	granted,
+	type Header,
 	headerSize,
 	Kind,
 	kindName,
@@ -114,6 +116,35 @@ export interface Event {
 	end: boolean
 }
 
+/**
+ * What looks on as a connection's calls go by, a recording or a trace. It is
+ * told of a request and of a stream's DATA in the caller's own async context,
+ * as they are made, and keeps none of the bodies it is shown.
+ */
+export interface Watcher {
+	/** a stream opens with this request */
+	asked(stream: number, method: number, body: Uint8Array): void
+	/** the client sends this DATA on it */
+	sent(stream: number, body: Uint8Array, end: boolean): void
+	/** the server sent a part of its answer, the last with end; an error is a last one that failed */
+	answered(stream: number, body: Uint8Array, end: boolean, failed: boolean): void
+	/** the connection ended, and every stream with it */
+	ended(): void
+}
+
+/**
+ * What stands between a session and its transport and lets frames through in
+ * an order of its own: whole frames that leave, which it hands on with
+ * `session.pass`, and each frame that arrives, with `session.take`.
+ */
+export interface Gate {
+	leaving(frames: Uint8Array): void
+	arriving(header: Header, body: Uint8Array): void
+}
+
+/** How long a call waits for a stream of the connection before the log says what holds them; a test waits less. */
+export const longWait = { ms: 10_000 }
+
 type Waiter<T> = { resolve: (v: T) => void; reject: (e: Error) => void }
 
 /**
@@ -185,6 +216,7 @@ export class Stream {
 		if (this.#owed !== undefined) {
 			this.#session.changing(this, () => this.#owed!++)
 		}
+		this.#session.sending(this, body, end)
 		this.#session.enqueue(this, frame(Kind.data, end ? Flag.end : 0, 0, this.id, body), body.length)
 	}
 
@@ -198,9 +230,21 @@ export class Stream {
 		}
 		this.#granting += n
 		if (this.#granting >= downloadWindow / 2) {
-			this.#session.post(credit(this.id, this.#granting))
-			this.#granting = 0
+			this.#grant()
 		}
+	}
+
+	/** `consumed`, its grant sent at once: a server that waits for it before it sends what comes next. */
+	giveBack(n: number): void {
+		if (!this.finished) {
+			this.#granting += n
+			this.#grant()
+		}
+	}
+
+	#grant(): void {
+		this.#session.post(credit(this.id, this.#granting))
+		this.#granting = 0
 	}
 
 	/**
@@ -289,15 +333,18 @@ export class Stream {
  * stream's state between. Nothing cancels it.
  */
 class Direct {
+	readonly method: number
 	readonly read: (r: Reader) => unknown
 	readonly resolve: (value: never) => void
 	readonly reject: (err: Error) => void
 
 	constructor(
+		method: number,
 		read: (r: Reader) => unknown,
 		resolve: (value: never) => void,
 		reject: (err: Error) => void,
 	) {
+		this.method = method
 		this.read = read
 		this.resolve = resolve
 		this.reject = reject
@@ -327,6 +374,7 @@ export class Session {
 	#agreed: Agreed | undefined
 
 	#streams = new Map<number, Stream | Direct>()
+	#saidFull = false
 	// the calls and streams the program waits for, the handshake the first:
 	// the event loop is held from the first of them to the last
 	#underWay = 1
@@ -353,6 +401,9 @@ export class Session {
 	#gathered = 0
 	#goingAway = false
 	#ended: Error | undefined
+	// both undefined unless a test or a trace asked: a call then costs one look at each
+	#watchers: readonly Watcher[] | undefined
+	#gate: Gate | undefined
 	readonly #endListeners: ((err: Error) => void)[] = []
 
 	/**
@@ -405,6 +456,72 @@ export class Session {
 	/** Why the connection ended, once it has. */
 	get ended(): Error | undefined {
 		return this.#ended
+	}
+
+	/** Tells watcher of every call from now on, until what it returns is called. */
+	watch(watcher: Watcher): () => void {
+		this.#watchers = [...(this.#watchers ?? []), watcher]
+		return () => {
+			const left = this.#watchers?.filter(each => each !== watcher) ?? []
+			this.#watchers = left.length === 0 ? undefined : left
+		}
+	}
+
+	/** Has every frame after the handshake go through gate. */
+	gated(gate: Gate): void {
+		this.#gate = gate
+	}
+
+	/** Lets frames the gate held leave. */
+	pass(frames: Uint8Array): void {
+		if (this.#ended === undefined) {
+			this.#send(frames)
+		}
+	}
+
+	/** Takes a frame the gate held, as if it arrived now. */
+	take(header: Header, body: Uint8Array): void {
+		if (this.#ended !== undefined) {
+			return
+		}
+		try {
+			this.#takeFrame(header, body, 0, body.length, true)
+		} catch (err) {
+			this.fault(err instanceof Error ? err : new ProtocolError(String(err)))
+		}
+	}
+
+	/**
+	 * Ends one stream as a lost connection ends them all, its request sent and
+	 * its answer never to come: what a test that loses answers does.
+	 */
+	lose(id: number): void {
+		const stream = this.#streams.get(id)
+		const lost = new ConnectionLostError('the connection ended: a test lost this answer', true)
+		if (stream instanceof Stream) {
+			this.#release(stream)
+			stream.fail(lost)
+		} else if (stream !== undefined) {
+			this.#streams.delete(id)
+			this.#done()
+			this.#waitingToOpen.shift()?.resolve()
+			stream.reject(lost)
+		}
+	}
+
+	/** A stream's DATA leaves, told to whoever watches. */
+	sending(stream: Stream, body: Uint8Array, end: boolean): void {
+		for (const watcher of this.#watchers ?? []) {
+			watcher.sent(stream.id, body, end)
+		}
+	}
+
+	#write(frames: Uint8Array): void {
+		if (this.#gate === undefined) {
+			this.#send(frames)
+		} else {
+			this.#gate.leaving(frames)
+		}
 	}
 
 	/** Streams in use, their final frames not yet come. */
@@ -479,6 +596,9 @@ export class Session {
 		const stream = new Stream(this, this.#nextID(), method, agreed.streamCredit)
 		this.#streams.set(stream.id, stream)
 		this.#began()
+		for (const watcher of this.#watchers ?? []) {
+			watcher.asked(stream.id, method, body)
+		}
 		if (inPieces) {
 			this.#sendInPieces(stream, body, end ? Flag.end : 0, agreed.maxBody)
 		} else {
@@ -529,7 +649,7 @@ export class Session {
 
 	/**
 	 * Waits for a stream to free; a caller whose signal aborts gives up its
-	 * place in the line, which the next caller then has.
+	 * place in the line, which the next caller then has. A long wait is said.
 	 */
 	#streamFreed(signal: AbortSignal | undefined): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
@@ -538,15 +658,20 @@ export class Session {
 				if (at >= 0) {
 					this.#waitingToOpen.splice(at, 1)
 				}
-				reject(new CancelledError('the call was cancelled'))
+				waiter.reject(new CancelledError('the call was cancelled'))
+			}
+			const long = setTimeout(() => this.#sayFull(), longWait.ms)
+			const done = () => {
+				clearTimeout(long)
+				signal?.removeEventListener('abort', abort)
 			}
 			const waiter: Waiter<void> = {
 				resolve: () => {
-					signal?.removeEventListener('abort', abort)
+					done()
 					resolve()
 				},
 				reject: err => {
-					signal?.removeEventListener('abort', abort)
+					done()
 					reject(err)
 				},
 			}
@@ -557,6 +682,33 @@ export class Session {
 			}
 			signal?.addEventListener('abort', abort, { once: true })
 		})
+	}
+
+	/** Says once a connection what is on its streams: a call waits long, and a file or a loop left half read frees none. */
+	#sayFull(): void {
+		if (this.#saidFull) {
+			return
+		}
+		this.#saidFull = true
+		const counts = new Map<string, number>()
+		for (const { method } of this.#streams.values()) {
+			const name = methodName(method)
+			counts.set(name, (counts.get(name) ?? 0) + 1)
+		}
+		const most = [...counts].sort(([, a], [, b]) => b - a).slice(0, 3)
+		const fields = {
+			streams: this.#streams.size,
+			in_use: most.map(([name, count]) => `${name} ×${count}`).join(', '),
+		}
+		// the logger stands on a session in its turn, so it is loaded when there is something to say
+		void import('./logger.ts').then(({ sayOwn }) =>
+			sayOwn(
+				'warn',
+				'a call waits, since every stream of the connection is in use: ' +
+					"read a file's stream and a loop to its end, or cancel the one that is kept",
+				fields,
+			),
+		)
 	}
 
 	/** Why no stream may open now: the connection ended or is going away. */
@@ -616,8 +768,14 @@ export class Session {
 		const id = this.#nextID()
 		putHeader(out.buffer, start, Kind.request, Flag.end, method, id, length)
 		this.#credit -= length
-		this.#streams.set(id, new Direct(read, resolve as (value: never) => void, reject))
+		this.#streams.set(id, new Direct(method, read, resolve as (value: never) => void, reject))
 		this.#began()
+		if (this.#watchers !== undefined) {
+			const body = out.buffer.subarray(start + headerSize, start + headerSize + length)
+			for (const watcher of this.#watchers) {
+				watcher.asked(id, method, body)
+			}
+		}
 		this.#soon()
 		return true
 	}
@@ -684,7 +842,7 @@ export class Session {
 		}
 		if (bytes.length > largeFrame) {
 			this.#flush()
-			this.#send(bytes)
+			this.#write(bytes)
 			return
 		}
 		this.#out.raw(bytes)
@@ -706,7 +864,7 @@ export class Session {
 		}
 		const bytes = this.#out.bytes()
 		this.#out.truncate(0)
-		this.#send(bytes)
+		this.#write(bytes)
 	}
 
 	cancel(stream: Stream): void {
@@ -805,7 +963,11 @@ export class Session {
 				if (stop > length) {
 					break
 				}
-				this.#take(h, bytes, at + headerSize, stop, kept)
+				if (this.#gate === undefined || this.#agreed === undefined) {
+					this.#takeFrame(h, bytes, at + headerSize, stop, kept)
+				} else {
+					this.#gate.arriving(h, bytes.slice(at + headerSize, stop))
+				}
 				at = stop
 			}
 		} catch (err) {
@@ -816,7 +978,7 @@ export class Session {
 	}
 
 	// takes the frame whose body is the bytes from `from` to `to`
-	#take(
+	#takeFrame(
 		h: ReturnType<typeof parseHeader>,
 		bytes: Uint8Array,
 		from: number,
@@ -942,6 +1104,10 @@ export class Session {
 		if (stream === undefined) {
 			throw new ProtocolError(`a ${kindName(kind)} on stream ${id}, which is not in use`)
 		}
+		for (const watcher of this.#watchers ?? []) {
+			const body = bytes.subarray(from, to)
+			watcher.answered(id, body, (flags & Flag.end) !== 0, (flags & Flag.error) !== 0)
+		}
 		if (stream instanceof Direct) {
 			this.#answerDirect(stream, h, bytes, from, to)
 			return
@@ -1054,6 +1220,9 @@ export class Session {
 		for (const w of this.#waitingToOpen.splice(0)) {
 			w.reject(new ConnectionLostError(`the connection ended: ${err.message}`, false))
 		}
+		for (const watcher of this.#watchers ?? []) {
+			watcher.ended()
+		}
 		for (const listener of this.#endListeners.splice(0)) {
 			listener(err)
 		}
@@ -1077,7 +1246,11 @@ export function watch(signal: AbortSignal | undefined, stream: Stream): () => vo
 /** The error a final frame with ERROR carries. */
 export function failureOf(body: Uint8Array): TinystoreError {
 	const failure = Failure.decode(body)
-	return errorOf(failure.code ?? 'internal', failure.message ?? '', failure.what ?? {})
+	const { code = 'internal', message = '', what = {} } = failure
+	// a server that lacks the method lacks its reason too
+	return code === 'unimplemented'
+		? mistake('store/older-server', message, what)
+		: errorOf(code, message, what)
 }
 
 /** A WELCOME's proof is the HMAC-SHA256 of the challenge keyed with SERVE's secret. */

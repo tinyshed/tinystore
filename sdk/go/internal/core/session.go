@@ -93,6 +93,20 @@ type Session struct {
 	out     [][]byte
 	wake    chan struct{}
 	stopped chan struct{}
+	// watchers are told of every call: none unless a test or a trace asked
+	watchers []Watcher
+}
+
+// Watch tells watcher of every call from now on, until what it gives is called.
+func (s *Session) Watch(watcher Watcher) (stop func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.watchers = append(slices.Clone(s.watchers), watcher)
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.watchers = slices.DeleteFunc(slices.Clone(s.watchers), func(each Watcher) bool { return each == watcher })
+	}
 }
 
 // queued is a frame waiting for the connection's credit, in the order it was asked for.
@@ -281,6 +295,9 @@ func (s *Session) Open(ctx context.Context, method uint16, body []byte, end bool
 		uploadCredit: agreed.StreamCredit,
 	}
 	s.streams[st.ID] = st
+	for _, watcher := range s.watchers {
+		watcher.Asked(ctx, st.ID, method, body)
+	}
 	var flags uint8
 	if end {
 		flags = flagEnd
@@ -616,6 +633,9 @@ func (s *Session) answer(kind, flags uint8, number uint32, body []byte) error {
 		return Errorf(Protocol, "a %s on stream %d, which is not in use", kindName(kind), number)
 	}
 	end := flags&flagEnd != 0
+	for _, watcher := range s.watchers {
+		watcher.Answered(number, body, end, flags&flagError != 0)
+	}
 	if end {
 		s.release(st)
 	}
@@ -708,6 +728,9 @@ func (s *Session) end(err error) {
 		close(slot)
 	}
 	s.waiting = nil
+	for _, watcher := range s.watchers {
+		watcher.Ended()
+	}
 	close(s.stopped)
 	listeners := s.onEnd
 	s.onEnd = nil
@@ -822,6 +845,9 @@ func (st *Stream) Send(ctx context.Context, body []byte, end bool) error {
 		return Errorf(Closed, "the stream ended before its upload did")
 	}
 	st.uploadCredit -= uint64(len(body))
+	for _, watcher := range st.s.watchers {
+		watcher.Sent(ctx, st.ID, body, end)
+	}
 	var flags uint8
 	if end {
 		flags = flagEnd
@@ -847,6 +873,18 @@ func (st *Stream) consumed(n uint64) {
 		st.s.post(credit(st.ID, st.granting))
 		st.granting = 0
 	}
+}
+
+// GiveBack is Consumed, its grant sent at once: the server waits for it
+// before it sends what comes next.
+func (st *Stream) GiveBack(n int) {
+	st.s.mu.Lock()
+	defer st.s.mu.Unlock()
+	if st.finished {
+		return
+	}
+	st.s.post(credit(st.ID, st.granting+uint64(n)))
+	st.granting = 0
 }
 
 // Cancel asks the server to stop. A stream whose REQUEST has not left never

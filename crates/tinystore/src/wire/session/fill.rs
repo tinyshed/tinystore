@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use super::{Shared, guarded};
-use crate::wire::blobs::{self, Asked, ClientFill, Handed};
+use crate::blobs::{FillEnd, Filling};
+use crate::wire::blobs::{self, Asked, ClientFill};
 use crate::wire::frame::{Frame, Kind};
 use crate::wire::protocol::Failure;
 
@@ -15,23 +16,21 @@ impl Shared {
     pub(super) fn fill(self: &Arc<Self>, stream: u32, body: Vec<u8>, max_body: usize) {
         let asked = self.blobs.ask_fill(stream);
         let shared = Arc::clone(self);
-        self.run_call(Box::new(move || shared.ask_fill((stream, asked), body, (false, max_body))));
+        self.run_call(Box::new(move || shared.ask_fill((stream, asked), body, (None, max_body))));
     }
 
-    /// Asks for the path once, and settles the stream as it came out; a wait
-    /// asks again on a worker once the run it waits for ends.
-    fn ask_fill(self: &Arc<Self>, at: (u32, u64), body: Vec<u8>, (waited, max_body): (bool, usize)) {
-        let again: blobs::Again = {
+    /// Asks for the path, or goes on once the stream's wait `ended`, and
+    /// settles the stream as it came out; a wait goes on, on a worker, as it
+    /// ends.
+    fn ask_fill(self: &Arc<Self>, at: (u32, u64), body: Vec<u8>, (ended, max_body): (Option<FillEnd>, usize)) {
+        let again = {
             let (shared, body) = (Arc::clone(self), body.clone());
-            Box::new(move |failure| {
+            Box::new(move |end| {
                 let asking = Arc::clone(&shared);
-                shared.workers.run(Box::new(move || match failure {
-                    Some(failure) => asking.settle_fill(at, Asked::Answered(Err(failure))),
-                    None => asking.ask_fill(at, body, (true, max_body)),
-                }));
+                shared.workers.run(Box::new(move || asking.ask_fill(at, body, (Some(end), max_body))));
             })
         };
-        let came = guarded(|| Ok(blobs::get_or_create(&self.blobs, &body, (waited, max_body), again)))
+        let came = guarded(|| Ok(blobs::get_or_create(&self.blobs, &body, (ended, max_body), again)))
             .unwrap_or_else(|failure| Asked::Answered(Err(failure)));
         self.settle_fill(at, came);
     }
@@ -45,7 +44,7 @@ impl Shared {
     }
 
     /// Ends a run handed over at the client's last DATA, on a worker.
-    pub(super) fn filled(self: &Arc<Self>, stream: u32, handed: Box<Handed>, body: Vec<u8>) {
+    pub(super) fn filled(self: &Arc<Self>, stream: u32, handed: Box<Filling>, body: Vec<u8>) {
         let shared = Arc::clone(self);
         self.workers.run(Box::new(move || {
             let ended = guarded(|| blobs::run_ended(handed, &body));
@@ -58,7 +57,7 @@ impl Shared {
     pub(super) fn cancel_fill(&self, stream: u32) -> bool {
         let cancelled = Failure::cancelled("the client cancelled its getOrCreate");
         match self.blobs.cancel_fill(stream) {
-            Some(ClientFill::Asking(_)) => self.answer(stream, Err(cancelled)),
+            Some(ClientFill::Asking(..)) => self.answer(stream, Err(cancelled)),
             Some(ClientFill::Handed(handed)) => {
                 self.end_stream(stream, Err(cancelled));
                 drop(handed);
