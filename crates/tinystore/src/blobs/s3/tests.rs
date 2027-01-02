@@ -63,7 +63,7 @@ fn a_set_in_a_bucket_is_written_read_and_listed_as_one_on_this_disk() {
     bucket.asked();
     files.copy("42/big", "42/copy").unwrap();
     files.rename("42/copy", "43/copy").unwrap();
-    assert_eq!(files.folder("42").list().page().unwrap().files.len(), 3);
+    assert_eq!(files.folder("42").list().page().unwrap().items.len(), 3);
     assert_eq!(files.folder("42").usage().unwrap().size, 5 + (300 << 10));
     files.folder("42").clear().unwrap();
     assert_eq!(bucket.asked(), "", "rows alone");
@@ -175,6 +175,26 @@ fn a_store_beside_the_one_that_owns_the_prefix_deletes_nothing_until_it_adopts_i
     assert_eq!(read(&files, "a"), b"ours");
 }
 
+// contract: SQL-90
+#[cfg(feature = "sql")]
+#[test]
+fn a_fork_reads_the_objects_of_its_database_and_deletes_none_though_it_adopts_the_prefix() {
+    let (f, bucket) = (fixture(), FakeS3::start());
+    let files = |db: &crate::sql::Database| {
+        db.files("spaces").s3(bucket.options().keep(Duration::ZERO).adopt()).open().unwrap()
+    };
+    let app = f.store.database("app").open().unwrap();
+    files(&app).put("a", b"ours").unwrap();
+    let trial = app.fork("trial").open().unwrap();
+    assert_eq!(read(&files(&trial), "a"), b"ours");
+    files(&trial).delete("a").unwrap();
+    let of = |db: &crate::sql::Database| crate::blobs::engine::Blobs::in_file(db.shared()).unwrap();
+    assert_eq!(of(&trial).leave_buckets(), 0);
+    assert_eq!(read(&files(&app), "a"), b"ours");
+    files(&app).delete("a").unwrap();
+    assert_eq!(of(&app).leave_buckets(), 1, "the database itself lets it go");
+}
+
 #[test]
 fn a_file_past_64_mib_goes_in_parts_and_a_part_lost_is_sent_again() {
     let (f, bucket) = (fixture(), FakeS3::start());
@@ -261,6 +281,117 @@ fn a_files_link_reads_it_under_its_type_and_name() {
     assert!(files.link("none", HOUR).unwrap().is_none());
     assert_eq!(files.link("a.pdf", 8 * DAY).unwrap_err().kind(), ErrorKind::Invalid);
     assert_eq!(f.files("disk").link("a", HOUR).unwrap_err().kind(), ErrorKind::Invalid);
+}
+
+// contract: BLOB-31
+#[test]
+fn a_bucket_in_the_host_takes_every_request_and_link_signed_for_that_host() {
+    let (f, bucket) = (fixture(), FakeS3::start());
+    for (set, addressing, host, address) in [
+        ("by-path", Addressing::Path, "localhost", format!("{}/app/prod/by-path/", bucket.endpoint())),
+        (
+            "by-host",
+            Addressing::Virtual,
+            "app.localhost",
+            format!("{}/prod/by-host/", bucket.endpoint().replace("//", "//app.")),
+        ),
+    ] {
+        let options = bucket.named().addressing(addressing).keep(Duration::ZERO);
+        let files = f.store.files(set).s3(options).open().unwrap();
+        files.put("42/a b+ф.txt", b"small").unwrap();
+        files.put("film", bytes((64 << 20) + 5)).unwrap();
+        assert_eq!(read(&files, "42/a b+ф.txt"), b"small");
+        let link = files.link("42/a b+ф.txt", HOUR).unwrap().unwrap();
+        assert!(link.starts_with(&address), "{link}");
+        assert_eq!(follow("GET", &link, b"").1, b"small");
+        let slot = files.key("slot").reserve(5, HOUR).unwrap();
+        let link = slot.link().unwrap();
+        assert!(link.starts_with(&address), "{link}");
+        assert_eq!(follow("PUT", &link, b"bytes").0, 200);
+        slot.commit().unwrap();
+        assert_eq!(read(&files, "slot"), b"bytes");
+        files.delete("film").unwrap();
+        assert_eq!(maintain(&f.store).unwrap().left, 1);
+        assert_eq!(bucket.hosts(), [host]);
+        // the same object by its other address: the signature is of the host and the path it was made for
+        let (here, there) =
+            (format!("//{host}:"), if host == "localhost" { "//app.localhost:" } else { "//localhost:" });
+        let moved = if host == "localhost" { link.replace("/app/", "/") } else { link.replace("/prod/", "/app/prod/") };
+        assert_eq!(follow("GET", &moved.replace(&here, there), b"").0, 403);
+        bucket.hosts();
+    }
+}
+
+// contract: BLOB-35
+#[test]
+fn a_set_addressed_another_way_goes_on_in_its_bucket() {
+    let (f, bucket) = (fixture(), FakeS3::start());
+    let open = |f: &Fixture, addressing| {
+        f.store.files("spaces").s3(bucket.named().addressing(addressing).keep(HOUR)).open().unwrap()
+    };
+    let files = open(&f, Addressing::Path);
+    files.put("a", b"kept").unwrap();
+    files.put("b", b"gone").unwrap();
+    files.delete("b").unwrap();
+    // at once, beside the handle open before, and after a restart
+    assert_eq!(read(&open(&f, Addressing::Virtual), "a"), b"kept");
+    drop(files);
+    let f = f.reopen();
+    let files = open(&f, Addressing::Virtual);
+    bucket.hosts();
+    assert_eq!(read(&files, "a"), b"kept");
+    files.put("c", b"more").unwrap();
+    f.clock.advance(2 * HOUR);
+    assert_settled(&f, &bucket, 2);
+    assert_eq!(bucket.hosts(), ["app.localhost"], "b left the bucket by its new address, the prefix still ours");
+    assert_eq!(read(&open(&f, Addressing::Path), "c"), b"more");
+}
+
+// contract: BLOB-35
+#[cfg(feature = "backup")]
+#[test]
+fn a_restored_set_finds_its_objects_by_either_address() {
+    let (f, bucket, elsewhere) = (fixture(), FakeS3::start(), tempfile::tempdir().unwrap());
+    f.store.files("spaces").s3(bucket.named()).open().unwrap().put("a", b"kept").unwrap();
+    let (archive, dir) = (elsewhere.path().join("store.zip"), elsewhere.path().join("store"));
+    f.store.backup().write(&archive).unwrap();
+    crate::backup::restore(&archive, &dir).unwrap();
+    let restored = crate::Store::open(&dir, crate::Options { background: false, ..Default::default() }).unwrap();
+    let files = restored.files("spaces").s3(bucket.named().addressing(Addressing::Virtual)).open().unwrap();
+    assert_eq!(read(&files, "a"), b"kept");
+    restored.close().unwrap();
+}
+
+#[test]
+fn a_bucket_that_cannot_stand_in_the_host_is_refused_at_the_open() {
+    let f = fixture();
+    let open = |endpoint: &str, bucket: &str, addressing| {
+        let bucket = S3::new(endpoint, bucket).keys("AK", "SK").addressing(addressing);
+        f.store.files("refused").s3(bucket).open()
+    };
+    let long = "a".repeat(64);
+    for (endpoint, bucket, why) in [
+        ("https://s3.example.com", "app.files", "certificate"),
+        ("https://s3.example.com", "App", "lower-case"),
+        ("https://s3.example.com", "app_files", "lower-case"),
+        ("https://s3.example.com", "-app", "lower-case"),
+        ("https://s3.example.com", &long, "lower-case"),
+        ("http://s3.example.com", "app..files", "lower-case"),
+        ("http://127.0.0.1:9000", "app", "IP address"),
+        ("https://[::1]:9000", "app", "IP address"),
+    ] {
+        let refused = open(endpoint, bucket, Addressing::Virtual).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Invalid);
+        assert!(refused.to_string().contains(why), "{refused}");
+        assert_eq!(refused.reason(), Some("blobs/bucket-host"));
+    }
+    let checked =
+        |endpoint, bucket| S3::new(endpoint, bucket).keys("AK", "SK").addressing(Addressing::Virtual).checked();
+    assert_eq!(checked("http://s3.example.com", "app.files").unwrap().address(), "http://app.files.s3.example.com");
+    assert_eq!(
+        checked("https://s3.example.com:8443/", "app-1").unwrap().address(),
+        "https://app-1.s3.example.com:8443"
+    );
 }
 
 #[test]

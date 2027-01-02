@@ -12,12 +12,27 @@ import (
 	"tinyshed.org/tinystore/internal/wire"
 )
 
+// Addressing is where a request names its bucket. The bucket is the same
+// either way, so a set may change it from one open to the next.
+type Addressing string
+
+const (
+	// PathAddressing names it in the path, https://host/bucket/key: the default.
+	PathAddressing Addressing = "path"
+	// VirtualAddressing names it in the host, https://bucket.host/key, which
+	// some services ask for before a browser may use a link.
+	VirtualAddressing Addressing = "virtual"
+)
+
 // Bucket is a bucket of S3, or of a service that speaks as it does: R2,
 // Yandex Object Storage, MinIO. A set of files remembers which one it lies in
 // and never its keys, which printing a Bucket does not show.
 type Bucket struct {
-	// Endpoint is the service's address, https://s3.eu-west-1.amazonaws.com.
+	// Endpoint is the service's address without the bucket in it,
+	// https://s3.eu-west-1.amazonaws.com.
 	Endpoint string
+	// Addressing is where requests and links name the bucket, PathAddressing when "".
+	Addressing Addressing
 	// Region is the one requests are signed for, us-east-1 when "".
 	Region string
 	Name   string
@@ -36,8 +51,8 @@ type Bucket struct {
 
 // String is the bucket without its keys.
 func (b Bucket) String() string {
-	return fmt.Sprintf("blobs.Bucket{Endpoint: %q, Region: %q, Name: %q, Prefix: %q, Keep: %s, Adopt: %t}",
-		b.Endpoint, b.Region, b.Name, b.Prefix, b.Keep, b.Adopt)
+	return fmt.Sprintf("blobs.Bucket{Endpoint: %q, Addressing: %q, Region: %q, Name: %q, Prefix: %q, Keep: %s, Adopt: %t}",
+		b.Endpoint, b.Addressing, b.Region, b.Name, b.Prefix, b.Keep, b.Adopt)
 }
 
 // GoString is String, so that %#v shows no key either.
@@ -62,6 +77,10 @@ func (b *Bucket) message(name string) (*wire.BlobsS3, error) {
 	out := &wire.BlobsS3{
 		Endpoint: b.Endpoint, Bucket: b.Name, Region: b.Region, Prefix: b.Prefix,
 		AccessKey: b.AccessKey, SecretKey: b.SecretKey, Adopt: b.Adopt,
+	}
+	if b.Addressing != "" {
+		addressing := string(b.Addressing)
+		out.Addressing = &addressing
 	}
 	if b.Keep != 0 {
 		keep, err := core.Millis(b.Keep, "files "+name+": a bucket's Keep")

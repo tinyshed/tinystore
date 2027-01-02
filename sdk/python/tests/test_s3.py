@@ -2,8 +2,8 @@
 
 The bytes in the bucket and the rows in the store, links a browser follows,
 a server's client that names no bucket, and keys nothing prints. The bucket
-is a double on this machine that checks no signature, which the core's own
-tests do.
+is a double on this machine, at localhost/app/ and at app.localhost/, that
+checks no signature, which the core's own tests do.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import hashlib
 import re
 import threading
 import urllib.request
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -52,6 +53,8 @@ class Bucket:
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.hosts: set[str] = set()
+        """the hosts requests named, without their port"""
         bucket = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -95,7 +98,9 @@ class Bucket:
                 self.end_headers()
 
             def key(self) -> str:
-                return unquote(urlsplit(self.path).path).removeprefix("/app/")
+                host = self.headers["host"].split(":")[0]
+                bucket.hosts.add(host)
+                return unquote(urlsplit(self.path).path).removeprefix("/" if host == "app.localhost" else "/app/")
 
             def missing(self) -> None:
                 self.answer(404, b"<Error><Code>NoSuchKey</Code></Error>")
@@ -122,6 +127,11 @@ class Bucket:
             secret_key=SECRET,
             keep="1h",
         )
+
+    def hosted(self) -> tinystore.S3:
+        """The same bucket, which requests name in the host."""
+        endpoint = f"http://localhost:{self._server.server_address[1]}"
+        return replace(self.options(endpoint=endpoint), addressing="virtual")
 
     def kept(self, name: str) -> list[bytes]:
         """The bytes of a set's objects, but the one that names the prefix's owner."""
@@ -151,9 +161,14 @@ def named(way: Way, bucket: Bucket) -> Bucket:
 
 async def browser(url: str, body: bytes | None = None) -> tuple[int, dict[str, str], bytes]:
     """What a browser does with an address: fetches it, or puts a body to it."""
+    # as a browser finds every name under localhost, which not every system's resolver does
+    host = urlsplit(url).netloc
+    here = url.replace("//app.localhost:", "//127.0.0.1:")
 
     def fetched() -> tuple[int, dict[str, str], bytes]:
-        request = urllib.request.Request(url, data=body, method="GET" if body is None else "PUT")
+        request = urllib.request.Request(
+            here, data=body, method="GET" if body is None else "PUT", headers={"host": host}
+        )
         with urllib.request.urlopen(request, timeout=10) as answer:
             return answer.status, {name.lower(): value for name, value in answer.headers.items()}, answer.read()
 
@@ -214,6 +229,33 @@ async def test_a_link_reads_a_file_from_the_bucket_shown_or_saved_under_a_name(
         await here.link("a", ttl="5m")
 
 
+# contract: BLOB-35
+async def test_a_bucket_in_the_host_takes_its_requests_and_its_links_there(
+    named: Bucket, store: tinystore.Store
+) -> None:
+    hosted = named.hosted()
+    files = store.files("hosted", s3=hosted)
+    await files.put("42/report.txt", "the report")
+    url = await files.link("42/report.txt", ttl="5m")
+    assert url is not None
+    assert url.startswith(hosted.endpoint.replace("//", "//app.") + "/prod/hosted/")
+    assert (await browser(url))[2] == b"the report"
+    slot = await files.reserve("film.mp4", size=4, hold="1h")
+    assert (await browser(await slot.link(), b"film"))[0] == 200
+    await slot.commit()
+    film = await files.get("film.mp4")
+    assert film is not None and await film.read() == b"film"
+    assert named.hosts == {"app.localhost"}
+
+    by_path = store.files("hosted", s3=replace(hosted, addressing="path"))
+    url = await by_path.link("film.mp4", ttl="5m")
+    assert url is not None and "/app/prod/hosted/" in url
+
+    with pytest.raises(tinystore.InvalidError) as refused:
+        await store.files("nowhere", s3=replace(named.options(), addressing="virtual")).head("a")
+    assert refused.value.reason == "blobs/bucket-host"
+
+
 # contract: BLOB-31, BLOB-33
 async def test_a_browser_sends_a_slot_its_bytes_which_its_check_lands_for_the_commit(
     named: Bucket, store: tinystore.Store
@@ -251,7 +293,7 @@ async def test_no_repr_and_no_error_shows_the_keys(named: Bucket, store: tinysto
     app = await store.database("app")
     for files in (store.files("hidden", s3=options), app.files("hidden", s3=options)):
         slot = await files.reserve("a", size=1, hold="1h")
-        printed = [files, vars(files), slot, vars(slot), slot.parts, store, app]
+        printed = [files, vars(files), slot, vars(slot), vars(slot)["_parts"], store, app]
         assert [each for each in printed if shows(repr(each))] == []
     with pytest.raises(tinystore.InvalidError) as refused:
         await store.files("wrong", s3=named.options(endpoint="ftp://nowhere/at/all")).put("a", "a")

@@ -67,6 +67,30 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Where a request names its bucket. The bucket is the same either way, so a
+/// set may change it from one open to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Addressing {
+    /// In the path, `https://host/bucket/key`.
+    #[default]
+    Path,
+    /// In the host, `https://bucket.host/key`: what some services ask for
+    /// before a browser of another origin may use a link.
+    Virtual,
+}
+
+impl Addressing {
+    /// The word the wire has for it.
+    #[cfg(feature = "wire")]
+    pub(crate) fn of(text: &str) -> Result<Addressing> {
+        match text {
+            "path" => Ok(Addressing::Path),
+            "virtual" => Ok(Addressing::Virtual),
+            other => Err(Error::invalid(format!("s3: addressing {other:?}: path or virtual"))),
+        }
+    }
+}
+
 /// The bucket a set of files keeps its bytes in, as
 /// [`FilesBuilder::s3`](super::FilesBuilder::s3) takes it: AWS's, or one of a
 /// service that speaks S3, such as R2, Yandex Object Storage or MinIO.
@@ -88,6 +112,7 @@ impl fmt::Debug for Secret {
 pub struct S3 {
     endpoint: String,
     bucket: String,
+    addressing: Addressing,
     region: String,
     prefix: String,
     access: String,
@@ -97,12 +122,13 @@ pub struct S3 {
 }
 
 impl S3 {
-    /// A bucket by the service's address and its name:
-    /// `S3::new("https://s3.eu-west-1.amazonaws.com", "app")`.
+    /// A bucket by the service's address, without the bucket in it, and its
+    /// name: `S3::new("https://s3.eu-west-1.amazonaws.com", "app")`.
     pub fn new(endpoint: impl Into<String>, bucket: impl Into<String>) -> S3 {
         S3 {
             endpoint: endpoint.into(),
             bucket: bucket.into(),
+            addressing: Addressing::Path,
             region: "us-east-1".to_owned(),
             prefix: String::new(),
             access: String::new(),
@@ -110,6 +136,12 @@ impl S3 {
             keep: KEEP,
             adopt: false,
         }
+    }
+
+    /// Where requests and links name the bucket: in the path unless said.
+    pub fn addressing(mut self, addressing: Addressing) -> Self {
+        self.addressing = addressing;
+        self
     }
 
     /// The region requests are signed for, `us-east-1` unless said.
@@ -179,10 +211,50 @@ impl S3 {
         {
             return invalid("a prefix is segments between /, as a folder's");
         }
+        if self.addressing == Addressing::Virtual {
+            self.check_host()?;
+        }
         Ok(self)
     }
 
-    /// Where the bytes lie, as the set's row keeps it and an error names it.
+    /// Whether the bucket can stand before the endpoint's host, a name there.
+    fn check_host(&self) -> Result<()> {
+        let refused =
+            |why: &str| Err(crate::reasons::BLOBS_BUCKET_HOST.error(format!("s3: addressing virtual: {why}")));
+        let (scheme, host) = self.endpoint.split_once("://").unwrap_or_default();
+        let name = host.split(':').next().unwrap_or_default();
+        if host.starts_with('[') || name.parse::<std::net::Ipv4Addr>().is_ok() {
+            return refused("the endpoint is an IP address, which takes no name before it");
+        }
+        if scheme == "https" && self.bucket.contains('.') {
+            return refused("the bucket's name has a dot, and a service's certificate covers one name before its host");
+        }
+        // a browser writes a host in lower case, which the signature would not match
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        let label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && label.bytes().all(plain)
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        };
+        if !self.bucket.split('.').all(label) {
+            return refused(
+                "the bucket's name in a host is up to 63 lower-case letters, digits and dashes between them",
+            );
+        }
+        Ok(())
+    }
+
+    /// Where requests and links go: the endpoint, or the bucket before its host.
+    fn address(&self) -> String {
+        match (self.addressing, self.endpoint.split_once("://")) {
+            (Addressing::Virtual, Some((scheme, host))) => format!("{scheme}://{}.{host}", self.bucket),
+            _ => self.endpoint.clone(),
+        }
+    }
+
+    /// Where the bytes lie, as the set's row keeps it and an error names it:
+    /// the same for both ways to address the bucket.
     fn place(&self) -> String {
         format!("{}/{}/{}", self.endpoint, self.bucket, self.prefix)
     }
@@ -195,6 +267,8 @@ pub(crate) struct Bucket {
     set: i64,
     /// What each of its keys starts with: the prefix and the set's name.
     root: String,
+    /// What its links begin with and its requests are signed for.
+    address: String,
     agent: ureq::Agent,
     /// How far the service's clock is ahead of the system's, in milliseconds,
     /// as its refusal of a request signed at another time said.
@@ -216,6 +290,7 @@ impl Bucket {
         let s3 = s3.checked()?;
         Ok(Bucket {
             root: format!("{}{name}/", s3.prefix),
+            address: s3.address(),
             agent: http::agent(),
             s3,
             set,

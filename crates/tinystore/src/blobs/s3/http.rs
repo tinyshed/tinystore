@@ -2,6 +2,7 @@
 //! service was too busy for, is made again, three in all; a file past 64 MiB
 //! goes in parts, so that a try lost costs a part.
 
+use std::borrow::Cow;
 use std::io::{self, Read, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -12,8 +13,8 @@ use ureq::http::{Request, Response};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, SendBody};
 
-use super::Bucket;
 use super::sign::{Asked, EMPTY, Pairs, Signer, encoded, encoded_query, hex};
+use super::{Addressing, Bucket};
 use crate::{Error, ErrorKind, Result};
 
 /// Tries of a request, the first among them.
@@ -105,9 +106,8 @@ impl Failed {
     fn error(self, what: &str) -> Error {
         match self {
             Failed::Lost(why) => Error::new(ErrorKind::Unavailable, format!("{what}: {why}")),
-            Failed::InATransaction => {
-                Error::invalid(format!("{what} inside a transaction, whose writer would wait for the bucket"))
-            }
+            Failed::InATransaction => crate::reasons::TX_SLOW_CALL
+                .error(format!("{what} inside a transaction, whose writer would wait for the bucket")),
             Failed::Refused(status, code) => {
                 let refused = status < 500 && status != 429 && code != "NoSuchBucket";
                 let kind = if refused { ErrorKind::Invalid } else { ErrorKind::Unavailable };
@@ -278,15 +278,19 @@ impl Bucket {
     pub(super) fn link(&self, method: &str, key: &str, (query, headers): (Pairs, Pairs), lasts: Duration) -> String {
         let path = self.path(key);
         let query = self.signer().query(&Asked { method, path: &path, query, headers }, lasts, self.now());
-        format!("{}{path}?{query}", self.s3.endpoint)
+        format!("{}{path}?{query}", self.address)
     }
 
     fn path(&self, key: &str) -> String {
-        format!("/{}/{}", self.s3.bucket, encoded(key, true))
+        let key = encoded(key, true);
+        match self.s3.addressing {
+            Addressing::Path => format!("/{}/{key}", self.s3.bucket),
+            Addressing::Virtual => format!("/{key}"),
+        }
     }
 
     fn signer(&self) -> Signer<'_> {
-        let host = self.s3.endpoint.split_once("://").map_or("", |(_, host)| host);
+        let host = self.address.split_once("://").map_or("", |(_, host)| host);
         Signer { access: &self.s3.access, secret: &self.s3.secret, region: &self.s3.region, host }
     }
 
@@ -338,12 +342,13 @@ impl Bucket {
         let asked =
             Asked { method: call.method, path: &path, query: call.query.clone(), headers: call.headers.clone() };
         let sha256 = call.body.as_ref().map_or(EMPTY, |(_, _, _, sha256)| sha256);
-        let mut request = Request::builder().method(call.method);
-        for (name, value) in self.signer().headers(&asked, sha256, self.now()) {
+        let signer = self.signer();
+        let mut request = Request::builder().method(call.method).header("host", signer.host);
+        for (name, value) in signer.headers(&asked, sha256, self.now()) {
             request = request.header(name, value);
         }
         let query = if call.query.is_empty() { String::new() } else { format!("?{}", encoded_query(&call.query)) };
-        let request = request.uri(format!("{}{path}{query}", self.s3.endpoint));
+        let request = request.uri(format!("{}{path}{query}", reached(&self.address)));
         let unmade = |_| Failed::Lost("the request could not be made".to_owned());
         let sent = match &call.body {
             None if matches!(call.method, "PUT" | "POST") => self.agent.run(request.body(&[][..]).map_err(unmade)?),
@@ -370,6 +375,15 @@ impl Bucket {
         }
         Err(Failed::Refused(status, code))
     }
+}
+
+/// Where a request to `address` connects. A name under localhost is this
+/// machine, as browsers have it and not every system's resolver does: a
+/// service run here is reached with the bucket in its host too.
+fn reached(address: &str) -> Cow<'_, str> {
+    let Some(host) = address.strip_prefix("http://") else { return Cow::Borrowed(address) };
+    let (name, port) = host.split_once(':').unwrap_or((host, "80"));
+    if name.ends_with(".localhost") { format!("http://127.0.0.1:{port}").into() } else { address.into() }
 }
 
 /// The request that ends an upload in parts.
@@ -453,6 +467,15 @@ mod tests {
         assert_eq!(date_of("Tue, 29 Feb 2000 00:00:00 GMT"), Some(951_782_400_000));
         assert_eq!(date_of("Tue, 22 Dec 2026 14:05:00 GMT"), Some(1_797_948_300_000));
         assert_eq!(date_of("yesterday"), None);
+    }
+
+    #[test]
+    fn a_name_under_localhost_is_this_machine() {
+        assert_eq!(reached("http://app.localhost:9000"), "http://127.0.0.1:9000");
+        assert_eq!(reached("http://app.localhost"), "http://127.0.0.1:80");
+        for elsewhere in ["http://localhost:9000", "https://app.localhost:9000", "http://app.minio.internal:9000"] {
+            assert_eq!(reached(elsewhere), elsewhere);
+        }
     }
 
     #[test]

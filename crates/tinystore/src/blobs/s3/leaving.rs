@@ -204,6 +204,9 @@ impl Blobs {
     /// One turn of the worker for each set this process opened with its
     /// bucket: its failure is logged once, and its recovery once.
     pub(in crate::blobs) fn leave_buckets(&self) -> usize {
+        if self.kept.forked {
+            return 0;
+        }
         let mut deleted = 0;
         for bucket in self.buckets() {
             let turn = own_work(|| self.leave(&bucket));

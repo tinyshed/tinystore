@@ -1,7 +1,9 @@
-//! A bucket on this machine for the tests: it checks every signature, keeps
-//! its objects in memory, and fails as it is told to.
+//! A bucket on this machine for the tests: it answers at `127.0.0.1/app/` and
+//! `localhost/app/`, and at `app.localhost/`, checks every signature against
+//! the host a request names, keeps its objects in memory, and fails as it is
+//! told to.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -40,6 +42,8 @@ struct State {
     faults: VecDeque<(&'static str, Fault)>,
     /// `PUT prod/spaces/…`, each request in its order.
     asked: Vec<String>,
+    /// The hosts requests named, without the port.
+    hosts: BTreeSet<String>,
     /// How far this bucket's clock is ahead.
     skew: Duration,
 }
@@ -60,7 +64,7 @@ impl FakeS3 {
             for stream in listener.incoming() {
                 let Some(state) = shared.upgrade() else { return };
                 let Ok(stream) = stream else { continue };
-                std::thread::spawn(move || serve(&stream, &state, address));
+                std::thread::spawn(move || serve(&stream, &state));
             }
         });
         FakeS3 { address, state }
@@ -71,9 +75,19 @@ impl FakeS3 {
         S3::new(format!("http://{}", self.address), "app").prefix("prod").keys(ACCESS, SECRET)
     }
 
-    #[cfg(feature = "wire")]
+    /// The same bucket at an endpoint that is a name, which both ways to
+    /// address it reach.
+    pub(crate) fn named(&self) -> S3 {
+        S3::new(self.endpoint(), "app").prefix("prod").keys(ACCESS, SECRET)
+    }
+
     pub(crate) fn endpoint(&self) -> String {
-        format!("http://{}", self.address)
+        format!("http://localhost:{}", self.address.port())
+    }
+
+    /// The hosts asked since the last look.
+    pub(crate) fn hosts(&self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.state).hosts).into_iter().collect()
     }
 
     /// The next request of `method` meets `fault`.
@@ -120,7 +134,9 @@ impl Drop for FakeS3 {
 pub(crate) fn follow(method: &str, url: &str, body: &[u8]) -> (u16, Vec<u8>, String) {
     let rest = url.strip_prefix("http://").unwrap();
     let (host, path) = rest.split_once('/').unwrap();
-    let mut stream = TcpStream::connect(host).unwrap();
+    // as a browser finds every name under localhost
+    let (_, port) = host.rsplit_once(':').unwrap();
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
     let length = if method == "PUT" { format!("content-length: {}\r\n", body.len()) } else { String::new() };
     write!(stream, "{method} /{path} HTTP/1.1\r\nhost: {host}\r\n{length}connection: close\r\n\r\n").unwrap();
     stream.write_all(body).unwrap();
@@ -140,8 +156,14 @@ struct Request {
 }
 
 impl Request {
+    /// The host the request names, without its port.
+    fn host(&self) -> &str {
+        self.headers["host"].rsplit_once(':').unwrap().0
+    }
+
     fn key(&self) -> String {
-        decoded(self.path.strip_prefix("/app/").unwrap_or_default())
+        let before = if self.host() == "app.localhost" { "/" } else { "/app/" };
+        decoded(self.path.strip_prefix(before).unwrap_or_default())
     }
 }
 
@@ -159,12 +181,13 @@ fn refused(status: u16, code: &str) -> Answer {
     answer(status, format!("<?xml version=\"1.0\"?><Error><Code>{code}</Code><Message>no</Message></Error>"))
 }
 
-fn serve(stream: &TcpStream, state: &Mutex<State>, address: SocketAddr) {
+fn serve(stream: &TcpStream, state: &Mutex<State>) {
     let mut reader = BufReader::new(stream);
     while let Some(request) = read(&mut reader) {
         let fault = {
             let mut state = lock(state);
             state.asked.push(format!("{} {}", request.method, request.key()));
+            state.hosts.insert(request.host().to_owned());
             let at = state.faults.iter().position(|(method, _)| *method == request.method);
             at.and_then(|at| state.faults.remove(at)).map(|(_, fault)| fault)
         };
@@ -173,10 +196,10 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, address: SocketAddr) {
             Some(Fault::Status(status)) => refused(status, "SlowDown"),
             Some(Fault::ErrorInside) => refused(200, "InternalError"),
             Some(Fault::Unanswered) => {
-                let _ = answered(&request, state, address);
+                let _ = answered(&request, state);
                 return;
             }
-            Some(Fault::HalfABody) | None => answered(&request, state, address),
+            Some(Fault::HalfABody) | None => answered(&request, state),
         };
         let mut head = format!("HTTP/1.1 {} X\r\ndate: {}\r\n", answer.status, http_date(lock(state).skew));
         for (name, value) in &answer.headers {
@@ -223,9 +246,9 @@ fn read(reader: &mut BufReader<&TcpStream>) -> Option<Request> {
 }
 
 /// Answers a request once its signature is this bucket's.
-fn answered(request: &Request, state: &Mutex<State>, address: SocketAddr) -> Answer {
+fn answered(request: &Request, state: &Mutex<State>) -> Answer {
     let mut state = lock(state);
-    if let Err(answer) = signed(request, &state, address) {
+    if let Err(answer) = signed(request, &state) {
         return answer;
     }
     let key = request.key();
@@ -296,9 +319,9 @@ fn answered(request: &Request, state: &Mutex<State>, address: SocketAddr) -> Ans
 
 /// Signs the request again as its signer should have, in its headers or its
 /// link's query, and compares; a time past a quarter of an hour is refused.
-fn signed(request: &Request, state: &State, address: SocketAddr) -> Result<(), Answer> {
-    let (secret, host) = (Secret::new(SECRET), address.to_string());
-    let signer = Signer { access: ACCESS, secret: &secret, region: "us-east-1", host: &host };
+fn signed(request: &Request, state: &State) -> Result<(), Answer> {
+    let secret = Secret::new(SECRET);
+    let signer = Signer { access: ACCESS, secret: &secret, region: "us-east-1", host: &request.headers["host"] };
     let ours = |name: &str| ["host", "x-amz-date", "x-amz-content-sha256"].contains(&name);
     let picked = |names: &str| -> Pairs {
         let names = names.split(';').filter(|name| !ours(name));

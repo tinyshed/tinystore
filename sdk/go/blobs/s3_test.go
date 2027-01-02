@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,8 +27,9 @@ import (
 )
 
 // Files in a bucket of S3, as docs/guides/blobs/s3.md has them, through each
-// way a store is reached. The bucket is a double on this machine that checks
-// no signature, which the core's own tests do.
+// way a store is reached. The bucket is a double on this machine, at
+// localhost/app/ and at app.localhost/, that checks no signature, which the
+// core's own tests do.
 
 const (
 	accessKey = "AKOFTHETESTS"
@@ -58,13 +60,15 @@ type bucket struct {
 	*httptest.Server
 	mu      sync.Mutex
 	objects map[string][]byte
+	// hosts are those requests named, without their port.
+	hosts map[string]bool
 }
 
 // inABucket runs test through every way that is ready here, given the way
 // and a bucket that outlives the store.
 func inABucket(t *testing.T, test func(t *testing.T, way ways.Way, store *tinystore.Store, there *bucket)) {
 	ways.EachWay(t, func(t *testing.T, way ways.Way) {
-		there := &bucket{objects: map[string][]byte{}}
+		there := &bucket{objects: map[string][]byte{}, hosts: map[string]bool{}}
 		there.Server = httptest.NewServer(there)
 		t.Cleanup(there.Close)
 		test(t, way, ways.Open(t, way), there)
@@ -85,6 +89,14 @@ func (b *bucket) options() blobs.Bucket {
 	return blobs.Bucket{
 		Endpoint: b.URL, Name: "app", Prefix: "prod/", AccessKey: accessKey, SecretKey: secretKey, Keep: time.Hour,
 	}
+}
+
+// hosted is the same bucket, which requests name in the host.
+func (b *bucket) hosted() blobs.Bucket {
+	options := b.options()
+	options.Endpoint = strings.Replace(b.URL, "127.0.0.1", "localhost", 1)
+	options.Addressing = blobs.VirtualAddressing
+	return options
 }
 
 // kept is how many bytes a set's objects hold, but the one that names the
@@ -108,7 +120,13 @@ func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	key := strings.TrimPrefix(r.URL.Path, "/app/")
+	host, _, _ := strings.Cut(r.Host, ":")
+	b.hosts[host] = true
+	before := "/app/"
+	if host == "app.localhost" {
+		before = "/"
+	}
+	key := strings.TrimPrefix(r.URL.Path, before)
 	etag := func(data []byte) string { return fmt.Sprintf(`"%x"`, md5.Sum(data)) }
 	source := r.Header.Get("X-Amz-Copy-Source")
 	switch {
@@ -163,6 +181,8 @@ func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func browser(t *testing.T, method, url string, body []byte) (*http.Response, []byte) {
 	t.Helper()
 	request := ways.Must(http.NewRequestWithContext(t.Context(), method, url, bytes.NewReader(body)))
+	// as a browser finds every name under localhost, which not every system's resolver does
+	request.Host, request.URL.Host = request.URL.Host, "127.0.0.1:"+request.URL.Port()
 	answer := ways.Must(http.DefaultClient.Do(request))
 	defer answer.Body.Close()
 	return answer, ways.Must(io.ReadAll(answer.Body))
@@ -246,6 +266,49 @@ func TestALinkReadsAFileFromTheBucketShownOrSavedUnderAName(t *testing.T) {
 		ways.Must(here.Put(ctx, "a", strings.NewReader("a")))
 		_, _, err := here.Link(ctx, "a", 5*time.Minute)
 		is(t, err, tinystore.ErrInvalid)
+	})
+}
+
+// contract: BLOB-35
+func TestABucketInTheHostTakesItsRequestsAndItsLinksThere(t *testing.T) {
+	named(t, func(t *testing.T, store *tinystore.Store, there *bucket) {
+		ctx := context.Background()
+		files := ways.Must(blobs.OpenFiles(store, "hosted", blobs.S3(there.hosted())))
+		ways.Must(files.Put(ctx, "42/report.txt", strings.NewReader("the report")))
+		link, _ := ways.Must2(files.Link(ctx, "42/report.txt", 5*time.Minute))
+		if at := strings.Replace(there.hosted().Endpoint, "//", "//app.", 1) + "/prod/hosted/"; !strings.HasPrefix(link, at) {
+			t.Fatalf("%s is not at %s", link, at)
+		}
+		if _, body := browser(t, http.MethodGet, link, nil); string(body) != "the report" {
+			t.Fatalf("read %q", body)
+		}
+		slot := ways.Must(files.Reserve(ctx, "film.mp4", 4, time.Hour))
+		if sent, _ := browser(t, http.MethodPut, ways.Must(slot.Link(ctx)), []byte("film")); sent.StatusCode != http.StatusOK {
+			t.Fatalf("sent %s", sent.Status)
+		}
+		ways.Must(slot.Commit(ctx))
+		there.mu.Lock()
+		hosts := len(there.hosts)
+		hosted := there.hosts["app.localhost"]
+		there.mu.Unlock()
+		if hosts != 1 || !hosted {
+			t.Fatal("a request went to another host")
+		}
+
+		byPath := there.hosted()
+		byPath.Addressing = blobs.PathAddressing
+		again := ways.Must(blobs.OpenFiles(store, "hosted", blobs.S3(byPath)))
+		if link, _ := ways.Must2(again.Link(ctx, "film.mp4", 5*time.Minute)); !strings.Contains(link, "/app/prod/hosted/") {
+			t.Fatalf("by its path %s", link)
+		}
+
+		address := there.options()
+		address.Addressing = blobs.VirtualAddressing
+		_, _, err := ways.Must(blobs.OpenFiles(store, "nowhere", blobs.S3(address))).Head(ctx, "a")
+		is(t, err, tinystore.ErrInvalid)
+		if failed := new(tinystore.Error); !errors.As(err, &failed) || failed.Reason != "blobs/bucket-host" {
+			t.Fatalf("the reason is not the host's: %v", err)
+		}
 	})
 }
 

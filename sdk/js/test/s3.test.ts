@@ -1,13 +1,13 @@
 // Files in a bucket of S3 as docs/guides/blobs/s3.md has them, through each
 // way a store is reached: the bytes in the bucket and the rows in the store,
 // links a browser follows, a server's client that names no bucket, and keys
-// nothing prints. The bucket is a double on this machine that checks no
-// signature, which the core's own tests do.
+// nothing prints. The bucket is a double on this machine, at localhost/app/
+// and at app.localhost/, that checks no signature, which the core's own tests do.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, request, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -40,9 +40,27 @@ function shows(text: string): boolean {
 	})
 }
 
+/** What a browser does with an address under localhost, which not every system's resolver finds. */
+function browse(url: string, body?: Buffer): Promise<{ status: number | undefined; body: Buffer }> {
+	const { host, port, pathname, search } = new URL(url)
+	const method = body === undefined ? 'GET' : 'PUT'
+	const headers = { host, 'content-length': body?.length ?? 0 }
+	return new Promise((done, failed) => {
+		request({ host: '127.0.0.1', port, path: pathname + search, method, headers }, answer => {
+			const pieces: Buffer[] = []
+			answer.on('data', piece => pieces.push(piece))
+			answer.on('end', () => done({ status: answer.statusCode, body: Buffer.concat(pieces) }))
+		})
+			.on('error', failed)
+			.end(body)
+	})
+}
+
 /** A bucket named app: its objects by key, and the service it answers at. */
 class Bucket {
 	readonly objects = new Map<string, Buffer>()
+	/** the hosts requests named, without their port */
+	readonly hosts = new Set<string>()
 	readonly #server = createServer((request, response) => {
 		const pieces: Buffer[] = []
 		request.on('data', piece => pieces.push(piece))
@@ -70,6 +88,12 @@ class Bucket {
 		}
 	}
 
+	/** The same bucket, which requests name in the host. */
+	get hosted(): S3Options {
+		const { port } = this.#server.address() as AddressInfo
+		return { ...this.options, endpoint: `http://localhost:${port}`, addressing: 'virtual' }
+	}
+
 	/** The bytes of the files' objects, but the one that names the prefix's owner. */
 	kept(set: string): Buffer[] {
 		const files = [...this.objects].filter(
@@ -80,7 +104,12 @@ class Bucket {
 
 	#answer(request: IncomingMessage, body: Buffer, response: ServerResponse): void {
 		const url = new URL(request.url ?? '/', 'http://bucket')
-		const key = decodeURIComponent(url.pathname).replace('/app/', '')
+		const host = String(request.headers.host).split(':')[0]!
+		this.hosts.add(host)
+		const key = decodeURIComponent(url.pathname).replace(
+			host === 'app.localhost' ? '/' : '/app/',
+			'',
+		)
 		const source = request.headers['x-amz-copy-source']
 		const found = this.objects.get(
 			source === undefined ? key : decodeURIComponent(String(source)).replace('/app/', ''),
@@ -182,6 +211,29 @@ for (const way of ways) {
 			const here = store.files('on-this-disk')
 			await here.put('a', 'a')
 			expect(await caught(here.link('a', { ttl: '5m' }))).toBeInstanceOf(InvalidError)
+		})
+
+		// contract: BLOB-35
+		test.if(names)('a bucket in the host takes its requests and its links there', async () => {
+			const files = store.files('hosted', { s3: bucket.hosted })
+			bucket.hosts.clear()
+			await files.put('42/report.txt', 'the report')
+			const link = (await files.link('42/report.txt', { ttl: '5m' }))!
+			expect(link).toStartWith(`${bucket.hosted.endpoint.replace('//', '//app.')}/prod/hosted/`)
+			expect((await browse(link)).body.toString()).toBe('the report')
+			const slot = await files.reserve('film.mp4', { size: 4, hold: '1h' })
+			expect((await browse(await slot.link(), Buffer.from('film'))).status).toBe(200)
+			await slot.commit()
+			expect(await (await files.get('film.mp4'))?.text()).toBe('film')
+			expect([...bucket.hosts]).toEqual(['app.localhost'])
+
+			const byPath = store.files('hosted', { s3: { ...bucket.hosted, addressing: 'path' } })
+			expect(await byPath.link('film.mp4', { ttl: '5m' })).toContain('/app/prod/hosted/')
+
+			const address = { ...bucket.options, addressing: 'virtual' as const }
+			const refused = await caught(store.files('nowhere', { s3: address }).head('a'))
+			expect(refused).toBeInstanceOf(InvalidError)
+			expect((refused as InvalidError).reason).toBe('blobs/bucket-host')
 		})
 
 		// contract: BLOB-31, BLOB-33
