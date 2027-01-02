@@ -1,21 +1,62 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-import { type ApiEngine, apiEngines, apiFile, apiLanguageNames, apiLanguages } from './api'
+import { type ApiLanguage, apiLanguageNames, apiLanguages } from './api'
 import { llmsFiles } from './llms'
-import { parse, stringify } from './markdown'
-import type { Page, Site } from './site'
+import { checkout } from './repo'
+import type { Site } from './site'
 
 /** The skill's name, and its directory under /.well-known/agent-skills/. */
 export const skillName = 'tinystore'
 
-// the docs' first program, whose first blocks install TinyStore in each language
-const installPage = 'docs/handbook/start/first-store.md'
+// where the docs are read, as the packages' skills name it
+const published = 'https://tinyshed.org/tinystore'
+
+interface Packaged {
+	/** the skill the language's package carries, as a path of the repository */
+	file: string
+	/** where it lies once the package is installed */
+	installed: string
+}
+
+const packaged: Record<ApiLanguage, Packaged> = {
+	bun: {
+		file: 'sdk/js/skills/tinystore/SKILL.md',
+		installed: 'node_modules/@tinyshed/tinystore/skills/tinystore/SKILL.md',
+	},
+	python: {
+		file: 'sdk/python/src/tinystore/.agents/skills/tinystore/SKILL.md',
+		installed: 'site-packages/tinystore/.agents/skills/tinystore/SKILL.md',
+	},
+	go: {
+		file: 'sdk/go/skills/tinystore/SKILL.md',
+		installed: 'skills/tinystore/SKILL.md in the directory of the module tinyshed.org/tinystore',
+	},
+	rust: {
+		file: 'crates/tinystore/skills/tinystore/SKILL.md',
+		installed: 'skills/tinystore/SKILL.md in the source of the crate tinystore',
+	},
+}
 
 /**
- * skill.md, a skill as agentskills.io defines one: what TinyStore is, then
- * how each language installs it and each engine's daily calls. Every block
- * is the first of a page of the docs, whose calls the build has checked
- * against the reference, and each engine's guide and API pages follow it.
+ * skill-<language>.md: the skill the language's package carries, its links to
+ * this site, and the one to the releases to the newest release's page.
+ */
+export function languageSkill(site: Site, language: ApiLanguage, root = checkout()): string {
+	const text = readFileSync(join(root, packaged[language].file), 'utf8').replaceAll('\r\n', '\n')
+	const newest = site.pages.find(
+		page => page.kind === 'release' && !page.file.endsWith('/README.md'),
+	)
+	const releases = `${published}/docs/releases>`
+	return text
+		.replace(releases, newest === undefined ? releases : `${published}${newest.url}.md>`)
+		.replaceAll(published, site.origin)
+}
+
+/**
+ * skill.md, a skill as agentskills.io defines one, for an agent that does not
+ * say its language: it names the skill of each, in its package and here.
  */
 export function skillMarkdown(site: Site): string {
 	return [
@@ -29,15 +70,15 @@ export function skillMarkdown(site: Site): string {
 		'',
 		site.summary,
 		'',
-		'Each block below is the first example of a page of the docs, in TypeScript, Python, Go and',
-		"Rust one after another: read the program's language. The pages are linked as markdown.",
+		"Before you write code with TinyStore, read the skill of the program's language. The installed",
+		'package carries the one of its own version, so read that file when it is there. `tinystore',
+		"agents` writes its path into the project's AGENTS.md.",
 		'',
-		'## Install',
+		...apiLanguages.flatMap(language => [
+			`- ${apiLanguageNames[language]}: ${site.origin}/skill-${language}.md`,
+			`  (installed: ${packaged[language].installed})`,
+		]),
 		'',
-		firstExamples(pageOf(site, installPage)),
-		`The first program: ${site.origin}${pageOf(site, installPage).url}.md`,
-		'',
-		...apiEngines.flatMap(engine => engineSection(site, engine)),
 		'## Read more',
 		'',
 		...llmsFiles(site),
@@ -65,39 +106,4 @@ export function skillIndex(site: Site): string {
 
 function skillDescription(site: Site): string {
 	return `${site.summary} Use it to write, read or debug a program that keeps its data in TinyStore, in TypeScript, Python, Go or Rust.`
-}
-
-function engineSection(site: Site, engine: ApiEngine): string[] {
-	const guide = pageOf(site, `docs/${engine.guide}`)
-	const api = apiLanguages.map(language => {
-		const page = pageOf(site, apiFile(language, engine.slug))
-		return `[${apiLanguageNames[language]}](${site.origin}${page.url}.md)`
-	})
-	return [
-		`## ${engine.title}`,
-		'',
-		...(guide.lead === undefined ? [] : [guide.lead, '']),
-		firstExamples(guide),
-		`The guide: ${site.origin}${guide.url}.md. The API: ${api.join(', ')}.`,
-		'',
-	]
-}
-
-// the page's first blocks of code, one after another: a language each
-function firstExamples(page: Page): string {
-	const nodes = parse(page.markdown).children
-	const first = nodes.findIndex(node => node.type === 'code')
-	if (first === -1) {
-		throw new Error(`${page.file} has no example for skill.md to show`)
-	}
-	const after = nodes.findIndex((node, at) => at > first && node.type !== 'code')
-	return stringify(nodes.slice(first, after === -1 ? undefined : after))
-}
-
-function pageOf(site: Site, file: string): Page {
-	const page = site.pages.find(candidate => candidate.file === file)
-	if (page === undefined) {
-		throw new Error(`skill.md shows ${file}, which the site does not build`)
-	}
-	return page
 }

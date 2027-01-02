@@ -26,6 +26,10 @@ language [protocol/README.md](../../../protocol/README.md) defines;
 | `testdata/wire/protocol.json`                | a vector of every message, every SDK's test |
 | `docs/wire.md`, between its markers          | the tables of engines and methods           |
 
+Two catalogues lie beside the schema, and `just protocol` writes them too:
+`errors.catalogue`, the reasons an error may carry with a fix in each
+language, and `gone.catalogue`, the public names that left a release.
+
 - `just protocol` writes them all again; `just protocol-check` fails when
   one differs from what the schema writes, and CI runs it. Never edit a
   written file: change the schema or `crates/protocol`.

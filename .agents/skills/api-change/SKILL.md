@@ -12,6 +12,8 @@ guide shows it in all four.
 
 ## Before the code
 
+- Whether the call should exist, or an older one should answer more or break
+  instead, is decided first: the `feature-design` skill.
 - A change starts from the call site, in all four languages, before any
   code: what a program writes and what it gets back. The owner accepts the
   names. The engine's guide, `docs/guides/<engine>/`, shows the call sites
@@ -50,6 +52,12 @@ guide shows it in all four.
   answer means a rename, never a comment. The owner has the last word on
   names.
 
+- **The surface has a budget.** `just surface` counts each language's public
+  names in the reference against `tools/surface.json` and fails when they
+  grow, naming the new ones. First look for the call that could cover the
+  case; raise the number by hand, in the same commit, when none does. What a
+  handle shares with another stands in one base, which counts once.
+
 ## Where a change goes, in one commit
 
 1. The core: the engine's module in `crates/tinystore/src/<engine>/`, its
@@ -64,6 +72,10 @@ guide shows it in all four.
    any handbook page that shows the call, in all four languages; the
    reference, written again from the doc comments with `cd web && bun run
    reference`; `web/landing.md`'s sample, then `bun run readme` there too;
+   the skill each package carries for AI agents, when it names the call:
+   `skills/tinystore/SKILL.md` in `sdk/js`, `sdk/go` and `crates/tinystore`,
+   `.agents/skills/tinystore/SKILL.md` in `sdk/python/src/tinystore`, each with
+   its checked calls beside that language's tests;
    the SDKs' and the crates' READMEs; AGENTS.md's Status row when what is
    built changed.
 
@@ -86,6 +98,12 @@ git grep -n -e 'oldName' -e 'old_name' -e 'OldName'
 - An error is its kind, `ErrorKind` in Rust, its class in TypeScript and
   Python, `errors.Is` in Go, and it names what failed: `kv bucket sessions:
   key "42": conflict`.
+- A mistake the program's author can act on has a reason, `tx/bypassed`, and a
+  fix in each language, an entry of `protocol/errors.catalogue` whose head has
+  the rules. A new call adds the reasons of the mistakes it makes possible; a
+  message says what is wrong, and only the fix says what to write.
+- A public name that leaves goes into `protocol/gone.catalogue`: JavaScript and
+  Python answer at it, and `just gone 0.16.0` prints the release's table.
 - A name that starts with `__` is the store's, and one that starts with
   `tinystore_` is its own metrics': refused from a program, not rewritten.
 

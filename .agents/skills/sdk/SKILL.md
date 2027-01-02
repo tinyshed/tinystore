@@ -149,6 +149,17 @@ Linux whose loader is musl's (`platformPackage` in
 - A handle that streams, a config's watch or the instruments, is cancelled
   and its END waited for before the connection ends, or a private child or a
   sidecar waits ten seconds to drain it at close.
+- What a store is asked is seen in one place, the session's watchers, which
+  name a call from its bytes through `declared`, the table `just protocol`
+  writes: `recordCalls`, `traceCalls` and `shuffleCalls` stand on it, and no
+  engine's call says anything of itself. A method whose stream stays open, as
+  a subscription's does, goes into `following` in `calls.ts`, `_calls.py` and
+  `calls.go`; what the SDK asks for itself runs as own work.
+- What a transaction takes of a handle is the handle's base, `TxQueue` of
+  `Queue`, each call declared there once. What only the SDK calls is
+  `@internal`, which `tsconfig.build.json` leaves out of the package's
+  declarations, an interface's member it implements included, or the
+  declarations do not check.
 - Go runs with `GOWORK=off`: a local `go.work` names modules that are gone.
 - Formatting is the tools': `bun run check:write` in `sdk/js`, `uv run ruff
   format` and `ruff check --fix` in `sdk/python`, `gofmt -w` in `sdk/go`.

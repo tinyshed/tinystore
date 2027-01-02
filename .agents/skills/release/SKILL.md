@@ -63,6 +63,10 @@ feature set, each copied out before the next writes over it:
 | crates  | `tinystore`, the library, and `tinystore-cli`, the command, which names it at the same version exactly; `ffi` and `protocol` stay unpublished |
 | GHCR    | `ghcr.io/tinyshed/tinystore:<v>`, the glibc executables for amd64 and arm64 on `gcr.io/distroless/cc-debian12`                                |
 
+- npm's SDK, the wheel, the crate and the Go module each carry the skill for AI
+  agents of their language, `skills/tinystore/SKILL.md`, in the wheel
+  `tinystore/.agents/skills/tinystore/SKILL.md`: `tinystore agents` finds it by
+  that path, so the path is a promise, and `tools/smoke.sh` runs it.
 - An SDK finds what its platform's package carries before it asks
   `PATH`: the executable for a sidecar or a private child, and, for
   `embedded`, the core's library under Bun and the addon under Node. Linux's
@@ -89,6 +93,11 @@ A release is one run of `.github/workflows/release.yml`, dispatched from
 its page, `docs/releases/vX.Y.Z.md`, pushed before it is dispatched, as the
 docs skill says, so that its notes link to the page and the page is on the
 site when the release is.
+
+Who cuts the release writes the page's draft, each fact with its code. Its
+prose is best written by a model of the Gemini family, Helium by preference,
+as the docs are, and then compared with the draft sentence by sentence. The
+docs skill has both, what the page holds and who does what.
 
 1. `version` refuses a version npm, PyPI, crates.io or a tag has already, and one
    published from another branch.

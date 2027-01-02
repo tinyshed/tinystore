@@ -1,16 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 
-import { apiEngines } from './api'
+import { apiLanguages } from './api'
+import { llmsIndex } from './llms'
 import { loadSite } from './site'
-import { skillIndex, skillMarkdown, skillName } from './skill'
+import { languageSkill, skillIndex, skillMarkdown, skillName } from './skill'
 
 // the docs are read once, and a cold read outlasts a test's five seconds
 const reading = 60_000
 
 describe('the skill', () => {
 	test(
-		"is TinyStore's install and every engine's first examples, as agentskills.io reads a skill",
+		'sends an agent to the skill of its language, as agentskills.io reads a skill',
 		async () => {
 			const site = await loadSite()
 			const skill = skillMarkdown(site)
@@ -21,14 +22,31 @@ describe('the skill', () => {
 			expect(front).toStartWith(`name: ${skillName}\n`)
 			expect(description).toStartWith(site.summary)
 			expect(description.length).toBeLessThanOrEqual(1024)
-			for (const engine of apiEngines) {
-				expect(skill).toContain(`\n## ${engine.title}\n`)
-			}
-			for (const language of ['ts', 'python', 'go', 'rust']) {
-				expect(skill).toContain(`\`\`\`${language}\n`)
+			for (const language of apiLanguages) {
+				expect(skill).toContain(`: ${site.origin}/skill-${language}.md\n`)
+				expect(llmsIndex(site)).toContain(`${site.origin}/skill-${language}.md`)
 			}
 			expect(skill).toContain(`(${site.origin}/llms.txt)`)
-			expect(skill).not.toContain('](../')
+		},
+		reading,
+	)
+
+	test(
+		"is each package's own file, its links to pages of this site and to the newest release's",
+		async () => {
+			const site = await loadSite()
+			const addresses = new Set(site.pages.map(page => page.url))
+			const releases = site.pages.filter(page => page.kind === 'release')
+			const newest = releases.find(page => !page.file.endsWith('/README.md'))
+			for (const language of apiLanguages) {
+				const skill = languageSkill(site, language)
+				expect(skill).toStartWith('---\nname: tinystore\ndescription: Use when ')
+				expect(skill).toContain(`<${site.origin}${newest?.url}.md>`)
+				for (const link of skill.matchAll(/<(https?:[^>]+)>/g)) {
+					const address = (link[1] ?? '').replace(site.origin, '').replace(/\.md$/, '')
+					expect(addresses, `${language}: ${link[1]}`).toContain(address)
+				}
+			}
 		},
 		reading,
 	)
