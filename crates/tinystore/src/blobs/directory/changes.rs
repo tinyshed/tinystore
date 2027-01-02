@@ -109,7 +109,8 @@ fn page(blobs: &Arc<Blobs>, directory: i64, after: Option<&str>) -> Result<Chang
     let cursor = match after {
         None => 0,
         Some(text) => text.parse::<i64>().ok().filter(|&cursor| cursor >= 0).ok_or_else(|| {
-            Error::invalid(format!("a cursor {text:?}: a page of changes' next is the only one there is"))
+            crate::reasons::PAGE_WRONG_CURSOR
+                .error(format!("a cursor {text:?}: a page of changes' next is the only one there is"))
         })?,
     };
     let limit = i64::try_from(PAGE_CHANGES).unwrap_or(i64::MAX);

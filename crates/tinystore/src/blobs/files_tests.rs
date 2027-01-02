@@ -125,7 +125,7 @@ fn a_term_too_far_to_say_reads_as_the_last_second_of_9999_on_every_platform() {
     assert_eq!(docs.head("report.csv").unwrap().unwrap().expires, Some(last));
     assert_eq!(docs.get("report.csv").unwrap().unwrap().info().expires, Some(last));
     let page = docs.list().page().unwrap();
-    assert_eq!(page.files.iter().map(|file| file.expires).collect::<Vec<_>>(), [Some(last), Some(last)]);
+    assert_eq!(page.items.iter().map(|file| file.expires).collect::<Vec<_>>(), [Some(last), Some(last)]);
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn a_blobs_db_written_before_its_tables_took_their_names_opens_with_its_files() 
     let notes = store.files("notes").open().unwrap();
     assert_eq!(notes.get("a.txt").unwrap().unwrap().read_all().unwrap(), b"hi");
     notes.put("b.txt", b"written after").unwrap();
-    assert_eq!(notes.list().page().unwrap().files.len(), 2);
+    assert_eq!(notes.list().page().unwrap().items.len(), 2);
 }
 
 #[test]

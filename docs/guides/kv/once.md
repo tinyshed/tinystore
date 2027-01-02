@@ -5,6 +5,12 @@ requested twice by a flaky network charges once, and the second request gets
 the same receipt. With a short `keep`, it is a memo that many callers share:
 the dashboard's panels are computed once for everyone who asks at once.
 
+If the process dies after the function did its work and before the answer is
+kept, the key has no answer, and the next `run` does the work again. Two things
+close that gap: give the key to the service you call, as the charge below
+does, or, when the work is a write to your own database, [commit the answer
+with your rows](#commit-the-answer-with-your-rows).
+
 ```ts
 const charges = store.once<Receipt>('charges', { keep: '1d' })
 
@@ -49,9 +55,122 @@ because it would wait for itself (contract DUR-07).
 An option `once` doesn't know is refused when you open it, naming the
 option, before anything is sent (contract KV-20). In TypeScript a typo like
 `{ keeps: '1h' }` throws
-``InvalidError: kv once grade-books: no field `keeps`; did you mean `keep`?``.
+``InvalidError: kv once grade-books: no option `keeps`; did you mean `keep`?``.
 Python raises `TypeError` for an unknown keyword, and in Go and Rust an
 option that doesn't exist doesn't compile.
+
+## Refuse a different request under the same key
+
+A phone sends a request, loses the answer and sends it again with the same
+key: it gets the first answer. But a client with a bug may send another
+request under an old key, and it would get that first answer too. Pass the
+request as `input`, and the store refuses it instead.
+
+```ts
+const receipt = await charges.run(key, { input: order }, () => stripe.charge(order))
+// the same key with another order: ConflictError, naming the key
+```
+
+```python
+receipt = await charges.run(key, lambda: stripe.charge(order), input=order)
+# the same key with another order: ConflictError, naming the key
+```
+
+```go
+receipt, err := charges.Run(ctx, key, func(ctx context.Context) (Receipt, error) {
+	return stripe.Charge(ctx, order)
+}, kv.Input(order))
+// the same key with another order: tinystore.ErrConflict, naming the key
+```
+
+```rust
+let receipt = charges.key(&key).input(&order).run(|| stripe.charge(&order))?;
+// the same key with another order: ErrorKind::Conflict, naming the key
+```
+
+- The store keeps a digest of the input beside the answer, never the input
+  itself (contract KV-31).
+- The conflict comes at once, while the answer is kept and also while the
+  first run is still going (contract KV-30).
+- Two inputs are the same when their JSON says the same. The order of a
+  map's keys doesn't matter, and `1` and `1.0` are one number. Bytes count as
+  the list of their numbers. The digest is the same in every language, so a
+  Python program and a Go program can share the keys.
+- A run without `input` gets the key's answer, whatever it was made from. An
+  answer that was kept without an input, or by a release before inputs, is
+  the answer for any input: the work of its key is done, and doing it twice
+  would be worse.
+- In TypeScript, `input: undefined` is `invalid` rather than no input, so a
+  body that was never set can't match everything.
+
+## Commit the answer with your rows
+
+When the work is a write to your own database, the answer and the rows
+should commit together. With `store.once`, the answer lives in `kv.db` and
+the rows in your database: if the process dies between the two commits, the
+next run makes the row again. Open the answers from the database instead, and
+run them inside its transaction.
+
+```ts
+const orders = db.once<Order>('orders', { keep: '1d' })
+
+const order = await db.tx(tx =>
+	tx.with(orders).run(key, { input: body }, async () => {
+		const made = await tx.one<Order>`insert into orders (item) values (${body.item}) returning id, item`
+		return made!
+	}),
+)
+```
+
+```python
+orders = db.once("orders", Order, keep="1d")
+
+
+async def place(tx: tinystore.SqlTx) -> Order:
+    insert = "insert into orders (item) values (?) returning id, item"
+    return await tx.with_(orders).run(key, lambda: tx.one(Order, insert, body.item), input=body)
+
+
+order = await db.tx(place)
+```
+
+```go
+orders, err := kv.OpenOnce[int64](db, "orders", kv.Keep(24*time.Hour))
+
+var id int64
+err = db.Tx(ctx, func(tx *sqldb.Tx) (err error) {
+	id, err = orders.In(tx).Run(ctx, key, func(ctx context.Context) (int64, error) {
+		return sqldb.Scalar[int64](ctx, tx, "insert into orders (item) values (?) returning id", body.Item)
+	}, kv.Input(body))
+	return err
+})
+```
+
+```rust
+let orders = db.once::<i64>("orders").keep(Duration::from_hours(24)).open()?;
+
+let id = db.tx(|tx| {
+    tx.with(&orders).key(&key).input(&body).run(|| {
+        tx.scalar::<i64>(sql!("insert into orders (item) values (?) returning id", &body.item))
+    })
+})?;
+```
+
+The answer and the rows are both there after the commit, or neither is
+(contract KV-32). The function must write through the same transaction, `tx`.
+
+| What happens                                       | Result                                                            |
+|----------------------------------------------------|-------------------------------------------------------------------|
+| the process dies before the commit                 | no row and no answer: the next run does the work                  |
+| two transactions run the key at once               | the second waits for the writer, then gets the first one's answer |
+| a run outside a transaction meets this one         | it waits for the commit, then gets the answer                     |
+| a run outside is under way, and a transaction asks | the transaction gets `conflict`: that run may need its writer     |
+| the function throws                                | nothing is kept; the transaction rolls back unless you catch it   |
+| the answer is over 1 MiB                           | the run fails, because its rows would commit without it           |
+
+Outside a transaction, `db.once` behaves like `store.once`, with its answers
+in the database's file. An old answer of a handle opened with `fresh` is
+returned as it is inside a transaction, and no new one is made.
 
 ## A memo
 
@@ -228,11 +347,10 @@ let moved = books.reseal()?;
 ## What it does not promise
 
 `once` runs a key at most once while its answer is kept. It cannot make an
-effect happen exactly once: if the process dies after the charge and before
-the answer is kept, the next `run` charges again. Pass the same key to the
-payment provider too, so that its own deduplication covers that gap. A
-declined card that must not be charged again is an answer to keep, not an
-error to throw.
+effect outside the store happen exactly once: a process that dies between the
+charge and the kept answer charges again on the next `run`, unless the payment
+provider got the same key. A declined card that must not be charged again is an
+answer to keep, not an error to throw.
 
 ## Async Rust
 
@@ -294,7 +412,8 @@ If you drop the future of a run:
 | `fresh`                   | none unless set, and shorter than `keep`     |
 | `encrypted`               | off unless set                               |
 | the pause after a failure | a tenth of `fresh`, between 1 s and 1 minute |
-| a kept answer             | 1 MiB at most                                |
+| a kept answer             | 1 MiB at most, its input not counted         |
+| `input`                   | none unless given; only its digest is kept   |
 
 ## See also
 

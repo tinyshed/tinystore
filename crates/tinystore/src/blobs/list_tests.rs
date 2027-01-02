@@ -15,7 +15,7 @@ fn a_folder_is_whole_segments_never_a_prefix_of_text() {
     }
     let four = media.folder("users").folder(4);
     let page = four.list().page().unwrap();
-    assert_eq!(page.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.jpg"]);
+    assert_eq!(page.items.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.jpg"]);
     assert_eq!(four.usage().unwrap(), Usage { count: 1, size: 1, ..Usage::default() });
     four.clear().unwrap();
     assert_eq!(media.usage().unwrap().count, 2, "users/42 and users/420 stay");
@@ -30,7 +30,7 @@ fn a_prefix_is_text_within_the_folder() {
         photos.put(name, b"x").unwrap();
     }
     let page = photos.list().prefix("photos/1").page().unwrap();
-    assert_eq!(page.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["photos/1.jpg", "photos/10.jpg"]);
+    assert_eq!(page.items.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["photos/1.jpg", "photos/10.jpg"]);
 }
 
 #[test]
@@ -44,9 +44,9 @@ fn pages_walk_every_file_once_in_the_byte_order_of_their_paths() {
     let mut sorted = names.clone();
     sorted.sort();
     let first = docs.list().limit(10).page().unwrap();
-    assert_eq!(first.files.len(), 10);
+    assert_eq!(first.items.len(), 10);
     let second = docs.list().limit(10).after(first.next.clone().unwrap()).page().unwrap();
-    assert_eq!(second.files[0].path, sorted[10]);
+    assert_eq!(second.items[0].path, sorted[10]);
     let walked: Vec<String> = docs.all().map(|file| file.unwrap().path).collect();
     assert_eq!(walked, sorted);
     assert_eq!(docs.list().limit(1001).page().unwrap_err().kind(), crate::ErrorKind::Invalid);
@@ -84,7 +84,7 @@ fn a_clear_past_its_bound_hides_every_file_at_once_and_maintenance_removes_them(
     assert_eq!(docs.usage().unwrap().count, CLEAR_AT_ONCE as u64 + 1);
     docs.clear().unwrap();
     assert_eq!(docs.usage().unwrap().count, 0, "hidden at once");
-    assert!(docs.list().page().unwrap().files.is_empty());
+    assert!(docs.list().page().unwrap().items.is_empty());
     assert_eq!(docs.head("00007").unwrap(), None);
     docs.put("after", b"written after the clear").unwrap();
     assert_eq!(docs.usage().unwrap().count, 1, "a file written after a clear is a new file");

@@ -189,12 +189,12 @@ for (const way of ways) {
 			const user = media.folder('users', 42)
 
 			const page = await user.list({ prefix: 'photos/1' })
-			expect(page.files.map(file => file.path)).toEqual(['photos/1.jpg', 'photos/10.jpg'])
+			expect(page.items.map(file => file.path)).toEqual(['photos/1.jpg', 'photos/10.jpg'])
 			expect(page.next).toBeUndefined()
 			const first = await user.list({ limit: 1 })
-			expect(first.files.map(file => file.path)).toEqual(['photos/1.jpg'])
+			expect(first.items.map(file => file.path)).toEqual(['photos/1.jpg'])
 			const rest = await user.list({ after: first.next })
-			expect(rest.files.map(file => file.path)).toEqual(['photos/10.jpg'])
+			expect(rest.items.map(file => file.path)).toEqual(['photos/10.jpg'])
 			const all: string[] = []
 			for await (const file of media.all()) {
 				all.push(file.path)
@@ -415,7 +415,7 @@ for (const way of ways) {
 			expect(await files.head('a')).toBeUndefined()
 			await slot.put('s')
 			await slot.commit()
-			expect((await files.list()).files.map(file => file.path)).toEqual(['b', 'slot'])
+			expect((await files.list()).items.map(file => file.path)).toEqual(['b', 'slot'])
 		})
 
 		test('a whole read of a changed byte fails CorruptError before its end', async () => {

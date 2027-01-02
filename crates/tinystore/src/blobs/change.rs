@@ -6,9 +6,10 @@
 use rusqlite::{OptionalExtension, Params, params};
 
 use super::engine::{Blobs, rows_of};
-use super::filling::{END_CLAIM, END_CLAIMS_UNDER, TAKE_CLAIM};
+use super::filling::{FORGET_FAILURES, FORGET_FAILURES_UNDER};
 use super::info::{FileInfo, matches, meta_of};
 use super::paths::Folder;
+use crate::outcomes::Input;
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, ErrorKind, Result};
 
@@ -53,6 +54,8 @@ pub(crate) struct Version {
     pub(crate) meta: Option<String>,
     pub(crate) modified: i64,
     pub(crate) expires: Option<i64>,
+    /// What a getOrCreate made it from, when its call said so.
+    pub(crate) input: Option<Input>,
 }
 
 impl Version {
@@ -77,6 +80,7 @@ pub(crate) struct Current {
     pub(crate) content_type: String,
     pub(crate) expires: Option<i64>,
     pub(crate) meta: Option<String>,
+    pub(crate) input: Option<Vec<u8>>,
     hidden: bool,
 }
 
@@ -104,9 +108,9 @@ pub(crate) struct Condition {
     /// The ETag of the file the write may replace, and that file only.
     pub(crate) if_match: Option<String>,
     pub(crate) when_there: WhenThere,
-    /// The run of a getOrCreate the write lands, by its owner: it writes only
-    /// while that run's claim holds the path (BLOB-22).
-    pub(crate) fill: Option<i64>,
+    /// The run of a getOrCreate the write lands, by its number: it writes only
+    /// while that run holds the path (BLOB-22).
+    pub(crate) fill: Option<u64>,
 }
 
 /// Refuses a write that names an ETag the path's live file does not have.
@@ -133,7 +137,7 @@ impl Condition {
 }
 
 const SELECT_CURRENT: &str = concat!(
-    "select f.content, f.size, f.sha256, f.type, f.expires, f.meta, ",
+    "select f.content, f.size, f.sha256, f.type, f.expires, f.meta, f.input, ",
     hidden!(),
     " from _tinystore_blobs_files as f where f.set_id = ?1 and f.path = ?2"
 );
@@ -150,11 +154,12 @@ const LEAVES: &str = "insert into _tinystore_blobs_leaving (key, set_id, due)
 const INSERT_BODY: &str = "insert into _tinystore_blobs_bodies (id, bytes) values (?1, ?2)";
 const NAME_CONTENT: &str = "update _tinystore_blobs_contents set names = names + 1 where id = ?1 returning names";
 const UPSERT_FILE: &str =
-    "insert into _tinystore_blobs_files (set_id, path, revision, content, size, sha256, type, modified, expires, meta)
-    values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+    "insert into _tinystore_blobs_files (set_id, path, revision, content, size, sha256, type, modified, expires, meta,
+        input)
+    values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
     on conflict (set_id, path) do update set revision = excluded.revision, content = excluded.content,
         size = excluded.size, sha256 = excluded.sha256, type = excluded.type, modified = excluded.modified,
-        expires = excluded.expires, meta = excluded.meta, used = null, rank = null";
+        expires = excluded.expires, meta = excluded.meta, input = excluded.input, used = null, rank = null";
 const DELETE_FILE: &str = "delete from _tinystore_blobs_files where set_id = ?1 and path = ?2 returning content";
 const UNNAME_CONTENT: &str =
     "update _tinystore_blobs_contents set names = names - ?2 where id = ?1 returning names, inline, key, set_id";
@@ -189,7 +194,8 @@ impl<'t, 'c> Change<'t, 'c> {
                             content_type: row.get(3)?,
                             expires: row.get(4)?,
                             meta: row.get(5)?,
-                            hidden: row.get(6)?,
+                            input: row.get(6)?,
+                            hidden: row.get(7)?,
                         })
                     })
                     .optional()
@@ -201,16 +207,19 @@ impl<'t, 'c> Change<'t, 'c> {
     /// holds, and takes a name from the content it named; says whether it
     /// wrote.
     pub(crate) fn write(&mut self, set: i64, path: &str, version: &Version, condition: &Condition) -> Result<bool> {
-        if let Some(owner) = condition.fill
-            && !self.fence(set, path, owner)?
-        {
+        let key = (set, path.to_owned());
+        // a run that lost its path writes nothing, even where no file is
+        if condition.fill.is_some_and(|run| !self.blobs.fills.is_held_by(&key, run, self.now)) {
             return Ok(false);
         }
         let existing = self.current(set, path)?;
         if !condition.holds(existing.as_ref(), self.now)? {
             return Ok(false);
         }
-        self.end_claim(set, path)?;
+        self.forget_failures(set, path)?;
+        if condition.fill.is_none() {
+            self.blobs.fills.end(&key);
+        }
         let revision = self.blobs.next_revision(self.tx)?;
         self.name(&version.content)?;
         let content = &version.content;
@@ -226,7 +235,8 @@ impl<'t, 'c> Change<'t, 'c> {
                 version.content_type,
                 version.modified,
                 version.expires,
-                version.meta
+                version.meta,
+                version.input.as_ref().map(Input::bytes)
             ],
         )?;
         if let Some(existing) = existing {
@@ -266,7 +276,8 @@ impl<'t, 'c> Change<'t, 'c> {
     /// Deletes a path's row, whatever it holds, and takes a name from its
     /// content; says whether there was one.
     pub(crate) fn remove(&mut self, set: i64, path: &str) -> Result<bool> {
-        self.end_claim(set, path)?;
+        self.forget_failures(set, path)?;
+        self.blobs.fills.end(&(set, path.to_owned()));
         let content: Option<i64> = self
             .tx
             .prepare_cached(DELETE_FILE)
@@ -336,40 +347,18 @@ impl<'t, 'c> Change<'t, 'c> {
         self.blobs.next_revision(self.tx)
     }
 
-    /// Takes the claim of `owner` on the path, still leased, in the
-    /// transaction that writes its run's file; says whether it held it. A
-    /// run that lost its claim writes nothing, even onto an empty path.
-    fn fence(&self, set: i64, path: &str, owner: i64) -> Result<bool> {
-        let taken = self
-            .tx
-            .prepare_cached(TAKE_CLAIM)
-            .and_then(|mut take| take.execute(params![set, path, owner, self.now]))
-            .map_err(|error| sql_error("blobs: a run's claim", error))?;
-        Ok(taken == 1)
+    /// Forgets the failures a getOrCreate of the path keeps: a write or a
+    /// delete says that what it is made of changed.
+    fn forget_failures(&self, set: i64, path: &str) -> Result<()> {
+        self.execute(FORGET_FAILURES, params![set, path])
     }
 
-    /// Ends the claim on a path a write or a delete reaches: the run that
-    /// held it lands nothing, and the calls that waited for it look again.
-    /// A rollback after leaves them looking at a claim no run here holds,
-    /// which they take over.
-    fn end_claim(&self, set: i64, path: &str) -> Result<()> {
-        let ended = rows_of(self.tx, (END_CLAIM, "blobs: end a claim"), params![set, path], |row| row.get(0))?;
-        self.end_runs(ended);
+    /// Ends the runs on the paths a clear of `[from, to)` reaches, as a delete
+    /// of each does: what they make lands nowhere, and the calls that waited
+    /// look again. A rollback after it leaves them to run once more.
+    pub(crate) fn end_runs_under(&self, set: i64, from: &str, to: &str) -> Result<()> {
+        self.execute(FORGET_FAILURES_UNDER, params![set, from, to])?;
+        self.blobs.fills.end_each(|(of, path)| *of == set && (from..to).contains(&path.as_str()));
         Ok(())
-    }
-
-    /// Ends the claims on the paths a clear of `[from, to)` reaches, as a
-    /// delete of each does.
-    pub(crate) fn end_claims_under(&self, set: i64, from: &str, to: &str) -> Result<()> {
-        let query = (END_CLAIMS_UNDER, "blobs: end the claims under a folder");
-        let ended = rows_of(self.tx, query, params![set, from, to], |row| row.get(0))?;
-        self.end_runs(ended);
-        Ok(())
-    }
-
-    fn end_runs(&self, owners: Vec<i64>) {
-        for owner in owners {
-            self.blobs.fills.end(owner, None);
-        }
     }
 }

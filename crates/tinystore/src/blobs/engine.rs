@@ -21,15 +21,15 @@ use rusqlite::{OptionalExtension, params};
 use super::disk::{Disk, OBJECTS, UPLOADS};
 use super::ids::Ids;
 use super::scrub::Scrubbing;
-use crate::engine::{Claim, Copied, Copying, Engine, Host, Then, to_copy};
+use crate::engine::{AtTheMoment, Claim, Copied, Copying, Engine, Host, Then, to_copy};
 use crate::sqlite::{Config, File, Migration, Tx, own_work, sql_error};
 use crate::sync::lock;
-use crate::{Clock, Durability, Error, Memory, Result, Store, unix_millis};
+use crate::{Clock, Durability, Error, Memory, Result, Store, reasons, unix_millis};
 
 const SETTLE: &str = "update _tinystore_blobs_meta set value = ?1 where name = 'settled' and value < ?1";
 const RESERVE_IDS: &str = "update _tinystore_blobs_meta set value = value + ?1 where name = 'ids' returning value";
 const HAS_CONTENT: &str = "select 1 from _tinystore_blobs_contents where id = ?1";
-const MIGRATIONS: &[Migration] = &[
+pub(super) const MIGRATIONS: &[Migration] = &[
     Migration::of(1, "0001_schema.sql", include_str!("migrations/0001_schema.sql")),
     Migration::of(2, "0002_names.sql", include_str!("migrations/0002_names.sql")),
     Migration::of(3, "0003_directories.sql", include_str!("migrations/0003_directories.sql")),
@@ -37,6 +37,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::of(5, "0005_claims.sql", include_str!("migrations/0005_claims.sql")),
     Migration::of(6, "0006_holds.sql", include_str!("migrations/0006_holds.sql")),
     Migration::of(7, "0007_buckets.sql", include_str!("migrations/0007_buckets.sql")),
+    Migration::of(8, "0008_inputs.sql", include_str!("migrations/0008_inputs.sql")),
 ];
 /// A database's files, whose tables are made with blobs.db's names of its
 /// step 2: a step after it goes to both histories, the next of each, but for
@@ -48,6 +49,7 @@ const IN_A_DATABASE: &[Migration] = &[
     Migration::of(3, "0003_claims.sql", include_str!("migrations/0003_claims.sql")),
     Migration::of(4, "0004_holds.sql", include_str!("migrations/0004_holds.sql")),
     Migration::of(5, "0005_buckets.sql", include_str!("migrations/0005_buckets.sql")),
+    Migration::of(6, "0006_inputs.sql", include_str!("migrations/0006_inputs.sql")),
 ];
 /// A content id taken in a database's transaction, which a rollback gives
 /// back with every row the transaction wrote.
@@ -79,9 +81,9 @@ pub(crate) struct Blobs {
     /// What each set's ceiling evicted since the store opened.
     pub(crate) evictions: Arc<super::cache::Evictions>,
     /// The runs of getOrCreate under way in this process, and who waits for each.
-    pub(crate) fills: super::filling::Fills,
-    /// The store, for the writes a copy passes to its home.
-    #[cfg(feature = "replication")]
+    pub(crate) fills: Arc<super::filling::Fills>,
+    /// The store, whose threads make a file in the background, and through
+    /// which a copy passes its writes home.
     store: crate::store::WeakStore,
     /// The buckets this process has the keys of, by the set that keeps its
     /// bytes in each.
@@ -95,7 +97,8 @@ pub(crate) struct Blobs {
     /// this keeps none open.
     #[cfg(any(feature = "async", feature = "s3"))]
     pub(crate) pool: Arc<crate::pool::Pool>,
-    _claim: Option<Claim>,
+    /// Its folder's, given back as it closes.
+    claim: Mutex<Option<Claim>>,
 }
 
 /// The files of `objects/` that the copy of blobs.db in `store_dir` names
@@ -172,12 +175,18 @@ pub(crate) struct Kept {
     pub(crate) folder: String,
     /// The database that lends its file, as an error names it: `sql app`.
     pub(crate) lent_by: Option<String>,
+    /// Whether that database is a fork: the objects its rows name in a bucket
+    /// are those of the database it was copied from, and it deletes none.
+    #[cfg_attr(not(feature = "s3"), expect(dead_code, reason = "only a bucket's worker reads it"))]
+    pub(crate) forked: bool,
 }
 
 impl Engine for Blobs {
     /// Writes the uses reads asked for, then closes blobs.db; a database's
     /// file is the database's to close.
     fn close(&self) -> Result<()> {
+        // a fork's folder is another's once it is dropped, whoever holds this still
+        drop(lock(&self.claim).take());
         if !self.file.is_copy()
             && let Err(error) = self.flush_uses()
         {
@@ -201,19 +210,22 @@ impl Engine for Blobs {
         if crate::engine::is_local(&self.kept.file) {
             return Ok(Copying::default());
         }
-        let mut copying = match self.kept.lent_by {
+        let copying = match self.kept.lent_by {
             None => to_copy(&self.file, &self.kept.file, "blobs")?,
             Some(_) => Copying::default(),
         };
-        copying.at_the_moment = Some(Box::new(move || {
+        Ok(Copying { at_the_moment: self.beside_its_file(), ..copying })
+    }
+
+    fn beside_its_file(&self) -> Option<AtTheMoment<'_>> {
+        Some(Box::new(move || {
             let paused = self.disk.pause_removals();
             let then: Then<'_> = Box::new(move |into| {
                 let _paused = paused;
                 self.link_named(into)
             });
             then
-        }));
-        Ok(copying)
+        }))
     }
 
     /// A set's name and id are its home's, read again on a copy once its
@@ -287,8 +299,7 @@ impl Opening<'_> {
             scans: super::directory::Scans::default(),
             uses: super::uses::Uses::default(),
             evictions: Arc::default(),
-            fills: super::filling::Fills::default(),
-            #[cfg(feature = "replication")]
+            fills: super::filling::Fills::new(crate::outcomes::only_the_same),
             store: store.downgrade(),
             #[cfg(feature = "s3")]
             buckets: Mutex::new(HashMap::new()),
@@ -296,7 +307,7 @@ impl Opening<'_> {
             leaving: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(feature = "async", feature = "s3"))]
             pool: self.pool,
-            _claim: self.claim,
+            claim: Mutex::new(self.claim),
         });
         // What a process that died left, and the maintenance after it, are a
         // copy's home's to clear: each turn asks, since a file's home may
@@ -312,7 +323,7 @@ impl Opening<'_> {
         })?;
         let weak = Arc::downgrade(&blobs);
         store.every(&format!("{tasks}: maintenance"), MAINTENANCE, move || {
-            weak.upgrade().filter(|blobs| !blobs.file.is_copy()).map_or(Ok(()), |blobs| {
+            weak.upgrade().filter(|blobs| blobs.file.takes_upkeep()).map_or(Ok(()), |blobs| {
                 // a burst of reads otherwise keeps its readers open for good
                 blobs.file.sweep();
                 #[cfg(feature = "s3")]
@@ -321,8 +332,11 @@ impl Opening<'_> {
             })
         })?;
         let weak = Arc::downgrade(&blobs);
-        store.every(&format!("{tasks}: claims"), super::filling::RENEW_EVERY, move || {
-            weak.upgrade().filter(|blobs| !blobs.file.is_copy()).map_or(Ok(()), |blobs| blobs.renew_claims())
+        store.every(&format!("{tasks}: runs"), super::filling::ENDED_EVERY, move || {
+            if let Some(blobs) = weak.upgrade() {
+                blobs.fills.end_over(blobs.now());
+            }
+            Ok(())
         })?;
         Ok(blobs)
     }
@@ -357,7 +371,7 @@ impl Blobs {
             let claim = store.claim(DIR)?;
             let config = Config::committing(store.durability());
             let file = Arc::new(store.open_file(&format!("{DIR}/{FILE}"), config)?);
-            let kept = Kept { file: format!("{DIR}/{FILE}"), folder: DIR.to_owned(), lent_by: None };
+            let kept = Kept { file: format!("{DIR}/{FILE}"), folder: DIR.to_owned(), lent_by: None, forked: false };
             let (dir, claim) = (claim.path().to_owned(), Some(claim));
             #[cfg(any(feature = "async", feature = "s3"))]
             let opening = Opening { store, file, kept, dir, claim, migrations: MIGRATIONS, pool };
@@ -390,7 +404,8 @@ impl Blobs {
             // a copy writes nothing in the folder, which the database's own claims
             let claim = if shared.file().is_copy() { None } else { Some(store.claim(&folder)?) };
             let dir = store.dir().join(&folder);
-            let kept = Kept { file: file_name, folder, lent_by: Some(shared.owner().to_owned()) };
+            let (lent_by, forked) = (Some(shared.owner().to_owned()), shared.is_forked());
+            let kept = Kept { file: file_name, folder, lent_by, forked };
             let file = Arc::clone(shared.file());
             #[cfg(any(feature = "async", feature = "s3"))]
             let opening = Opening {
@@ -409,9 +424,8 @@ impl Blobs {
     }
 
     /// The store blobs opened in, while it is open.
-    #[cfg(feature = "replication")]
     pub(crate) fn store(&self) -> Result<Store> {
-        self.store.upgrade().ok_or_else(|| Error::closed("the store"))
+        self.store.upgrade().ok_or_else(|| reasons::STORE_CLOSED.error("the store"))
     }
 
     /// The file as an error names it: `blobs.db`, or `sql app`.
@@ -461,7 +475,6 @@ impl Blobs {
         for fan in Disk::fan(settled + 1)..=last {
             self.remove_unnamed_in(fan, settled)?;
         }
-        self.forget_claims()?;
         self.settle()
     }
 

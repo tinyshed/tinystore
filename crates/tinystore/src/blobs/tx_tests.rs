@@ -235,7 +235,8 @@ fn a_folder_is_listed_and_cleared_inside_a_transaction_as_the_transaction_left_i
     let f = fixture();
     let db = f.app();
     let packs = db.files("packs").open().unwrap();
-    let paths = |page: crate::blobs::Page| page.files.into_iter().map(|file| file.path).collect::<Vec<_>>();
+    let paths =
+        |page: crate::Page<crate::blobs::FileInfo>| page.items.into_iter().map(|file| file.path).collect::<Vec<_>>();
     db.tx(|tx| -> Result<()> {
         let packs = tx.with(&packs);
         packs.put("brands/icons/youtube.svg", b"<svg/>")?;
@@ -294,7 +295,7 @@ fn a_databases_files_live_in_its_file_and_the_folder_beside_it() {
     packages.key("stripe-1.0.0.js").content_type("text/javascript").put(bytes(PACKAGE)).unwrap();
     assert!(!f.dir.path().join("blobs").exists(), "no blobs.db");
     let listed = packages.list().page().unwrap();
-    assert_eq!(listed.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["stripe-1.0.0.js"]);
+    assert_eq!(listed.items.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["stripe-1.0.0.js"]);
     let tables: i64 =
         db.scalar(sql!("select count(*) from sqlite_schema where name like '_tinystore_blobs_%'")).unwrap();
     assert!(tables > 0, "its tables beside the database's own");

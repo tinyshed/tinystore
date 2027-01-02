@@ -85,7 +85,6 @@ fn a_miss_runs_the_function_and_writes_its_file_which_the_next_call_reads() {
     assert_eq!(again.info(), page.info());
     assert_eq!(text(again), "%PDF-1.7");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the second call read the file");
-    assert_eq!(f.rows("filling"), 0, "a run that landed leaves no claim");
     assert_eq!(f.blobs().fills.under_way(), (0, 0));
 
     pages.put("there.txt", b"put").unwrap();
@@ -139,17 +138,17 @@ fn concurrent_calls_of_one_path_run_the_function_once_and_all_get_its_file() {
 
 // contract: BLOB-22
 #[test]
-fn a_run_whose_lease_ended_lands_nothing_and_its_callers_wait_for_the_run_that_holds_the_path() {
+fn a_run_past_its_timeout_lands_nothing_and_its_callers_wait_for_the_run_that_holds_the_path() {
     let f = fixture();
     let files = f.files("pages");
     let (go, stale) = {
-        // a claim renewed for no time: its lease ends 30 s on, whatever renews
+        // a run that holds its path for a second alone
         let (started, has_started) = mpsc::channel();
         let (go, wait_for_go) = mpsc::channel::<()>();
         let files = files.clone();
         let run = thread::spawn(move || {
             let mut wait_for_go = Some(wait_for_go);
-            let call = files.key("a.pdf").timeout(Duration::ZERO);
+            let call = files.key("a.pdf").timeout(Duration::from_secs(1));
             call.get_or_create(|| {
                 let _ = started.send(());
                 if let Some(go) = wait_for_go.take() {
@@ -164,8 +163,7 @@ fn a_run_whose_lease_ended_lands_nothing_and_its_callers_wait_for_the_run_that_h
     };
     let joined = waiting_call(&f, "a.pdf", "the joined call's");
     until_under_way(&f, 1, 1);
-    f.blobs().renew_claims().unwrap();
-    f.clock.advance(LEASE);
+    f.clock.advance(Duration::from_secs(1));
     let (go_b, b) = held_run(&f, "a.pdf", "current");
     until_under_way(&f, 1, 1);
     go.send(()).unwrap();
@@ -191,7 +189,6 @@ fn a_put_during_a_run_wins_and_every_call_of_the_run_gets_the_put_file() {
     go.send(()).unwrap();
     assert_eq!(run.join().unwrap().unwrap(), "put", "the run's result was dropped");
     assert_eq!(text(files.get("a.pdf").unwrap().unwrap()), "put");
-    assert_eq!(f.rows("filling"), 0);
 }
 
 // contract: BLOB-22
@@ -271,7 +268,7 @@ fn a_failure_answers_every_call_that_waited_and_the_next_call_runs_again() {
         let error = call.join().unwrap().unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Conflict, "{error}");
         assert!(error.to_string().contains("the document does not parse"), "{error}");
-        assert!(error.to_string().contains("files pages: \"bad.pdf\""), "{error}");
+        assert!(error.to_string().starts_with("files pages: \"bad.pdf\": "), "{error}");
     }
     let again = files.key("bad.pdf").get_or_create(|| Ok::<_, Error>("parsed")).unwrap();
     assert_eq!(text(again), "parsed", "the next call ran it again");
@@ -316,71 +313,22 @@ fn a_store_error_of_the_function_or_of_its_write_is_every_waiting_call_s_as_it_i
 }
 
 #[test]
-fn a_claim_is_renewed_while_its_function_runs_up_to_its_timeout() {
+fn a_run_holds_its_path_up_to_its_timeout_and_no_longer() {
     let f = fixture();
     let (go, run) = held_run(&f, "a.pdf", "slow");
-    for _ in 0..4 {
-        f.clock.advance(RENEW_EVERY);
-        f.blobs().renew_claims().unwrap();
-    }
-    // 40 s on: past one lease, held by its renewals
+    f.clock.advance(TIMEOUT - Duration::from_millis(1));
     let joined = waiting_call(&f, "a.pdf", "never");
     until_under_way(&f, 1, 1);
     go.send(()).unwrap();
     assert_eq!(run.join().unwrap().unwrap(), "slow");
     assert_eq!(joined.join().unwrap().unwrap(), "slow");
 
-    let files = f.files("pages");
-    let (started, has_started) = mpsc::channel();
-    let (go, wait_for_go) = mpsc::channel::<()>();
-    let hung = thread::spawn(move || {
-        let mut wait_for_go = Some(wait_for_go);
-        files.key("b.pdf").timeout(Duration::from_secs(15)).get_or_create(|| {
-            let _ = started.send(());
-            if let Some(go) = wait_for_go.take() {
-                let _ = go.recv();
-            }
-            Ok::<_, Error>("hung")
-        })
-    });
-    has_started.recv().unwrap();
-    f.clock.advance(Duration::from_secs(20));
-    f.blobs().renew_claims().unwrap();
-    f.clock.advance(Duration::from_secs(20));
-    f.blobs().renew_claims().unwrap();
-    assert_eq!(f.rows("filling"), 0, "a lease that ended goes");
+    let (go, hung) = held_run(&f, "b.pdf", "hung");
+    f.clock.advance(TIMEOUT);
     let next = f.files("pages").key("b.pdf").get_or_create(|| Ok::<_, Error>("next")).unwrap();
-    assert_eq!(text(next), "next", "past its timeout the claim lapsed, and the next call ran its own");
+    assert_eq!(text(next), "next", "past its timeout the path is free, and the next call ran its own");
     go.send(()).unwrap();
-    assert_eq!(text(hung.join().unwrap().unwrap()), "next", "only the run holding the claim landed");
-}
-
-#[test]
-fn a_claim_a_process_that_died_left_is_taken_over_and_an_open_forgets_every_claim() {
-    let f = fixture();
-    let files = f.files("pages");
-    let set = files.set;
-    let now = f.blobs().now();
-    let left = move |tx: &Tx<'_>| {
-        tx.execute(UPSERT_CLAIM, params![set, "a.pdf", 42_i64, now + 30_000])
-            .map(drop)
-            .map_err(|error| sql_error("", error))
-    };
-    f.blobs().file.write(0, left).unwrap();
-    let page = files.key("a.pdf").get_or_create(|| Ok::<_, Error>("taken over")).unwrap();
-    assert_eq!(text(page), "taken over", "no run of this process held it");
-
-    f.blobs()
-        .file
-        .write(0, move |tx: &Tx<'_>| {
-            tx.execute(UPSERT_CLAIM, params![set, "b.pdf", 42_i64, now + 30_000])
-                .map(drop)
-                .map_err(|error| sql_error("", error))
-        })
-        .unwrap();
-    assert_eq!(f.rows("filling"), 1);
-    let f = f.reopen();
-    assert_eq!(f.rows("filling"), 0, "the open forgot what a process that died left");
+    assert_eq!(hung.join().unwrap().unwrap(), "next", "only the run that holds the path lands");
 }
 
 #[test]

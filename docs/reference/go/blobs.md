@@ -18,6 +18,22 @@ func After(next string) after
 
 After starts a page after the page before's Next.
 
+## Backoff
+
+```go
+func Backoff(d time.Duration) backoff
+```
+
+Backoff is how long after a failed GetOrCreate its input is not built again: until then each call with it fails with the kept error and runs nothing, after a restart too. The next call runs its own function unless it is given.
+
+## Concurrency
+
+```go
+func Concurrency(n int) concurrency
+```
+
+Concurrency is how many of the set's builds, the functions its GetOrCreates run, run at once for this handle's calls, every program's counted: one past it waits for its turn.
+
 ## ContentType
 
 ```go
@@ -82,6 +98,14 @@ func Ignore(patterns ...string) ignore
 
 Ignore is names a scan passes over, a file's or a folder's, \* for any run of a name's characters: a folder passed over is not entered.
 
+## Input
+
+```go
+func Input(value any) input
+```
+
+Input is what a GetOrCreate makes its file from: its source, its style, the version of the code that makes it. A digest of its JSON is kept beside the file, and a call with another input makes the file again, as it does over one put by hand or made without an input. The order of a map's keys does not matter, and a \[]byte is the list of its numbers.
+
 ## Limit
 
 ```go
@@ -114,6 +138,14 @@ func MaxSize(bytes int64) maxSize
 
 MaxSize is the most the set's files hold together, in bytes, kept in the set: a write past it removes the files used least recently, and an open with another is tinystore.ErrConflict. SetMaxSize changes it.
 
+## MaxWaiting
+
+```go
+func MaxWaiting(n int) maxWaiting
+```
+
+MaxWaiting is how many builds past Concurrency wait for their turn, not how many callers of one file: those join its build. A GetOrCreate that needs one more build is tinystore.ErrLimit at once. Any number unless said.
+
 ## Meta
 
 ```go
@@ -138,6 +170,14 @@ func S3(bucket Bucket) s3
 
 S3 keeps the files' bytes in a bucket, their rows in the store as ever. A set that holds files on the store's disk takes no bucket, and one of another is tinystore.ErrConflict.
 
+## ServeStale
+
+```go
+func ServeStale() serveStale
+```
+
+ServeStale has a GetOrCreate give a file made from another input at once, its Stale true, while one call's function makes the new one in the background, on a context that the caller's cancel does not reach. It needs an Input.
+
 ## Size
 
 ```go
@@ -160,7 +200,7 @@ TTL is how long a file lives from its write: every file's, or one write's own.
 func Timeout(d time.Duration) timeout
 ```
 
-Timeout is how long a GetOrCreate's claim of its path is renewed while its function runs: 10 minutes unless said. A function still running then loses the claim within 30 s, and another call may run its own.
+Timeout is how long a GetOrCreate holds its path while its function runs: 10 minutes unless said. A function still running then has lost the path, and another call may run its own.
 
 ## WhenFull
 
@@ -170,12 +210,35 @@ func WhenFull(f Full) whenFull
 
 WhenFull is what a write past MaxSize does, kept with the ceiling: Evict, or Refuse.
 
+## Addressing
+
+```go
+type Addressing string
+```
+
+Addressing is where a request names its bucket. The bucket is the same either way, so a set may change it from one open to the next.
+
+### PathAddressing
+
+```go
+const (
+	// PathAddressing names it in the path, https://host/bucket/key: the default.
+	PathAddressing Addressing = "path"
+	// VirtualAddressing names it in the host, https://bucket.host/key, which
+	// some services ask for before a browser may use a link.
+	VirtualAddressing Addressing = "virtual"
+)
+```
+
 ## Bucket
 
 ```go
 type Bucket struct {
-	// Endpoint is the service's address, https://s3.eu-west-1.amazonaws.com.
+	// Endpoint is the service's address without the bucket in it,
+	// https://s3.eu-west-1.amazonaws.com.
 	Endpoint string
+	// Addressing is where requests and links name the bucket, PathAddressing when "".
+	Addressing Addressing
 	// Region is the one requests are signed for, us-east-1 when "".
 	Region string
 	Name   string
@@ -324,26 +387,26 @@ Get is the file at path as a scan listed it and as the disk holds it now, and wh
 ### Directory.Head
 
 ```go
-func (d *Directory) Head(ctx context.Context, path string) (FileInfo, bool, error)
+func (l *Directory) Head(ctx context.Context, path string) (FileInfo, bool, error)
 ```
 
-Head is what the last scan wrote down of the file at path, and whether it listed one; it reads no disk.
+Head is what the file at path carries and none of its bytes, and whether there is one; of a directory, as the last scan wrote it down, and no disk is read.
 
 ### Directory.List
 
 ```go
-func (d *Directory) List(ctx context.Context, opts ...ListOption) (Page, error)
+func (l *Directory) List(ctx context.Context, opts ...ListOption) (tinystore.Page[FileInfo], error)
 ```
 
-List is a page of the folder's files in the byte order of their paths, as the last scan wrote them.
+List is a page of the files in the folder and in the folders in it, in the byte order of their paths; of a directory, as the last scan wrote them down.
 
 ### Directory.Name
 
 ```go
-func (d *Directory) Name() string
+func (l *Directory) Name() string
 ```
 
-Name is the directory's name.
+Name is the set's name, or the directory's.
 
 ### Directory.Scan
 
@@ -405,12 +468,10 @@ FileInfo is what a file carries: what serving it needs.
 ## Files
 
 ```go
-type Files struct {
-	// contains filtered or unexported fields
-}
+type Files struct{ TxFiles }
 ```
 
-Files is a named set of files by path, or a folder of it, whose calls are the folder's: a path in a folder is the folder's segments and then its own. Inside a database's transaction, from In, its writes go through it.
+Files is a named set of files by path, or a folder of it, whose calls are the folder's: a path in a folder is the folder's segments and then its own. What it can do inside a transaction too is TxFiles's.
 
 ### OpenFiles
 
@@ -508,20 +569,23 @@ GetOrCreate is the file at path, or, on a miss, the one fn makes, written with t
 		return blobs.Fill{Data: pdf, ContentType: "application/pdf"}, err
 	})
 
-While one call runs fn, every other GetOrCreate of the path, in this process or another of the store's clients, waits for it and gets the file it wrote. The call claims the path for 30 s and the store renews the claim while fn runs, up to its Timeout; what fn gives lands only while the claim still holds the path and no file is there. A Put of the path meanwhile wins, and the calls get the put's file; a Delete ends the claim, what fn gave is dropped, and one of the calls runs it again, so fn may run more than once. An error of fn is the caller's own and the answer of every call that waited for it, a store error of its kind and any other Conflict with its text; the next call runs fn again. A connection lost while fn runs loses the claim, and the call asks again on the next connection.
+	pdf, err := pdfs.GetOrCreate(ctx, "book/42.pdf", build,
+		blobs.Input([]any{pages, style, 30}), blobs.ServeStale(), blobs.Backoff(10*time.Minute))
+
+While one call runs fn, every other GetOrCreate of the path, in this process or another of the store's clients, waits for it and gets the file it wrote. The call holds the path while fn runs, up to its Timeout; what fn gives lands only while it still does. A Put of the path meanwhile wins, and the calls get the put's file, unless they have an Input, which it is not known to be made from; a Delete drops what fn gave, and one of the calls runs it again, so fn may run more than once. An error of fn is the caller's own and the answer of every call that waited for it, a store error of its kind and any other Conflict with its text; the next call runs fn again, unless Backoff keeps the failure. A connection lost while fn runs loses the path, and the call asks again on the next connection.
 
 ### Files.Head
 
 ```go
-func (f *Files) Head(ctx context.Context, path string) (FileInfo, bool, error)
+func (l *Files) Head(ctx context.Context, path string) (FileInfo, bool, error)
 ```
 
-Head is what the file at path carries and none of its bytes, and whether there is one.
+Head is what the file at path carries and none of its bytes, and whether there is one; of a directory, as the last scan wrote it down, and no disk is read.
 
 ### Files.In
 
 ```go
-func (f *Files) In(tx tinystore.InTx) *Files
+func (f *Files) In(tx tinystore.InTx) *TxFiles
 ```
 
 In is the files inside a database's transaction: their writes, Put, Create, Delete, Copy, Rename, Clear and Reserve, commit with its rows, and Head and List see what it wrote. Files kept elsewhere are refused at their first call.
@@ -539,18 +603,18 @@ Link is an address that reads the file straight from the set's bucket until its 
 ### Files.List
 
 ```go
-func (f *Files) List(ctx context.Context, opts ...ListOption) (Page, error)
+func (l *Files) List(ctx context.Context, opts ...ListOption) (tinystore.Page[FileInfo], error)
 ```
 
-List is a page of the files in the folder and in the folders in it, in the byte order of their paths.
+List is a page of the files in the folder and in the folders in it, in the byte order of their paths; of a directory, as the last scan wrote them down.
 
 ### Files.Name
 
 ```go
-func (f *Files) Name() string
+func (l *Files) Name() string
 ```
 
-Name is the set's name.
+Name is the set's name, or the directory's.
 
 ### Files.Put
 
@@ -640,6 +704,12 @@ type Fill struct {
 	Path        string
 	ContentType string
 	Meta        map[string]string
+	// NoCache gives the file to this call and to those that waited for it, and
+	// writes it nowhere: an older file at the path stays, and the next call
+	// runs its function again. For a stand-in made while what makes the real
+	// one is down. It travels whole, so it is held in memory here and in the
+	// store.
+	NoCache bool
 }
 ```
 
@@ -704,17 +774,6 @@ type Option interface {
 
 Option is how files open.
 
-## Page
-
-```go
-type Page struct {
-	Files []FileInfo
-	Next  string
-}
-```
-
-Page is a page of a folder's files in the byte order of their paths, and where the next starts: "" on the last.
-
 ## Scan
 
 ```go
@@ -740,6 +799,7 @@ type Slot struct {
 	Meta        map[string]string
 	// Expires is when its hold runs out.
 	Expires time.Time
+	TxSlot
 	// contains filtered or unexported fields
 }
 ```
@@ -768,7 +828,7 @@ Check says whether the slot's bytes are there: those sent to its Link land in it
 func (s *Slot) Commit(ctx context.Context) (FileInfo, error)
 ```
 
-Commit makes the bytes put the file, replacing what the path held. It never fails for room, which was held; without bytes it is tinystore.ErrInvalid and the slot stays.
+Commit makes the bytes put the file, replacing what the path held. It never fails for room, which was held; without bytes it is tinystore.ErrInvalid and the slot stays. Inside a transaction the file is there once it commits.
 
 ### Slot.In
 
@@ -815,6 +875,9 @@ Upload begins the file's bytes a piece at a time: they land in the slot at the u
 ```go
 type StoredFile struct {
 	FileInfo
+	// Stale says that a GetOrCreate with ServeStale gave it while the file of
+	// its Input is to be made; false from any other call.
+	Stale bool
 	// contains filtered or unexported fields
 }
 ```
@@ -871,6 +934,116 @@ type Trim struct {
 
 Trim is what a trim removed: its files, and their sizes as Usage counts them.
 
+## TxFiles
+
+```go
+type TxFiles struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxFiles is what a set of files can do inside a transaction of its database too, from In: a file's bytes go whole there, and are read after its commit. Every Files has them.
+
+### TxFiles.All
+
+```go
+func (f *TxFiles) All(ctx context.Context, opts ...ListOption) iter.Seq2[FileInfo, error]
+```
+
+All is every file of the folder, a page at a time, holding nothing between pages.
+
+### TxFiles.Clear
+
+```go
+func (f *TxFiles) Clear(ctx context.Context) error
+```
+
+Clear removes the folder's every file, slot and folder in it, at once for every reader.
+
+### TxFiles.Copy
+
+```go
+func (f *TxFiles) Copy(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error)
+```
+
+Copy is a copy at to that shares the bytes, which are not copied. A file at to is a conflict unless IfMatch names the version to replace.
+
+### TxFiles.Create
+
+```go
+func (f *TxFiles) Create(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (bool, error)
+```
+
+Create writes the file only where the path holds none, and says whether it did.
+
+### TxFiles.Delete
+
+```go
+func (f *TxFiles) Delete(ctx context.Context, path string, opts ...MatchOption) error
+```
+
+Delete deletes the file, or with IfMatch only that version of it; no file there is not an error.
+
+### TxFiles.Folder
+
+```go
+func (f *TxFiles) Folder(segments ...any) *TxFiles
+```
+
+Folder is the folder of these segments, one each: Folder("users", 42) is users/42, never users/420.
+
+### TxFiles.Head
+
+```go
+func (l *TxFiles) Head(ctx context.Context, path string) (FileInfo, bool, error)
+```
+
+Head is what the file at path carries and none of its bytes, and whether there is one; of a directory, as the last scan wrote it down, and no disk is read.
+
+### TxFiles.List
+
+```go
+func (l *TxFiles) List(ctx context.Context, opts ...ListOption) (tinystore.Page[FileInfo], error)
+```
+
+List is a page of the files in the folder and in the folders in it, in the byte order of their paths; of a directory, as the last scan wrote them down.
+
+### TxFiles.Name
+
+```go
+func (l *TxFiles) Name() string
+```
+
+Name is the set's name, or the directory's.
+
+### TxFiles.Put
+
+```go
+func (f *TxFiles) Put(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (FileInfo, error)
+```
+
+Put writes the file whole and replaces whatever the path held. It returns once the file is on disk as the store's durability says; nobody sees half of it, while it is written or after a crash.
+
+### TxFiles.Rename
+
+```go
+func (f *TxFiles) Rename(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error)
+```
+
+Rename is the file moved to to in one write. A file there is a conflict unless IfMatch names the version to replace, and none at from NotFound.
+
+### TxFiles.Reserve
+
+```go
+func (f *TxFiles) Reserve(ctx context.Context, path string, size int64, hold time.Duration, opts ...WriteOption) (*Slot, error)
+```
+
+Reserve holds the place of a file of size bytes, for as long as hold, before a byte of it comes: its size counts toward MaxSize and MaxFolderSize at once, its bytes land in the slot, and the slot's Commit makes them the file, with the ContentType, the Meta and the TTL given here, the TTL counted from the commit. One past a ceiling is tinystore.ErrLimit, and a path that holds a slot already tinystore.ErrConflict.
+
+	slot, err := files.Reserve(ctx, "report.pdf", size, 15*time.Minute, blobs.ContentType("application/pdf"))
+	_, err = slot.Put(ctx, r.Body) // no reader sees it yet
+	info, err := slot.Commit(ctx)
+
 ## TxSlot
 
 ```go
@@ -879,7 +1052,7 @@ type TxSlot struct {
 }
 ```
 
-TxSlot is a slot inside a database's transaction, from In.
+TxSlot is what a slot can do inside a transaction of its database too, from In. Every Slot has its Commit and its Cancel.
 
 ### TxSlot.Cancel
 
@@ -887,7 +1060,7 @@ TxSlot is a slot inside a database's transaction, from In.
 func (s *TxSlot) Cancel(ctx context.Context) error
 ```
 
-Cancel gives the place back, once the transaction commits.
+Cancel gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ### TxSlot.Commit
 
@@ -895,7 +1068,7 @@ Cancel gives the place back, once the transaction commits.
 func (s *TxSlot) Commit(ctx context.Context) (FileInfo, error)
 ```
 
-Commit makes the bytes put the file, once the transaction commits.
+Commit makes the bytes put the file, replacing what the path held. It never fails for room, which was held; without bytes it is tinystore.ErrInvalid and the slot stays. Inside a transaction the file is there once it commits.
 
 ## Upload
 

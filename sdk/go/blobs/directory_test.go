@@ -87,7 +87,7 @@ func TestAScanListsTheFolderItsChangesFollowACursorAndAReadComesFromTheDisk(t *t
 			t.Fatalf("read %q", got)
 		}
 		page := ways.Must(films.Folder("Dune (2021)").List(ctx))
-		if len(page.Files) != 1 || page.Files[0].Path != "Dune.mkv" {
+		if len(page.Items) != 1 || page.Items[0].Path != "Dune.mkv" {
 			t.Fatalf("list %+v", page)
 		}
 

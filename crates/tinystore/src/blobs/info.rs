@@ -38,14 +38,6 @@ pub struct Usage {
     pub evictions: u64,
 }
 
-/// A page of a folder's files, in the byte order of their paths, and where
-/// the next page starts when one follows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Page {
-    pub files: Vec<FileInfo>,
-    pub next: Option<String>,
-}
-
 /// The type a file without one is written with.
 pub(crate) const OCTETS: &str = "application/octet-stream";
 

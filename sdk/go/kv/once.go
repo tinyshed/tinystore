@@ -9,6 +9,13 @@ import (
 	"tinyshed.org/tinystore/internal/wire"
 )
 
+// TxOnce is what once's answers can do inside a transaction of their database
+// too, from In. Every Once has its Get and its Delete, and a Run of its own.
+type TxOnce[T any] struct {
+	parts
+	values core.Values[T]
+}
+
 // Once runs a function once a key and keeps its answer: a request sent twice
 // is answered as the first was rather than done twice. The core lets one run
 // of a key go at a time, every client of the store included: it answers the
@@ -17,12 +24,11 @@ import (
 // core may hand this client the build of the next one, which runs in the
 // background.
 type Once[T any] struct {
-	parts
+	TxOnce[T]
 	// aged opens the handle that Fetch asks through, which reads each
 	// answer's age: Run without Fresh opens as an older client did, and so
 	// still reaches an older server.
-	aged   *core.Opener
-	values core.Values[T]
+	aged *core.Opener
 }
 
 // Fetched is an answer with how old it is: Stale once it is older than the
@@ -33,11 +39,14 @@ type Fetched[T any] struct {
 	Stale bool
 }
 
-// OpenOnce opens answers of type T kept once a key, a day unless Keep says.
+// OpenOnce opens answers of type T kept once a key, a day unless Keep says: in
+// the store's kv.db, or in a database's file, where In takes them into its
+// transaction.
 //
 //	charges, err := kv.OpenOnce[Receipt](store, "charges", kv.Keep(24*time.Hour))
 //	books, err := kv.OpenOnce[GradeBook](store, "cabinet-books", kv.Fresh(10*time.Minute), kv.Keep(12*time.Hour))
 //	grades, err := kv.OpenOnce[GradeBook](store, "grade-books", kv.Encrypted())
+//	orders, err := kv.OpenOnce[int64](db, "orders") // commits with db's rows, by In
 func OpenOnce[T any](home tinystore.Home, name string, opts ...OnceOption) (*Once[T], error) {
 	var o onceOptions
 	for _, opt := range opts {
@@ -54,29 +63,56 @@ func OpenOnce[T any](home tinystore.Home, name string, opts ...OnceOption) (*Onc
 	if err != nil {
 		return nil, err
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	// Only this client, which reads Refresh, sends Fresh: the core hands a
 	// build in the background only to a handle opened with it, so an older
 	// client never reads one as a run of its own.
-	aged := &core.Opener{Method: wire.MethodKvOnceOpen, Body: wire.Encode(&wire.KvOnceOpen{Name: name, Keep: keepMs, Fresh: freshMs, Aged: true, Encrypted: o.encrypted})}
+	opener := func(aged bool) *core.Opener {
+		return of.Opener(wire.MethodKvOnceOpen, func(database *uint64) []byte {
+			return wire.Encode(&wire.KvOnceOpen{
+				Name: name, Keep: keepMs, Fresh: freshMs, Aged: aged, Encrypted: o.encrypted, Database: database,
+			})
+		})
+	}
+	aged := opener(true)
 	plain := aged
 	if freshMs == nil {
-		plain = &core.Opener{Method: wire.MethodKvOnceOpen, Body: wire.Encode(&wire.KvOnceOpen{Name: name, Keep: keepMs, Encrypted: o.encrypted})}
+		plain = opener(false)
 	}
-	opened := parts{store: of.Store, name: name, opener: plain, via: core.ViaLink{Link: of.Store.Link}}
-	return &Once[T]{opened, aged, core.JSONValues[T]()}, nil
+	opened := parts{store: of.Store, name: name, opener: plain, home: of.Database, via: of.Via()}
+	return &Once[T]{TxOnce[T]{opened, core.JSONValues[T]()}, aged}, nil
 }
 
 // Under is the answers of a branch, each key apart from the same key elsewhere.
-func (o *Once[T]) Under(owners ...any) *Once[T] { return &Once[T]{o.below(owners), o.aged, o.values} }
+func (o *Once[T]) Under(owners ...any) *Once[T] {
+	return &Once[T]{*o.TxOnce.Under(owners...), o.aged}
+}
+
+// In is the answers inside a transaction of the database that keeps them: an
+// answer commits with the rows its function writes through the same tx, or
+// neither does.
+//
+//	err = db.Tx(ctx, func(tx *sqldb.Tx) error {
+//		id, err := orders.In(tx).Run(ctx, key, func(ctx context.Context) (int64, error) {
+//			return sqldb.Scalar[int64](ctx, tx, "insert into orders (item) values (?) returning id", body.Item)
+//		}, kv.Input(body))
+//		return err
+//	})
+func (o *Once[T]) In(tx tinystore.InTx) *TxOnce[T] {
+	taken := o.in(tx, "kv once "+o.name)
+	if taken.tx != nil && taken.err == nil {
+		taken.err = core.Mistake(core.ReasonTxOtherFile, "kv once %s: a store's transaction sends its writes at its commit", o.name)
+	}
+	return &TxOnce[T]{taken, o.values}
+}
 
 // Run is the answer kept for key, or fn's, which is kept. A run of a key
 // that another runs, here or in another process, waits for it and gets its
 // answer; an error of fn keeps nothing and is Run's, so the next run runs fn
 // again. A connection lost after fn returned and before its answer was kept
-// is OutcomeUnknown.
-func (o *Once[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error)) (T, error) {
-	answer, err := o.ask(ctx, o.opener, key, fn)
+// is OutcomeUnknown. Input has a key run with another input fail.
+func (o *Once[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (T, error) {
+	answer, err := o.ask(ctx, o.opener, key, fn, opts)
 	return answer.Value, err
 }
 
@@ -87,12 +123,32 @@ func (o *Once[T]) Run(ctx context.Context, key string, fn func(ctx context.Conte
 // until Keep ends.
 //
 //	book, err := books.Fetch(ctx, userID, func(ctx context.Context) (GradeBook, error) { return cabinet.Book(ctx, userID) })
-func (o *Once[T]) Fetch(ctx context.Context, key string, fn func(ctx context.Context) (T, error)) (Fetched[T], error) {
-	return o.ask(ctx, o.aged, key, fn)
+func (o *Once[T]) Fetch(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (Fetched[T], error) {
+	return o.ask(ctx, o.aged, key, fn, opts)
 }
 
-func (o *Once[T]) ask(ctx context.Context, opener *core.Opener, key string, fn func(ctx context.Context) (T, error)) (Fetched[T], error) {
-	stream, kept, err := o.claim(ctx, opener, key)
+// madeFrom is the input of a run's options as the core reads it.
+func madeFrom(opts []RunOption, what string) (*[]byte, error) {
+	var o runOptions
+	for _, opt := range opts {
+		opt.run(&o)
+	}
+	if !o.given {
+		return nil, nil
+	}
+	text, err := core.InputJSON(o.input, what)
+	return &text, err
+}
+
+func (o *Once[T]) ask(ctx context.Context, opener *core.Opener, key string, fn func(ctx context.Context) (T, error), opts []RunOption) (Fetched[T], error) {
+	if o.err != nil {
+		return Fetched[T]{}, o.err
+	}
+	input, err := madeFrom(opts, "kv once "+o.name)
+	if err != nil {
+		return Fetched[T]{}, err
+	}
+	stream, kept, err := o.claim(ctx, opener, key, input)
 	if err != nil || stream == nil {
 		return kept, err
 	}
@@ -141,7 +197,7 @@ func (o *Once[T]) build(ctx context.Context, stream *core.Stream, fn func(ctx co
 // claim asks for key's run: the answer kept for it, or the run the core
 // handed over, which a connection lost before the answer asks for again. A
 // run handed over with a kept answer, Stale, is a build in the background.
-func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string) (*core.Stream, Fetched[T], error) {
+func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string, input *[]byte) (*core.Stream, Fetched[T], error) {
 	var stream *core.Stream
 	var kept Fetched[T]
 	err := o.store.Link.Run(ctx, core.Reading, func(c *core.Connection) error {
@@ -149,7 +205,7 @@ func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string) (*
 		if err != nil {
 			return err
 		}
-		st, err := c.Session.Open(ctx, wire.MethodKvOnceRun, wire.Encode(&wire.KvCall{Handle: handle, Under: o.under, Key: key}), false)
+		st, err := c.Session.Open(ctx, wire.MethodKvOnceRun, wire.Encode(&wire.KvCall{Handle: handle, Under: o.under, Key: key, Input: input}), false)
 		if err != nil {
 			return err
 		}
@@ -165,7 +221,7 @@ func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string) (*
 		}
 		if !first.End {
 			if offered.Refresh {
-				kept, err = o.kept(offered)
+				kept, err = o.fetched(offered)
 				kept.Stale = true
 			}
 			if err != nil {
@@ -179,14 +235,14 @@ func (o *Once[T]) claim(ctx context.Context, opener *core.Opener, key string) (*
 		if !offered.Found {
 			return core.Errorf(core.Protocol, "kv once %s: a run ended without its answer", o.name)
 		}
-		kept, err = o.kept(offered)
+		kept, err = o.fetched(offered)
 		return err
 	})
 	return stream, kept, err
 }
 
-// kept is an answer the core kept, with its age.
-func (o *Once[T]) kept(offered wire.KvAnswer) (Fetched[T], error) {
+// fetched is an answer the core kept, with its age.
+func (o *Once[T]) fetched(offered wire.KvAnswer) (Fetched[T], error) {
 	var raw wire.Raw
 	if offered.Value != nil {
 		raw = *offered.Value
@@ -207,33 +263,9 @@ func end(ctx context.Context, stream *core.Stream, answer []byte) error {
 		_, err = stream.Next(ctx)
 	}
 	if lost, _ := core.IsConnectionLost(err); lost {
-		return core.Wrap(core.OutcomeUnknown, err, "the connection was lost before the answer was kept; the next run may run again")
+		return core.MistakeFrom(core.ReasonStoreOutcomeUnknown, err, "the connection was lost before the answer was kept; the next run may run again")
 	}
 	return err
-}
-
-// Get is the answer kept for key, and whether one is.
-func (o *Once[T]) Get(ctx context.Context, key string) (T, bool, error) {
-	var zero T
-	answer, err := o.call(ctx, wire.MethodKvOnceGet, wire.KvCall{Key: key}, core.Reading)
-	if err != nil {
-		return zero, false, err
-	}
-	var kept wire.KvAnswer
-	if err := core.Decode(answer, &kept); err != nil || !kept.Found {
-		return zero, false, err
-	}
-	var raw wire.Raw
-	if kept.Value != nil {
-		raw = *kept.Value
-	}
-	value, err := o.values.Decode(raw)
-	return value, err == nil, err
-}
-
-// Delete forgets the answer kept for key, so that its next run runs fn again.
-func (o *Once[T]) Delete(ctx context.Context, key string) (bool, error) {
-	return foundOf(o.call(ctx, wire.MethodKvOnceDelete, wire.KvCall{Key: key}, core.Writing))
 }
 
 // Clear forgets every answer of this branch and of the branches under it, in
@@ -261,4 +293,83 @@ func (o *Once[T]) Reseal(ctx context.Context) (uint64, error) {
 		return 0, err
 	}
 	return resealed.Count, nil
+}
+
+// Under is the answers of a branch, each key apart from the same key elsewhere.
+func (o *TxOnce[T]) Under(owners ...any) *TxOnce[T] { return &TxOnce[T]{o.below(owners), o.values} }
+
+// Run is the answer kept for key, or fn's, which the transaction's commit
+// keeps with everything else it writes. Another transaction that runs the key
+// waits for the writer, as any does, and then gets the kept answer. A run of
+// the key under way outside a transaction is tinystore.ErrConflict, since it
+// may need the writer this transaction holds. An error of fn keeps nothing.
+func (o *TxOnce[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (T, error) {
+	var zero T
+	input, err := madeFrom(opts, "kv once "+o.name)
+	if err != nil {
+		return zero, err
+	}
+	claimed, err := o.call(ctx, wire.MethodKvOnceClaim, wire.KvCall{Key: key, Input: input}, core.Writing)
+	if err != nil {
+		return zero, err
+	}
+	kept, found, err := keptValue(claimed, o.values)
+	if err != nil || found {
+		return kept, err
+	}
+	answer, err := fn(ctx)
+	if err != nil {
+		// fn's own error is the one to give
+		_ = o.keep(ctx, wire.KvKept{Key: key})
+		return zero, err
+	}
+	raw, err := o.values.Encode(answer)
+	if err != nil {
+		return zero, err
+	}
+	if err := o.keep(ctx, wire.KvKept{Key: key, Found: true, Value: &raw}); err != nil {
+		return zero, err
+	}
+	return answer, nil
+}
+
+// Get is the answer kept for key, and whether one is; a transaction sees what
+// it kept itself.
+func (o *TxOnce[T]) Get(ctx context.Context, key string) (T, bool, error) {
+	var zero T
+	answer, err := o.call(ctx, wire.MethodKvOnceGet, wire.KvCall{Key: key}, core.Reading)
+	if err != nil {
+		return zero, false, err
+	}
+	return keptValue(answer, o.values)
+}
+
+// Delete forgets the answer kept for key, so that its next run runs fn again,
+// and says whether there was one.
+func (o *TxOnce[T]) Delete(ctx context.Context, key string) (bool, error) {
+	return foundOf(o.call(ctx, wire.MethodKvOnceDelete, wire.KvCall{Key: key}, core.Writing))
+}
+
+// keep ends the run: its answer, or none when its function failed.
+func (o *TxOnce[T]) keep(ctx context.Context, kept wire.KvKept) error {
+	_, err := o.via.Call(ctx, o.opener, wire.MethodKvOnceKeep, func(handle uint64) []byte {
+		kept.Handle, kept.Under = handle, o.under
+		return wire.Encode(&kept)
+	}, core.Writing)
+	return err
+}
+
+// keptValue is the value of an answer's body, and whether one was kept.
+func keptValue[T any](body []byte, values core.Values[T]) (T, bool, error) {
+	var zero T
+	var kept wire.KvAnswer
+	if err := core.Decode(body, &kept); err != nil || !kept.Found {
+		return zero, false, err
+	}
+	var raw wire.Raw
+	if kept.Value != nil {
+		raw = *kept.Value
+	}
+	value, err := values.Decode(raw)
+	return value, err == nil, err
 }

@@ -1,7 +1,7 @@
 //! The async API's handles of the Blobs engine, beside the blocking ones of
 //! [`crate::blobs`]: the same sets, folders, calls on a path, lists, files
 //! read and uploads, with the same verbs. Their answers are the blocking
-//! API's own, [`FileInfo`], [`Page`](crate::blobs::Page) and
+//! API's own, [`FileInfo`], [`Page`](crate::Page) and
 //! [`Usage`](crate::blobs::Usage). Opening a set stays a plain call; every
 //! call that reads, writes or waits is awaited. Maintenance stays blocking,
 //! [`crate::blobs::maintain`]`(store.blocking())`, since only a test of a
@@ -58,8 +58,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::Serialize;
+
 use super::Store;
 use super::oneshot::{Answer, pending};
+pub use super::outcomes::Build;
+use super::outcomes::Spawn;
 use super::run;
 use crate::blobs::{CallOptions, FileInfo, Freed};
 use crate::polled::{self, Lead};
@@ -120,6 +124,13 @@ impl<'s> FilesBuilder<'s> {
     /// nothing, and nothing stored is ever removed to make room.
     pub fn max_file_size(mut self, bytes: u64) -> Self {
         self.builder = self.builder.max_file_size(bytes);
+        self
+    }
+
+    /// How many of its builds the set runs and lets wait at once, as
+    /// [`crate::blobs::FilesBuilder::builds`] bounds them.
+    pub fn builds(mut self, builds: crate::blobs::Builds) -> Self {
+        self.builder = self.builder.builds(builds);
         self
     }
 
@@ -305,7 +316,7 @@ pub struct FileCall<'f> {
     pool: &'f Arc<Pool>,
 }
 
-impl FileCall<'_> {
+impl<'f> FileCall<'f> {
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.call = self.call.content_type(content_type);
         self
@@ -355,11 +366,32 @@ impl FileCall<'_> {
         self
     }
 
-    /// How long a `get_or_create`'s claim of the path is renewed while its
-    /// function runs: 10 minutes unless said.
+    /// How long a `get_or_create` holds the path while its function runs: 10
+    /// minutes unless said.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.call = self.call.timeout(timeout);
         self
+    }
+
+    /// What a `get_or_create` makes the file from, as
+    /// [`crate::blobs::FileCall::input`] says: another input makes it again.
+    pub fn input(mut self, input: &(impl Serialize + ?Sized)) -> Self {
+        self.call = self.call.input(input);
+        self
+    }
+
+    /// How long a failed `get_or_create` answers the calls of its input, as
+    /// [`crate::blobs::FileCall::backoff`] says.
+    pub fn backoff(mut self, backoff: Duration) -> Self {
+        self.call = self.call.backoff(backoff);
+        self
+    }
+
+    /// Has the `get_or_create` give the file made from another input at once,
+    /// stale, as [`crate::blobs::FileCall::serve_stale`] does, while the new
+    /// one is made where `spawn` puts it: `|build| drop(tokio::spawn(build))`.
+    pub fn serve_stale(self, spawn: impl Fn(Build) + Send + Sync + 'static) -> StaleCall<'f> {
+        StaleCall { call: FileCall { call: self.call.serving_stale(), pool: self.pool }, spawn: Arc::new(spawn) }
     }
 
     /// The file at the path, or, on a miss, the one the future `work` gives
@@ -377,10 +409,10 @@ impl FileCall<'_> {
     /// # }
     /// ```
     ///
-    /// The claim and the write of what `work` gave run on the store's pool,
+    /// The write of what `work` gave runs on the store's pool,
     /// a reader's bytes and a file's read there. Dropped while it waits for
     /// another run, the call leaves and that run goes on; dropped while
-    /// `work` runs, the claim is let go and nothing is written, and the next
+    /// `work` runs, the path is let go and nothing is written, and the next
     /// call runs its own.
     pub fn get_or_create<T, E, W, F>(
         self,
@@ -392,9 +424,8 @@ impl FileCall<'_> {
         W: FnMut() -> F + Send,
         F: Future<Output = std::result::Result<T, E>> + Send,
     {
-        let whole = self.call.to_get_or_create();
-        let owned = self.owned();
-        async move { filling::get_or_create(owned, whole?, work).await }
+        let call = self.call.to_get_or_create().map(|asked| filling::called(asked, self.pool));
+        async move { filling::get_or_create(call?, work, |_, _| {}).await }
     }
 
     /// Writes the file and replaces whatever the path held, at the moment its
@@ -463,6 +494,45 @@ impl FileCall<'_> {
     fn owned(self) -> Owned {
         let (files, path, options) = self.call.into_parts();
         Owned { files: files.clone(), path, options, pool: Arc::clone(self.pool) }
+    }
+}
+
+/// A `get_or_create` served the old file while the new one is made, as
+/// [`crate::blobs::StaleCall`] is, its builds in the background run where the
+/// program says.
+#[must_use = "a call does nothing until its verb, and its verb nothing until it is awaited"]
+pub struct StaleCall<'f> {
+    call: FileCall<'f>,
+    spawn: Spawn,
+}
+
+impl StaleCall<'_> {
+    /// The file made from the call's input, or the old one, at once and
+    /// [`stale`](StoredFile::stale), as
+    /// [`crate::blobs::StaleCall::get_or_create`] gives it. A build given to
+    /// `spawn` and dropped before its end writes nothing and lets the path go.
+    pub fn get_or_create<T, E, W, F>(
+        self,
+        work: W,
+    ) -> impl Future<Output = std::result::Result<StoredFile, E>> + Send + use<T, E, W, F>
+    where
+        T: Into<crate::blobs::Fill> + Send + 'static,
+        E: From<Error> + fmt::Display + Send + 'static,
+        W: FnMut() -> F + Send + 'static,
+        F: Future<Output = std::result::Result<T, E>> + Send + 'static,
+    {
+        let (pool, spawn) = (Arc::clone(self.call.pool), self.spawn);
+        let call = self.call.call.to_get_or_create().map(|asked| filling::called(asked, &pool));
+        async move {
+            let behind = move |made, work| filling::make_behind(&pool, &spawn, made, work);
+            filling::get_or_create(call?, work, behind).await
+        }
+    }
+}
+
+impl fmt::Debug for StaleCall<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StaleCall({:?})", self.call)
     }
 }
 

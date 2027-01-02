@@ -12,7 +12,6 @@ import (
 	"context"
 	"io"
 	"iter"
-	"strconv"
 	"time"
 
 	"tinyshed.org/tinystore"
@@ -32,13 +31,6 @@ type FileInfo struct {
 	// Expires is the zero time for a file that does not expire.
 	Expires time.Time
 	Meta    map[string]string
-}
-
-// Page is a page of a folder's files in the byte order of their paths, and
-// where the next starts: "" on the last.
-type Page struct {
-	Files []FileInfo
-	Next  string
 }
 
 // Usage is the files of a folder and their bytes, as it is now, and the
@@ -93,11 +85,50 @@ type openOptions struct {
 	maxSize       *uint64
 	whenFull      *string
 	maxFolderSize *uint64
+	concurrency   *int
+	maxWaiting    *int
 	s3            *Bucket
 }
 
 // CeilingOption is a condition of SetMaxSize, or what the new ceiling does when full.
 type CeilingOption interface{ ceiling(*wire.BlobsSetMaxSize) }
+
+type concurrency int
+
+// Concurrency is how many of the set's builds, the functions its
+// GetOrCreates run, run at once for this handle's calls, every program's
+// counted: one past it waits for its turn.
+func Concurrency(n int) concurrency { return concurrency(n) }
+
+func (c concurrency) open(o *openOptions) { n := int(c); o.concurrency = &n }
+
+type maxWaiting int
+
+// MaxWaiting is how many builds past Concurrency wait for their turn, not how
+// many callers of one file: those join its build. A GetOrCreate that needs one
+// more build is tinystore.ErrLimit at once. Any number unless said.
+func MaxWaiting(n int) maxWaiting { return maxWaiting(n) }
+
+func (m maxWaiting) open(o *openOptions) { n := int(m); o.maxWaiting = &n }
+
+// builds is the bound of the set's builds as its open carries it.
+func (o *openOptions) builds(name string) (*wire.BlobsBuilds, error) {
+	if o.concurrency == nil {
+		if o.maxWaiting != nil {
+			return nil, core.Errorf(core.Invalid, "files %s: MaxWaiting is what waits past a Concurrency, and none was given", name)
+		}
+		return nil, nil
+	}
+	if *o.concurrency < 1 {
+		return nil, core.Errorf(core.Invalid, "files %s: Concurrency %d: one at least", name, *o.concurrency)
+	}
+	builds := wire.BlobsBuilds{Concurrency: uint64(*o.concurrency)}
+	if o.maxWaiting != nil {
+		most := uint64(max(*o.maxWaiting, 0))
+		builds.MaxWaiting = &most
+	}
+	return &builds, nil
+}
 
 // WriteOption is what a write gives besides its bytes.
 type WriteOption interface{ write(*wire.BlobsWrite) }
@@ -229,21 +260,20 @@ func Limit(n int) limit { return limit(n) }
 
 func (n limit) list(l *wire.BlobsList) { v := uint64(max(int(n), 0)); l.Limit = &v }
 
-// Files is a named set of files by path, or a folder of it, whose calls are
-// the folder's: a path in a folder is the folder's segments and then its own.
-// Inside a database's transaction, from In, its writes go through it.
-type Files struct {
-	store  *core.Store
-	name   string
-	opener *core.Opener
-	via    core.Via
-	folder []string
-	home   core.Database
+// TxFiles is what a set of files can do inside a transaction of its database
+// too, from In: a file's bytes go whole there, and are read after its commit.
+// Every Files has them.
+type TxFiles struct {
+	listing
+	home core.Database
 	// inside says its calls go through a database's transaction
 	inside bool
-	// err is what In refused, which every call answers
-	err error
 }
+
+// Files is a named set of files by path, or a folder of it, whose calls are
+// the folder's: a path in a folder is the folder's segments and then its own.
+// What it can do inside a transaction too is TxFiles's.
+type Files struct{ TxFiles }
 
 // OpenFiles opens a named set of files on the store, or on a database whose
 // file then keeps it: its writes commit with the database's rows in a
@@ -283,6 +313,11 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		}
 		message.Idle = &ms
 	}
+	builds, err := o.builds(name)
+	if err != nil {
+		return nil, err
+	}
+	message.Builds = builds
 	if o.s3 != nil {
 		bucket, err := o.s3.message(name)
 		if err != nil {
@@ -290,7 +325,7 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		}
 		message.S3 = bucket
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	opener := of.Opener(wire.MethodBlobsOpen, func(database *uint64) []byte {
 		if of.Database != nil && database == nil {
 			return keptBy(message)
@@ -299,21 +334,23 @@ func OpenFiles(home tinystore.Home, name string, opts ...Option) (*Files, error)
 		kept.Database = database
 		return wire.Encode(&kept)
 	})
-	return &Files{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via()}, nil
+	return &Files{TxFiles{
+		listing: listing{store: of.Store, name: name, opener: opener, via: of.Via()}, home: of.Database,
+	}}, nil
 }
 
 // In is the files inside a database's transaction: their writes, Put,
 // Create, Delete, Copy, Rename, Clear and Reserve, commit with its rows, and
 // Head and List see what it wrote. Files kept elsewhere are refused at their
 // first call.
-func (f *Files) In(tx tinystore.InTx) *Files {
-	in := *f
-	of := tx.CoreTx()
+func (f *Files) In(tx tinystore.InTx) *TxFiles {
+	in := f.TxFiles
+	of := core.TxIn(tx)
 	switch {
 	case of.Database == nil:
-		in.err = core.Errorf(core.Invalid, "files %s: a store's transaction takes in no files: open them from a database", f.name)
+		in.err = core.Mistake(core.ReasonTxOtherFile, "files %s: a store's transaction takes in no files", f.name)
 	case f.home == nil || f.home != of.Database.Database():
-		in.err = core.Errorf(core.Invalid, "files %s: kept outside the database, in a transaction of %s: open them from the database",
+		in.err = core.Mistake(core.ReasonTxOtherFile, "files %s: kept outside the database, in a transaction of %s",
 			f.name, of.Database.Database().Describe())
 	default:
 		in.via, in.inside = of.Database.Via(), true
@@ -321,65 +358,30 @@ func (f *Files) In(tx tinystore.InTx) *Files {
 	return &in
 }
 
-// Name is the set's name.
-func (f *Files) Name() string { return f.name }
-
 // Folder is the folder of these segments, one each: Folder("users", 42) is
 // users/42, never users/420.
-func (f *Files) Folder(segments ...any) *Files {
+func (f *TxFiles) Folder(segments ...any) *TxFiles {
 	in := *f
 	in.folder = folderOf(f.folder, segments)
 	return &in
 }
 
-// folderOf is the folder of these segments in base, an integer its decimal spelling.
-func folderOf(base []string, segments []any) []string {
-	folder := append([]string{}, base...)
-	for _, segment := range segments {
-		switch s := segment.(type) {
-		case string:
-			folder = append(folder, s)
-		case int:
-			folder = append(folder, strconv.Itoa(s))
-		case int64:
-			folder = append(folder, strconv.FormatInt(s, 10))
-		default:
-			text, _ := core.KeyText(segment)
-			folder = append(folder, text)
-		}
-	}
-	return folder
-}
-
-func (f *Files) call(ctx context.Context, method uint16, body func(handle uint64) []byte, idempotence core.Idempotence) ([]byte, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	return f.via.Call(ctx, f.opener, method, body, idempotence)
-}
-
-// outside refuses what streams a file's bytes inside a transaction, which
-// takes a put's bytes whole.
-func (f *Files) outside(what string) error {
-	if f.err != nil {
-		return f.err
-	}
-	if f.inside {
-		return core.Errorf(core.Invalid, "files %s: %s inside a transaction: put a file's bytes whole, and read them after its commit", f.name, what)
-	}
-	return nil
+// Folder is the folder of these segments, one each: Folder("users", 42) is
+// users/42, never users/420.
+func (f *Files) Folder(segments ...any) *Files {
+	return &Files{*f.TxFiles.Folder(segments...)}
 }
 
 // Put writes the file whole and replaces whatever the path held. It returns
 // once the file is on disk as the store's durability says; nobody sees half
 // of it, while it is written or after a crash.
-func (f *Files) Put(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (FileInfo, error) {
+func (f *TxFiles) Put(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (FileInfo, error) {
 	info, _, err := f.write(ctx, path, body, opts, false)
 	return info, err
 }
 
 // Create writes the file only where the path holds none, and says whether it did.
-func (f *Files) Create(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (bool, error) {
+func (f *TxFiles) Create(ctx context.Context, path string, body io.Reader, opts ...WriteOption) (bool, error) {
 	_, written, err := f.write(ctx, path, body, opts, true)
 	return written, err
 }
@@ -410,24 +412,9 @@ func (f *Files) Get(ctx context.Context, path string) (*StoredFile, bool, error)
 	return stored, true, nil
 }
 
-// Head is what the file at path carries and none of its bytes, and whether there is one.
-func (f *Files) Head(ctx context.Context, path string) (FileInfo, bool, error) {
-	answer, err := f.call(ctx, wire.MethodBlobsHead, func(handle uint64) []byte {
-		return wire.Encode(&wire.BlobsAt{Handle: handle, Folder: f.folder, Path: path})
-	}, core.Reading)
-	if err != nil {
-		return FileInfo{}, false, err
-	}
-	var head wire.BlobsHead
-	if err := core.Decode(answer, &head); err != nil || head.Info == nil {
-		return FileInfo{}, false, err
-	}
-	return infoOf(*head.Info), true, nil
-}
-
 // Delete deletes the file, or with IfMatch only that version of it; no file
 // there is not an error.
-func (f *Files) Delete(ctx context.Context, path string, opts ...MatchOption) error {
+func (f *TxFiles) Delete(ctx context.Context, path string, opts ...MatchOption) error {
 	message := wire.BlobsDelete{Folder: f.folder, Path: path}
 	for _, opt := range opts {
 		opt.match(&message.IfMatch)
@@ -441,17 +428,17 @@ func (f *Files) Delete(ctx context.Context, path string, opts ...MatchOption) er
 
 // Copy is a copy at to that shares the bytes, which are not copied. A file
 // at to is a conflict unless IfMatch names the version to replace.
-func (f *Files) Copy(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error) {
+func (f *TxFiles) Copy(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error) {
 	return f.move(ctx, wire.MethodBlobsCopy, from, to, opts)
 }
 
 // Rename is the file moved to to in one write. A file there is a conflict
 // unless IfMatch names the version to replace, and none at from NotFound.
-func (f *Files) Rename(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error) {
+func (f *TxFiles) Rename(ctx context.Context, from, to string, opts ...MatchOption) (FileInfo, error) {
 	return f.move(ctx, wire.MethodBlobsRename, from, to, opts)
 }
 
-func (f *Files) move(ctx context.Context, method uint16, from, to string, opts []MatchOption) (FileInfo, error) {
+func (f *TxFiles) move(ctx context.Context, method uint16, from, to string, opts []MatchOption) (FileInfo, error) {
 	message := wire.BlobsMove{Folder: f.folder, From: from, To: to}
 	for _, opt := range opts {
 		opt.match(&message.IfMatch)
@@ -499,36 +486,8 @@ func (f *Files) expire(ctx context.Context, path string, after uint64) error {
 	return nil
 }
 
-// List is a page of the files in the folder and in the folders in it, in the
-// byte order of their paths.
-func (f *Files) List(ctx context.Context, opts ...ListOption) (Page, error) {
-	message := wire.BlobsList{Folder: f.folder}
-	for _, opt := range opts {
-		opt.list(&message)
-	}
-	answer, err := f.call(ctx, wire.MethodBlobsList, func(handle uint64) []byte {
-		message.Handle = handle
-		return wire.Encode(&message)
-	}, core.Reading)
-	if err != nil {
-		return Page{}, err
-	}
-	var page wire.BlobsPage
-	if err := core.Decode(answer, &page); err != nil {
-		return Page{}, err
-	}
-	out := Page{}
-	for _, each := range page.Files {
-		out.Files = append(out.Files, infoOf(each))
-	}
-	if page.Next != nil {
-		out.Next = *page.Next
-	}
-	return out, nil
-}
-
 // All is every file of the folder, a page at a time, holding nothing between pages.
-func (f *Files) All(ctx context.Context, opts ...ListOption) iter.Seq2[FileInfo, error] {
+func (f *TxFiles) All(ctx context.Context, opts ...ListOption) iter.Seq2[FileInfo, error] {
 	return func(yield func(FileInfo, error) bool) {
 		next := ""
 		for {
@@ -537,7 +496,7 @@ func (f *Files) All(ctx context.Context, opts ...ListOption) iter.Seq2[FileInfo,
 				yield(FileInfo{}, err)
 				return
 			}
-			for _, file := range page.Files {
+			for _, file := range page.Items {
 				if !yield(file, nil) {
 					return
 				}
@@ -551,21 +510,7 @@ func (f *Files) All(ctx context.Context, opts ...ListOption) iter.Seq2[FileInfo,
 }
 
 // Usage is the files in the folder and their bytes, as it is now: it counts, it does not limit.
-func (f *Files) Usage(ctx context.Context) (Usage, error) {
-	answer, err := f.call(ctx, wire.MethodBlobsUsage, func(handle uint64) []byte {
-		return wire.Encode(&wire.BlobsFolder{Handle: handle, Folder: f.folder})
-	}, core.Reading)
-	if err != nil {
-		return Usage{}, err
-	}
-	var usage wire.BlobsUsage
-	err = core.Decode(answer, &usage)
-	out := Usage{Count: int64(usage.Count), Size: int64(usage.Size), Evictions: int64(usage.Evictions), Reserved: int64(usage.Reserved)}
-	if usage.MaxSize != nil {
-		out.MaxSize = int64(*usage.MaxSize)
-	}
-	return out, err
-}
+func (f *Files) Usage(ctx context.Context) (Usage, error) { return f.usage(ctx) }
 
 // SetMaxSize changes the set's ceiling for every handle, NoMaxSize removing
 // it; a lower one evicts at once. One the set keeps already writes nothing.
@@ -604,7 +549,7 @@ func (f *Files) Trim(ctx context.Context, to int64) (Trim, error) {
 }
 
 // Clear removes the folder's every file, slot and folder in it, at once for every reader.
-func (f *Files) Clear(ctx context.Context) error {
+func (f *TxFiles) Clear(ctx context.Context) error {
 	_, err := f.call(ctx, wire.MethodBlobsClear, func(handle uint64) []byte {
 		return wire.Encode(&wire.BlobsFolder{Handle: handle, Folder: f.folder})
 	}, core.Writing)

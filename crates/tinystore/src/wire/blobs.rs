@@ -34,9 +34,10 @@ use super::protocol::{
 };
 use super::{Lent, Link, Route};
 use crate::blobs::{
-    Change, Directory, FileCall, FileInfo, Files, Filling, Hand, HoldAt, Outcome, Slot, StoredFile, TIMEOUT, Upload,
-    WhenFull,
+    Builds, Change, Directory, FileCall, FileInfo, Files, FillEnd, FillWaiter, Filling, HoldAt, Landing, Outcome, Slot,
+    StoredFile, Upload, WhenFull,
 };
+use crate::outcomes::{self, Input, Step};
 use crate::sync::lock;
 use crate::{Error, ErrorKind, Store, unix_millis};
 
@@ -171,7 +172,7 @@ impl Handles {
     /// Starts asking for a getOrCreate's path on `stream`, and numbers it.
     pub(crate) fn ask_fill(&self, stream: u32) -> u64 {
         let asked = self.asked.fetch_add(1, Ordering::Relaxed);
-        lock(&self.fills).insert(stream, ClientFill::Asking(asked));
+        lock(&self.fills).insert(stream, ClientFill::Asking(asked, None));
         asked
     }
 
@@ -186,7 +187,7 @@ impl Handles {
         send: impl FnOnce(Result<Vec<u8>, Failure>, bool),
     ) {
         let mut fills = lock(&self.fills);
-        if !matches!(fills.get(&stream), Some(ClientFill::Asking(asking)) if *asking == asked) {
+        if !matches!(fills.get(&stream), Some(ClientFill::Asking(asking, _)) if *asking == asked) {
             drop(fills);
             return drop(came);
         }
@@ -195,17 +196,19 @@ impl Handles {
                 fills.remove(&stream);
                 send(answer, true);
             }
-            Asked::Handed(handed) => {
-                fills.insert(stream, ClientFill::Handed(handed));
-                send(Ok(BlobsFilled::default().encode()), false);
+            Asked::Handed(filling, answer) => {
+                fills.insert(stream, ClientFill::Handed(filling));
+                send(Ok(answer), false);
             }
-            Asked::Waiting => {}
+            Asked::Waiting(turn) => {
+                fills.insert(stream, ClientFill::Asking(asked, turn));
+            }
         }
     }
 
     /// The run handed over on `stream`, taken out for its last DATA; none for
     /// a stream that is no getOrCreate's, or one still asking.
-    pub(crate) fn take_handed(&self, stream: u32) -> Option<Box<Handed>> {
+    pub(crate) fn take_handed(&self, stream: u32) -> Option<Box<Filling>> {
         let mut fills = lock(&self.fills);
         match fills.remove(&stream)? {
             ClientFill::Handed(handed) => Some(handed),
@@ -221,96 +224,149 @@ impl Handles {
         lock(&self.fills).remove(&stream)
     }
 
-    /// The owner of the run handed over on `stream`, which a write of
-    /// `files`' path `whole` lands.
-    fn fill_owner(&self, stream: u64, files: &Files, whole: &str) -> Result<i64, Failure> {
+    /// What a write of `files`' path `whole` lands as the run handed over on
+    /// `stream`.
+    fn fill_landing(&self, stream: u64, files: &Files, whole: &str) -> Result<Landing, Failure> {
         let fills = lock(&self.fills);
         let handed = u32::try_from(stream).ok().and_then(|stream| match fills.get(&stream) {
-            Some(ClientFill::Handed(handed)) => Some(handed),
+            Some(ClientFill::Handed(filling)) => Some(filling),
             _ => None,
         });
         match handed {
-            Some(handed) if handed.filling.is_of(files, whole) => Ok(handed.filling.owner()),
+            Some(filling) if is_of(filling, files, whole) => Ok(filling.landing()),
             Some(_) => Err(Failure::invalid(format!("fill {stream}: the run of another path"))),
             None => Err(Failure::invalid(format!("fill {stream}: no getOrCreate's run this connection was handed"))),
         }
     }
 }
 
-/// Where a client's getOrCreate stands.
-pub(crate) enum ClientFill {
-    /// Asking for its path, or waiting for the run that holds it.
-    Asking(u64),
-    /// Handed to the client, until its last DATA, a CANCEL or the session's end.
-    Handed(Box<Handed>),
+impl Handles {
+    /// Gives the calls that wait for the run a put's `fill` names its bytes,
+    /// written nowhere; says what they carry.
+    fn give(&self, files: &Files, asked: BlobsWrite, bytes: Vec<u8>) -> Result<FileInfo, Failure> {
+        let whole = files.whole(&asked.path)?;
+        let stream = asked.fill.and_then(|stream| u32::try_from(stream).ok());
+        let mut fills = lock(&self.fills);
+        match stream.and_then(|stream| fills.get_mut(&stream)) {
+            Some(ClientFill::Handed(filling)) if is_of(filling, files, &whole) => {
+                Ok(filling.given(bytes, asked.content_type, asked.meta.unwrap_or_default())?)
+            }
+            _ => Err(Failure::invalid("an uncached put lands the run of a getOrCreate its fill names, and no other")),
+        }
+    }
 }
 
-/// A run handed to a client: its claim, and the files and the path its
-/// outcome and its failure are said of.
-pub(crate) struct Handed {
-    filling: Filling,
-    files: Files,
-    whole: String,
+/// Whether the run is of `files`' path at `whole`.
+fn is_of(filling: &Filling, files: &Files, whole: &str) -> bool {
+    let asked = filling.asked();
+    Arc::ptr_eq(&asked.files.blobs, &files.blobs) && asked.files.set == files.set && asked.whole == whole
 }
+
+/// Where a client's getOrCreate stands.
+pub(crate) enum ClientFill {
+    /// Asking for its path, or waiting for the run that holds it, or for its
+    /// turn among its set's, which dropping it gives up.
+    Asking(u64, #[expect(dead_code, reason = "held until the turn comes: dropping it gives it up")] Option<Turn>),
+    /// Handed to the client, until its last DATA, a CANCEL or the session's end.
+    Handed(Box<Filling>),
+}
+
+/// A client's run that waits for its turn.
+pub(crate) type Turn = crate::outcomes::Queued<String, crate::blobs::Ending>;
 
 /// What a getOrCreate's asking came to.
 pub(crate) enum Asked {
     /// The file there, or a failure: the stream's end.
     Answered(Result<Vec<u8>, Failure>),
-    Handed(Box<Handed>),
-    /// A run of the store's holds the path; the stream asks again as it ends.
-    Waiting,
+    /// The run is the client's, its RESPONSE the old file when it is served one.
+    Handed(Box<Filling>, Vec<u8>),
+    /// The stream goes on once its waiter is called.
+    Waiting(Option<Turn>),
 }
 
-/// What a getOrCreate waiting for a run is told as it ends: the failure that
-/// run ended with, or none to ask again.
-pub(crate) type Again = Box<dyn FnOnce(Option<Failure>) + Send>;
-
-/// Asks for a getOrCreate's path: the file there, or the run claimed for the
-/// client, or a wait for the run that holds it, `again` told as it ends.
-/// `waited` says it waited before, which a file found counts.
-pub(crate) fn get_or_create(handles: &Handles, body: &[u8], (waited, max_body): (bool, usize), again: Again) -> Asked {
-    match asked_fill(handles, body, (waited, max_body), again) {
-        Ok(asked) => asked,
-        Err(failure) => Asked::Answered(Err(failure)),
-    }
+/// Asks for a getOrCreate's path, or goes on with one once its wait `ended`:
+/// the file there, or the run claimed for the client, or a wait, `again`
+/// called as it ends.
+pub(crate) fn get_or_create(
+    handles: &Handles,
+    body: &[u8],
+    (ended, max_body): (Option<FillEnd>, usize),
+    again: FillWaiter,
+) -> Asked {
+    asked_fill(handles, body, (ended, max_body), again).unwrap_or_else(|failure| Asked::Answered(Err(failure)))
 }
 
 fn asked_fill(
     handles: &Handles,
     body: &[u8],
-    (waited, max_body): (bool, usize),
-    again: Again,
+    (ended, max_body): (Option<FillEnd>, usize),
+    again: FillWaiter,
 ) -> Result<Asked, Failure> {
-    let asked = BlobsClaim::decode(body)?;
-    let files = handles.at(asked.handle, &asked.folder)?;
-    let whole = files.key(&asked.path).to_get_or_create()?;
-    let timeout = asked.timeout.map_or(TIMEOUT, Duration::from_millis);
-    let counted = files.clone();
-    let waiter = Box::new(move |failure: Option<Arc<crate::Error>>| {
-        if failure.is_some() {
-            Outcome::Failed.count(&counted);
-        }
-        again(failure.map(|failure| Failure::from(failure.duplicate())));
-    });
-    let mut waiter: Option<crate::blobs::Waiter> = Some(waiter);
-    loop {
-        if let Some(file) = files.get(&asked.path)? {
+    let claim = BlobsClaim::decode(body)?;
+    let files = handles.at(claim.handle, &claim.folder)?;
+    let asked = claimed(files.key(&claim.path), &claim)?.to_get_or_create()?;
+    let waited = ended.is_some();
+    let step = fill_step(&asked, ended, again).inspect_err(|_| Outcome::Failed.count(&files))?;
+    Ok(match step {
+        Step::Kept(file) => {
             (if waited { Outcome::Wait } else { Outcome::Hit }).count(&files);
-            return Ok(Asked::Answered(filled(file, max_body)));
+            Asked::Answered(filled(file, max_body))
         }
-        let told = waiter.take().ok_or_else(|| Failure::internal("a getOrCreate asked twice for one wait"))?;
-        match files.hand(&whole, timeout, None, told).map_err(|error| files.fail(&whole, error))? {
-            Hand::There => waiter = Some(Box::new(|_| {})),
-            Hand::Waiting => return Ok(Asked::Waiting),
-            Hand::Yours(filling) => return Ok(Asked::Handed(Box::new(Handed { filling, files, whole }))),
+        Step::Told(ending) => {
+            let told = asked.told(&ending);
+            (if told.is_ok() { Outcome::Wait } else { Outcome::Failed }).count(&files);
+            Asked::Answered(
+                told.map_err(Failure::from).and_then(|mut file| got_whole(info_of(file.info().clone()), &mut file)),
+            )
         }
+        Step::Old(file, mine) => {
+            Outcome::Stale.count(&files);
+            let answer = filled_stale(file, mine.is_some(), max_body)?;
+            match mine {
+                Some(mine) => Asked::Handed(Box::new(asked.filling(mine)), answer),
+                None => Asked::Answered(Ok(answer)),
+            }
+        }
+        Step::Yours(mine) => Asked::Handed(Box::new(asked.filling(mine)), BlobsFilled::default().encode()),
+        Step::Wait(turn) => Asked::Waiting(turn),
+    })
+}
+
+/// Where a client's getOrCreate goes: on from its wait, or asked again.
+fn fill_step(
+    asked: &crate::blobs::Asked,
+    ended: Option<FillEnd>,
+    again: FillWaiter,
+) -> crate::Result<Step<crate::blobs::Asked>> {
+    if let Some(end) = ended
+        && let Some(step) = outcomes::resume(asked, end)?
+    {
+        return Ok(step);
     }
+    let asking = asked.asking();
+    match outcomes::kept(asked, &asking)? {
+        Some(step) => Ok(step),
+        None => outcomes::claim(asked, &asking, again),
+    }
+}
+
+/// A getOrCreate's options from its message.
+fn claimed<'f>(mut call: FileCall<'f>, claim: &BlobsClaim) -> Result<FileCall<'f>, Failure> {
+    if let Some(timeout) = claim.timeout {
+        call = call.timeout(Duration::from_millis(timeout));
+    }
+    if let Some(after) = claim.backoff {
+        call = call.backoff(Duration::from_millis(after));
+    }
+    if let Some(input) = &claim.input {
+        call = call.made_from(Input::of_json(input)?);
+    }
+    Ok(if claim.serve_stale { call.serving_stale() } else { call })
 }
 
 /// A getOrCreate's answer of the file it found: a get's answer, since
 /// `blobs.Filled` numbers its info and bytes as `blobs.Got` does and leaves
-/// its failure out, as the test beside it checks.
+/// the rest out, as the test beside it checks.
 fn filled(mut file: StoredFile, max_body: usize) -> Result<Vec<u8>, Failure> {
     let info = info_of(file.info().clone());
     // as a get's: a larger file waits for its read
@@ -320,17 +376,25 @@ fn filled(mut file: StoredFile, max_body: usize) -> Result<Vec<u8>, Failure> {
     got_whole(info, &mut file)
 }
 
+/// The answer of an old file, with its bytes as [`filled`] sends them.
+fn filled_stale(mut file: StoredFile, refresh: bool, max_body: usize) -> Result<Vec<u8>, Failure> {
+    let info = info_of(file.info().clone());
+    let bytes = if info.size > (max_body / 2) as u64 { Vec::new() } else { file.read_all()? };
+    Ok(BlobsFilled { info: Some(info), bytes, failure: None, stale: true, refresh }.encode())
+}
+
 /// Ends a run handed over at the client's last DATA: its write landed, or
 /// was dropped, or the failure it names is every waiting call's answer.
-pub(crate) fn run_ended(handed: Box<Handed>, body: &[u8]) -> Answered {
+pub(crate) fn run_ended(mut filling: Box<Filling>, body: &[u8]) -> Answered {
     let ended = BlobsFilled::decode(body)?;
+    let files = filling.asked().files.clone();
     match ended.failure {
         Some(failure) => {
-            Outcome::Failed.count(&handed.files);
-            let error = handed.files.fail(&handed.whole, error_of(failure));
-            handed.filling.fail(error);
+            Outcome::Failed.count(&files);
+            let error = files.fail(&filling.asked().whole, error_of(failure));
+            filling.fail(error);
         }
-        None => Outcome::Run.count(&handed.files),
+        None => Outcome::Run.count(&files),
     }
     Ok(BlobsFilled::default().encode())
 }
@@ -456,7 +520,7 @@ pub(crate) fn call_in(handles: &Handles, tx: &crate::Transaction<'_>, called: u1
                 list = list.limit(usize::try_from(limit).unwrap_or(usize::MAX));
             }
             let page = list.page()?;
-            Ok(BlobsPage { files: page.files.into_iter().map(info_of).collect(), next: page.next }.encode())
+            Ok(BlobsPage { files: page.items.into_iter().map(info_of).collect(), next: page.next }.encode())
         }
         method::BLOBS_CLEAR => {
             let asked = BlobsFolder::decode(body)?;
@@ -487,7 +551,7 @@ pub(crate) fn call_in(handles: &Handles, tx: &crate::Transaction<'_>, called: u1
 /// idle term nor a ceiling it does not keep: each would be a write.
 fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read_only: bool) -> Answered {
     if read_only && asked.idle.is_some() {
-        return Err(Failure::permission("a read connection gives a set no idle: a read that renews a file writes it"));
+        return Err(Failure::read_only("a read connection gives a set no idle: a read that renews a file writes it"));
     }
     let when_full = asked.when_full.as_deref().map(WhenFull::of).transpose()?;
     let mut files = match asked.database {
@@ -523,6 +587,11 @@ fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read
     if let Some(idle) = asked.idle {
         files = files.idle(Duration::from_millis(idle));
     }
+    if let Some(builds) = asked.builds {
+        let many = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
+        files =
+            files.builds(Builds { concurrency: many(builds.concurrency), max_waiting: builds.max_waiting.map(many) });
+    }
     let mut files = bucketed(handles, files, &asked.name, asked.s3)?;
     let files = if read_only {
         let files = files.observing().open()?;
@@ -530,7 +599,7 @@ fn open(store: &Store, handles: &Handles, lent: Lent<'_>, asked: BlobsOpen, read
         let other_size = asked.max_size.is_some_and(|asked| kept.map(|(size, _)| size) != Some(asked));
         let other_when = when_full.is_some_and(|asked| kept.map(|(_, when)| when) != Some(asked));
         if other_size || other_when {
-            return Err(Failure::permission(
+            return Err(Failure::read_only(
                 "a read connection writes no ceiling: open the set without max_size, or with the one it keeps",
             ));
         }
@@ -564,7 +633,7 @@ fn bucketed<'s>(
         )));
     }
     let given = || handles.buckets.as_ref().and_then(|given| given.get(name)).cloned();
-    Ok(match asked.map(bucket_of).or_else(given) {
+    Ok(match asked.map(bucket_of).transpose()?.or_else(given) {
         Some(bucket) => files.s3(bucket),
         None => files,
     })
@@ -584,7 +653,7 @@ fn bucketed<'s>(
 }
 
 #[cfg(feature = "s3")]
-fn bucket_of(asked: BlobsS3) -> crate::blobs::S3 {
+fn bucket_of(asked: BlobsS3) -> crate::Result<crate::blobs::S3> {
     let mut bucket = crate::blobs::S3::new(asked.endpoint, asked.bucket)
         .prefix(asked.prefix)
         .keys(asked.access_key, asked.secret_key);
@@ -594,7 +663,10 @@ fn bucket_of(asked: BlobsS3) -> crate::blobs::S3 {
     if let Some(keep) = asked.keep {
         bucket = bucket.keep(Duration::from_millis(keep));
     }
-    if asked.adopt { bucket.adopt() } else { bucket }
+    if let Some(addressing) = asked.addressing {
+        bucket = bucket.addressing(crate::blobs::Addressing::of(&addressing)?);
+    }
+    Ok(if asked.adopt { bucket.adopt() } else { bucket })
 }
 
 #[cfg(feature = "s3")]
@@ -722,6 +794,9 @@ fn forget(handles: &Handles, asked: &BlobsFolder) -> Answered {
 fn put(handles: &Handles, mut asked: BlobsWrite) -> Answered {
     let files = handles.at(asked.handle, &asked.folder)?;
     let bytes = std::mem::take(&mut asked.bytes);
+    if asked.uncached {
+        return Ok(BlobsWritten { info: Some(info_of(handles.give(&files, asked, bytes)?)) }.encode());
+    }
     let info = filling(handles, &files, &asked)?.written(&bytes, asked.create)?;
     Ok(BlobsWritten { info: info.map(info_of) }.encode())
 }
@@ -777,7 +852,7 @@ fn filling<'f>(handles: &Handles, files: &'f Files, asked: &BlobsWrite) -> Resul
     let call = options(files.key(&asked.path), asked);
     let Some(stream) = asked.fill else { return Ok(call) };
     let whole = files.whole(&asked.path)?;
-    Ok(call.filling(handles.fill_owner(stream, files, &whole)?))
+    Ok(call.filling(handles.fill_landing(stream, files, &whole)?))
 }
 
 fn get(handles: &Handles, asked: &BlobsAt, max_body: usize) -> Answered {
@@ -867,7 +942,7 @@ fn list(handles: &Handles, asked: BlobsList) -> Answered {
             list.page()?
         }
     };
-    Ok(BlobsPage { files: page.files.into_iter().map(info_of).collect(), next: page.next }.encode())
+    Ok(BlobsPage { files: page.items.into_iter().map(info_of).collect(), next: page.next }.encode())
 }
 
 fn usage(handles: &Handles, asked: &BlobsFolder) -> Answered {

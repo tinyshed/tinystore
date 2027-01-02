@@ -149,7 +149,7 @@ file by its path.
 ```ts
 const media = store.files('media')
 await media.folder('users', 42).put('photos/1.jpg', photo) // the file users/42/photos/1.jpg
-const page = await media.folder('users', 42).list({ prefix: 'photos/' }) // { files, next }
+const page = await media.folder('users', 42).list({ prefix: 'photos/' }) // { items, next }
 const { count, size } = await media.folder('users', 42).usage()
 await media.folder('users', 42).clear() // every file of user 42, at once
 ```

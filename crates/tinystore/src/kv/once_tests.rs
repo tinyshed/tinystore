@@ -182,3 +182,91 @@ fn a_run_tried_in_a_point_read_is_refused_before_it_claims_its_key() {
     assert_eq!(runs.load(Ordering::SeqCst), 0, "nothing ran");
     assert_eq!(charges.run("req-7", &charge).unwrap(), "receipt 1", "nor was its key claimed");
 }
+
+// contract: KV-30
+#[test]
+fn a_key_run_with_another_input_is_a_conflict_while_its_answer_is_kept_and_while_it_runs() {
+    let f = fixture();
+    let orders = f.store.once::<i64>("orders").open().unwrap();
+    let place = |item: &str, id: i64| orders.key("key-1").input(&item).run(|| Ok::<_, Error>(id));
+    assert_eq!(place("lamp", 1).unwrap(), 1);
+    assert_eq!(place("lamp", 2).unwrap(), 1, "the same request again");
+    let refused = place("chair", 3).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Conflict);
+    assert_eq!(refused.to_string(), "kv once orders: key \"key-1\": the key was run with another input: conflict");
+    assert_eq!(orders.run("key-1", || Ok::<_, Error>(4)).unwrap(), 1, "no input asks for the key's answer");
+    assert_eq!(orders.get("key-1").unwrap(), Some(1));
+    f.clock.advance(DAY);
+    assert_eq!(place("chair", 5).unwrap(), 5, "past keep the key is free");
+
+    orders.run("key-2", || Ok::<_, Error>(6)).unwrap();
+    assert_eq!(orders.key("key-2").input("lamp").run(|| Ok::<_, Error>(7)).unwrap(), 6, "kept without an input");
+
+    let (started, starting) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    thread::scope(|scope| {
+        let first = scope.spawn(|| orders.key("key-3").input("lamp").run(slow(started, released, Ok(8))));
+        starting.recv().unwrap();
+        let other = orders.key("key-3").input("chair").run(|| -> Result<i64> { panic!("ran beside its key's run") });
+        assert_eq!(other.unwrap_err().kind(), ErrorKind::Conflict, "at once, waiting for nothing");
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), 8);
+    });
+}
+
+// contract: KV-30
+#[test]
+fn an_input_is_kept_for_any_answer_encrypted_ones_and_ones_of_the_largest_size_too() {
+    let f = fixture();
+    let sealed = f.store.once::<Option<String>>("sealed").encrypted().open().unwrap();
+    for answer in [None, Some("receipt".to_owned())] {
+        let key = format!("{answer:?}");
+        let run = |input: i64| sealed.key(&key).input(&input).run(|| Ok::<_, Error>(answer.clone()));
+        assert_eq!(run(1).unwrap(), answer);
+        assert_eq!(run(1).unwrap(), answer);
+        assert_eq!(run(2).unwrap_err().kind(), ErrorKind::Conflict);
+    }
+    let counts = f.store.once::<i64>("counts").open().unwrap();
+    assert_eq!(counts.key("n").input(&1).run(|| Ok::<_, Error>(-7)).unwrap(), -7);
+    assert_eq!(counts.get("n").unwrap(), Some(-7));
+    // a text's row is its bytes and one that says it is text
+    let largest = "x".repeat((1 << 20) - 1);
+    let pages = f.store.once::<String>("pages").open().unwrap();
+    pages.key("p").input(&1).run(|| Ok::<_, Error>(largest.clone())).unwrap();
+    assert_eq!(pages.get("p").unwrap(), Some(largest), "the input takes none of the answer's room");
+}
+
+// contract: KV-30
+#[test]
+fn an_input_that_is_not_json_fails_the_run_before_anything_runs() {
+    let f = fixture();
+    let orders = f.store.once::<i64>("orders").open().unwrap();
+    let no_json = std::collections::HashMap::from([((1, 2), 3)]);
+    let refused = orders.key("key-1").input(&no_json).run(|| -> Result<i64> { panic!("ran") }).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Invalid, "{refused}");
+}
+
+// contract: STORE-11, KV-30
+#[test]
+fn answers_of_the_release_before_answer_any_input_and_it_refuses_a_file_this_one_opened() {
+    let f = fixture();
+    let orders = f.store.once::<i64>("orders").open().unwrap();
+    orders.run("key-1", || Ok::<_, Error>(1)).unwrap();
+    drop(orders);
+    let path = f.dir.path().join("kv.db");
+    f.store.close().unwrap();
+    // 0.15 wrote an answer's row as a bucket's, which one without an input still is, and knows its first step alone
+    let file = crate::sqlite::File::open(&path, crate::sqlite::Config::default()).unwrap();
+    let first = &crate::kv::engine::MIGRATIONS[..1];
+    let refused = file.migrate("kv", first).unwrap_err();
+    assert!(refused.to_string().contains("a newer program migrated it"), "{refused}");
+    let back = "delete from _tinystore_migrations where history = 'kv' and version >= 2";
+    file.transaction(|tx| tx.execute_batch(back).map_err(|error| crate::sqlite::sql_error("a test", error))).unwrap();
+    file.migrate("kv", first).unwrap();
+    file.close().unwrap();
+
+    let f = f.reopen();
+    let orders = f.store.once::<i64>("orders").open().unwrap();
+    let again = orders.key("key-1").input("lamp").run(|| -> Result<i64> { panic!("its work is done") });
+    assert_eq!(again.unwrap(), 1);
+}

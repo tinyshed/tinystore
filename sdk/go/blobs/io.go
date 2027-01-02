@@ -16,7 +16,7 @@ type lengthy interface{ Len() int }
 
 // write writes a body: in one call when it fits a piece, else as an upload
 // over a stream. It gives what it wrote, and false when a create found a file.
-func (f *Files) write(ctx context.Context, path string, body io.Reader, opts []WriteOption, create bool) (FileInfo, bool, error) {
+func (f *TxFiles) write(ctx context.Context, path string, body io.Reader, opts []WriteOption, create bool) (FileInfo, bool, error) {
 	message := wire.BlobsWrite{Folder: f.folder, Path: path, Create: create}
 	for _, opt := range opts {
 		opt.write(&message)
@@ -44,7 +44,7 @@ func (f *Files) write(ctx context.Context, path string, body io.Reader, opts []W
 
 // sent sends a body of known bytes, or -1 when it does not say, on each
 // connection Run tries: in one call when it fits a piece, else as an upload.
-func (f *Files) sent(ctx context.Context, path string, body io.Reader, message wire.BlobsWrite, known int) (*wire.BlobsInfo, error) {
+func (f *TxFiles) sent(ctx context.Context, path string, body io.Reader, message wire.BlobsWrite, known int) (*wire.BlobsInfo, error) {
 	seeker, start, replayable := replayFrom(body)
 	var written *wire.BlobsInfo
 	// a body sent in one call, read once: a call sent again on another
@@ -177,7 +177,7 @@ func committed(ctx context.Context, stream *core.Stream, fail func(error) (*wire
 // its last DATA, unknown after.
 func lostAs(err error, ending bool) error {
 	if ending {
-		return core.Wrap(core.OutcomeUnknown, err, "the connection was lost as the upload committed")
+		return core.MistakeFrom(core.ReasonStoreOutcomeUnknown, err, "the connection was lost as the upload committed")
 	}
 	return core.Wrap(core.Closed, err, "the connection was lost during the upload, which left nothing")
 }
@@ -194,7 +194,7 @@ type Upload struct {
 
 // writeInside writes a body whole through a database's transaction, in one
 // call on its stream: its bytes commit with the transaction's rows.
-func (f *Files) writeInside(ctx context.Context, path string, body io.Reader, message wire.BlobsWrite) (FileInfo, bool, error) {
+func (f *TxFiles) writeInside(ctx context.Context, path string, body io.Reader, message wire.BlobsWrite) (FileInfo, bool, error) {
 	whole, err := io.ReadAll(body)
 	if err != nil {
 		return FileInfo{}, false, core.Wrap(core.Invalid, err, "files %s: %s: its body", f.name, path)
@@ -222,9 +222,6 @@ func (f *Files) writeInside(ctx context.Context, path string, body io.Reader, me
 //	_, err = io.Copy(upload, rows)
 //	info, err := upload.Commit(ctx)
 func (f *Files) Upload(ctx context.Context, path string, opts ...WriteOption) (*Upload, error) {
-	if err := f.outside("an upload"); err != nil {
-		return nil, err
-	}
 	message := wire.BlobsWrite{Folder: f.folder, Path: path}
 	for _, opt := range opts {
 		opt.write(&message)
@@ -310,6 +307,9 @@ func (u *Upload) Abort() error {
 // order brings that size and time into Size and LastModified.
 type StoredFile struct {
 	FileInfo
+	// Stale says that a GetOrCreate with ServeStale gave it while the file of
+	// its Input is to be made; false from any other call.
+	Stale  bool
 	ctx    context.Context
 	whole  []byte
 	offset int64

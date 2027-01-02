@@ -9,10 +9,10 @@ use super::change::{Change, hidden};
 #[cfg(feature = "async")]
 use super::files::Done;
 use super::files::{Files, Writing};
-use super::info::{FileInfo, FileRow, Page, Usage, file_columns};
+use super::info::{FileInfo, FileRow, Usage, file_columns};
 use super::paths::MAX_PATH;
 use crate::sqlite::{Tx, sql_error};
-use crate::{Error, Result};
+use crate::{Error, Page, Result};
 
 /// Files a page holds at most, and when a list does not say.
 pub const PAGE_FILES: usize = 1000;
@@ -157,7 +157,7 @@ impl Files {
         let bound = i64::try_from(CLEAR_AT_ONCE).unwrap_or(i64::MAX);
         let clearing = move |tx: &Tx<'_>| {
             let mut change = Change::new(tx, &blobs);
-            change.end_claims_under(set, &from, &to)?;
+            change.end_runs_under(set, &from, &to)?;
             change.end_holds_under(set, &from, &to)?;
             let count: i64 = tx
                 .prepare_cached(COUNT_UNDER)
@@ -189,7 +189,7 @@ impl Files {
 
     /// A page of the folder as `list` asks for it, read from a snapshot of
     /// the file, or on the writer of the transaction a list was made in.
-    fn page(&self, list: &List<'_>) -> Result<Page> {
+    fn page(&self, list: &List<'_>) -> Result<Page<FileInfo>> {
         let limit = list.limit;
         if limit == 0 || limit > PAGE_FILES {
             return Err(Error::invalid(format!("a page of {limit} files; 1 to {PAGE_FILES}")));
@@ -217,10 +217,10 @@ impl Files {
         #[cfg(not(feature = "sql"))]
         let rows = self.blobs.file.read(read)?;
         let more = rows.len() > limit;
-        let files =
+        let items =
             rows.into_iter().take(limit).map(|row| row.info(&self.folder)).collect::<Result<Vec<FileInfo>>>()?;
-        let next = if more { files.last().map(|file| file.path.clone()) } else { None };
-        Ok(Page { files, next })
+        let next = if more { items.last().map(|file| file.path.clone()) } else { None };
+        Ok(Page { items, next })
     }
 }
 
@@ -243,7 +243,7 @@ impl List<'_> {
         self
     }
 
-    pub fn page(self) -> Result<Page> {
+    pub fn page(self) -> Result<Page<FileInfo>> {
         let folder = self.files.whole_folder()?;
         self.files.page(&self).map_err(|error| self.files.fail(&folder, error))
     }
@@ -277,7 +277,7 @@ impl Iterator for All {
                 Ok(page) => {
                     self.done = page.next.is_none();
                     self.after = page.next;
-                    self.page = page.files.into_iter();
+                    self.page = page.items.into_iter();
                 }
                 Err(error) => {
                     self.done = true;

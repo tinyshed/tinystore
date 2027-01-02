@@ -3,6 +3,7 @@
 	"compilerOptions": {
 		"noEmit": false,
 		"declaration": true,
+		"stripInternal": true,
 		"rewriteRelativeImportExtensions": true,
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext",

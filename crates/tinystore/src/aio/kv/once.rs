@@ -4,12 +4,15 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use super::fresh::FreshBuilder;
 use super::named;
-use crate::aio::oneshot::pending;
+use crate::aio::outcomes::Call;
 use crate::aio::{Store, run};
-use crate::cancel::{self, Captured};
-use crate::kv::{Fetched, Handed, Key, Value, WriteOptions, made};
+use crate::cancel;
+use crate::kv::{Asked, Fetched, Handed, Key, Value, WriteOptions, made};
+use crate::outcomes::{Asking, Input, Step};
 use crate::pool::Pool;
 use crate::{Error, Result};
 
@@ -26,6 +29,14 @@ impl Store {
     /// [`crate::Store::once`] keeps them, the functions here async.
     pub fn once<V: Value>(&self, name: &str) -> OnceBuilder<V> {
         OnceBuilder { builder: self.blocking().once(name), pool: Arc::clone(self.pool()) }
+    }
+}
+
+impl<V> OnceBuilder<V> {
+    /// The answers `builder` opens, their calls run on `pool`.
+    #[cfg(feature = "sql")]
+    pub(crate) fn new(builder: crate::kv::OnceBuilder<V>, pool: Arc<Pool>) -> Self {
+        OnceBuilder { builder, pool }
     }
 }
 
@@ -115,11 +126,14 @@ impl<V: Value> Once<V> {
         W: FnOnce() -> F + Send,
         F: Future<Output = Result<V, E>> + Send,
     {
-        let run = Run::new(&self.once, &self.pool, &key.text());
-        async move {
-            let found = run.kept().await?;
-            run.build(found, work).await
-        }
+        self.key(key).fetch(work)
+    }
+
+    /// A call on `key` with what it asks beside its function, as
+    /// [`crate::kv::Once::key`] makes one:
+    /// `charges.key(&request).input(&body).run(|| charge(&body)).await`.
+    pub fn key(&self, key: impl Key) -> OnceCall<'_, V> {
+        OnceCall { once: self, key: key.text().into_owned(), input: Ok(None) }
     }
 
     /// The answer kept under `key`.
@@ -166,48 +180,105 @@ impl<V: Value> Once<V> {
     }
 }
 
+/// A call of one key with what it asks beside its function, as
+/// [`crate::kv::OnceCall`] is.
+#[must_use = "a once's call does nothing until its run is awaited"]
+pub struct OnceCall<'a, V> {
+    once: &'a Once<V>,
+    key: String,
+    input: Result<Option<Input>>,
+}
+
+impl<V: Value> OnceCall<'_, V> {
+    /// What the answer is made from, as [`crate::kv::OnceCall::input`] says:
+    /// another input under a kept key is a `Conflict`.
+    pub fn input(mut self, input: &(impl Serialize + ?Sized)) -> Self {
+        let shown = || self.once.once.answers().scope.shown_key(&self.key);
+        self.input = Input::of(input).map(Some).map_err(|error| error.within(shown()));
+        self
+    }
+
+    /// The answer kept under the key, or the one the future `work` gives
+    /// makes, as [`Once::run`] gives it.
+    pub fn run<E, W, F>(self, work: W) -> impl Future<Output = Result<V, E>> + Send + use<V, E, W, F>
+    where
+        E: From<Error> + Send,
+        W: FnOnce() -> F + Send,
+        F: Future<Output = Result<V, E>> + Send,
+    {
+        let answer = self.fetch(work);
+        async move { answer.await.map(|answer| answer.value) }
+    }
+
+    /// [`OnceCall::run`]'s answer with how old it is.
+    pub fn fetch<E, W, F>(self, work: W) -> impl Future<Output = Result<Fetched<V>, E>> + Send + use<V, E, W, F>
+    where
+        E: From<Error> + Send,
+        W: FnOnce() -> F + Send,
+        F: Future<Output = Result<V, E>> + Send,
+    {
+        let run = self.input.map(|input| Run::new(&self.once.once, &self.once.pool, (&self.key, input)));
+        async move {
+            let run = run?;
+            let step = run.settled().await?;
+            run.finished(step, work).await
+        }
+    }
+}
+
+impl<V> fmt::Debug for OnceCall<'_, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OnceCall({:?}, {:?})", self.once, self.key)
+    }
+}
+
 /// One run of a key: what its steps share.
 pub(super) struct Run<V> {
     once: crate::kv::Once<V>,
-    pool: Arc<Pool>,
-    /// The tokens around the call that made the run, which reach its reads.
-    tokens: Captured,
-    key: String,
-}
-
-/// How a run's claim ended.
-enum Start<V> {
-    /// An answer kept, or the one the run waited for could not keep.
-    Kept(Fetched<V>),
-    Yours(Box<Handed>),
+    call: Call<Asked>,
 }
 
 impl<V: Value> Run<V> {
-    pub(super) fn new(once: &crate::kv::Once<V>, pool: &Arc<Pool>, key: &str) -> Run<V> {
-        Run { once: once.clone(), pool: Arc::clone(pool), tokens: cancel::captured(), key: key.to_owned() }
+    /// A run made on this thread: what function it is made in, and the tokens
+    /// around it, are this thread's, and its steps run on the pool's.
+    pub(super) fn new(once: &crate::kv::Once<V>, pool: &Arc<Pool>, (key, input): (&str, Option<Input>)) -> Run<V> {
+        let (shelf, pool) = (once.asked(key, input), Arc::clone(pool));
+        let call = Call { shelf, asking: Asking::here(input), pool, tokens: cancel::captured() };
+        Run { once: once.clone(), call }
     }
 
-    /// The answer `found` kept, or once no run holds the key, the answer of
-    /// the future `work` gives, which is then kept: a run's steps after its
-    /// first read.
-    pub(super) async fn build<E, W, F>(self, found: Option<Fetched<V>>, work: W) -> Result<Fetched<V>, E>
+    /// What the run came to, after it waited for as long as its key was
+    /// another's: none on a copy that holds no answer, whose home holds the
+    /// key.
+    pub(super) async fn settled(&self) -> Result<Option<Step<Asked>>> {
+        #[cfg(feature = "replication")]
+        if self.once.answers().is_copy() {
+            return self.call.kept().await;
+        }
+        self.call.settle().await.map(|(step, _)| Some(step))
+    }
+
+    /// The run's answer: the one it came to, or the one the future `work`
+    /// gives makes, which is then kept.
+    pub(super) async fn finished<E, W, F>(self, step: Option<Step<Asked>>, work: W) -> Result<Fetched<V>, E>
     where
         E: From<Error>,
         W: FnOnce() -> F,
         F: Future<Output = Result<V, E>>,
     {
-        #[cfg(feature = "replication")]
-        if found.is_none() && self.once.answers().is_copy() {
-            return self.at_home(work).await.map(made);
-        }
-        let handed = match self.claim(found).await? {
-            Start::Kept(answer) => return Ok(answer),
-            Start::Yours(handed) => *handed,
+        let mine = match step {
+            Some(Step::Kept(kept) | Step::Old(kept, _)) => return Ok(self.once.fetched(&self.call.shelf, &kept)?),
+            Some(Step::Told(raw)) => return Ok(made(self.once.unkept(&raw)?)),
+            Some(Step::Yours(mine)) => mine,
+            #[cfg(feature = "replication")]
+            None => return self.at_home(work).await.map(made),
+            _ => return Err(Error::internal("a run of once neither waited nor came to an end").into()),
         };
+        let handed = self.call.shelf.handed(mine, None);
         let mut function = pin!(work());
-        match poll_fn(|context| handed.polling(|| function.as_mut().poll(context))).await {
+        match poll_fn(|context| handed.inside(|| function.as_mut().poll(context))).await {
             Ok(answer) => {
-                keep(&self.once, &self.pool, (handed, &self.key), &answer).await;
+                keep(&self.once, &self.call.pool, handed, &answer).await;
                 Ok(made(answer))
             }
             Err(error) => {
@@ -217,54 +288,21 @@ impl<V: Value> Run<V> {
         }
     }
 
-    /// The answer `found` kept, or the key claimed for this run: a run under
-    /// way is waited for by a waiter the engine calls as it ends, which wakes
-    /// this task, and its answer read again.
-    async fn claim(&self, mut found: Option<Fetched<V>>) -> Result<Start<V>> {
-        loop {
-            if let Some(answer) = found {
-                return Ok(Start::Kept(answer));
-            }
-            let (answer, ended) = pending(named(self.shown_key(), "a run under way"));
-            let Some(handed) = self.once.claim_then(&self.key, Box::new(move |unkept| answer.send(Ok(unkept))))? else {
-                // a waiter the store dropped as it closed answers Closed
-                match ended.await? {
-                    Some(unkept) => return Ok(Start::Kept(made(self.once.unkept(&unkept)?))),
-                    None => {
-                        found = self.kept().await?;
-                        continue;
-                    }
-                }
-            };
-            // a run that kept its answer between the read and the claim let the key go first
-            return match self.kept().await? {
-                Some(answer) => Ok(Start::Kept(answer)),
-                None => Ok(Start::Yours(Box::new(handed))),
-            };
-        }
-    }
-
-    /// The answer kept under the key, with its age, read as a point read.
-    pub(super) async fn kept(&self) -> Result<Option<Fetched<V>>> {
-        let (once, key) = (self.once.clone(), self.key.clone());
-        let what = named(self.shown_key(), "a kept answer");
-        self.tokens.run(None, || run::point(&self.pool, what, move || once.kept(&key))).await
-    }
-
     pub(super) fn once(&self) -> &crate::kv::Once<V> {
         &self.once
     }
 
     pub(super) fn pool(&self) -> &Arc<Pool> {
-        &self.pool
+        &self.call.pool
     }
 
-    pub(super) fn key(&self) -> &str {
-        &self.key
+    pub(super) fn asked(&self) -> &Asked {
+        &self.call.shelf
     }
 
+    #[cfg(feature = "replication")]
     fn shown_key(&self) -> String {
-        self.once.answers().scope.shown_key(&self.key)
+        self.once.answers().scope.shown_key(&self.call.shelf.key)
     }
 }
 
@@ -275,16 +313,17 @@ impl<V: Value> Run<V> {
 pub(super) fn keep<V: Value>(
     once: &crate::kv::Once<V>,
     pool: &Arc<Pool>,
-    (handed, key): (Handed, &str),
+    handed: Handed,
     answer: &V,
 ) -> impl Future<Output = ()> + Send + 'static {
-    let kept = match once.answers().encode(key, answer) {
+    let key = handed.asked().key.clone();
+    let kept = match once.answers().encode(&key, answer) {
         Ok(raw) => {
-            let what = named(once.answers().scope.shown_key(key), "a keep");
+            let what = named(once.answers().scope.shown_key(&key), "a keep");
             Some(run::write(pool, what, move |done| handed.keep_then(raw, move || done.send(Ok(())))))
         }
         Err(error) => {
-            handed.not_kept(&error);
+            handed.not_encoded(&error);
             None
         }
     };
@@ -314,7 +353,7 @@ impl<V: Value> Run<V> {
         };
         let answer = work().await;
         let raw = match &answer {
-            Ok(value) => Some(self.once.answers().encode(&self.key, value)?),
+            Ok(value) => Some(self.once.answers().encode(&self.call.shelf.key, value)?),
             Err(_) => None,
         };
         held.keep(named(self.shown_key(), "a keep at home"), raw).await;
@@ -326,10 +365,10 @@ impl<V: Value> Run<V> {
     /// drops.
     fn claim_at_home(&self) -> impl Future<Output = Result<AtHome<V>>> + Send + 'static {
         let what = named(self.shown_key(), "a run claimed at home");
-        let (once, key) = (self.once.clone(), self.key.clone());
+        let (once, asked) = (self.once.clone(), self.call.shelf.clone());
         run::passed_on(what, move || {
-            let held = |token| HeldAtHome { once: Some(once.clone()), key: key.clone(), token };
-            once.claim_at_home(&key).map(|claimed| match claimed {
+            let held = |token| HeldAtHome { once: Some(once.clone()), key: asked.key.clone(), token };
+            once.claim_at_home(&asked).map(|claimed| match claimed {
                 crate::kv::AtHome::Kept(answer) => AtHome::Kept(answer),
                 crate::kv::AtHome::Yours(token) => AtHome::Held(held(token)),
             })
@@ -386,6 +425,21 @@ impl<V: Value> Drop for HeldAtHome<V> {
                 );
             }
         }
+    }
+}
+
+impl<V> crate::transaction::sealed::Sealed for Once<V> {}
+
+/// Awaited answers join a transaction as the blocking ones do:
+/// `tx.with(&answers)` gives their blocking calls there.
+impl<V: Value> crate::TxHandle for Once<V> {
+    type InTx<'h>
+        = crate::kv::TxOnce<'h, V>
+    where
+        Self: 'h;
+
+    fn in_tx<'h>(&'h self, tx: &'h crate::Transaction<'h>) -> crate::kv::TxOnce<'h, V> {
+        self.once.in_tx(tx)
     }
 }
 

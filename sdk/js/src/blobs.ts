@@ -5,10 +5,22 @@
 
 import { createReadStream } from 'node:fs'
 
-import { currentSignal, withSignal } from './cancel.ts'
+import { currentSignal, withoutSignal, withSignal } from './cancel.ts'
 import { type Connection, type Idempotence, type Link, pieceOf } from './connection.ts'
-import { ClosedError, InvalidError, OutcomeUnknownError, TinystoreError } from './errors.ts'
-import { checkName, type Home, handleOn, type Open, type Via, viaLink } from './handles.ts'
+import { ClosedError, InvalidError, mistake, TinystoreError } from './errors.ts'
+import {
+	checkName,
+	type Home,
+	handleOn,
+	type Open,
+	type Page,
+	paged,
+	type Via,
+	viaLink,
+} from './handles.ts'
+import { inputBytes } from './input.ts'
+import { withoutHolding } from './locks.ts'
+import { checkOptions, named } from './options.ts'
 import { ConnectionLostError, type Stream, watch } from './session.ts'
 import { type Duration, dateOf, ms, unixMs } from './time.ts'
 import {
@@ -67,6 +79,11 @@ export interface FilesOptions {
 	 */
 	maxFolderSize?: Size | undefined
 	/**
+	 * how many getOrCreates of the set run their function at once for this
+	 * handle's calls, every program's counted: one past it waits for its turn
+	 */
+	builds?: BuildsOptions | undefined
+	/**
 	 * keeps the files' bytes in a bucket of S3, their rows here as ever: the
 	 * set remembers which bucket and never its keys. A set that holds files on
 	 * the store's disk takes no bucket, and one of another is ConflictError
@@ -74,11 +91,32 @@ export interface FilesOptions {
 	s3?: S3Options | undefined
 }
 
+/** The bound of a set's builds: the functions its getOrCreates run. */
+export interface BuildsOptions {
+	/** how many run at once, one at least */
+	concurrency: number
+	/**
+	 * how many more builds wait for their turn, not how many callers of one
+	 * file: those join its build. A call that needs one more build is
+	 * LimitError at once. Any number when absent
+	 */
+	maxWaiting?: number | undefined
+}
+
+const buildsNames = named<BuildsOptions>({ concurrency: true, maxWaiting: true })
+
 /** A bucket of S3, or of a service that speaks as it does: R2, Yandex Object Storage, MinIO. */
 export interface S3Options {
-	/** the service's address, `https://s3.eu-west-1.amazonaws.com` */
+	/** the service's address without the bucket in it, `https://s3.eu-west-1.amazonaws.com` */
 	endpoint: string
 	bucket: string
+	/**
+	 * where requests and links name the bucket: `path`, the default, is
+	 * `https://host/bucket/key`, and `virtual` is `https://bucket.host/key`,
+	 * which some services ask for before a browser may use a link. The same
+	 * bucket either way, so a set may change it
+	 */
+	addressing?: 'path' | 'virtual' | undefined
 	/** the region requests are signed for: us-east-1 when absent */
 	region?: string | undefined
 	/** what every object's key starts with, `prod/`, so that several stores share a bucket */
@@ -90,6 +128,29 @@ export interface S3Options {
 	/** takes the prefix over from the store that wrote it first, for one restored in its place */
 	adopt?: boolean | undefined
 }
+
+const s3Names = named<S3Options>({
+	endpoint: true,
+	bucket: true,
+	addressing: true,
+	region: true,
+	prefix: true,
+	accessKey: true,
+	secretKey: true,
+	keep: true,
+	adopt: true,
+})
+
+const filesNames = named<FilesOptions>({
+	ttl: true,
+	idle: true,
+	maxFileSize: true,
+	maxSize: true,
+	whenFull: true,
+	maxFolderSize: true,
+	builds: buildsNames,
+	s3: s3Names,
+})
 
 /** What a write past a set's maxSize does. */
 export type WhenFull = 'evict' | 'refuse'
@@ -138,6 +199,23 @@ export interface FileOptions {
 	signal?: AbortSignal | undefined
 }
 
+const fileNames = named<FileOptions>({
+	contentType: true,
+	meta: true,
+	ttl: true,
+	ifMatch: true,
+	size: true,
+	signal: true,
+})
+const createNames = named<Omit<FileOptions, 'ifMatch'>>({
+	contentType: true,
+	meta: true,
+	ttl: true,
+	size: true,
+	signal: true,
+})
+const versionNames = named<Pick<FileOptions, 'ifMatch'>>({ ifMatch: true })
+
 export interface ReserveOptions {
 	/** what the file's body is exactly: one longer or shorter is refused */
 	size: Size
@@ -150,6 +228,15 @@ export interface ReserveOptions {
 	signal?: AbortSignal | undefined
 }
 
+const reserveNames = named<ReserveOptions>({
+	size: true,
+	hold: true,
+	contentType: true,
+	meta: true,
+	ttl: true,
+	signal: true,
+})
+
 export interface LinkOptions {
 	/** how long the address works: 7 days at most */
 	ttl: Duration
@@ -157,6 +244,8 @@ export interface LinkOptions {
 	download?: string | undefined
 	signal?: AbortSignal | undefined
 }
+
+const linkNames = named<LinkOptions>({ ttl: true, download: true, signal: true })
 
 /** What a write takes: text, bytes, a Blob or a file, or a stream of bytes. */
 export type Body =
@@ -177,20 +266,58 @@ export interface Fill {
 	path?: string | undefined
 	contentType?: string | undefined
 	meta?: Record<string, string> | undefined
+	/**
+	 * false gives the file to this call and to those that waited for it, and
+	 * writes it nowhere: an older file at the path stays, and the next call
+	 * runs its function again. For a stand-in made while what makes the real
+	 * one is down. It travels whole, so it is held in memory here and in the
+	 * store
+	 */
+	cache?: boolean | undefined
 }
 
 export interface GetOrCreateOptions {
+	/**
+	 * what the file is made from: its source, its style, the version of the
+	 * code that makes it. A digest of its JSON is kept beside the file, and a
+	 * call with another input makes the file again, as it does over one put by
+	 * hand or made without an input. The order of an object's keys does not
+	 * matter
+	 */
+	input?: unknown
+	/**
+	 * gives a file made from another input at once, its `stale` true, while
+	 * one call's function makes the new one in the background; needs `input`
+	 */
+	serveStale?: boolean | undefined
+	/**
+	 * how long after a failed build its input is not built again: until then
+	 * each call with it fails with the kept error and runs nothing, after a
+	 * restart too. The next call runs its own when absent
+	 */
+	backoff?: Duration | undefined
 	/** the file's type when the function gives none */
 	contentType?: string | undefined
 	/** the file's meta when the function gives none */
 	meta?: Record<string, string> | undefined
 	/** the file's own term, from its write */
 	ttl?: Duration | undefined
-	/** how long the claim of the path is renewed while the function runs: 10 minutes when absent */
+	/** how long the call holds the path while its function runs: 10 minutes when absent */
 	timeout?: Duration | undefined
 	/** stops this call's wait; a run it waits for goes on */
 	signal?: AbortSignal | undefined
 }
+
+const getOrCreateNames = named<GetOrCreateOptions>({
+	input: true,
+	serveStale: true,
+	backoff: true,
+	contentType: true,
+	meta: true,
+	ttl: true,
+	timeout: true,
+	signal: true,
+})
 
 export interface FileListOptions {
 	/** text within the folder: 'photos/1' finds photos/10.jpg too */
@@ -201,12 +328,7 @@ export interface FileListOptions {
 	limit?: number | undefined
 }
 
-/** A page of a folder's files in the byte order of their paths, and where the next starts. */
-export interface FilePage {
-	files: FileInfo[]
-	/** undefined on the last page */
-	next: string | undefined
-}
+const fileListNames = named<FileListOptions>({ prefix: true, after: true, limit: true })
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -220,6 +342,7 @@ export function openFiles(link: Link, name: string, options?: FilesOptions): Fil
 /** The open of a set of files, kept in the database of the handle `database` when it is given. */
 export function filesOpen(name: string, options?: FilesOptions, database?: number): Uint8Array {
 	checkName(name, 'files')
+	checkOptions(`files ${name}`, options, filesNames)
 	if (options?.ttl !== undefined && options.idle !== undefined) {
 		throw new InvalidError(`files ${name}: ttl and idle are one or the other`)
 	}
@@ -233,6 +356,7 @@ export function filesOpen(name: string, options?: FilesOptions, database?: numbe
 		whenFull: options?.whenFull,
 		maxFolderSize:
 			options?.maxFolderSize === undefined ? undefined : bytesOf(options.maxFolderSize),
+		builds: options?.builds,
 		s3:
 			options?.s3 === undefined
 				? undefined
@@ -269,12 +393,108 @@ export function slotParts(handle: object): SlotParts | undefined {
 	return slots.get(handle)
 }
 
+/** What a set of files and a directory are read with alike, each a folder of files by path. */
+export abstract class FolderReads {
+	readonly name: string
+	readonly #openMethod: 'blobs.open' | 'blobs.directory'
+	readonly #open: Open
+	readonly #via: Via
+	readonly #folder: string[]
+
+	constructor(
+		name: string,
+		openMethod: 'blobs.open' | 'blobs.directory',
+		open: Open,
+		via: Via,
+		folder: string[],
+	) {
+		this.name = name
+		this.#openMethod = openMethod
+		this.#open = open
+		this.#via = via
+		this.#folder = folder
+	}
+
+	/**
+	 * The folder of these segments, one each, whose paths are relative to it:
+	 * `folder('users', 42)` is users/42, never users/420.
+	 */
+	folder(...segments: (string | number | bigint)[]): this {
+		return this.within([...this.#folder, ...segments.map(segmentOf)]) as this
+	}
+
+	/** @internal */
+	protected abstract within(folder: string[]): FolderReads
+
+	/**
+	 * What the file carries, and its bytes, read when they are read: a read of
+	 * a file replaced since is ConflictError, as S3's GET with If-Match answers
+	 * it. Undefined when the path holds none.
+	 */
+	async get(path: string): Promise<StoredFile | undefined> {
+		const answer = await this.call(
+			'blobs.get',
+			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
+			'read',
+		)
+		// the answer is this call's alone: the file's bytes stay where they came
+		const got = BlobsGot.view(answer)
+		return got.info === undefined
+			? undefined
+			: this.opened(path, infoOf(got.info), got.bytes ?? nothing)
+	}
+
+	/**
+	 * A file as `get` found it, `bytes` those that came with the answer.
+	 * @internal
+	 */
+	protected abstract opened(path: string, info: FileInfo, bytes: Uint8Array): StoredFile
+
+	/** What the file carries and none of its bytes; undefined when the path holds none. */
+	async head(path: string): Promise<FileInfo | undefined> {
+		const answer = await this.call(
+			'blobs.head',
+			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
+			'read',
+		)
+		const head = BlobsHead.decode(answer)
+		return head.info === undefined ? undefined : infoOf(head.info)
+	}
+
+	/** A page of the files in the folder and in the folders in it, in the byte order of their paths. */
+	async list(options?: FileListOptions): Promise<Page<FileInfo>> {
+		checkOptions(`files ${this.name}: list`, options, fileListNames)
+		const answer = await this.call(
+			'blobs.list',
+			handle =>
+				BlobsList.encode({
+					handle,
+					folder: this.#folder,
+					prefix: options?.prefix ?? '',
+					after: options?.after,
+					limit: options?.limit,
+				}),
+			'read',
+		)
+		const page = BlobsPage.decode(answer)
+		return paged((page.files ?? []).map(infoOf), page.next, 'FilePage')
+	}
+
+	/** @internal */
+	protected call(
+		method: keyof typeof methods,
+		body: (handle: number) => Uint8Array,
+		idempotence: Idempotence,
+	): Promise<Uint8Array> {
+		return this.#via.call(methods[this.#openMethod], this.#open, methods[method], body, idempotence)
+	}
+}
+
 /**
  * A named set of files by path, or a folder of it, whose calls are the
  * folder's: a path in it is the folder's segments and then its own.
  */
-export class Files {
-	readonly name: string
+export class Files extends FolderReads {
 	readonly #link: Link
 	readonly #via: Via
 	readonly #open: Open
@@ -289,9 +509,10 @@ export class Files {
 	 * transaction.
 	 */
 	constructor(link: Link, name: string, open: Open, folder: string[], home?: Home, via?: Via) {
-		this.name = name
+		const through = via ?? home?.via(`files ${name}`) ?? viaLink(link)
+		super(name, 'blobs.open', open, through, folder)
 		this.#link = link
-		this.#via = via ?? home?.via(`files ${name}`) ?? viaLink(link)
+		this.#via = through
 		this.#open = open
 		this.#folder = folder
 		this.#home = home
@@ -300,24 +521,30 @@ export class Files {
 		parts.set(this, { name, open, home, inside })
 	}
 
-	/** The folder of these segments, one each: `folder('users', 42)` is users/42, never users/420. */
-	folder(...segments: (string | number | bigint)[]): Files {
-		const folder = [...this.#folder, ...segments.map(segmentOf)]
-		return new Files(
-			this.#link,
-			this.name,
-			this.#open,
-			folder,
-			this.#home,
-			this.#inside ? this.#via : undefined,
+	/** @internal */
+	protected override within(folder: string[]): Files {
+		const via = this.#inside ? this.#via : undefined
+		return new Files(this.#link, this.name, this.#open, folder, this.#home, via)
+	}
+
+	/**
+	 * A file up to about a megabyte comes with its bytes, and a larger one's
+	 * are read when they are read, on its ETag.
+	 * @internal
+	 */
+	protected override opened(path: string, info: FileInfo, bytes: Uint8Array): StoredFile {
+		const whole = bytes.length === info.size ? bytes : undefined
+		return new StoredFile(info, whole, (offset, length) =>
+			this.#read(path, info.etag, offset, length),
 		)
 	}
 
 	/** Refuses what streams a file's bytes inside a transaction, which takes a put's bytes whole. */
 	#outside(what: string): void {
 		if (this.#inside) {
-			throw new InvalidError(
-				`files ${this.name}: ${what} inside a transaction: put a file's bytes whole, and read them after its commit`,
+			throw mistake(
+				'tx/streams-inside',
+				`files ${this.name}: ${what} inside a transaction, which takes a put's bytes whole`,
 			)
 		}
 	}
@@ -328,53 +555,21 @@ export class Files {
 	 * it, while it is written or after a crash.
 	 */
 	async put(path: string, body: Body, options?: FileOptions): Promise<FileInfo> {
+		checkOptions(`files ${this.name}: put`, options, fileNames)
 		// a put that returned wrote: only a create writes nothing
 		return (await this.#write(path, body, options, false)) as FileInfo
 	}
 
 	/** Writes the file only where the path holds none, and says whether it did. */
 	async create(path: string, body: Body, options?: Omit<FileOptions, 'ifMatch'>): Promise<boolean> {
+		checkOptions(`files ${this.name}: create`, options, createNames)
 		return (await this.#write(path, body, options, true)) !== undefined
-	}
-
-	/**
-	 * What the file carries, and its bytes: a file up to about a megabyte comes
-	 * with them, and a larger one's are read when they are read, on its ETag,
-	 * as S3's GET with If-Match reads them. Undefined when the path holds none.
-	 */
-	async get(path: string): Promise<StoredFile | undefined> {
-		const answer = await this.#call(
-			'blobs.get',
-			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
-			'read',
-		)
-		// the answer is this call's alone: the file's bytes stay where they came
-		const got = BlobsGot.view(answer)
-		if (got.info === undefined) {
-			return undefined
-		}
-		const info = infoOf(got.info)
-		const bytes = got.bytes ?? nothing
-		const whole = bytes.length === info.size ? bytes : undefined
-		return new StoredFile(info, whole, (offset, length) =>
-			this.#read(path, info.etag, offset, length),
-		)
-	}
-
-	/** What the file carries and none of its bytes; undefined when the path holds none. */
-	async head(path: string): Promise<FileInfo | undefined> {
-		const answer = await this.#call(
-			'blobs.head',
-			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
-			'read',
-		)
-		const head = BlobsHead.decode(answer)
-		return head.info === undefined ? undefined : infoOf(head.info)
 	}
 
 	/** Deletes the file, or with ifMatch only that version of it; no file there is not an error. */
 	async delete(path: string, options?: { ifMatch?: string | undefined }): Promise<void> {
-		await this.#call(
+		checkOptions(`files ${this.name}: delete`, options, versionNames)
+		await this.call(
 			'blobs.delete',
 			handle =>
 				BlobsDelete.encode({ handle, folder: this.#folder, path, ifMatch: options?.ifMatch }),
@@ -386,7 +581,12 @@ export class Files {
 	 * A copy at `to` that shares the bytes, which are not copied. A file at
 	 * `to` is ConflictError unless ifMatch names the version to replace.
 	 */
-	copy(from: string, to: string, options?: { ifMatch?: string | undefined }): Promise<FileInfo> {
+	async copy(
+		from: string,
+		to: string,
+		options?: { ifMatch?: string | undefined },
+	): Promise<FileInfo> {
+		checkOptions(`files ${this.name}: copy`, options, versionNames)
 		return this.#move('blobs.copy', from, to, options?.ifMatch)
 	}
 
@@ -394,14 +594,19 @@ export class Files {
 	 * The file moved to `to` in one write: a file there is ConflictError
 	 * unless ifMatch names the version to replace, and none at `from` NotFoundError.
 	 */
-	rename(from: string, to: string, options?: { ifMatch?: string | undefined }): Promise<FileInfo> {
+	async rename(
+		from: string,
+		to: string,
+		options?: { ifMatch?: string | undefined },
+	): Promise<FileInfo> {
+		checkOptions(`files ${this.name}: rename`, options, versionNames)
 		return this.#move('blobs.rename', from, to, options?.ifMatch)
 	}
 
 	/** Sets when the file expires, a span from now or a moment; says whether there was a file. */
 	async expire(path: string, after: Duration | Date): Promise<boolean> {
 		const span = after instanceof Date ? Math.max(0, unixMs(after) - Date.now()) : ms(after)
-		const answer = await this.#call(
+		const answer = await this.call(
 			'blobs.expire',
 			handle => BlobsExpire.encode({ handle, folder: this.#folder, path, after: span }),
 			'write',
@@ -409,30 +614,13 @@ export class Files {
 		return BlobsFound.decode(answer).found === true
 	}
 
-	/** A page of the files in the folder and in the folders in it, in the byte order of their paths. */
-	async list(options?: FileListOptions): Promise<FilePage> {
-		const answer = await this.#call(
-			'blobs.list',
-			handle =>
-				BlobsList.encode({
-					handle,
-					folder: this.#folder,
-					prefix: options?.prefix ?? '',
-					after: options?.after,
-					limit: options?.limit,
-				}),
-			'read',
-		)
-		const page = BlobsPage.decode(answer)
-		return { files: (page.files ?? []).map(infoOf), next: page.next }
-	}
-
 	/** Every file of the folder, a page at a time, holding nothing between pages. */
 	async *all(options?: { prefix?: string | undefined }): AsyncGenerator<FileInfo> {
+		checkOptions(`files ${this.name}: all`, options, named<{ prefix: string }>({ prefix: true }))
 		let after: string | undefined
 		for (;;) {
 			const page = await this.list({ prefix: options?.prefix, after })
-			yield* page.files
+			yield* page.items
 			if (page.next === undefined) {
 				return
 			}
@@ -445,7 +633,7 @@ export class Files {
 	 * ceiling and what it evicted since the store opened. It renews nothing.
 	 */
 	async usage(): Promise<FilesUsage> {
-		const answer = await this.#call(
+		const answer = await this.call(
 			'blobs.usage',
 			handle => BlobsFolder.encode({ handle, folder: this.#folder }),
 			'read',
@@ -470,9 +658,11 @@ export class Files {
 		size: Size | 'none',
 		options?: { ifCurrent?: Size | undefined; whenFull?: WhenFull | undefined },
 	): Promise<void> {
+		const known = named<NonNullable<typeof options>>({ ifCurrent: true, whenFull: true })
+		checkOptions(`files ${this.name}: setMaxSize`, options, known)
 		const maxSize = size === 'none' ? undefined : bytesOf(size)
 		const ifCurrent = options?.ifCurrent === undefined ? undefined : bytesOf(options.ifCurrent)
-		await this.#call(
+		await this.call(
 			'blobs.setMaxSize',
 			handle => BlobsSetMaxSize.encode({ handle, maxSize, whenFull: options?.whenFull, ifCurrent }),
 			'write',
@@ -484,8 +674,9 @@ export class Files {
 	 * and leaves its ceiling where it was; a set whose ceiling refuses is InvalidError.
 	 */
 	async trim(options: { to: Size }): Promise<Trim> {
+		checkOptions(`files ${this.name}: trim`, options, named<typeof options>({ to: true }))
 		const to = bytesOf(options.to)
-		const answer = await this.#call(
+		const answer = await this.call(
 			'blobs.trim',
 			handle => BlobsTrim.encode({ handle, to }),
 			'write',
@@ -496,7 +687,7 @@ export class Files {
 
 	/** Removes the folder's every file, slot and folder in it, at once for every reader. */
 	async clear(): Promise<void> {
-		await this.#call(
+		await this.call(
 			'blobs.clear',
 			handle => BlobsFolder.encode({ handle, folder: this.#folder }),
 			'write',
@@ -510,6 +701,7 @@ export class Files {
 	 */
 	async upload(path: string, options?: FileOptions): Promise<Upload> {
 		this.#outside('an upload')
+		checkOptions(`files ${this.name}: upload`, options, fileNames)
 		return this.#begin(this.#fields(path, options), options?.signal)
 	}
 
@@ -524,6 +716,7 @@ export class Files {
 	 *     await slot.commit()
 	 */
 	async reserve(path: string, options: ReserveOptions): Promise<Slot> {
+		checkOptions(`files ${this.name}: reserve`, options, reserveNames)
 		const reserve = {
 			folder: this.#folder,
 			path,
@@ -534,7 +727,7 @@ export class Files {
 			ttl: options.ttl === undefined ? undefined : ms(options.ttl),
 		}
 		const answer = await under(options.signal, () =>
-			this.#call('blobs.reserve', handle => BlobsReserve.encode({ ...reserve, handle }), 'write'),
+			this.call('blobs.reserve', handle => BlobsReserve.encode({ ...reserve, handle }), 'write'),
 		)
 		return this.#slot(BlobsSlot.decode(answer))
 	}
@@ -544,7 +737,7 @@ export class Files {
 	 * when none does or its hold ran out.
 	 */
 	async slot(path: string): Promise<Slot | undefined> {
-		const answer = await this.#call(
+		const answer = await this.call(
 			'blobs.slot',
 			handle => BlobsAt.encode({ handle, folder: this.#folder, path }),
 			'read',
@@ -561,9 +754,10 @@ export class Files {
 	 *     const url = await files.link('42/report.pdf', { ttl: '5m', download: 'Report.pdf' })
 	 */
 	async link(path: string, options: LinkOptions): Promise<string | undefined> {
+		checkOptions(`files ${this.name}: link`, options, linkNames)
 		const link = { folder: this.#folder, path, ttl: ms(options.ttl), download: options.download }
 		const answer = await under(options.signal, () =>
-			this.#call('blobs.link', handle => BlobsLink.encode({ ...link, handle }), 'read'),
+			this.call('blobs.link', handle => BlobsLink.encode({ ...link, handle }), 'read'),
 		)
 		return BlobsLinked.decode(answer).url
 	}
@@ -571,18 +765,18 @@ export class Files {
 	/**
 	 * The file at the path, or, on a miss, the one fn's Fill makes. While
 	 * one call runs fn, every other getOrCreate of the path, in this process
-	 * or another, waits for it and gets the file it wrote. The call claims
-	 * the path and the store renews the claim while fn runs, up to
-	 * `timeout`; fn's file lands only while the claim still holds the path
-	 * and no file is there. A put of the path meanwhile wins, and the calls
-	 * get the put's file; a delete ends the claim, fn's file is dropped and
-	 * one of the calls runs fn again, so fn may run more than once, as it
-	 * may after a lost connection. A throw of fn is this call's own error
-	 * and the ConflictError of every call that waited for it, with its
-	 * message, or the store's own error as it is; the next call runs fn
-	 * again.
+	 * or another, waits for it and gets the file it wrote. The call holds the
+	 * path while fn runs, up to `timeout`; fn's file lands only while it still
+	 * does. A put of the path meanwhile wins, and the calls get the put's
+	 * file, unless they have an `input`, which it is not known to be made
+	 * from; a delete drops fn's file and one of the calls runs fn again, so fn
+	 * may run more than once, as it may after a lost connection. A throw of fn
+	 * is this call's own error and the ConflictError of every call that waited
+	 * for it, with its message, or the store's own error as it is; the next
+	 * call runs fn again, unless `backoff` keeps the failure.
 	 *
 	 *     const page = await pages.getOrCreate(`${hash}.pdf`, async () => ({ data: await convert(doc), contentType: 'application/pdf' }))
+	 *     const pdf = await pdfs.getOrCreate('book/42.pdf', build, { input: { pages, style }, serveStale: true, backoff: '10m' })
 	 */
 	async getOrCreate(
 		path: string,
@@ -590,11 +784,16 @@ export class Files {
 		options?: GetOrCreateOptions,
 	): Promise<StoredFile> {
 		this.#outside('a getOrCreate')
+		checkOptions(`files ${this.name}: getOrCreate`, options, getOrCreateNames)
 		this.#via.refuse?.()
 		for (;;) {
 			const asked = await this.#claim(path, options)
 			if (asked instanceof StoredFile) {
 				return asked
+			}
+			if (asked.old !== undefined) {
+				background(() => this.#fill(path, asked, fn, options))
+				return asked.old
 			}
 			const made = await this.#fill(path, asked, fn, options)
 			if (made !== undefined) {
@@ -605,21 +804,39 @@ export class Files {
 
 	/** Asks for the path: the file there, or the run the server handed to this client. */
 	#claim(path: string, options: GetOrCreateOptions | undefined): Promise<StoredFile | Handed> {
-		const signal = options?.signal ?? currentSignal()
+		const ambient = currentSignal()
+		const signal = options?.signal ?? ambient
+		const asked = {
+			folder: this.#folder,
+			path,
+			timeout: options?.timeout === undefined ? undefined : ms(options.timeout),
+			input: inputBytes(`files ${this.name}: ${JSON.stringify(path)}`, options),
+			serveStale: options?.serveStale === true,
+			backoff: options?.backoff === undefined ? undefined : ms(options.backoff),
+		}
 		return this.#link.run(
 			'read',
 			async connection => {
 				const handle = await this.#handle(connection)
-				const timeout = options?.timeout === undefined ? undefined : ms(options.timeout)
-				const claim = BlobsClaim.encode({ handle, folder: this.#folder, path, timeout })
-				const stream = await connection.session.open(methods['blobs.getOrCreate'], claim, false)
+				const claim = BlobsClaim.encode({ ...asked, handle })
+				// Opened under no signal and watched here: a build in the background
+				// outlives its caller, whose signal would cancel the stream it ends on.
+				const stream = await withoutSignal(() =>
+					connection.session.open(methods['blobs.getOrCreate'], claim, false),
+				)
 				const unwatch = watch(signal, stream)
 				try {
 					const first = await stream.next()
-					if (!first.end) {
-						return { stream, connection, handle }
+					if (first.end) {
+						return this.#stored(path, first.body)
 					}
-					return this.#stored(path, first.body)
+					if (BlobsFilled.decode(first.body).refresh === true) {
+						return { stream, connection, handle, old: this.#stored(path, first.body) }
+					}
+					if (ambient !== undefined) {
+						stream.watchSignal(ambient)
+					}
+					return { stream, connection, handle, old: undefined }
 				} catch (err) {
 					stream.cancel()
 					throw err
@@ -646,12 +863,22 @@ export class Files {
 		try {
 			fill = await fn()
 		} catch (err) {
+			if (options?.signal?.aborted === true && run.old === undefined) {
+				// this caller gave up: its run goes back, and is no failure of the file
+				run.stream.cancel()
+				throw err
+			}
 			await ended(run.stream, failureOf(err)).catch(() => {})
 			throw err
 		}
 		let written: FileInfo | undefined
+		let given: StoredFile | undefined
 		try {
-			written = await this.#land(path, run, fill, options)
+			if (fill.cache === false) {
+				given = await this.#give(path, run, fill, options)
+			} else {
+				written = await this.#land(path, run, fill, options)
+			}
 		} catch (err) {
 			if (!(await ended(run.stream, failureOf(err)).then(() => true, lost))) {
 				return undefined
@@ -659,7 +886,10 @@ export class Files {
 			throw err
 		}
 		if (!(await ended(run.stream, undefined).then(() => true, lost))) {
-			return undefined
+			return given
+		}
+		if (given !== undefined) {
+			return given
 		}
 		return written === undefined ? undefined : this.get(path)
 	}
@@ -671,12 +901,7 @@ export class Files {
 		fill: Fill,
 		options: GetOrCreateOptions | undefined,
 	): Promise<FileInfo | undefined> {
-		if ((fill.data === undefined) === (fill.path === undefined)) {
-			throw new InvalidError(
-				`files ${this.name}: a getOrCreate's Fill gives data or a path, one of them`,
-			)
-		}
-		const source = fill.path === undefined ? sourceOf(fill.data as Body) : fileSource(fill.path)
+		const source = this.#sourceOf(fill)
 		const fields = {
 			...this.#fields(path, {
 				contentType: fill.contentType ?? options?.contentType,
@@ -703,6 +928,46 @@ export class Files {
 		return uploaded(stream, source, piece, undefined)
 	}
 
+	/** The bytes a Fill gives. */
+	#sourceOf(fill: Fill): Source {
+		if ((fill.data === undefined) === (fill.path === undefined)) {
+			throw new InvalidError(
+				`files ${this.name}: a getOrCreate's Fill gives data or a path, one of them`,
+			)
+		}
+		return fill.path === undefined ? sourceOf(fill.data as Body) : fileSource(fill.path)
+	}
+
+	/** Gives a file not to be kept to the calls that wait for the run, and to this one. */
+	async #give(
+		path: string,
+		run: Handed,
+		fill: Fill,
+		options: GetOrCreateOptions | undefined,
+	): Promise<StoredFile> {
+		const source = this.#sourceOf(fill)
+		const pieces: Uint8Array[] = []
+		for await (const piece of source.chunks()) {
+			pieces.push(piece)
+		}
+		const bytes = new Uint8Array(Buffer.concat(pieces))
+		const write = BlobsWrite.encode({
+			folder: this.#folder,
+			path,
+			contentType: fill.contentType ?? options?.contentType ?? source.contentType,
+			meta: fill.meta ?? options?.meta,
+			fill: run.stream.id,
+			handle: run.handle,
+			uncached: true,
+			bytes,
+		})
+		const info = writtenOf(await run.connection.session.call(methods['blobs.put'], write))
+		if (info === undefined) {
+			throw new InvalidError(`files ${this.name}: a getOrCreate's file given to nobody`)
+		}
+		return new StoredFile(info, bytes, () => streamOf(bytes))
+	}
+
 	/** The file a getOrCreate's stream ended with, as `get` makes it of its answer. */
 	#stored(path: string, body: Uint8Array): StoredFile {
 		const found = BlobsFilled.decode(body)
@@ -712,9 +977,8 @@ export class Files {
 		const info = infoOf(found.info)
 		const bytes = found.bytes ?? nothing
 		const whole = bytes.length === info.size ? bytes : undefined
-		return new StoredFile(info, whole, (offset, length) =>
-			this.#read(path, info.etag, offset, length),
-		)
+		const read = (offset?: number, length?: number) => this.#read(path, info.etag, offset, length)
+		return new StoredFile(info, whole, read, found.stale === true)
 	}
 
 	/**
@@ -736,7 +1000,7 @@ export class Files {
 				name: this.name,
 				open: this.#open,
 				home: this.#home,
-				inside: via => endsOf(files.#asking(at, via)),
+				inside: via => new TxSlot(files.#asking(at, via)),
 			},
 		})
 	}
@@ -755,14 +1019,6 @@ export class Files {
 
 	#handle(connection: Connection): Promise<number> {
 		return handleOn(connection, methods['blobs.open'], this.#open)
-	}
-
-	#call(
-		method: keyof typeof methods,
-		body: (handle: number) => Uint8Array,
-		idempotence: Idempotence,
-	): Promise<Uint8Array> {
-		return this.#via.call(methods['blobs.open'], this.#open, methods[method], body, idempotence)
 	}
 
 	/**
@@ -786,7 +1042,7 @@ export class Files {
 		to: string,
 		ifMatch: string | undefined,
 	): Promise<FileInfo> {
-		const answer = await this.#call(
+		const answer = await this.call(
 			method,
 			handle => BlobsMove.encode({ handle, folder: this.#folder, from, to, ifMatch }),
 			'write',
@@ -829,6 +1085,7 @@ export class Files {
 		const connection = await this.#link.connection()
 		const write = BlobsWrite.encode({ ...fields, handle: await this.#handle(connection) })
 		const stream = await connection.session.open(methods['blobs.upload'], write, false)
+		this.#link.followToEnd(stream)
 		return new Upload(stream, pieceOf(connection), signal)
 	}
 
@@ -843,7 +1100,7 @@ export class Files {
 	): Promise<FileInfo | undefined> {
 		if (this.#inside) {
 			const bytes = await allOf(source)
-			const answer = await this.#call(
+			const answer = await this.call(
 				'blobs.put',
 				handle => BlobsWrite.encode({ ...fields, handle, bytes }),
 				'write',
@@ -980,20 +1237,30 @@ type AskSlot = (
 	method: 'blobs.commit' | 'blobs.cancel' | 'blobs.slotLink' | 'blobs.check',
 ) => Promise<Uint8Array>
 
-/** A slot inside a database's transaction, from `tx.with(slot)`: its end commits with the rows. */
-export interface TxSlot {
-	/** Makes the bytes put the file, once the transaction commits. */
-	commit(): Promise<FileInfo>
-	/** Gives the place back, once the transaction commits. */
-	cancel(): Promise<void>
-}
+/**
+ * The calls of a slot that a database's transaction takes in, from
+ * `tx.with(slot)`: how it ends commits with the rows. A `Slot` has them too.
+ */
+export class TxSlot {
+	readonly #ask: AskSlot
 
-function endsOf(ask: AskSlot): TxSlot {
-	return {
-		commit: async () => infoOf(BlobsInfo.decode(await ask('blobs.commit'))),
-		cancel: async () => {
-			await ask('blobs.cancel')
-		},
+	/** Comes from `tx.with(slot)`. */
+	constructor(ask: AskSlot) {
+		this.#ask = ask
+	}
+
+	/**
+	 * Makes the bytes put the file, replacing what the path held. It never
+	 * fails for room, which was held; without bytes it is InvalidError and the
+	 * slot stays.
+	 */
+	async commit(): Promise<FileInfo> {
+		return infoOf(BlobsInfo.decode(await this.#ask('blobs.commit')))
+	}
+
+	/** Gives the place back and lets the bytes put go; a slot that ended already is not an error. */
+	async cancel(): Promise<void> {
+		await this.#ask('blobs.cancel')
 	}
 }
 
@@ -1003,7 +1270,7 @@ function endsOf(ask: AskSlot): TxSlot {
  * the file. Once its hold ran out its place is anyone's, and its `put` and
  * `commit` are LostError.
  */
-export class Slot {
+export class Slot extends TxSlot {
 	/** the file's path within the folder it was reserved in */
 	readonly path: string
 	/** what its body is exactly */
@@ -1016,6 +1283,7 @@ export class Slot {
 
 	/** Slots come from `files.reserve` and `files.slot`. */
 	constructor(held: Held, calls: SlotCalls) {
+		super(calls.ask)
 		this.path = held.path ?? ''
 		this.size = held.size ?? 0
 		this.contentType = held.contentType ?? ''
@@ -1030,7 +1298,8 @@ export class Slot {
 	 * what the commit publishes; no reader sees them until then. A body that is
 	 * not the slot's size is InvalidError and leaves the slot as it was.
 	 */
-	put(body: Body, options?: { signal?: AbortSignal | undefined }): Promise<FileInfo> {
+	async put(body: Body, options?: { signal?: AbortSignal | undefined }): Promise<FileInfo> {
+		checkOptions('a slot: put', options, named<{ signal: AbortSignal }>({ signal: true }))
 		return this.#calls.put(body, options?.signal)
 	}
 
@@ -1040,20 +1309,6 @@ export class Slot {
 	 */
 	upload(): Promise<Upload> {
 		return this.#calls.upload()
-	}
-
-	/**
-	 * Makes the bytes put the file, replacing what the path held. It never
-	 * fails for room, which was held; without bytes it is InvalidError and the
-	 * slot stays.
-	 */
-	commit(): Promise<FileInfo> {
-		return endsOf(this.#calls.ask).commit()
-	}
-
-	/** Gives the place back and lets the bytes put go; a slot that ended already is not an error. */
-	cancel(): Promise<void> {
-		return endsOf(this.#calls.ask).cancel()
 	}
 
 	/**
@@ -1145,6 +1400,8 @@ export class StoredFile extends FileBytes implements FileInfo {
 	readonly lastModified: Date
 	readonly expires: Date | undefined
 	readonly meta: Record<string, string>
+	/** a getOrCreate with serveStale gave it while the file of its input is to be made; false from any other call */
+	readonly stale: boolean
 	/** its bytes when they came with the get */
 	readonly #whole: Uint8Array | undefined
 	readonly #read: (offset?: number, length?: number) => ReadableStream<Uint8Array>
@@ -1154,6 +1411,7 @@ export class StoredFile extends FileBytes implements FileInfo {
 		info: FileInfo,
 		whole: Uint8Array | undefined,
 		read: (offset?: number, length?: number) => ReadableStream<Uint8Array>,
+		stale = false,
 	) {
 		super(info.size, () => (whole === undefined ? read() : streamOf(whole)), whole)
 		this.path = info.path
@@ -1162,6 +1420,7 @@ export class StoredFile extends FileBytes implements FileInfo {
 		this.lastModified = info.lastModified
 		this.expires = info.expires
 		this.meta = info.meta
+		this.stale = stale
 		this.#whole = whole
 		this.#read = read
 	}
@@ -1215,6 +1474,7 @@ export function readStream(
 					// the RESPONSE's piece is no DATA, so it takes none of the credit
 					const { opened, first } = await open()
 					stream = opened
+					link.followToEnd(opened)
 					enqueue(controller, first.body)
 					if (first.end) {
 						controller.close()
@@ -1425,7 +1685,8 @@ function lostAs(err: unknown, ending: boolean): unknown {
 		return err
 	}
 	if (ending) {
-		return new OutcomeUnknownError(
+		return mistake(
+			'store/outcome-unknown',
 			`the connection was lost as the upload committed: ${err.message}`,
 		)
 	}
@@ -1439,6 +1700,22 @@ interface Handed {
 	stream: Stream
 	connection: Connection
 	handle: number
+	/** the old file the caller gets at once, for a run in the background */
+	old: StoredFile | undefined
+}
+
+/**
+ * Makes the file after an old one in the background, its caller answered
+ * already: its failure went to the store, which keeps the old file, and is
+ * thrown to nobody.
+ */
+function background(make: () => Promise<unknown>): void {
+	// the caller's signal and the keys it holds end with its call, which the build outlives
+	withoutSignal(() =>
+		withoutHolding(() => {
+			void make().catch(() => {})
+		}),
+	)
 }
 
 /** Ends a run handed over with its last DATA, a failure or none, and waits for the server's end. */

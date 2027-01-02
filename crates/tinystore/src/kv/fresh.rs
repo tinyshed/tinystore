@@ -3,16 +3,19 @@
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::thread;
 use std::time::Duration;
 
-use super::bucket::Version;
-use super::builds::Builds;
-use super::once::{BUILDS, FAILURES, Fetched, Once, OnceBuilder, counted, not_kept, pause_after};
+use serde::Serialize;
+
+use super::asked::{Asked, Handed, Kept};
+use super::once::{Fetched, Once, OnceBuilder};
 use super::path::Key;
 use super::value::{Raw, Value};
-use crate::clock::millis;
-use crate::{Error, ErrorKind, Result};
+use crate::outcomes::{Builds, Input, Mine, Step};
+use crate::{Error, Result};
+
+/// A stale answer, and the run that makes the next when it is the call's.
+type Stale = (Kept, Option<Mine<Vec<u8>, Raw>>);
 
 /// Answers being opened with `fresh`: their name and type, how long one is
 /// answered without making a new one, and how long one is kept at all.
@@ -91,16 +94,13 @@ impl<V: Value> Fresh<V> {
         E: From<Error> + Send + 'static,
         W: FnOnce() -> Result<V, E> + Send + 'static,
     {
-        let key = key.text();
-        let Some(cell) = self.once.answers.read_cell(&key)? else {
-            return self.once.build(&key, None, work);
-        };
-        let answer = self.once.answered(&key, &cell)?;
-        if answer.stale {
-            self.once.stale_answered();
-            self.refresh(&key, work);
-        }
-        Ok(answer)
+        self.key(key).fetch(work)
+    }
+
+    /// A call on `key` with what it asks beside its function, run by its last
+    /// step: `books.key(user).input(&term).fetch(move || book(user, term))`.
+    pub fn key(&self, key: impl Key) -> FreshCall<'_, V> {
+        FreshCall { fresh: self, key: key.text().into_owned(), input: Ok(None) }
     }
 
     /// [`Fresh::fetch`]'s value alone.
@@ -148,78 +148,90 @@ impl<V: Value> Fresh<V> {
         &self.once
     }
 
-    /// Starts `work` on the store's build threads as the build of `key` in the
-    /// background, unless a run holds the key or its pause does.
-    fn refresh<E, W>(&self, key: &str, work: W)
+    /// The stale answer, while `work` makes the next when the call was handed
+    /// the run behind it.
+    fn served<E, W>(&self, asked: &Asked, (kept, mine): Stale, work: W) -> Result<Fetched<V>>
     where
         E: Send + 'static,
         W: FnOnce() -> Result<V, E> + Send + 'static,
     {
-        let scope = &self.once.answers.scope;
-        let Ok(path) = scope.path(key) else { return };
-        let running = (scope.id, path);
-        if !scope.kv.runs().claim_refresh(&running, scope.now()) {
-            return;
+        let answer = self.once.fetched(asked, &kept)?;
+        asked.stale_answered();
+        if let Some(mine) = mine {
+            self.refresh(asked.handed(mine, Some(kept.version)), kept.version, work);
         }
-        let refresh = Refresh { once: self.once.clone(), key: key.to_owned(), running, unkept: None };
+        Ok(answer)
+    }
+
+    /// Starts `work` on the store's build threads, where it makes the answer
+    /// after the stale one it is `handed` behind, at the version `replaces`.
+    fn refresh<E, W>(&self, handed: Handed, replaces: i64, work: W)
+    where
+        E: Send + 'static,
+        W: FnOnce() -> Result<V, E> + Send + 'static,
+    {
+        let once = self.once.clone();
         // a store that closed lets the key go as the build drops unrun
-        if let Ok(builds) = scope.kv.store().and_then(|store| Builds::of(&store)) {
-            builds.run(Box::new(move || refresh.run(work)));
+        if let Ok(builds) = self.once.answers.scope.kv.store().and_then(|store| Builds::of(&store)) {
+            builds.run(Box::new(move || {
+                if !handed.asked().is_still_at(replaces) {
+                    return;
+                }
+                match catch_unwind(AssertUnwindSafe(|| handed.inside(work))) {
+                    Ok(Ok(answer)) => once.keep(handed, &answer),
+                    _ => handed.failed(),
+                }
+            }));
         }
     }
 }
 
-/// A build in the background of a key whose kept answer went stale; dropping
-/// it, run or not, lets the key go.
-struct Refresh<V> {
-    once: Once<V>,
+/// A call of one key with what it asks beside its function, as
+/// [`OnceCall`](super::OnceCall) is one of answers opened without `fresh`.
+#[must_use = "a once's call does nothing until its run"]
+pub struct FreshCall<'a, V> {
+    fresh: &'a Fresh<V>,
     key: String,
-    running: (i64, Vec<u8>),
-    /// The answer when it could not be kept, for the runs that waited.
-    unkept: Option<Raw>,
+    input: Result<Option<Input>>,
 }
 
-impl<V: Value> Refresh<V> {
-    fn run<E>(mut self, work: impl FnOnce() -> Result<V, E>) {
-        let Ok(Some(stale)) = self.once.still_stale(&self.key) else { return };
-        let scope = &self.once.answers.scope;
-        scope.kv.runs().running_on(&self.running, thread::current().id());
-        counted(scope, BUILDS);
-        match catch_unwind(AssertUnwindSafe(work)) {
-            Ok(Ok(answer)) => self.keep(&answer, stale),
-            _ => self.failed(),
-        }
+impl<V: Value> FreshCall<'_, V> {
+    /// What the answer is made from, as [`OnceCall::input`](super::OnceCall::input)
+    /// says: another input under a kept key is a `Conflict`.
+    pub fn input(mut self, input: &(impl Serialize + ?Sized)) -> Self {
+        let shown = || self.fresh.once.answers.scope.shown_key(&self.key);
+        self.input = Input::of(input).map(Some).map_err(|error| error.within(shown()));
+        self
     }
 
-    /// Replaces the stale answer, at version `stale`, whose expiry a write
-    /// would keep, and starts its `keep` again. A stale answer deleted,
-    /// cleared or ended while the build ran keeps the new one out: whoever
-    /// asks next builds it.
-    fn keep(&mut self, answer: &V, stale: i64) {
-        let answers = &self.once.answers;
-        let keep = answers.kept_for().unwrap_or_default();
-        let kept = answers.key(&*self.key).ttl(keep).if_version(Version::new(stale)).set(answer);
-        match kept {
-            Err(error) if error.kind() != ErrorKind::Conflict => {
-                not_kept(&error);
-                self.unkept = self.once.answers.encode(&self.key, answer).ok();
-            }
-            _ => {}
-        }
+    /// [`FreshCall::fetch`]'s value alone.
+    pub fn run<E, W>(self, work: W) -> Result<V, E>
+    where
+        E: From<Error> + Send + 'static,
+        W: FnOnce() -> Result<V, E> + Send + 'static,
+    {
+        self.fetch(work).map(|answer| answer.value)
     }
 
-    /// Leaves the kept answer as it is, and holds off the next build.
-    fn failed(&self) {
-        let scope = &self.once.answers.scope;
-        counted(scope, FAILURES);
-        let (pause, now) = (pause_after(self.once.fresh.unwrap_or_default()), scope.now());
-        scope.kv.runs().pause(&self.running, now.saturating_add(millis(pause)), now);
+    /// The answer kept under the key, or `work`'s, as [`Fresh::fetch`] gives
+    /// it.
+    pub fn fetch<E, W>(self, work: W) -> Result<Fetched<V>, E>
+    where
+        E: From<Error> + Send + 'static,
+        W: FnOnce() -> Result<V, E> + Send + 'static,
+    {
+        let once = &self.fresh.once;
+        let asked = once.asked(&self.key, self.input?);
+        match Once::<V>::settled(&asked)? {
+            Some(Step::Old(kept, mine)) => self.fresh.served(&asked, (kept, mine), work).map_err(E::from),
+            step => once.finished(&asked, step, work),
+        }
     }
 }
 
-impl<V> Drop for Refresh<V> {
-    fn drop(&mut self) {
-        self.once.answers.scope.kv.runs().release(&self.running, self.unkept.take());
+impl<V> fmt::Debug for FreshCall<'_, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FreshCall({})", self.fresh.once.answers.scope.shown_key(&self.key))
     }
 }
 

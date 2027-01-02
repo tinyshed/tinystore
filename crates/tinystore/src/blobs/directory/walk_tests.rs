@@ -33,7 +33,7 @@ fn a_scan_tells_what_appeared_changed_and_went_and_writes_nothing_in_the_folder(
     assert_eq!(told(movies.scan().unwrap()), (0, 0, 0, 0), "a scan that finds nothing tells nothing");
     assert_eq!(f.picture(), before);
 
-    let listed: Vec<String> = movies.list().page().unwrap().files.into_iter().map(|file| file.path).collect();
+    let listed: Vec<String> = movies.list().page().unwrap().items.into_iter().map(|file| file.path).collect();
     assert_eq!(listed, ["a.txt", "b/1.mkv", "c.txt"]);
     // a reader that walks from the start ends with what the list holds
     let page = movies.changes().page().unwrap();

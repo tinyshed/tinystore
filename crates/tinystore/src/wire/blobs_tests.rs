@@ -772,12 +772,17 @@ fn a_set_in_a_bucket_is_linked_over_the_wire_and_a_token_reaches_the_servers_buc
     assert!(remote.call::<BlobsLinked>(method::BLOBS_LINK, &missing).unwrap().url.is_none());
     // a client of this machine names a bucket of its own
     let mut local = connect(false);
+    let wrong = BlobsS3 { addressing: Some("host".to_owned()), ..named.clone() };
+    let wrong = BlobsOpen { name: "own".to_owned(), s3: Some(wrong), ..BlobsOpen::default() };
+    assert_eq!(local.call::<Handle>(method::BLOBS_OPEN, &wrong).unwrap_err().code, "invalid");
+    let named = BlobsS3 { addressing: Some("virtual".to_owned()), ..named };
     let own = BlobsOpen { name: "own".to_owned(), s3: Some(named), ..BlobsOpen::default() };
     let handle = local.call::<Handle>(method::BLOBS_OPEN, &own).unwrap().handle;
     let reserve = BlobsReserve { handle, path: "b".to_owned(), size: 5, hold: 60_000, ..BlobsReserve::default() };
     let slot: BlobsSlot = local.call(method::BLOBS_RESERVE, &reserve).unwrap();
     let at = BlobsSlotAt { handle, path: "b".to_owned(), id: slot.id, ..BlobsSlotAt::default() };
     let url = local.call::<BlobsLinked>(method::BLOBS_SLOT_LINK, &at).unwrap().url.unwrap();
+    assert!(url.starts_with(&bucket.endpoint().replace("//", "//app.")), "{url}");
     assert!(!local.call::<BlobsFound>(method::BLOBS_CHECK, &at).unwrap().found);
     assert_eq!(follow("PUT", &url, b"bytes").0, 200);
     assert!(local.call::<BlobsFound>(method::BLOBS_CHECK, &at).unwrap().found);

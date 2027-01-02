@@ -110,7 +110,7 @@ impl Builds {
     }
 
     /// How many threads run builds now.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "kv"))]
     pub(crate) fn started(&self) -> usize {
         self.lock().started
     }

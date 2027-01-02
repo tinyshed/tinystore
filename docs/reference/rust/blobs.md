@@ -314,7 +314,7 @@ pub fn limit(self, files: usize) -> Self
 ### DirectoryList.page
 
 ```rust
-pub fn page(self) -> Result<Page>
+pub fn page(self) -> Result<Page<FileInfo>>
 ```
 
 ## FileChange
@@ -345,6 +345,25 @@ pub struct Scan {
 
 What a scan found: the files it told added, changed and removed, what it
 met and could not list, and what the list holds once it ended.
+
+## Builds
+
+```rust
+pub struct Builds {
+    pub concurrency: usize,
+    pub max_waiting: Option<usize>,
+}
+```
+
+How many builds of a set of files run at once, a `get_or_create`'s
+functions whoever calls them, and how many more wait for their turn.
+
+```rust
+use tinystore::blobs::Builds;
+
+// two at once and twenty waiting: a call that would make the 21st wait fails at once
+let pdfs = store.files("pdfs").builds(Builds { concurrency: 2, max_waiting: Some(20) }).open()?;
+```
 
 ## FileCall
 
@@ -420,9 +439,49 @@ nothing.
 pub fn timeout(self, timeout: Duration) -> Self
 ```
 
-How long a `get_or_create`'s claim of the path is renewed while its
-function runs: 10 minutes unless said. A function still running then
-loses the claim within 30 s, and another call may run its own.
+How long a `get_or_create` holds the path while its function runs: 10
+minutes unless said. A function still running then has lost the path,
+and another call may run its own.
+
+### FileCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What a `get_or_create` makes the file from: its source, its style, the
+version of the code that makes it. A digest of its JSON is kept beside
+the file, never the input, and a call with another input makes the file
+again, over the one there. So is a file made from nothing the store
+knows: one put by hand, one made without an input, and one of a release
+before inputs were kept. The order of a map's keys does not matter.
+
+```rust
+let pdfs = store.files("pdfs").open()?;
+let pdf = pdfs.key("book/42.pdf").input(&(pages, style, 30)).get_or_create(|| latex(&pages))?;
+```
+
+### FileCall.backoff
+
+```rust
+pub fn backoff(self, backoff: Duration) -> Self
+```
+
+How long after a failed `get_or_create` its input is not built again:
+until then each call of the path with it fails with the kept error, and
+its function does not run, in this process or after a restart. Unless said, the next
+call runs its own. A write or a delete of the path forgets the failure.
+
+### FileCall.serve_stale
+
+```rust
+pub fn serve_stale(self) -> StaleCall<'f>
+```
+
+Has the `get_or_create` give the file there at once when it was made
+from another input, `stale`, while one call's
+function makes the new one in the background. It needs an
+`input`, without which no file is old.
 
 ### FileCall.get_or_create
 
@@ -444,15 +503,16 @@ assert_eq!(page.info().content_type, "application/pdf");
 
 While one call runs `work`, every other `get_or_create` of the path,
 in this process or through its server, waits for it and gets the file
-it wrote (BLOB-21). The call claims the path for 30 s and the store
-renews the claim while `work` runs, up to its `timeout`;
-what `work` gives lands only while the claim still holds the path and
-no file is there (BLOB-22). A put of the path meanwhile wins, and the
-calls get the put's file; a delete ends the claim, what `work` gave is
-dropped, and one of the calls runs it again, so `work` may run more
-than once. A failure of `work` is the answer of every call that waited
-for it, an error of the store's as it is and any other `unavailable`
-with its text, and the next call runs it again.
+it wrote (BLOB-21). The call holds the path for its
+`timeout`, and what `work` gives lands only while it
+still does (BLOB-22). A put of the path meanwhile wins, and the calls
+get the put's file, unless they have an `input`, which
+the put's file is not known to be made from; a delete drops what `work`
+gave, and one of the calls runs it again, so `work` may run more than
+once. A failure of `work` is the answer of every call that waited for
+it, an error of the store's as it is and any other `conflict` with its
+text, and the next call runs it again, unless
+`backoff` keeps the failure.
 
 Inside a database's transaction, or on a node's copy of blobs.db, it
 is `Invalid`; so is a call of the path inside its own `work`.
@@ -790,6 +850,20 @@ What a write past `max_size` does: evicts, or with
 `WhenFull::Refuse` fails `limit` and removes nothing. Kept with the
 ceiling.
 
+### FilesBuilder.builds
+
+```rust
+pub fn builds(self, builds: Builds) -> Self
+```
+
+How many functions of `FileCall::get_or_create` the set runs at once
+for this handle's calls, those of every handle and client counted. A
+call past it waits for its turn, and one past `max_waiting` fails
+`limit` at once. A call that waits for another's run of its path is no
+build of its own, and counts for nothing.
+
+It is the handle's, as `max_folder_size` is.
+
 ### FilesBuilder.s3
 
 ```rust
@@ -806,6 +880,42 @@ disk takes no bucket, and one of another bucket is a `conflict`.
 
 ```rust
 pub fn open(self) -> Result<Files>
+```
+
+## StaleCall
+
+```rust
+pub struct StaleCall<'f> { /* private fields */ }
+```
+
+A `get_or_create` served the old file while the new one is made, which
+`FileCall::serve_stale` begins.
+
+### StaleCall.get_or_create
+
+```rust
+pub fn get_or_create<T, E>(
+    self,
+    work: impl FnMut() -> Result<T, E> + Send + 'static,
+) -> Result<StoredFile, E>
+where
+    T: Into<Fill>,
+    E: From<Error> + Display + 'static,
+```
+
+The file at the path made from the call's input; or the one made from
+another, at once and `stale`, while `work` makes
+the new one on a thread the store keeps for it, unless another call's
+does, a failure of it is kept, or the set's builds are at their bound;
+or, when no file is there, the one `work` makes, as
+`FileCall::get_or_create` makes it. A build in the background that
+fails leaves the old file, and no caller sees its error.
+
+```rust
+let pdfs = store.files("pdfs").open()?;
+let call = pdfs.key("book/42.pdf").input(&pages).backoff(Duration::from_mins(10));
+let pdf = call.serve_stale().get_or_create(move || latex(&pages))?;
+println!("{}", if pdf.stale() { "the last one, while the new one is made" } else { "the new one" });
 ```
 
 ## Fill
@@ -867,6 +977,30 @@ pub fn meta(self, name: impl Into<String>, value: impl Into<String>) -> Self
 A string of the program's the file carries; any given here take the
 place of the call's.
 
+### Fill.cache
+
+```rust
+pub fn cache(self, cache: bool) -> Self
+```
+
+Whether the file is kept at its path: `cache(false)` gives it to this
+call and to those that waited for it, and writes it nowhere: an older
+file at the path stays, and the next call runs its function again. For a
+stand-in made while what makes the real one is down. Its bytes lie in the store's memory until the last
+of those calls lets its file go.
+
+```rust
+use tinystore::blobs::Fill;
+
+let pages = store.files("pages").open()?;
+let page = pages.key("7f3a.pdf").get_or_create(|| {
+    Ok::<_, tinystore::Error>(match latex("lecture") {
+        Ok(pdf) => Fill::bytes(pdf),
+        Err(_) => Fill::bytes("being made").cache(false),
+    })
+})?;
+```
+
 ## FileInfo
 
 ```rust
@@ -882,18 +1016,6 @@ pub struct FileInfo {
 ```
 
 A file's fields: what serving it needs, and nothing a query would search.
-
-## Page
-
-```rust
-pub struct Page {
-    pub files: Vec<FileInfo>,
-    pub next: Option<String>,
-}
-```
-
-A page of a folder's files, in the byte order of their paths, and where
-the next page starts when one follows.
 
 ## Usage
 
@@ -953,7 +1075,7 @@ pub fn limit(self, files: usize) -> Self
 ### List.page
 
 ```rust
-pub fn page(self) -> Result<Page>
+pub fn page(self) -> Result<Page<FileInfo>>
 ```
 
 ## PAGE_FILES
@@ -1008,6 +1130,16 @@ opened with, and fails `conflict` once the file moved. In a growing
 directory a read holds to no version, and its `info` takes
 the file's size and time from each piece read in order.
 
+### StoredFile.stale
+
+```rust
+pub fn stale(&self) -> bool
+```
+
+Whether a `get_or_create` with `serve_stale`
+gave it while a new one is to be made from the call's input. Never true
+of a file any other call gave.
+
 ### StoredFile.info
 
 ```rust
@@ -1031,6 +1163,18 @@ pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Result<usize>
 
 Reads at `offset` without moving where the next read begins, from
 several threads at once; like any range it is not checked.
+
+## Addressing
+
+```rust
+pub enum Addressing {
+    Path,
+    Virtual,
+}
+```
+
+Where a request names its bucket. The bucket is the same either way, so a
+set may change it from one open to the next.
 
 ## S3
 
@@ -1056,8 +1200,16 @@ files.put("42/report.pdf", b"...")?; // in the bucket, its row in blobs.db
 pub fn new(endpoint: impl Into<String>, bucket: impl Into<String>) -> S3
 ```
 
-A bucket by the service's address and its name:
-`S3::new("https://s3.eu-west-1.amazonaws.com", "app")`.
+A bucket by the service's address, without the bucket in it, and its
+name: `S3::new("https://s3.eu-west-1.amazonaws.com", "app")`.
+
+### S3.addressing
+
+```rust
+pub fn addressing(self, addressing: Addressing) -> Self
+```
+
+Where requests and links name the bucket: in the path unless said.
 
 ### S3.region
 
@@ -1337,6 +1489,15 @@ pub fn abort(self)
 
 Ends the upload and leaves nothing; dropping it does the same.
 
+## aio::blobs::Build
+
+```rust
+pub type Build = Pin<Box<dyn Future<Output = ()> + Send + 'static>>
+```
+
+A build in the background of what a caller was served an old answer of, as
+the program's runtime runs it: `tokio::spawn(build)`.
+
 ## aio::blobs::SetMaxSize
 
 ```rust
@@ -1415,7 +1576,7 @@ pub fn limit(self, files: usize) -> Self
 ### aio::blobs::List.page
 
 ```rust
-pub fn page(self) -> impl Future<Output = Result<Page>> + Send + 'static
+pub fn page(self) -> impl Future<Output = Result<Page<FileInfo>>> + Send + 'static
 ```
 
 ## aio::blobs::StoredFile
@@ -1442,6 +1603,15 @@ in the poll, from memory.
 ```rust
 pub fn info(&self) -> &FileInfo
 ```
+
+### aio::blobs::StoredFile.stale
+
+```rust
+pub fn stale(&self) -> bool
+```
+
+Whether it is an old file, served while a new one is made, as
+`crate::blobs::StoredFile::stale` says.
 
 ### aio::blobs::StoredFile.read_all
 
@@ -1670,6 +1840,15 @@ pub fn max_file_size(self, bytes: u64) -> Self
 
 The largest file a write may leave: one past it is refused and leaves
 nothing, and nothing stored is ever removed to make room.
+
+### aio::blobs::FilesBuilder.builds
+
+```rust
+pub fn builds(self, builds: Builds) -> Self
+```
+
+How many of its builds the set runs and lets wait at once, as
+`crate::blobs::FilesBuilder::builds` bounds them.
 
 ### aio::blobs::FilesBuilder.max_folder_size
 
@@ -2007,8 +2186,36 @@ nothing.
 pub fn timeout(self, timeout: Duration) -> Self
 ```
 
-How long a `get_or_create`'s claim of the path is renewed while its
-function runs: 10 minutes unless said.
+How long a `get_or_create` holds the path while its function runs: 10
+minutes unless said.
+
+### aio::blobs::FileCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What a `get_or_create` makes the file from, as
+`crate::blobs::FileCall::input` says: another input makes it again.
+
+### aio::blobs::FileCall.backoff
+
+```rust
+pub fn backoff(self, backoff: Duration) -> Self
+```
+
+How long a failed `get_or_create` answers the calls of its input, as
+`crate::blobs::FileCall::backoff` says.
+
+### aio::blobs::FileCall.serve_stale
+
+```rust
+pub fn serve_stale(self, spawn: impl Fn(Build) + Send + Sync + 'static) -> StaleCall<'f>
+```
+
+Has the `get_or_create` give the file made from another input at once,
+stale, as `crate::blobs::FileCall::serve_stale` does, while the new
+one is made where `spawn` puts it: `|build| drop(tokio::spawn(build))`.
 
 ### aio::blobs::FileCall.get_or_create
 
@@ -2035,10 +2242,10 @@ let page = pages.key("7f3a.pdf").content_type("application/pdf").get_or_create(|
 let pdf = page.read_all().await?;
 ```
 
-The claim and the write of what `work` gave run on the store's pool,
+The write of what `work` gave runs on the store's pool,
 a reader's bytes and a file's read there. Dropped while it waits for
 another run, the call leaves and that run goes on; dropped while
-`work` runs, the claim is let go and nothing is written, and the next
+`work` runs, the path is let go and nothing is written, and the next
 call runs its own.
 
 ### aio::blobs::FileCall.put
@@ -2109,5 +2316,34 @@ pub fn rename_from(self, from: &str) -> impl Future<Output = Result<FileInfo>> +
 ```
 
 Moves the file at `from` here in one write.
+
+## aio::blobs::StaleCall
+
+```rust
+pub struct StaleCall<'f> { /* private fields */ }
+```
+
+A `get_or_create` served the old file while the new one is made, as
+`crate::blobs::StaleCall` is, its builds in the background run where the
+program says.
+
+### aio::blobs::StaleCall.get_or_create
+
+```rust
+pub fn get_or_create<T, E, W, F>(
+    self,
+    work: W,
+) -> impl Future<Output = Result<StoredFile, E>> + Send + use<T, E, W, F>
+where
+    T: Into<Fill> + Send + 'static,
+    E: From<Error> + Display + Send + 'static,
+    W: FnMut() -> F + Send + 'static,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+```
+
+The file made from the call's input, or the old one, at once and
+`stale`, as
+`crate::blobs::StaleCall::get_or_create` gives it. A build given to
+`spawn` and dropped before its end writes nothing and lets the path go.
 
 <!-- Generated by `bun run reference` in web/ from crates/tinystore through rustdoc. Edit the doc comments there, not this file. -->

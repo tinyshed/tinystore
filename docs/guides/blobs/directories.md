@@ -147,14 +147,14 @@ const file = await movies.get('Dune (2021)/Dune.mkv')
 return new Response(file.slice(start, end).stream(), { status: 206, headers: { etag: file.etag } })
 
 const info = await movies.head('Dune (2021)/Dune.mkv') // FileInfo | undefined
-const films = await movies.folder('Dune (2021)').list() // { files, next }
+const films = await movies.folder('Dune (2021)').list() // { items, next }
 const { count, size } = await movies.usage()
 ```
 
 ```python
 file = await movies.get("Dune (2021)/Dune.mkv")
 info = await movies.head("Dune (2021)/Dune.mkv")  # FileInfo | None
-films = await movies.folder("Dune (2021)").list()  # FilePage(files, next)
+films = await movies.folder("Dune (2021)").list()  # Page(items, next)
 usage = await movies.usage()  # Usage(count, size)
 ```
 

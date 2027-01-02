@@ -121,12 +121,12 @@ async def test_a_folder_is_whole_segments_listed_counted_and_cleared(store: tiny
     await media.put("users/420/photos/1.jpg", "other")
     user = media.folder("users", 42)
     page = await user.list(prefix="photos/1")
-    assert [file.path for file in page.files] == ["photos/1.jpg", "photos/10.jpg"]
+    assert [file.path for file in page.items] == ["photos/1.jpg", "photos/10.jpg"]
     assert page.next is None
     first = await user.list(limit=1)
-    assert [file.path for file in first.files] == ["photos/1.jpg"]
+    assert [file.path for file in first.items] == ["photos/1.jpg"]
     rest = await user.list(after=first.next)
-    assert [file.path for file in rest.files] == ["photos/10.jpg"]
+    assert [file.path for file in rest.items] == ["photos/10.jpg"]
     assert [file.path async for file in media.all()] == [
         "users/42/photos/1.jpg",
         "users/42/photos/10.jpg",

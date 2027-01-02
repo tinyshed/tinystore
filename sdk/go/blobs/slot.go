@@ -23,9 +23,18 @@ type Slot struct {
 	Meta        map[string]string
 	// Expires is when its hold runs out.
 	Expires time.Time
+	TxSlot
 	// files are those it was reserved from, outside any transaction
 	files *Files
-	held  landing
+}
+
+// TxSlot is what a slot can do inside a transaction of its database too, from
+// In. Every Slot has its Commit and its Cancel.
+type TxSlot struct {
+	// from are the files as the slot ends in them: the transaction's, or those
+	// it was reserved from
+	from *TxFiles
+	held landing
 }
 
 // landing is a write whose bytes land in a slot rather than at its path: it
@@ -47,7 +56,7 @@ func (l landing) write(w *wire.BlobsWrite) { w.Slot, w.Size = &l.id, &l.size }
 //	slot, err := files.Reserve(ctx, "report.pdf", size, 15*time.Minute, blobs.ContentType("application/pdf"))
 //	_, err = slot.Put(ctx, r.Body) // no reader sees it yet
 //	info, err := slot.Commit(ctx)
-func (f *Files) Reserve(ctx context.Context, path string, size int64, hold time.Duration, opts ...WriteOption) (*Slot, error) {
+func (f *TxFiles) Reserve(ctx context.Context, path string, size int64, hold time.Duration, opts ...WriteOption) (*Slot, error) {
 	var given wire.BlobsWrite
 	for _, opt := range opts {
 		opt.write(&given)
@@ -97,10 +106,11 @@ func (f *Files) Slot(ctx context.Context, path string) (*Slot, bool, error) {
 	return f.slotOf(*found.Slot), true, nil
 }
 
-func (f *Files) slotOf(slot wire.BlobsSlot) *Slot {
+func (f *TxFiles) slotOf(slot wire.BlobsSlot) *Slot {
+	files := f.around()
 	out := &Slot{
 		Path: slot.Path, Size: int64(slot.Size), ContentType: slot.ContentType, Expires: core.Moment(slot.Expires),
-		files: f.around(), held: landing{path: slot.Path, id: slot.Id, size: slot.Size},
+		TxSlot: TxSlot{from: &files.TxFiles, held: landing{path: slot.Path, id: slot.Id, size: slot.Size}}, files: files,
 	}
 	if slot.Meta != nil {
 		out.Meta = *slot.Meta
@@ -110,13 +120,12 @@ func (f *Files) slotOf(slot wire.BlobsSlot) *Slot {
 
 // around is the same files outside a transaction: a slot reserved inside one
 // takes its bytes after it.
-func (f *Files) around() *Files {
-	if !f.inside {
-		return f
-	}
+func (f *TxFiles) around() *Files {
 	out := *f
-	out.via, out.inside = f.home.Via(), false
-	return &out
+	if f.inside {
+		out.via, out.inside = f.home.Via(), false
+	}
+	return &Files{out}
 }
 
 // Put lands the file's bytes in the place held, over any put before, and
@@ -135,17 +144,23 @@ func (s *Slot) Upload(ctx context.Context) (*Upload, error) {
 
 // Commit makes the bytes put the file, replacing what the path held. It
 // never fails for room, which was held; without bytes it is
-// tinystore.ErrInvalid and the slot stays.
-func (s *Slot) Commit(ctx context.Context) (FileInfo, error) { return s.files.commitSlot(ctx, s.held) }
+// tinystore.ErrInvalid and the slot stays. Inside a transaction the file is
+// there once it commits.
+func (s *TxSlot) Commit(ctx context.Context) (FileInfo, error) {
+	answer, err := s.from.askSlot(ctx, wire.MethodBlobsCommit, s.held)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	var info wire.BlobsInfo
+	err = core.Decode(answer, &info)
+	return infoOf(info), err
+}
 
 // Cancel gives the place back and lets the bytes put go; a slot that ended
 // already is not an error.
-func (s *Slot) Cancel(ctx context.Context) error { return s.files.cancelSlot(ctx, s.held) }
-
-// TxSlot is a slot inside a database's transaction, from In.
-type TxSlot struct {
-	files *Files
-	held  landing
+func (s *TxSlot) Cancel(ctx context.Context) error {
+	_, err := s.from.askSlot(ctx, wire.MethodBlobsCancel, s.held)
+	return err
 }
 
 // In is the slot inside a transaction of the database that keeps its files:
@@ -159,33 +174,10 @@ type TxSlot struct {
 //		_, err := tx.Exec(ctx, "insert into uploads (path) values (?)", slot.Path)
 //		return err
 //	})
-func (s *Slot) In(tx tinystore.InTx) *TxSlot { return &TxSlot{files: s.files.In(tx), held: s.held} }
-
-// Commit makes the bytes put the file, once the transaction commits.
-func (s *TxSlot) Commit(ctx context.Context) (FileInfo, error) {
-	return s.files.commitSlot(ctx, s.held)
-}
-
-// Cancel gives the place back, once the transaction commits.
-func (s *TxSlot) Cancel(ctx context.Context) error { return s.files.cancelSlot(ctx, s.held) }
-
-func (f *Files) commitSlot(ctx context.Context, held landing) (FileInfo, error) {
-	answer, err := f.askSlot(ctx, wire.MethodBlobsCommit, held)
-	if err != nil {
-		return FileInfo{}, err
-	}
-	var info wire.BlobsInfo
-	err = core.Decode(answer, &info)
-	return infoOf(info), err
-}
-
-func (f *Files) cancelSlot(ctx context.Context, held landing) error {
-	_, err := f.askSlot(ctx, wire.MethodBlobsCancel, held)
-	return err
-}
+func (s *Slot) In(tx tinystore.InTx) *TxSlot { return &TxSlot{from: s.files.In(tx), held: s.held} }
 
 // askSlot makes a call that names a slot and nothing more.
-func (f *Files) askSlot(ctx context.Context, method uint16, held landing) ([]byte, error) {
+func (f *TxFiles) askSlot(ctx context.Context, method uint16, held landing) ([]byte, error) {
 	return f.call(ctx, method, func(handle uint64) []byte {
 		return wire.Encode(&wire.BlobsSlotAt{Handle: handle, Folder: f.folder, Path: held.path, Id: held.id})
 	}, core.Writing)

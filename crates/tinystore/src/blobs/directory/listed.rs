@@ -7,11 +7,11 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{Directory, version_info};
 use crate::blobs::engine::Blobs;
-use crate::blobs::info::{FileInfo, Page, Usage};
+use crate::blobs::info::{FileInfo, Usage};
 use crate::blobs::list::{PAGE_FILES, PAST_EVERY};
 use crate::blobs::paths::Folder;
 use crate::sqlite::sql_error;
-use crate::{Error, Result};
+use crate::{Error, Page, Result};
 
 const SELECT_ROW: &str = "select path, size, modified from _tinystore_blobs_listed
     where directory = ?1 and path = ?2 and removed is null";
@@ -80,7 +80,7 @@ impl Directory {
         Ok((from, to.unwrap_or_else(|| PAST_EVERY.clone())))
     }
 
-    fn page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Page> {
+    fn page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Page<FileInfo>> {
         if limit == 0 || limit > PAGE_FILES {
             return Err(Error::invalid(format!("a page of {limit} files; 1 to {PAGE_FILES}")));
         }
@@ -99,7 +99,7 @@ impl Directory {
         let more = rows.len() > limit;
         let files: Vec<FileInfo> = rows.iter().take(limit).map(|row| row.info(&self.folder)).collect();
         let next = if more { files.last().map(|file| file.path.clone()) } else { None };
-        Ok(Page { files, next })
+        Ok(Page { items: files, next })
     }
 }
 
@@ -132,7 +132,7 @@ impl DirectoryList<'_> {
         self
     }
 
-    pub fn page(self) -> Result<Page> {
+    pub fn page(self) -> Result<Page<FileInfo>> {
         let directory = self.directory;
         directory.usable()?;
         directory

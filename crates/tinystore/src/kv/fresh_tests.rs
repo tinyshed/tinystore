@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use super::*;
 use crate::ErrorKind;
+use crate::clock::millis;
+use crate::kv::asked::{Pauses, age_of, pause_after};
 use crate::kv::engine::Kv;
 use crate::kv::fixture::*;
-use crate::kv::once::age_of;
+use crate::outcomes::{self, Asking, Look, MOST_BUILDS, Shelf, THREAD};
 
 /// Gradebooks kept twelve hours, fresh for ten minutes.
 fn books(f: &Fixture) -> Fresh<String> {
@@ -124,8 +126,11 @@ fn a_build_claimed_once_another_made_the_answer_fresh_builds_nothing() {
     books.run("user-7", counted_book(&runs)).unwrap();
     f.clock.advance(10 * MINUTE);
     // a caller read the stale answer, and before its claim a build kept a fresh one and let the key go
+    let asked = books.once.asked("user-7", None);
+    let Look::Old(stale) = asked.look().unwrap() else { panic!("ten minutes old") };
     books.once.answers.key("user-7").ttl(12 * HOUR).set(&"book 2".to_owned()).unwrap();
-    books.refresh("user-7", counted_book(&runs));
+    let step = outcomes::behind(&asked, &Asking::default(), stale).unwrap();
+    assert!(matches!(step, Step::Kept(kept) if !kept.stale), "the fresh answer, and no run");
     built(&f);
     assert_eq!(runs.load(Ordering::SeqCst), 1, "no second build of the fresh answer");
     assert_eq!(books.get("user-7").unwrap().as_deref(), Some("book 2"));
@@ -173,13 +178,13 @@ fn builds_run_on_threads_of_their_own_four_at_once_and_none_of_the_pool_s() {
         };
         assert!(books.fetch(key.as_str(), slow).unwrap().stale);
     }
-    for _ in 0..crate::kv::builds::MOST_BUILDS {
+    for _ in 0..MOST_BUILDS {
         let thread = starting.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(thread.as_deref(), Some(crate::kv::builds::THREAD), "not the pool's");
+        assert_eq!(thread.as_deref(), Some(THREAD), "not the pool's");
     }
     assert!(starting.recv_timeout(Duration::from_millis(100)).is_err(), "four at once");
-    let builds = crate::kv::builds::Builds::of(&f.store).unwrap();
-    assert_eq!(builds.started(), crate::kv::builds::MOST_BUILDS);
+    let builds = Builds::of(&f.store).unwrap();
+    assert_eq!(builds.started(), MOST_BUILDS);
     for _ in &keys {
         release.send(()).unwrap();
     }
@@ -210,12 +215,12 @@ fn a_close_drops_the_builds_waiting_and_waits_for_those_under_way() {
         };
         books.fetch(key.as_str(), slow).unwrap();
     }
-    for _ in 0..crate::kv::builds::MOST_BUILDS {
+    for _ in 0..MOST_BUILDS {
         starting.recv_timeout(Duration::from_secs(10)).unwrap();
     }
     let kv = Kv::of(&f.store).unwrap();
     f.store.close().unwrap();
-    assert_eq!(ran.load(Ordering::SeqCst), crate::kv::builds::MOST_BUILDS, "those under way ended first");
+    assert_eq!(ran.load(Ordering::SeqCst), MOST_BUILDS, "those under way ended first");
     assert_eq!(kv.runs().under_way(), (0, 0), "the builds dropped let their keys go");
 }
 
@@ -251,18 +256,18 @@ fn a_fresh_of_zero_or_as_long_as_keep_is_refused() {
 
 #[test]
 fn pauses_past_the_fewest_swept_are_swept_now_and_then_not_at_every_pause() {
-    let runs = crate::kv::once::Runs::default();
+    let pauses = Pauses::default();
     let key = |i: usize| (1, i.to_le_bytes().to_vec());
     for i in 0..12_000 {
-        runs.pause(&key(i), 2_000, 1_000);
+        pauses.hold(key(i), 2_000, 1_000);
     }
-    let (kept, sweeps) = runs.pauses();
+    let (kept, sweeps) = pauses.kept();
     assert_eq!(kept, 12_000, "none ended");
     assert!(sweeps <= 4, "{sweeps} sweeps of 12,000 pauses that last");
     for i in 12_000..30_000 {
-        runs.pause(&key(i), 4_000, 3_000);
+        pauses.hold(key(i), 4_000, 3_000);
     }
-    assert!(runs.pauses().0 <= 24_000, "those ended are swept out: {:?}", runs.pauses());
+    assert!(pauses.kept().0 <= 24_000, "those ended are swept out: {:?}", pauses.kept());
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 
 use super::cache::{Asked, Counted, Kind, WhenFull};
 use super::change::{Change, Condition, Content, Place, Version, WhenThere, hidden};
@@ -19,6 +20,7 @@ use super::upload::Upload;
 use super::uses::{Seen, ceiled};
 #[cfg(feature = "async")]
 use crate::memory::Waiting;
+use crate::outcomes::{Bound, Input};
 use crate::sqlite::{Tx, sql_error};
 use crate::{Error, Key, Result, Store};
 
@@ -39,11 +41,34 @@ pub struct FilesBuilder<'s> {
     max_file_size: Option<u64>,
     max_folder_size: Option<u64>,
     ceiling: Asked,
+    builds: Option<Builds>,
     #[cfg(feature = "s3")]
     s3: Option<super::S3>,
     /// Its reads record no use and its open writes no ceiling: a connection
     /// that only reads, and the command line's look from outside.
     observing: bool,
+}
+
+/// How many builds of a set of files run at once, a `get_or_create`'s
+/// functions whoever calls them, and how many more wait for their turn.
+///
+/// ```no_run
+/// # fn main() -> tinystore::Result<()> {
+/// # let store = tinystore::Store::open("data", Default::default())?;
+/// use tinystore::blobs::Builds;
+///
+/// // two at once and twenty waiting: a call that would make the 21st wait fails at once
+/// let pdfs = store.files("pdfs").builds(Builds { concurrency: 2, max_waiting: Some(20) }).open()?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Builds {
+    /// At least one.
+    pub concurrency: usize,
+    /// How many more builds wait for their turn, not how many callers of one
+    /// file: those join its build. Any number when none; zero lets none wait.
+    pub max_waiting: Option<usize>,
 }
 
 /// Where a set of files opens: in blobs.db, or in a database's file.
@@ -75,6 +100,7 @@ impl<'s> FilesBuilder<'s> {
             max_file_size: None,
             max_folder_size: None,
             ceiling: Asked::default(),
+            builds: None,
             #[cfg(feature = "s3")]
             s3: None,
             observing: false,
@@ -132,6 +158,18 @@ impl<'s> FilesBuilder<'s> {
         self
     }
 
+    /// How many functions of [`FileCall::get_or_create`] the set runs at once
+    /// for this handle's calls, those of every handle and client counted. A
+    /// call past it waits for its turn, and one past `max_waiting` fails
+    /// `limit` at once. A call that waits for another's run of its path is no
+    /// build of its own, and counts for nothing.
+    ///
+    /// It is the handle's, as `max_folder_size` is.
+    pub fn builds(mut self, builds: Builds) -> Self {
+        self.builds = Some(builds);
+        self
+    }
+
     /// Keeps the files' bytes in a bucket of S3, their rows here as ever: a
     /// list, a ceiling, a copy and a transaction ask the bucket nothing. The
     /// set keeps which bucket, never its keys, which each process that reads
@@ -157,6 +195,10 @@ impl<'s> FilesBuilder<'s> {
             return Err(Error::invalid("ttl and idle exclude each other: a term from the write, or from the last use")
                 .within(format!("files {}", self.name)));
         }
+        if self.builds.is_some_and(|builds| builds.concurrency == 0) {
+            return Err(Error::invalid("builds of no concurrency, which none would run under")
+                .within(format!("files {}", self.name)));
+        }
         let (blobs, beside) = match &self.home {
             Home::Store(store) => (Blobs::of(store)?, store.is_beside()),
             #[cfg(feature = "sql")]
@@ -175,7 +217,7 @@ impl<'s> FilesBuilder<'s> {
             ttl: self.ttl,
             max_file_size: self.max_file_size,
             max_folder_size: self.max_folder_size,
-            policy: Arc::new(Policy { idle: self.idle, observing }),
+            policy: Arc::new(Policy { idle: self.idle, observing, builds: self.builds }),
             far,
         };
         self.ceiling.settle(&files, !observing).map_err(|error| error.within(files.describe()))?;
@@ -210,12 +252,13 @@ pub struct Files {
 }
 
 /// What the uses a set's reads record follow, shared by every folder of one
-/// open: its `idle`, and whether it only looks. A read also records a use on
+/// open: its `idle`, whether it only looks, and the bound of its builds. A read also records a use on
 /// a set that keeps a ceiling, which its lookup reads in the set's row.
 #[derive(Debug)]
 struct Policy {
     idle: Option<Duration>,
     observing: bool,
+    builds: Option<Builds>,
 }
 
 impl fmt::Debug for Files {
@@ -407,6 +450,11 @@ impl Files {
         self.policy.idle
     }
 
+    /// How many of the set's builds run and wait at once for this handle.
+    pub(super) fn builds(&self) -> Option<Bound> {
+        self.policy.builds.map(|Builds { concurrency, max_waiting }| Bound { concurrency, max_waiting })
+    }
+
     /// Whose evictions a write counts.
     pub(super) fn counted(&self) -> Counted {
         Counted { set: self.set, name: Arc::clone(&self.name) }
@@ -500,11 +548,12 @@ impl Files {
         let files = self.clone();
         let (path, content_type, meta, ttl) =
             (whole.to_owned(), options.content_type(), meta_text(&options.meta), options.ttl);
+        let input = options.fill.and_then(|landing| landing.input);
         let publication = move |tx: &Tx<'_>| {
             let mut change = Change::new(tx, &blobs);
             let before = change.before(&files, &path)?;
-            let version =
-                Version { content, content_type, meta, modified: change.now, expires: files.expiry(ttl, change.now) };
+            let expires = files.expiry(ttl, change.now);
+            let version = Version { content, content_type, meta, modified: change.now, expires, input };
             if !change.write(files.set, &path, &version, &condition)? {
                 return Ok((None, Vec::new()));
             }
@@ -559,6 +608,8 @@ impl Files {
                 meta: if options.meta_given { meta_text(&options.meta) } else { source.meta },
                 modified: change.now,
                 expires: files.expiry(options.ttl, change.now),
+                // the same bytes are made from the same input wherever they lie
+                input: source.input.as_deref().map(Input::kept).transpose()?,
             };
             change.write(files.set, &to, &version, &condition)?;
             if rename {
@@ -667,10 +718,18 @@ pub(crate) struct Options {
     pub(crate) if_match: Option<String>,
     /// How long the body is, as a `Content-Length` says it.
     pub(crate) size: Option<u64>,
-    /// How long a getOrCreate's claim is renewed while its function runs.
+    /// How long a getOrCreate's run holds its path.
     pub(crate) timeout: Option<Duration>,
-    /// The run of a getOrCreate a write lands, by its owner.
-    pub(crate) fill: Option<i64>,
+    /// What a getOrCreate's file is made from.
+    pub(crate) input: Option<Input>,
+    /// A getOrCreate takes an old file while a new one is made.
+    pub(crate) serve_stale: bool,
+    /// How long a getOrCreate's failure answers the calls of its input.
+    pub(crate) backoff: Option<Duration>,
+    /// Why an option is not one, refused by the call's verb.
+    pub(crate) refused: Option<Arc<Error>>,
+    /// The run of a getOrCreate a write lands.
+    pub(crate) fill: Option<Landing>,
     /// What a browser saves a link's file as.
     #[cfg(feature = "s3")]
     pub(crate) download: Option<String>,
@@ -678,12 +737,26 @@ pub(crate) struct Options {
     pub(crate) slot: Option<i64>,
 }
 
+/// The run of a getOrCreate a write lands: its number, and what it makes the
+/// file from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Landing {
+    pub(crate) run: u64,
+    pub(crate) input: Option<Input>,
+}
+
 impl Options {
     /// A write's condition: `when_there` with its ETag, or for a run of a
-    /// getOrCreate its claim and an empty path.
+    /// getOrCreate its path still held, and empty unless the run has an input:
+    /// then the file there is the old one it makes again, since a write of the
+    /// path since would have ended the run.
     pub(super) fn condition(&self, when_there: WhenThere) -> Condition {
-        let when_there = if self.fill.is_some() { WhenThere::Skip } else { when_there };
-        Condition { if_match: self.if_match.clone(), when_there, fill: self.fill }
+        let when_there = match self.fill {
+            Some(Landing { input: None, .. }) => WhenThere::Skip,
+            Some(_) => WhenThere::Replace,
+            None => when_there,
+        };
+        Condition { if_match: self.if_match.clone(), when_there, fill: self.fill.map(|landing| landing.run) }
     }
 
     pub(super) fn content_type(&self) -> String {
@@ -691,6 +764,9 @@ impl Options {
     }
 
     pub(super) fn check(&self) -> Result<()> {
+        if let Some(refused) = &self.refused {
+            return Err(refused.duplicate());
+        }
         if self.content_type.as_ref().is_some_and(|content_type| content_type.len() > MAX_TYPE) {
             return Err(Error::invalid(format!("a content type over {MAX_TYPE} bytes")));
         }
@@ -779,11 +855,65 @@ impl<'f> FileCall<'f> {
         self
     }
 
-    /// How long a `get_or_create`'s claim of the path is renewed while its
-    /// function runs: 10 minutes unless said. A function still running then
-    /// loses the claim within 30 s, and another call may run its own.
+    /// How long a `get_or_create` holds the path while its function runs: 10
+    /// minutes unless said. A function still running then has lost the path,
+    /// and another call may run its own.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// What a `get_or_create` makes the file from: its source, its style, the
+    /// version of the code that makes it. A digest of its JSON is kept beside
+    /// the file, never the input, and a call with another input makes the file
+    /// again, over the one there. So is a file made from nothing the store
+    /// knows: one put by hand, one made without an input, and one of a release
+    /// before inputs were kept. The order of a map's keys does not matter.
+    ///
+    /// ```no_run
+    /// # fn latex(pages: &[&str]) -> tinystore::Result<Vec<u8>> { Ok(pages.concat().into()) }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let (pages, style) = (["one"], "book");
+    /// let pdfs = store.files("pdfs").open()?;
+    /// let pdf = pdfs.key("book/42.pdf").input(&(pages, style, 30)).get_or_create(|| latex(&pages))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn input(mut self, input: &(impl Serialize + ?Sized)) -> Self {
+        match Input::of(input) {
+            Ok(input) => self.options.input = Some(input),
+            Err(error) => self.options.refused = Some(Arc::new(error)),
+        }
+        self
+    }
+
+    /// How long after a failed `get_or_create` its input is not built again:
+    /// until then each call of the path with it fails with the kept error, and
+    /// its function does not run, in this process or after a restart. Unless said, the next
+    /// call runs its own. A write or a delete of the path forgets the failure.
+    pub fn backoff(mut self, backoff: Duration) -> Self {
+        self.options.backoff = Some(backoff);
+        self
+    }
+
+    /// Has the `get_or_create` give the file there at once when it was made
+    /// from another input, [`stale`](StoredFile::stale), while one call's
+    /// function makes the new one in the background. It needs an
+    /// [`input`](Self::input), without which no file is old.
+    pub fn serve_stale(self) -> StaleCall<'f> {
+        StaleCall { call: self.serving_stale() }
+    }
+
+    /// The input by its digest, as a client sent it.
+    #[cfg(feature = "wire")]
+    pub(crate) fn made_from(mut self, input: Input) -> Self {
+        self.options.input = Some(input);
+        self
+    }
+
+    pub(crate) fn serving_stale(mut self) -> Self {
+        self.options.serve_stale = true;
         self
     }
 
@@ -804,15 +934,16 @@ impl<'f> FileCall<'f> {
     ///
     /// While one call runs `work`, every other `get_or_create` of the path,
     /// in this process or through its server, waits for it and gets the file
-    /// it wrote (BLOB-21). The call claims the path for 30 s and the store
-    /// renews the claim while `work` runs, up to its [`timeout`](Self::timeout);
-    /// what `work` gives lands only while the claim still holds the path and
-    /// no file is there (BLOB-22). A put of the path meanwhile wins, and the
-    /// calls get the put's file; a delete ends the claim, what `work` gave is
-    /// dropped, and one of the calls runs it again, so `work` may run more
-    /// than once. A failure of `work` is the answer of every call that waited
-    /// for it, an error of the store's as it is and any other `unavailable`
-    /// with its text, and the next call runs it again.
+    /// it wrote (BLOB-21). The call holds the path for its
+    /// [`timeout`](Self::timeout), and what `work` gives lands only while it
+    /// still does (BLOB-22). A put of the path meanwhile wins, and the calls
+    /// get the put's file, unless they have an [`input`](Self::input), which
+    /// the put's file is not known to be made from; a delete drops what `work`
+    /// gave, and one of the calls runs it again, so `work` may run more than
+    /// once. A failure of `work` is the answer of every call that waited for
+    /// it, an error of the store's as it is and any other `conflict` with its
+    /// text, and the next call runs it again, unless
+    /// [`backoff`](Self::backoff) keeps the failure.
     ///
     /// Inside a database's transaction, or on a node's copy of blobs.db, it
     /// is `Invalid`; so is a call of the path inside its own `work`.
@@ -824,33 +955,35 @@ impl<'f> FileCall<'f> {
         T: Into<super::Fill>,
         E: From<Error> + fmt::Display + 'static,
     {
-        let whole = self.to_get_or_create()?;
-        super::filling::get_or_create(self.files, &whole, &self.options, work)
+        super::filling::get_or_create(&self.to_get_or_create()?, work, |_, _| {})
     }
 
-    /// The whole path a getOrCreate claims, its options checked, or why it
-    /// may not run here: inside a transaction its function would hold the
-    /// writer, and a copy's claims are its home's.
-    pub(crate) fn to_get_or_create(&self) -> Result<String> {
+    /// The getOrCreate as the runs of its file ask it, its options checked, or
+    /// why it may not run here: inside a transaction its function would hold
+    /// the writer, and a copy's runs are its home's.
+    pub(crate) fn to_get_or_create(&self) -> Result<super::filling::Asked> {
         let whole = self.checked()?;
+        if self.options.serve_stale && self.options.input.is_none() {
+            let refused = Error::invalid("a getOrCreate served stale files and given no input, without which none is");
+            return Err(self.files.fail(&whole, refused));
+        }
         #[cfg(feature = "sql")]
         if self.tx.is_some() {
-            let refused = Error::invalid("a getOrCreate inside a transaction, whose function would hold its writer");
-            return Err(self.files.fail(&whole, refused));
+            let refused = "a getOrCreate inside a transaction, whose function would hold its writer";
+            return Err(self.files.fail(&whole, crate::reasons::TX_SLOW_CALL.error(refused)));
         }
         #[cfg(feature = "replication")]
         if self.files.is_copy() {
             let refused = Error::invalid("a getOrCreate on a node's copy of blobs.db: call it at the file's home");
             return Err(self.files.fail(&whole, refused));
         }
-        Ok(whole)
+        Ok(super::filling::Asked { files: self.files.clone(), whole, options: self.options.clone() })
     }
 
-    /// The write lands the run of a getOrCreate `owner` names: only while its
-    /// claim holds the path, and only where no file is.
+    /// The write lands the run of a getOrCreate, only while it holds the path.
     #[cfg(feature = "wire")]
-    pub(crate) fn filling(mut self, owner: i64) -> Self {
-        self.options.fill = Some(owner);
+    pub(crate) fn filling(mut self, landing: Landing) -> Self {
+        self.options.fill = Some(landing);
         self
     }
 
@@ -1064,6 +1197,48 @@ impl<'f> FileCall<'f> {
         let mut upload = Upload::start(self.files.clone(), whole, self.options)?;
         upload.take(bytes)?;
         upload.finish(condition)
+    }
+}
+
+/// A `get_or_create` served the old file while the new one is made, which
+/// [`FileCall::serve_stale`] begins.
+#[derive(Debug)]
+#[must_use = "a call does nothing until its verb"]
+pub struct StaleCall<'f> {
+    call: FileCall<'f>,
+}
+
+impl StaleCall<'_> {
+    /// The file at the path made from the call's input; or the one made from
+    /// another, at once and [`stale`](StoredFile::stale), while `work` makes
+    /// the new one on a thread the store keeps for it, unless another call's
+    /// does, a failure of it is kept, or the set's builds are at their bound;
+    /// or, when no file is there, the one `work` makes, as
+    /// [`FileCall::get_or_create`] makes it. A build in the background that
+    /// fails leaves the old file, and no caller sees its error.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # fn latex(pages: &[String]) -> tinystore::Result<Vec<u8>> { Ok(pages.concat().into()) }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let pages = vec!["one".to_owned()];
+    /// let pdfs = store.files("pdfs").open()?;
+    /// let call = pdfs.key("book/42.pdf").input(&pages).backoff(Duration::from_mins(10));
+    /// let pdf = call.serve_stale().get_or_create(move || latex(&pages))?;
+    /// println!("{}", if pdf.stale() { "the last one, while the new one is made" } else { "the new one" });
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn get_or_create<T, E>(
+        self,
+        work: impl FnMut() -> std::result::Result<T, E> + Send + 'static,
+    ) -> std::result::Result<StoredFile, E>
+    where
+        T: Into<super::Fill>,
+        E: From<Error> + fmt::Display + 'static,
+    {
+        super::filling::get_or_create(&self.call.to_get_or_create()?, work, super::filling::make_behind)
     }
 }
 

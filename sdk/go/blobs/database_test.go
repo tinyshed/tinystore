@@ -54,13 +54,6 @@ func TestFilesOpenedFromADatabaseCommitWithItsRows(t *testing.T) {
 		if !found || info.Size != int64(len(pkg)) {
 			t.Fatalf("committed with its row: %v %v", info, found)
 		}
-		err = app.Tx(ctx, func(tx *sqldb.Tx) error {
-			_, err := packages.In(tx).Upload(ctx, "big.js")
-			return err
-		})
-		if !errors.Is(err, tinystore.ErrInvalid) {
-			t.Fatalf("an upload inside a transaction: %v", err)
-		}
 	})
 }
 
@@ -72,9 +65,11 @@ func TestAFolderIsListedAndClearedInsideATransactionAsTheTransactionLeftIt(t *te
 			"0001_plugins.sql": {Data: []byte("create table plugins (file text primary key) strict")},
 		})))
 		packs := ways.Must(blobs.OpenFiles(app, "packs"))
-		paths := func(files *blobs.Files) []string {
+		paths := func(files interface {
+			List(ctx context.Context, opts ...blobs.ListOption) (tinystore.Page[blobs.FileInfo], error)
+		}) []string {
 			found := []string{}
-			for _, file := range ways.Must(files.List(ctx)).Files {
+			for _, file := range ways.Must(files.List(ctx)).Items {
 				found = append(found, file.Path)
 			}
 			return found

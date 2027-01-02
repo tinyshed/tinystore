@@ -34,6 +34,11 @@ interface FilesOptions {
      */
     maxFolderSize?: Size | undefined
     /**
+     * how many getOrCreates of the set run their function at once for this
+     * handle's calls, every program's counted: one past it waits for its turn
+     */
+    builds?: BuildsOptions | undefined
+    /**
      * keeps the files' bytes in a bucket of S3, their rows here as ever: the
      * set remembers which bucket and never its keys. A set that holds files on
      * the store's disk takes no bucket, and one of another is ConflictError
@@ -42,13 +47,37 @@ interface FilesOptions {
 }
 ```
 
+## BuildsOptions
+
+```ts
+interface BuildsOptions {
+    /** how many run at once, one at least */
+    concurrency: number
+    /**
+     * how many more builds wait for their turn, not how many callers of one
+     * file: those join its build. A call that needs one more build is
+     * LimitError at once. Any number when absent
+     */
+    maxWaiting?: number | undefined
+}
+```
+
+The bound of a set's builds: the functions its getOrCreates run.
+
 ## S3Options
 
 ```ts
 interface S3Options {
-    /** the service's address, `https://s3.eu-west-1.amazonaws.com` */
+    /** the service's address without the bucket in it, `https://s3.eu-west-1.amazonaws.com` */
     endpoint: string
     bucket: string
+    /**
+     * where requests and links name the bucket: `path`, the default, is
+     * `https://host/bucket/key`, and `virtual` is `https://bucket.host/key`,
+     * which some services ask for before a browser may use a link. The same
+     * bucket either way, so a set may change it
+     */
+    addressing?: 'path' | 'virtual' | undefined
     /** the region requests are signed for: us-east-1 when absent */
     region?: string | undefined
     /** what every object's key starts with, `prod/`, so that several stores share a bucket */
@@ -179,6 +208,14 @@ interface Fill {
     path?: string | undefined
     contentType?: string | undefined
     meta?: Record<string, string> | undefined
+    /**
+     * false gives the file to this call and to those that waited for it, and
+     * writes it nowhere: an older file at the path stays, and the next call
+     * runs its function again. For a stand-in made while what makes the real
+     * one is down. It travels whole, so it is held in memory here and in the
+     * store
+     */
+    cache?: boolean | undefined
 }
 ```
 
@@ -190,13 +227,32 @@ meta win over the call's.
 
 ```ts
 interface GetOrCreateOptions {
+    /**
+     * what the file is made from: its source, its style, the version of the
+     * code that makes it. A digest of its JSON is kept beside the file, and a
+     * call with another input makes the file again, as it does over one put by
+     * hand or made without an input. The order of an object's keys does not
+     * matter
+     */
+    input?: unknown
+    /**
+     * gives a file made from another input at once, its `stale` true, while
+     * one call's function makes the new one in the background; needs `input`
+     */
+    serveStale?: boolean | undefined
+    /**
+     * how long after a failed build its input is not built again: until then
+     * each call with it fails with the kept error and runs nothing, after a
+     * restart too. The next call runs its own when absent
+     */
+    backoff?: Duration | undefined
     /** the file's type when the function gives none */
     contentType?: string | undefined
     /** the file's meta when the function gives none */
     meta?: Record<string, string> | undefined
     /** the file's own term, from its write */
     ttl?: Duration | undefined
-    /** how long the claim of the path is renewed while the function runs: 10 minutes when absent */
+    /** how long the call holds the path while its function runs: 10 minutes when absent */
     timeout?: Duration | undefined
     /** stops this call's wait; a run it waits for goes on */
     signal?: AbortSignal | undefined
@@ -216,18 +272,6 @@ interface FileListOptions {
 }
 ```
 
-## FilePage
-
-```ts
-interface FilePage {
-    files: FileInfo[]
-    /** undefined on the last page */
-    next: string | undefined
-}
-```
-
-A page of a folder's files in the byte order of their paths, and where the next starts.
-
 ## Files
 
 ```ts
@@ -242,10 +286,37 @@ folder's: a path in it is the folder's segments and then its own.
 ### Files.folder
 
 ```ts
-folder(...segments: (string | number | bigint)[]): Files
+folder(...segments: (string | number | bigint)[]): this
 ```
 
-The folder of these segments, one each: `folder('users', 42)` is users/42, never users/420.
+The folder of these segments, one each, whose paths are relative to it:
+`folder('users', 42)` is users/42, never users/420.
+
+### Files.get
+
+```ts
+get(path: string): Promise<StoredFile | undefined>
+```
+
+What the file carries, and its bytes, read when they are read: a read of
+a file replaced since is ConflictError, as S3's GET with If-Match answers
+it. Undefined when the path holds none.
+
+### Files.head
+
+```ts
+head(path: string): Promise<FileInfo | undefined>
+```
+
+What the file carries and none of its bytes; undefined when the path holds none.
+
+### Files.list
+
+```ts
+list(options?: FileListOptions): Promise<Page<FileInfo>>
+```
+
+A page of the files in the folder and in the folders in it, in the byte order of their paths.
 
 ### Files.put
 
@@ -264,24 +335,6 @@ create(path: string, body: Body, options?: Omit<FileOptions, 'ifMatch'>): Promis
 ```
 
 Writes the file only where the path holds none, and says whether it did.
-
-### Files.get
-
-```ts
-get(path: string): Promise<StoredFile | undefined>
-```
-
-What the file carries, and its bytes: a file up to about a megabyte comes
-with them, and a larger one's are read when they are read, on its ETag,
-as S3's GET with If-Match reads them. Undefined when the path holds none.
-
-### Files.head
-
-```ts
-head(path: string): Promise<FileInfo | undefined>
-```
-
-What the file carries and none of its bytes; undefined when the path holds none.
 
 ### Files.delete
 
@@ -322,14 +375,6 @@ expire(path: string, after: Duration | Date): Promise<boolean>
 ```
 
 Sets when the file expires, a span from now or a moment; says whether there was a file.
-
-### Files.list
-
-```ts
-list(options?: FileListOptions): Promise<FilePage>
-```
-
-A page of the files in the folder and in the folders in it, in the byte order of their paths.
 
 ### Files.all
 
@@ -437,18 +482,18 @@ getOrCreate(path: string, fn: () => Fill | Promise<Fill>, options?: GetOrCreateO
 
 The file at the path, or, on a miss, the one fn's Fill makes. While
 one call runs fn, every other getOrCreate of the path, in this process
-or another, waits for it and gets the file it wrote. The call claims
-the path and the store renews the claim while fn runs, up to
-`timeout`; fn's file lands only while the claim still holds the path
-and no file is there. A put of the path meanwhile wins, and the calls
-get the put's file; a delete ends the claim, fn's file is dropped and
-one of the calls runs fn again, so fn may run more than once, as it
-may after a lost connection. A throw of fn is this call's own error
-and the ConflictError of every call that waited for it, with its
-message, or the store's own error as it is; the next call runs fn
-again.
+or another, waits for it and gets the file it wrote. The call holds the
+path while fn runs, up to `timeout`; fn's file lands only while it still
+does. A put of the path meanwhile wins, and the calls get the put's
+file, unless they have an `input`, which it is not known to be made
+from; a delete drops fn's file and one of the calls runs fn again, so fn
+may run more than once, as it may after a lost connection. A throw of fn
+is this call's own error and the ConflictError of every call that waited
+for it, with its message, or the store's own error as it is; the next
+call runs fn again, unless `backoff` keeps the failure.
 
     const page = await pages.getOrCreate(`${hash}.pdf`, async () => ({ data: await convert(doc), contentType: 'application/pdf' }))
+    const pdf = await pdfs.getOrCreate('book/42.pdf', build, { input: { pages, style }, serveStale: true, backoff: '10m' })
 
 ## Upload
 
@@ -494,20 +539,34 @@ Ends the upload, which leaves nothing; after `commit` it does nothing.
 ## TxSlot
 
 ```ts
-interface TxSlot {
-    /** Makes the bytes put the file, once the transaction commits. */
-    commit(): Promise<FileInfo>
-    /** Gives the place back, once the transaction commits. */
-    cancel(): Promise<void>
-}
+class TxSlot {}
 ```
 
-A slot inside a database's transaction, from `tx.with(slot)`: its end commits with the rows.
+The calls of a slot that a database's transaction takes in, from
+`tx.with(slot)`: how it ends commits with the rows. A `Slot` has them too.
+
+### TxSlot.commit
+
+```ts
+commit(): Promise<FileInfo>
+```
+
+Makes the bytes put the file, replacing what the path held. It never
+fails for room, which was held; without bytes it is InvalidError and the
+slot stays.
+
+### TxSlot.cancel
+
+```ts
+cancel(): Promise<void>
+```
+
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ## Slot
 
 ```ts
-class Slot {
+class Slot extends TxSlot {
     readonly path: string
     readonly size: number
     readonly contentType: string
@@ -520,6 +579,24 @@ A place held for a file, as `files.reserve` takes it and `files.slot` finds
 it again: its bytes go in with `put` or `upload`, and `commit` makes them
 the file. Once its hold ran out its place is anyone's, and its `put` and
 `commit` are LostError.
+
+### Slot.commit
+
+```ts
+commit(): Promise<FileInfo>
+```
+
+Makes the bytes put the file, replacing what the path held. It never
+fails for room, which was held; without bytes it is InvalidError and the
+slot stays.
+
+### Slot.cancel
+
+```ts
+cancel(): Promise<void>
+```
+
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ### Slot.put
 
@@ -541,24 +618,6 @@ upload(): Promise<Upload>
 
 Begins the file's bytes a piece at a time: they land in the slot at the
 upload's `commit`, and the slot's own `commit` makes them the file.
-
-### Slot.commit
-
-```ts
-commit(): Promise<FileInfo>
-```
-
-Makes the bytes put the file, replacing what the path held. It never
-fails for room, which was held; without bytes it is InvalidError and the
-slot stays.
-
-### Slot.cancel
-
-```ts
-cancel(): Promise<void>
-```
-
-Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ### Slot.link
 
@@ -635,12 +694,45 @@ class StoredFile extends FileBytes implements FileInfo {
     readonly lastModified: Date
     readonly expires: Date | undefined
     readonly meta: Record<string, string>
+    readonly stale: boolean
 }
 ```
 
 A file as `get` found it: what it carries, and its bytes. A whole read is
 checked against its SHA-256 and fails CorruptError before its last bytes
 when they changed; `slice` reads a range, which is not checked.
+
+### StoredFile.stream
+
+```ts
+stream(): ReadableStream<Uint8Array>
+```
+
+Its bytes as they come, the credit of each given back once it is taken.
+
+### StoredFile.bytes
+
+```ts
+bytes(): Promise<Uint8Array<ArrayBuffer>>
+```
+
+### StoredFile.arrayBuffer
+
+```ts
+arrayBuffer(): Promise<ArrayBuffer>
+```
+
+### StoredFile.text
+
+```ts
+text(): Promise<string>
+```
+
+### StoredFile.json
+
+```ts
+json(): Promise<unknown>
+```
 
 ### StoredFile.slice
 
@@ -652,4 +744,150 @@ A range of its bytes, as Blob.slice takes one: an end left out is the
 file's, and a negative place counts back from it, so `slice(-500)` is the
 last 500 bytes.
 
-<!-- Generated by `bun run reference` in web/ from sdk/js/src/blobs.ts. Edit the doc comments there, not this file. -->
+## DirectoryOptions
+
+```ts
+interface DirectoryOptions {
+    /** The folder on the store's machine; a server's own, by the name, when left out. */
+    path?: string | undefined
+    /** A scan on the store's background work, a period apart: minutes, not seconds. */
+    every?: Duration | undefined
+    /** Names a scan passes over, a file's or a folder's, `*` for any run of a name's characters. */
+    ignore?: string[] | undefined
+    /** For files written while they are read: a read holds to no version and goes up to the size now. */
+    growing?: boolean | undefined
+}
+```
+
+## Scan
+
+```ts
+interface Scan {
+    added: number
+    changed: number
+    removed: number
+    /** what it met and could not list: a link, a folder it cannot read, another disk */
+    skipped: number
+    count: number
+    size: number
+}
+```
+
+What a scan found, and what the list holds once it ended.
+
+## Change
+
+```ts
+type Change = 'added' | 'changed' | 'removed'
+```
+
+## FileChange
+
+```ts
+interface FileChange {
+    path: string
+    change: Change
+    info: FileInfo | undefined
+}
+```
+
+A file's change since a cursor: its path in the directory, and what it carries now, none once removed.
+
+## DirectoryChanges
+
+```ts
+interface DirectoryChanges {
+    items: FileChange[]
+    next: string
+}
+```
+
+A page of changes in the order the scans wrote them; `next` is always there.
+
+## Directory
+
+```ts
+class Directory {
+    readonly name: string
+}
+```
+
+A directory, or a folder of it: `get`, `head`, `list` and `usage` are a set
+of files' calls with a set of files' answers, answered from the list the
+last scan wrote but a get's bytes, which come from the disk. A file no scan
+listed, or gone since, is none. A read of one that moved since fails
+ConflictError, but in a growing directory, which reads up to the size now.
+
+### Directory.folder
+
+```ts
+folder(...segments: (string | number | bigint)[]): this
+```
+
+The folder of these segments, one each, whose paths are relative to it:
+`folder('users', 42)` is users/42, never users/420.
+
+### Directory.get
+
+```ts
+get(path: string): Promise<StoredFile | undefined>
+```
+
+What the file carries, and its bytes, read when they are read: a read of
+a file replaced since is ConflictError, as S3's GET with If-Match answers
+it. Undefined when the path holds none.
+
+### Directory.head
+
+```ts
+head(path: string): Promise<FileInfo | undefined>
+```
+
+What the file carries and none of its bytes; undefined when the path holds none.
+
+### Directory.list
+
+```ts
+list(options?: FileListOptions): Promise<Page<FileInfo>>
+```
+
+A page of the files in the folder and in the folders in it, in the byte order of their paths.
+
+### Directory.scan
+
+```ts
+scan(): Promise<Scan>
+```
+
+Walks the folder and writes down what appeared, changed or went since the last scan.
+
+### Directory.changes
+
+```ts
+changes(options?: {
+        after?: string | undefined
+    }): Promise<DirectoryChanges>
+```
+
+The changes past a cursor, a page's `next`, or from the first file the directory listed.
+
+### Directory.usage
+
+```ts
+usage(): Promise<{
+        count: number
+        size: number
+    }>
+```
+
+The files the last scan listed in the folder, and their bytes.
+
+### Directory.forget
+
+```ts
+forget(): Promise<void>
+```
+
+Removes every file of the list, each told removed, and nothing on the disk.
+
+<!-- Generated by `bun run reference` in web/ from sdk/js/src/blobs.ts, sdk/js/src/directory.ts. Edit the doc comments there, not this file. -->

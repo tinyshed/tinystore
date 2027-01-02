@@ -92,6 +92,7 @@ impl Hold {
             meta: self.meta,
             modified: now,
             expires: files.expiry(ttl, now),
+            input: None,
         }
     }
 }

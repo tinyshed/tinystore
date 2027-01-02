@@ -1,24 +1,20 @@
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use super::named;
 use super::once::{Run, keep};
+use crate::aio::outcomes::{Build, Spawn};
 use crate::aio::run;
 use crate::kv::{Fetched, Handed, Key, Value, WriteOptions};
+use crate::outcomes::{Input, Shelf, Step};
 use crate::pool::Pool;
 use crate::{Error, Result};
-
-/// A build in the background of a stale answer, as the program's runtime
-/// runs it: `tokio::spawn(build)`.
-pub type Build = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-
-/// What a program gives its builds in the background to: the library runs no
-/// async runtime of its own, and a build's future may need the program's.
-type Spawn = Arc<dyn Fn(Build) + Send + Sync>;
 
 /// Answers being opened with `fresh`, as [`crate::kv::FreshBuilder`] are,
 /// and where their builds in the background run.
@@ -104,18 +100,13 @@ impl<V: Value> Fresh<V> {
         W: FnOnce() -> F + Send + 'static,
         F: Future<Output = Result<V, E>> + Send + 'static,
     {
-        let run = Run::new(self.once.once(), &self.pool, &key.text());
-        let spawn = Arc::clone(&self.spawn);
-        async move {
-            match run.kept().await? {
-                Some(answer) if answer.stale => {
-                    run.once().stale_answered();
-                    refresh(&run, &spawn, work)?;
-                    Ok(answer)
-                }
-                found => run.build(found, work).await,
-            }
-        }
+        self.key(key).fetch(work)
+    }
+
+    /// A call on `key` with what it asks beside its function, as
+    /// [`crate::kv::Fresh::key`] makes one.
+    pub fn key(&self, key: impl Key) -> FreshCall<'_, V> {
+        FreshCall { fresh: self, key: key.text().into_owned(), input: Ok(None) }
     }
 
     /// [`Fresh::fetch`]'s value alone.
@@ -173,34 +164,95 @@ impl<V: Value> Fresh<V> {
     }
 }
 
-/// Gives `spawn` the build of the run's key in the background, unless a run
-/// holds the key or its pause does. The build keeps its answer, or, failed,
-/// keeps the stale one and holds off the next; dropped before its end, or
-/// its stale answer deleted or cleared meanwhile, it keeps nothing and lets
-/// the key go.
-fn refresh<V, E, W, F>(run: &Run<V>, spawn: &Spawn, work: W) -> Result<()>
+/// A call of one key with what it asks beside its function, as
+/// [`crate::kv::FreshCall`] is.
+#[must_use = "a once's call does nothing until its run is awaited"]
+pub struct FreshCall<'a, V> {
+    fresh: &'a Fresh<V>,
+    key: String,
+    input: Result<Option<Input>>,
+}
+
+impl<V: Value> FreshCall<'_, V> {
+    /// What the answer is made from, as [`crate::kv::OnceCall::input`] says:
+    /// another input under a kept key is a `Conflict`.
+    pub fn input(mut self, input: &(impl Serialize + ?Sized)) -> Self {
+        let shown = || self.fresh.once.once().answers().scope.shown_key(&self.key);
+        self.input = Input::of(input).map(Some).map_err(|error| error.within(shown()));
+        self
+    }
+
+    /// [`FreshCall::fetch`]'s value alone.
+    pub fn run<E, W, F>(self, work: W) -> impl Future<Output = Result<V, E>> + Send + use<V, E, W, F>
+    where
+        E: From<Error> + Send + 'static,
+        W: FnOnce() -> F + Send + 'static,
+        F: Future<Output = Result<V, E>> + Send + 'static,
+    {
+        let answer = self.fetch(work);
+        async move { answer.await.map(|answer| answer.value) }
+    }
+
+    /// The answer kept under the key, or the one `work`'s future makes, as
+    /// [`Fresh::fetch`] gives it.
+    pub fn fetch<E, W, F>(self, work: W) -> impl Future<Output = Result<Fetched<V>, E>> + Send + use<V, E, W, F>
+    where
+        E: From<Error> + Send + 'static,
+        W: FnOnce() -> F + Send + 'static,
+        F: Future<Output = Result<V, E>> + Send + 'static,
+    {
+        let run = self.input.map(|input| Run::new(self.fresh.once.once(), &self.fresh.pool, (&self.key, input)));
+        let spawn = Arc::clone(&self.fresh.spawn);
+        async move {
+            let run = run?;
+            match run.settled().await? {
+                Some(Step::Old(kept, mine)) => {
+                    let answer = run.once().fetched(run.asked(), &kept)?;
+                    run.asked().stale_answered();
+                    if let Some(mine) = mine {
+                        let handed = run.asked().handed(mine, Some(kept.version));
+                        refresh(&run, &spawn, (handed, kept.version), work);
+                    }
+                    Ok(answer)
+                }
+                step => run.finished(step, work).await,
+            }
+        }
+    }
+}
+
+impl<V> fmt::Debug for FreshCall<'_, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FreshCall({:?}, {:?})", self.fresh, self.key)
+    }
+}
+
+/// Gives `spawn` the build `handed` makes behind a stale answer. It keeps its
+/// answer, or, failed, keeps the stale one and holds off the next; dropped
+/// before its end, or its stale answer deleted or cleared meanwhile, it keeps
+/// nothing and lets the key go.
+fn refresh<V, E, W, F>(run: &Run<V>, spawn: &Spawn, (handed, replaces): (Handed, i64), work: W)
 where
     V: Value,
     E: Send + 'static,
     W: FnOnce() -> F + Send + 'static,
     F: Future<Output = Result<V, E>> + Send + 'static,
 {
-    let Some(handed) = run.once().claim_refresh(run.key())? else { return Ok(()) };
-    let (once, pool, key) = (run.once().clone(), Arc::clone(run.pool()), run.key().to_owned());
+    let (once, pool) = (run.once().clone(), Arc::clone(run.pool()));
     spawn(Box::pin(async move {
-        let what = named(once.answers().scope.shown_key(&key), "a stale answer read again");
-        let (reading, read) = (once.clone(), key.clone());
-        let Ok(Some(stale)) = run::point(&pool, what, move || reading.still_stale(&read)).await else { return };
-        let handed = handed.bound(stale);
+        let what = named(handed.asked().shown(), "a stale answer read again");
+        let asked = handed.asked().clone();
+        if !run::point(&pool, what, move || Ok(asked.is_still_at(replaces))).await.unwrap_or(false) {
+            return;
+        }
         let mut function = pin!(failed_if_it_panics(&handed, work));
         let polled =
-            poll_fn(|context| failed_if_it_panics(&handed, || handed.polling(|| function.as_mut().poll(context))));
+            poll_fn(|context| failed_if_it_panics(&handed, || handed.inside(|| function.as_mut().poll(context))));
         match polled.await {
-            Ok(answer) => keep(&once, &pool, (handed, &key), &answer).await,
+            Ok(answer) => keep(&once, &pool, handed, &answer).await,
             Err(_) => handed.failed(),
         }
     }));
-    Ok(())
 }
 
 /// Runs a step of a build in the background: one that panics failed, and

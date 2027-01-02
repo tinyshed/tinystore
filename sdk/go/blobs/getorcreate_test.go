@@ -216,3 +216,114 @@ func TestACallWhoseContextEndsWhileItWaitsStopsAndTheRunGoesOn(t *testing.T) {
 		}
 	})
 }
+
+func gives(data string) func(context.Context) (blobs.Fill, error) {
+	return func(context.Context) (blobs.Fill, error) { return blobs.Fill{Data: []byte(data)}, nil }
+}
+
+// contract: BLOB-40, BLOB-41
+func TestAFileIsMadeAgainWhenItsInputDiffersTheOldOneServedMeanwhile(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		pdfs := ways.Must(blobs.OpenFiles(store, "inputs"))
+		ways.Must(pdfs.GetOrCreate(ctx, "book.pdf", gives("one"), blobs.Input(map[string]any{"pages": 12, "style": "mono"})))
+		same := ways.Must(pdfs.GetOrCreate(ctx, "book.pdf", gives("no"), blobs.Input(map[string]any{"style": "mono", "pages": 12})))
+		if string(readAll(t, same)) != "one" || same.Stale {
+			t.Fatalf("the same input made it again")
+		}
+		release := make(chan struct{})
+		var builds atomic.Int32
+		slow := func(context.Context) (blobs.Fill, error) {
+			builds.Add(1)
+			<-release
+			return blobs.Fill{Data: []byte("two")}, nil
+		}
+		asked := func() *blobs.StoredFile {
+			return ways.Must(pdfs.GetOrCreate(ctx, "book.pdf", slow, blobs.Input(13), blobs.ServeStale()))
+		}
+		if old := asked(); !old.Stale || string(readAll(t, old)) != "one" || !asked().Stale {
+			t.Fatal("the old file, at once")
+		}
+		close(release)
+		now := asked()
+		for range 500 {
+			if !now.Stale {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+			now = asked()
+		}
+		if now.Stale || string(readAll(t, now)) != "two" || builds.Load() != 1 {
+			t.Fatalf("the new file: stale %v, %d builds", now.Stale, builds.Load())
+		}
+		if _, err := pdfs.GetOrCreate(ctx, "book.pdf", gives("no"), blobs.ServeStale()); !errors.Is(err, tinystore.ErrInvalid) {
+			t.Fatalf("no input: %v", err)
+		}
+	})
+}
+
+// contract: BLOB-42, BLOB-43
+func TestAFailureKeptAnswersItsInputAndAFileNotToBeKeptIsWrittenNowhere(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		pdfs := ways.Must(blobs.OpenFiles(store, "failures"))
+		tries := 0
+		broken := func(context.Context) (blobs.Fill, error) {
+			tries++
+			return blobs.Fill{}, errors.New("line 12: undefined command")
+		}
+		for range 5 {
+			_, err := pdfs.GetOrCreate(ctx, "a.pdf", broken, blobs.Input(1), blobs.Backoff(10*time.Minute))
+			if err == nil || !strings.Contains(err.Error(), "line 12: undefined command") {
+				t.Fatalf("the kept error: %v", err)
+			}
+		}
+		if tries != 1 {
+			t.Fatalf("%d tries", tries)
+		}
+		given := ways.Must(pdfs.GetOrCreate(ctx, "a.pdf", func(context.Context) (blobs.Fill, error) {
+			return blobs.Fill{Reader: strings.NewReader("stand-in"), NoCache: true}, nil
+		}, blobs.Input(2)))
+		if string(readAll(t, given)) != "stand-in" {
+			t.Fatal("the file given out")
+		}
+		if _, found, err := pdfs.Head(ctx, "a.pdf"); found || err != nil {
+			t.Fatalf("kept: %v, %v", found, err)
+		}
+	})
+}
+
+// contract: BLOB-44
+func TestABuildPastItsBoundWaitsItsTurnAndPastMaxWaitingIsALimit(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		pdfs := ways.Must(blobs.OpenFiles(store, "bounded", blobs.Concurrency(2), blobs.MaxWaiting(3)))
+		var now, peak, made, busy atomic.Int32
+		build := func(context.Context) (blobs.Fill, error) {
+			running := now.Add(1)
+			defer now.Add(-1)
+			for most := peak.Load(); running > most && !peak.CompareAndSwap(most, running); most = peak.Load() {
+			}
+			time.Sleep(300 * time.Millisecond)
+			return blobs.Fill{Data: []byte("x")}, nil
+		}
+		var wg sync.WaitGroup
+		for i := range 12 {
+			wg.Go(func() {
+				_, err := pdfs.GetOrCreate(ctx, string(rune('a'+i)), build)
+				switch {
+				case err == nil:
+					made.Add(1)
+				case errors.Is(err, tinystore.ErrLimit):
+					busy.Add(1)
+				default:
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if made.Load() != 5 || busy.Load() != 7 || peak.Load() != 2 {
+			t.Fatalf("%d made, %d busy, %d at once", made.Load(), busy.Load(), peak.Load())
+		}
+	})
+}

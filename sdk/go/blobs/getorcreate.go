@@ -22,17 +22,84 @@ type Fill struct {
 	Path        string
 	ContentType string
 	Meta        map[string]string
+	// NoCache gives the file to this call and to those that waited for it, and
+	// writes it nowhere: an older file at the path stays, and the next call
+	// runs its function again. For a stand-in made while what makes the real
+	// one is down. It travels whole, so it is held in memory here and in the
+	// store.
+	NoCache bool
 }
 
 type timeout time.Duration
 
-// Timeout is how long a GetOrCreate's claim of its path is renewed while its
-// function runs: 10 minutes unless said. A function still running then loses
-// the claim within 30 s, and another call may run its own.
+// Timeout is how long a GetOrCreate holds its path while its function runs: 10
+// minutes unless said. A function still running then has lost the path, and
+// another call may run its own.
 func Timeout(d time.Duration) timeout { return timeout(d) }
 
 // write keeps nothing in a write: a GetOrCreate reads it from its options.
 func (timeout) write(*wire.BlobsWrite) {}
+
+type input struct{ value any }
+
+// Input is what a GetOrCreate makes its file from: its source, its style, the
+// version of the code that makes it. A digest of its JSON is kept beside the
+// file, and a call with another input makes the file again, as it does over
+// one put by hand or made without an input. The order of a map's keys does not
+// matter, and a []byte is the list of its numbers.
+func Input(value any) input { return input{value} }
+
+func (input) write(*wire.BlobsWrite) {}
+
+type serveStale struct{}
+
+// ServeStale has a GetOrCreate give a file made from another input at once,
+// its Stale true, while one call's function makes the new one in the
+// background, on a context that the caller's cancel does not reach. It needs
+// an Input.
+func ServeStale() serveStale { return serveStale{} }
+
+func (serveStale) write(*wire.BlobsWrite) {}
+
+type backoff time.Duration
+
+// Backoff is how long after a failed GetOrCreate its input is not built again:
+// until then each call with it fails with the kept error and runs nothing,
+// after a restart too. The next call runs its own function unless it is given.
+func Backoff(d time.Duration) backoff { return backoff(d) }
+
+func (backoff) write(*wire.BlobsWrite) {}
+
+// claimOf is a getOrCreate's claim of path as its options ask it.
+func (f *Files) claimOf(path string, opts []WriteOption) (wire.BlobsClaim, error) {
+	claim := wire.BlobsClaim{Folder: f.folder, Path: path}
+	what := "files " + f.name + ": a getOrCreate's "
+	for _, opt := range opts {
+		switch o := opt.(type) {
+		case timeout:
+			ms, err := core.Millis(time.Duration(o), what+"timeout")
+			if err != nil {
+				return claim, err
+			}
+			claim.Timeout = &ms
+		case backoff:
+			ms, err := core.Millis(time.Duration(o), what+"backoff")
+			if err != nil {
+				return claim, err
+			}
+			claim.Backoff = &ms
+		case input:
+			text, err := core.InputJSON(o.value, "files "+f.name+": "+path)
+			if err != nil {
+				return claim, err
+			}
+			claim.Input = &text
+		case serveStale:
+			claim.ServeStale = true
+		}
+	}
+	return claim, nil
+}
 
 // GetOrCreate is the file at path, or, on a miss, the one fn makes, written
 // with the call's ContentType, Meta and TTL unless the Fill says its own.
@@ -42,30 +109,24 @@ func (timeout) write(*wire.BlobsWrite) {}
 //		return blobs.Fill{Data: pdf, ContentType: "application/pdf"}, err
 //	})
 //
+//	pdf, err := pdfs.GetOrCreate(ctx, "book/42.pdf", build,
+//		blobs.Input([]any{pages, style, 30}), blobs.ServeStale(), blobs.Backoff(10*time.Minute))
+//
 // While one call runs fn, every other GetOrCreate of the path, in this
 // process or another of the store's clients, waits for it and gets the file
-// it wrote. The call claims the path for 30 s and the store renews the claim
-// while fn runs, up to its Timeout; what fn gives lands only while the claim
-// still holds the path and no file is there. A Put of the path meanwhile
-// wins, and the calls get the put's file; a Delete ends the claim, what fn
-// gave is dropped, and one of the calls runs it again, so fn may run more
-// than once. An error of fn is the caller's own and the answer of every call
-// that waited for it, a store error of its kind and any other Conflict
-// with its text; the next call runs fn again. A connection lost while fn
-// runs loses the claim, and the call asks again on the next connection.
+// it wrote. The call holds the path while fn runs, up to its Timeout; what fn
+// gives lands only while it still does. A Put of the path meanwhile wins, and
+// the calls get the put's file, unless they have an Input, which it is not
+// known to be made from; a Delete drops what fn gave, and one of the calls
+// runs it again, so fn may run more than once. An error of fn is the caller's
+// own and the answer of every call that waited for it, a store error of its
+// kind and any other Conflict with its text; the next call runs fn again,
+// unless Backoff keeps the failure. A connection lost while fn runs loses
+// the path, and the call asks again on the next connection.
 func (f *Files) GetOrCreate(ctx context.Context, path string, fn func(ctx context.Context) (Fill, error), opts ...WriteOption) (*StoredFile, error) {
-	if err := f.outside("a getOrCreate"); err != nil {
+	claim, err := f.claimOf(path, opts)
+	if err != nil {
 		return nil, err
-	}
-	claim := wire.BlobsClaim{Folder: f.folder, Path: path}
-	for _, opt := range opts {
-		if t, ok := opt.(timeout); ok {
-			ms, err := core.Millis(time.Duration(t), "files "+f.name+": a getOrCreate's timeout")
-			if err != nil {
-				return nil, err
-			}
-			claim.Timeout = &ms
-		}
 	}
 	for {
 		file, again, err := f.getOrCreateOnce(ctx, claim, fn, opts)
@@ -106,22 +167,33 @@ func (f *Files) getOrCreateOnce(ctx context.Context, claim wire.BlobsClaim, fn f
 		}
 		return nil, false, err
 	}
-	if first.End {
-		var filled wire.BlobsFilled
-		if err := core.Decode(first.Body, &filled); err != nil || filled.Info == nil {
-			if err == nil {
-				err = core.Errorf(core.Protocol, "files %s: a getOrCreate ended without its file", f.name)
-			}
-			return nil, false, err
-		}
-		return f.stored(ctx, claim.Path, *filled.Info, filled.Bytes), false, nil
+	var filled wire.BlobsFilled
+	if err := core.Decode(first.Body, &filled); err != nil {
+		stream.Cancel()
+		return nil, false, err
 	}
-	landed, err := f.run(ctx, c, stream, claim, fn, opts)
+	if first.End || filled.Refresh {
+		if filled.Info == nil {
+			stream.Cancel()
+			return nil, false, core.Errorf(core.Protocol, "files %s: a getOrCreate ended without its file", f.name)
+		}
+		file := f.stored(ctx, claim.Path, *filled.Info, filled.Bytes)
+		file.Stale = filled.Stale
+		if filled.Refresh {
+			// its error is no caller's: the store keeps the old file, and the failure as Backoff says
+			go func() { _, _, _ = f.run(context.WithoutCancel(ctx), c, stream, claim, fn, opts) }()
+		}
+		return file, false, nil
+	}
+	given, landed, err := f.run(ctx, c, stream, claim, fn, opts)
 	if lost, _ := core.IsConnectionLost(err); lost {
 		return nil, true, nil
 	}
-	if err != nil || !landed {
-		return nil, err == nil, err
+	if err != nil || given != nil {
+		return given, false, err
+	}
+	if !landed {
+		return nil, true, nil
 	}
 	file, found, err := f.Get(ctx, claim.Path)
 	return file, err == nil && !found, err
@@ -130,18 +202,23 @@ func (f *Files) getOrCreateOnce(ctx context.Context, claim wire.BlobsClaim, fn f
 // run runs fn for the run handed over on stream, writes what it gave on
 // the stream's connection naming the stream, and ends the run with its last
 // DATA: none, or the failure every waiting call then gets. It says whether
-// the write landed.
-func (f *Files) run(ctx context.Context, c *core.Connection, stream *core.Stream, claim wire.BlobsClaim, fn func(ctx context.Context) (Fill, error), opts []WriteOption) (bool, error) {
+// the write landed, or gives the file fn said not to keep.
+func (f *Files) run(ctx context.Context, c *core.Connection, stream *core.Stream, claim wire.BlobsClaim, fn func(ctx context.Context) (Fill, error), opts []WriteOption) (*StoredFile, bool, error) {
 	fill, err := fn(ctx)
+	var given *StoredFile
+	var written *wire.BlobsInfo
 	if err == nil {
-		var written *wire.BlobsInfo
-		written, err = f.land(ctx, c, stream.ID, claim, fill, opts)
+		if fill.NoCache {
+			given, err = f.give(ctx, c, stream.ID, claim, fill, opts)
+		} else {
+			written, err = f.land(ctx, c, stream.ID, claim, fill, opts)
+		}
 		if err == nil {
-			return written != nil, ended(ctx, stream, nil)
+			return given, written != nil, ended(ctx, stream, nil)
 		}
 		if lost, _ := core.IsConnectionLost(err); lost {
 			stream.Cancel()
-			return false, err
+			return nil, false, err
 		}
 	}
 	code := string(core.KindOf(err))
@@ -150,12 +227,12 @@ func (f *Files) run(ctx context.Context, c *core.Connection, stream *core.Stream
 	}
 	// fn's own error, or the write's, is the one to give
 	_ = ended(ctx, stream, &wire.Failure{Code: code, Message: err.Error()})
-	return false, err
+	return nil, false, err
 }
 
-// land writes what fn gave on connection c, as a put when it fits a piece,
-// else as an upload, naming the run's stream in fill.
-func (f *Files) land(ctx context.Context, c *core.Connection, run uint32, claim wire.BlobsClaim, fill Fill, opts []WriteOption) (*wire.BlobsInfo, error) {
+// writing is the write of what fn gave, naming the run's stream in fill, and
+// its bytes with how many they are, less than 0 for a reader's.
+func (f *Files) writing(run uint32, claim wire.BlobsClaim, fill Fill, opts []WriteOption) (wire.BlobsWrite, io.ReadCloser, int, error) {
 	stream := uint64(run)
 	message := wire.BlobsWrite{Handle: claim.Handle, Folder: claim.Folder, Path: claim.Path, Fill: &stream}
 	for _, opt := range opts {
@@ -167,18 +244,47 @@ func (f *Files) land(ctx context.Context, c *core.Connection, run uint32, claim 
 	if fill.Meta != nil {
 		message.Meta = &fill.Meta
 	}
-	body, known := io.Reader(bytes.NewReader(fill.Data)), len(fill.Data)
 	switch {
 	case fill.Reader != nil:
-		body, known = fill.Reader, -1
+		return message, io.NopCloser(fill.Reader), -1, nil
 	case fill.Path != "":
 		file, err := os.Open(fill.Path)
 		if err != nil {
-			return nil, core.Wrap(core.Invalid, err, "files %s: %s: the file a getOrCreate's function gave", f.name, claim.Path)
+			return message, nil, 0, core.Wrap(core.Invalid, err, "files %s: %s: the file a getOrCreate's function gave", f.name, claim.Path)
 		}
-		defer file.Close()
-		body, known = file, -1
+		return message, file, -1, nil
 	}
+	return message, io.NopCloser(bytes.NewReader(fill.Data)), len(fill.Data), nil
+}
+
+// give hands a file not to be kept to the calls that wait for the run, and
+// gives it to this one.
+func (f *Files) give(ctx context.Context, c *core.Connection, run uint32, claim wire.BlobsClaim, fill Fill, opts []WriteOption) (*StoredFile, error) {
+	message, body, _, err := f.writing(run, claim, fill, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	whole, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	message.Uncached = true
+	info, err := put(ctx, c, message, whole)
+	if err != nil {
+		return nil, err
+	}
+	return f.stored(ctx, claim.Path, *info, whole), nil
+}
+
+// land writes what fn gave on connection c, as a put when it fits a piece,
+// else as an upload, naming the run's stream in fill.
+func (f *Files) land(ctx context.Context, c *core.Connection, run uint32, claim wire.BlobsClaim, fill Fill, opts []WriteOption) (*wire.BlobsInfo, error) {
+	message, body, known, err := f.writing(run, claim, fill, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
 	piece := core.Piece(c)
 	if known >= 0 && known <= piece {
 		return put(ctx, c, message, fill.Data)

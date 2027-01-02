@@ -152,12 +152,12 @@ func TestAFolderIsWholeSegmentsListedCountedAndCleared(t *testing.T) {
 		ways.Must(media.Put(ctx, "users/420/photos/1.jpg", strings.NewReader("other")))
 		user := media.Folder("users", 42)
 		page := ways.Must(user.List(ctx, blobs.Prefix("photos/1")))
-		if len(page.Files) != 2 || page.Files[0].Path != "photos/1.jpg" || page.Next != "" {
+		if len(page.Items) != 2 || page.Items[0].Path != "photos/1.jpg" || page.Next != "" {
 			t.Fatalf("page %+v", page)
 		}
 		first := ways.Must(user.List(ctx, blobs.Limit(1)))
 		rest := ways.Must(user.List(ctx, blobs.After(first.Next)))
-		if len(rest.Files) != 1 || rest.Files[0].Path != "photos/10.jpg" {
+		if len(rest.Items) != 1 || rest.Items[0].Path != "photos/10.jpg" {
 			t.Fatalf("rest %+v", rest)
 		}
 		var all []string

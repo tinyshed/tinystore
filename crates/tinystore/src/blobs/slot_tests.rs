@@ -18,7 +18,7 @@ fn is<T: std::fmt::Debug>(kind: ErrorKind, result: Result<T>) {
 }
 
 fn paths(files: &Files) -> Vec<String> {
-    files.list().page().unwrap().files.into_iter().map(|info| info.path).collect()
+    files.list().page().unwrap().items.into_iter().map(|info| info.path).collect()
 }
 
 // contract: BLOB-29

@@ -77,6 +77,7 @@ impl Blobs {
         };
         keep(self.flush_uses().map(drop));
         keep(self.expire().map(|expired| done.expired = expired));
+        keep(self.forget_failures_over());
         keep(self.end_reservations().map(|ended| done.reservations = ended));
         keep(self.drop_cleared().map(|cleared| done.cleared = cleared));
         keep(self.trim_over().map(|evicted| done.evicted = evicted));

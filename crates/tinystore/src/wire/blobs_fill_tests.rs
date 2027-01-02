@@ -5,8 +5,8 @@ use crate::pipe::fixture::{Client, answered};
 use crate::wire::codec::Message;
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
-    BlobsAt, BlobsClaim, BlobsDelete, BlobsFilled, BlobsGot, BlobsOpen, BlobsPiece, BlobsWrite, BlobsWritten, Empty,
-    Failure, Handle, method,
+    BlobsAt, BlobsBuilds, BlobsClaim, BlobsDelete, BlobsFilled, BlobsGot, BlobsOpen, BlobsPiece, BlobsWrite,
+    BlobsWritten, Empty, Failure, Handle, method,
 };
 
 /// A store with no background work, and `clients` connections to it.
@@ -95,7 +95,7 @@ fn a_miss_is_handed_to_the_client_which_lands_its_file_and_the_next_call_gets_it
     // a getOrCreate's file is a get's answer, the same bytes
     let at = BlobsAt { handle, path: "a.pdf".to_owned(), ..BlobsAt::default() };
     let get: BlobsGot = client.call(method::BLOBS_GET, &at).unwrap();
-    assert_eq!(BlobsFilled { info: get.info, bytes: get.bytes, failure: None }.encode(), {
+    assert_eq!(BlobsFilled { info: get.info, bytes: get.bytes, ..BlobsFilled::default() }.encode(), {
         let again = ask(client, &claim(handle, "a.pdf"));
         client.next_on(again).body
     });
@@ -232,6 +232,107 @@ fn an_upload_lands_a_run_of_a_file_past_one_message() {
     let again = ask(client, &claim(handle, "big.pdf"));
     let file = got(client, again).unwrap();
     assert_eq!(file.info.map(|info| info.size), Some(body.len() as u64));
+    drop(connected);
+    store.close().unwrap();
+}
+
+/// A claim made from `input`, JSON.
+fn from(handle: u64, path: &str, input: &str) -> BlobsClaim {
+    BlobsClaim { input: Some(input.as_bytes().to_vec()), ..claim(handle, path) }
+}
+
+// contract: BLOB-40, BLOB-41
+#[test]
+fn a_file_of_another_input_is_handed_over_to_be_made_again_or_served_stale_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut connected) = clients(dir.path(), 1);
+    let client = &mut connected[0];
+    let handle = open(client);
+    let first = ask(client, &from(handle, "a.pdf", r#"{"a":1,"b":2}"#));
+    handed(client, first);
+    land(client, handle, ("a.pdf", first), b"one");
+    end(client, first, None);
+    let same = ask(client, &from(handle, "a.pdf", r#"{"b":2.0,"a":1}"#));
+    assert_eq!(got(client, same).unwrap().bytes, b"one", "the same input, its keys in another order");
+
+    let stale = BlobsClaim { serve_stale: true, ..from(handle, "a.pdf", "2") };
+    let second = ask(client, &stale);
+    let offered = client.next_on(second);
+    assert_eq!((offered.kind, offered.flags), (Kind::Response, 0), "the stream stays open for the new file");
+    let offered = BlobsFilled::decode(&offered.body).unwrap();
+    assert_eq!((offered.stale, offered.refresh, offered.bytes.as_slice()), (true, true, b"one".as_slice()));
+    let beside = ask(client, &stale);
+    let beside = got(client, beside).unwrap();
+    assert_eq!((beside.stale, beside.refresh), (true, false), "one build at a time");
+    land(client, handle, ("a.pdf", second), b"two");
+    end(client, second, None);
+    let made = ask(client, &stale);
+    let made = got(client, made).unwrap();
+    assert_eq!((made.stale, made.bytes.as_slice()), (false, b"two".as_slice()));
+    drop(connected);
+    store.close().unwrap();
+}
+
+// contract: BLOB-42, BLOB-43
+#[test]
+fn a_failure_is_kept_for_its_backoff_and_uncached_bytes_go_to_those_that_waited_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut connected) = clients(dir.path(), 2);
+    let handles: Vec<u64> = connected.iter_mut().map(open).collect();
+    let asked = ask(&mut connected[0], &claim(handles[0], "a.pdf"));
+    handed(&mut connected[0], asked);
+    let waiting = ask(&mut connected[1], &claim(handles[1], "a.pdf"));
+    until_waiting(&store, 1);
+    // past half a body, what a get leaves to a read
+    let large = vec![7_u8; 3 << 19];
+    let write = |fill: u32| BlobsWrite {
+        handle: handles[0],
+        path: "a.pdf".to_owned(),
+        bytes: large.clone(),
+        fill: Some(u64::from(fill)),
+        uncached: true,
+        ..BlobsWrite::default()
+    };
+    let given: BlobsWritten = connected[0].call(method::BLOBS_PUT, &write(asked)).unwrap();
+    assert_eq!(given.info.unwrap().size, large.len() as u64);
+    assert!(connected[0].call::<BlobsWritten>(method::BLOBS_PUT, &write(asked + 2)).is_err(), "no such run");
+    end(&mut connected[0], asked, None);
+    assert_eq!(got(&mut connected[1], waiting).unwrap().bytes.len(), large.len(), "whole, since no read finds it");
+
+    let broken = BlobsClaim { backoff: Some(600_000), ..claim(handles[0], "a.pdf") };
+    let failing = ask(&mut connected[0], &broken);
+    handed(&mut connected[0], failing);
+    end(&mut connected[0], failing, Some(Failure::invalid("line 12")));
+    let again = ask(&mut connected[1], &claim(handles[1], "a.pdf"));
+    let kept = got(&mut connected[1], again).unwrap_err();
+    assert!(kept.code == "invalid" && kept.message.contains("line 12"), "{kept:?}");
+    assert!(kept.what.unwrap().contains_key("retryAt"));
+    drop(connected);
+    store.close().unwrap();
+}
+
+// contract: BLOB-44
+#[test]
+fn a_client_s_build_past_its_bound_waits_its_turn_and_one_cancelled_gives_it_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut connected) = clients(dir.path(), 1);
+    let client = &mut connected[0];
+    let builds = Some(BlobsBuilds { concurrency: 1, max_waiting: Some(1) });
+    let open = BlobsOpen { name: "pages".to_owned(), builds, ..BlobsOpen::default() };
+    let handle = client.call::<Handle>(method::BLOBS_OPEN, &open).unwrap().handle;
+    let first = ask(client, &claim(handle, "a.pdf"));
+    handed(client, first);
+    let second = ask(client, &claim(handle, "b.pdf"));
+    assert!(client.silent_on(second, Duration::from_millis(50)), "it waits its turn");
+    let refused = ask(client, &claim(handle, "c.pdf"));
+    assert_eq!(got(client, refused).unwrap_err().code, "limit");
+    client.write(Frame::new(Kind::Cancel, second, Vec::new()));
+    assert_eq!(got(client, second).unwrap_err().code, "cancelled");
+    let third = ask(client, &claim(handle, "c.pdf"));
+    assert!(client.silent_on(third, Duration::from_millis(50)), "the place in line the cancelled one left");
+    end(client, first, None);
+    handed(client, third);
+    end(client, third, None);
     drop(connected);
     store.close().unwrap();
 }

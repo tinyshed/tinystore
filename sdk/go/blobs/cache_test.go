@@ -17,8 +17,8 @@ import (
 func listed(t *testing.T, files *blobs.Files) []string {
 	t.Helper()
 	page := ways.Must(files.List(context.Background()))
-	paths := make([]string, len(page.Files))
-	for i, file := range page.Files {
+	paths := make([]string, len(page.Items))
+	for i, file := range page.Items {
 		paths[i] = file.Path
 	}
 	return paths

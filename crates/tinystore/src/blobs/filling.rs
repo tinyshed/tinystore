@@ -1,71 +1,65 @@
-//! `get_or_create`: a file made once on a miss. A miss claims its path in a
-//! row of `_tinystore_blobs_filling`, leased for 30 s and renewed while the
-//! function runs, and every other `get_or_create` of the path meanwhile waits
-//! for that run instead of running its own (BLOB-21). The run's result lands
-//! only if, at its commit, the row still names the run and the path holds no
-//! file (BLOB-22): a write or a delete of the path deletes the row, and a run
-//! whose lease ended has lost it.
+//! `get_or_create`: a file made once on a miss. Who runs the function and who
+//! waits is [`outcomes`]'s to decide, as it is for kv's `once`; here is where
+//! a file lies, what it was made from and the failures kept of its path.
 //!
-//! | How the run ended                      | What the calls that waited for it do           |
-//! |----------------------------------------|------------------------------------------------|
-//! | its file landed                        | read it                                        |
-//! | a put, a delete or a lease ended it    | look again: a file, another claim, or a run    |
-//! | its function or its write failed       | fail with that error; the next call runs again |
+//! A run's result lands only while the run still holds its path (BLOB-22): a
+//! write or a delete of the path ends the run in its own transaction, before
+//! the one that would land, and a run past its `timeout` holds it no more.
+//! The store's directory is one process's, its `LOCK`'s, so a run is in this
+//! process's memory and nothing of it is written.
 //!
-//! The store's directory is one process's, its `LOCK`'s, so a claim no run of
-//! this process holds is one a process that died left: it is taken over, and
-//! the open deletes every claim before anything runs. A run waits only for a
-//! run of its own process, through a waiter called as that run ends, in the
-//! process or for a client of its server, which runs the function there.
+//! | How the run ended                 | What the calls that waited for it do           |
+//! |-----------------------------------|------------------------------------------------|
+//! | its file landed                   | read it                                        |
+//! | its function gave `cache(false)`  | get the same bytes, which are written nowhere  |
+//! | a put, a delete or a clear did it | look again: a file, another run, or theirs     |
+//! | its function or its write failed  | fail with that error; the next call runs again |
+//!
+//! With an input, a file counts for a call only when it was made from that
+//! input: one of another input, one put by hand and one of a release before
+//! inputs were kept are made again, over the file there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::thread::{self, ThreadId};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use super::change::Change;
 use super::engine::Blobs;
-use super::files::{Files, Options};
-use super::info::FileInfo;
+use super::files::{Files, Landing, Options};
+use super::info::{FileInfo, etag_of};
 use super::read::{PIECE, StoredFile};
 use super::upload::Upload;
-use crate::sqlite::{Tx, own_work, sql_error};
-use crate::sync::lock;
+use crate::clock::{from_unix_millis, millis};
+use crate::memory::{PATIENCE, Reservation};
+use crate::outcomes::{self, Asking, Builds, Input, Look, Mine, Runs, Shelf, Step};
+use crate::sqlite::{own_work, sql_error};
 use crate::{Error, ErrorKind, Result};
 
-/// How long a claim holds unless it is renewed.
-pub(crate) const LEASE: Duration = Duration::from_secs(30);
-/// How often the claims of the runs under way are renewed: a third of the
-/// lease, so that a renewal late by one turn still holds it.
-pub(crate) const RENEW_EVERY: Duration = Duration::from_secs(10);
-/// How long a claim is renewed unless `timeout` says: a function still
-/// running then loses its claim within a lease.
+/// How long a run holds its path unless `timeout` says: a function still
+/// running then has lost it.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How often the runs past their timeout are ended for the calls that wait
+/// for a place while no call comes, which ends them too.
+pub(crate) const ENDED_EVERY: Duration = Duration::from_secs(10);
 
-const SELECT_CLAIM: &str = "select owner, until from _tinystore_blobs_filling where set_id = ?1 and path = ?2";
-const UPSERT_CLAIM: &str = "insert into _tinystore_blobs_filling (set_id, path, owner, until) values (?1, ?2, ?3, ?4)
-    on conflict (set_id, path) do update set owner = excluded.owner, until = excluded.until";
-const RENEW_CLAIM: &str =
-    "update _tinystore_blobs_filling set until = ?4 where set_id = ?1 and path = ?2 and owner = ?3 and until > ?5";
-const PURGE_CLAIMS: &str = "delete from _tinystore_blobs_filling where until <= ?1";
-const FORGET_CLAIMS: &str = "delete from _tinystore_blobs_filling";
-/// The fence: the run's own claim, still leased, taken in the transaction
-/// that writes its file, so that a run that lost it writes nothing.
-pub(super) const TAKE_CLAIM: &str =
-    "delete from _tinystore_blobs_filling where set_id = ?1 and path = ?2 and owner = ?3 and until > ?4";
-/// What every other write or delete of a path does to its claim.
-pub(super) const END_CLAIM: &str =
-    "delete from _tinystore_blobs_filling where set_id = ?1 and path = ?2 returning owner";
-/// What a clear of a folder does to the claims under it.
-pub(super) const END_CLAIMS_UNDER: &str =
-    "delete from _tinystore_blobs_filling where set_id = ?1 and path >= ?2 and path < ?3 returning owner";
+const SELECT_FAILURE: &str = "select kind, message, until from _tinystore_blobs_failures
+    where set_id = ?1 and path = ?2 and input = ?3 and until > ?4";
+const KEEP_FAILURE: &str = "insert into _tinystore_blobs_failures (set_id, path, input, kind, message, until)
+    values (?1, ?2, ?3, ?4, ?5, ?6)
+    on conflict (set_id, path, input) do update set
+        kind = excluded.kind, message = excluded.message, until = excluded.until";
+const PURGE_FAILURES: &str = "delete from _tinystore_blobs_failures where until <= ?1";
+pub(super) const FORGET_FAILURES: &str = "delete from _tinystore_blobs_failures where set_id = ?1 and path = ?2";
+pub(super) const FORGET_FAILURES_UNDER: &str =
+    "delete from _tinystore_blobs_failures where set_id = ?1 and path >= ?2 and path < ?3";
 
 /// What a `get_or_create`'s function gives: the file's bytes, whole, as a
 /// reader or in a file of this machine, and the type and the meta it is
@@ -88,6 +82,7 @@ pub struct Fill {
     body: Body,
     content_type: Option<String>,
     meta: BTreeMap<String, String>,
+    cache: bool,
 }
 
 enum Body {
@@ -124,8 +119,35 @@ impl Fill {
         self
     }
 
+    /// Whether the file is kept at its path: `cache(false)` gives it to this
+    /// call and to those that waited for it, and writes it nowhere: an older
+    /// file at the path stays, and the next call runs its function again. For a
+    /// stand-in made while what makes the real one is down. Its bytes lie in the store's memory until the last
+    /// of those calls lets its file go.
+    ///
+    /// ```no_run
+    /// # fn latex(source: &str) -> tinystore::Result<Vec<u8>> { Ok(source.into()) }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// use tinystore::blobs::Fill;
+    ///
+    /// let pages = store.files("pages").open()?;
+    /// let page = pages.key("7f3a.pdf").get_or_create(|| {
+    ///     Ok::<_, tinystore::Error>(match latex("lecture") {
+    ///         Ok(pdf) => Fill::bytes(pdf),
+    ///         Err(_) => Fill::bytes("being made").cache(false),
+    ///     })
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn cache(mut self, cache: bool) -> Self {
+        self.cache = cache;
+        self
+    }
+
     fn of(body: Body) -> Fill {
-        Fill { body, content_type: None, meta: BTreeMap::new() }
+        Fill { body, content_type: None, meta: BTreeMap::new(), cache: true }
     }
 }
 
@@ -169,6 +191,8 @@ impl From<&str> for Fill {
 pub(crate) enum Outcome {
     /// The file was there.
     Hit,
+    /// An old file was there, served while a new one is to be made.
+    Stale,
     /// It joined a run another call held, and read what that run wrote.
     Wait,
     /// It ran the function.
@@ -180,6 +204,7 @@ impl Outcome {
     fn as_str(self) -> &'static str {
         match self {
             Outcome::Hit => "hit",
+            Outcome::Stale => "stale",
             Outcome::Wait => "wait",
             Outcome::Run => "run",
             Outcome::Failed => "failed",
@@ -193,260 +218,292 @@ impl Outcome {
     }
 }
 
-/// What a call that waits for a run is told as that run ends: the failure
-/// it ended with, or none when the caller is to look again.
-pub(crate) type Waiter = Box<dyn FnOnce(Option<Arc<Error>>) + Send>;
+/// The runs of `get_or_create` under way in one file, by their whole path.
+pub(crate) type Fills = Runs<String, Ending>;
+/// How a wait for one ended.
+#[cfg(feature = "wire")]
+pub(crate) type FillEnd = outcomes::End<String, Ending>;
+/// What a call that waits for one is called with.
+#[cfg(feature = "wire")]
+pub(crate) type FillWaiter = outcomes::Waiter<String, Ending>;
 
-/// The runs of `get_or_create` under way in this process, by their owner,
-/// each with the calls waiting for it. A waiter is a callback rather than a
-/// blocked thread, so that a client of the server waits on no thread.
-#[derive(Default)]
-pub(crate) struct Fills {
-    runs: Mutex<HashMap<i64, Run>>,
+/// What a run tells the calls that waited for it, which no file says.
+pub(crate) enum Ending {
+    Failed(Error),
+    Given(Arc<Given>),
 }
 
-struct Run {
-    set: i64,
-    path: String,
-    /// Until when, by the store's clock, its claim is renewed.
-    renew_until: i64,
-    /// The thread that runs its function, for a blocking call: a call of the
-    /// same path inside it would wait for itself.
-    thread: Option<ThreadId>,
-    waiters: Vec<Waiter>,
+/// A file a run made and wrote nowhere, in memory until the last call it was
+/// given to lets it go.
+pub(crate) struct Given {
+    pub(super) info: FileInfo,
+    pub(super) sha256: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
+    _reserved: Reservation,
 }
 
-/// How a call that would wait for `owner` was answered.
-enum Joined {
-    Waiting,
-    /// No run of this process is `owner`.
-    NotHere,
-    /// The run is the caller's own.
-    Itself,
+/// A call of `get_or_create` on one path, as the runs of its file ask it.
+#[derive(Clone, Debug)]
+pub(crate) struct Asked {
+    pub(crate) files: Files,
+    /// The whole path, its folder's segments among it.
+    pub(crate) whole: String,
+    pub(crate) options: Options,
 }
 
-impl Fills {
-    fn start(&self, owner: i64, (set, path): (i64, &str), renew_until: i64, thread: Option<ThreadId>) {
-        let run = Run { set, path: path.to_owned(), renew_until, thread, waiters: Vec::new() };
-        lock(&self.runs).insert(owner, run);
-    }
-
-    fn join(&self, owner: i64, caller: Option<ThreadId>, waiter: Waiter) -> Joined {
-        let mut runs = lock(&self.runs);
-        match runs.get_mut(&owner) {
-            Some(run) if caller.is_some() && run.thread == caller => Joined::Itself,
-            Some(run) => {
-                run.waiters.push(waiter);
-                Joined::Waiting
-            }
-            None => Joined::NotHere,
+impl Asked {
+    /// What the call brings beside its path: its input, its `timeout` and the
+    /// bound of its set.
+    pub(crate) fn asking(&self) -> Asking {
+        Asking {
+            bound: self.files.builds(),
+            lasts: Some(millis(self.options.timeout.unwrap_or(TIMEOUT))),
+            ..Asking::here(self.options.input)
         }
     }
 
-    /// Ends the run `owner`, if it is under way here, and tells everyone who
-    /// waited for it, outside the lock.
-    pub(super) fn end(&self, owner: i64, failure: Option<Arc<Error>>) {
-        let run = lock(&self.runs).remove(&owner);
-        for waiter in run.map(|run| run.waiters).unwrap_or_default() {
-            waiter(failure.clone());
+    /// The run of the path that is this call's.
+    pub(crate) fn filling(&self, mine: Mine<String, Ending>) -> Filling {
+        Filling { asked: self.clone(), mine }
+    }
+
+    /// What the run the call waited for told it: the file made and not kept,
+    /// or the failure.
+    pub(crate) fn told(&self, ending: &Ending) -> Result<StoredFile> {
+        match ending {
+            Ending::Failed(error) => Err(error.duplicate()),
+            Ending::Given(given) => Ok(StoredFile::given(given, &self.files, &self.whole)),
         }
     }
 
-    /// The claims to renew at `now`: the runs whose timeout has not passed.
-    fn renewing(&self, now: i64) -> Vec<(i64, i64, String)> {
-        let runs = lock(&self.runs);
-        runs.iter()
-            .filter(|(_, run)| run.renew_until > now)
-            .map(|(&owner, run)| (owner, run.set, run.path.clone()))
-            .collect()
+    /// The key of the failures kept of the call's input.
+    fn failures_of(&self) -> (i64, &str, &[u8]) {
+        (self.files.set, &self.whole, self.options.input.as_ref().map_or(&[], Input::bytes))
+    }
+}
+
+impl Shelf for Asked {
+    type Path = String;
+    type Told = Ending;
+    type Answer = StoredFile;
+
+    fn runs(&self) -> &Arc<Fills> {
+        &self.files.blobs.fills
     }
 
-    /// Renews `owner`'s claim no more: another took it, or a write ended it.
-    fn stop_renewing(&self, owner: i64) {
-        if let Some(run) = lock(&self.runs).get_mut(&owner) {
-            run.renew_until = i64::MIN;
+    fn key(&self) -> Result<(i64, String)> {
+        Ok((self.files.set, self.whole.clone()))
+    }
+
+    fn now(&self) -> i64 {
+        self.files.blobs.now()
+    }
+
+    fn look(&self) -> Result<Look<StoredFile>> {
+        let Some(file) = self.files.get_whole(&self.whole)? else { return Ok(Look::Nothing) };
+        if self.runs().counts(self.options.input, file.made_from) {
+            return Ok(Look::Good(file));
         }
+        Ok(if self.options.serve_stale { Look::Old(file.served_stale()) } else { Look::Nothing })
     }
 
-    /// How many runs are under way, and how many calls wait for them.
-    #[cfg(test)]
-    pub(crate) fn under_way(&self) -> (usize, usize) {
-        let runs = lock(&self.runs);
-        (runs.len(), runs.values().map(|run| run.waiters.len()).sum())
+    /// The failure a run of this input kept, until its `backoff` is over.
+    fn failure(&self, _behind: bool) -> Result<Option<Error>> {
+        let ((set, path, input), now) = (self.failures_of(), self.now());
+        let kept: Option<(String, String, i64)> = self
+            .files
+            .blobs
+            .file
+            .read(|connection| {
+                connection
+                    .prepare_cached(SELECT_FAILURE)
+                    .and_then(|mut select| {
+                        let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+                        select.query_row(params![set, path, input, now], read).optional()
+                    })
+                    .map_err(|error| sql_error("blobs: a path's failure", error))
+            })
+            .map_err(|error| error.within(self.shown()))?;
+        Ok(kept.map(|(kind, message, until)| {
+            let kind = ErrorKind::named(&kind).unwrap_or(ErrorKind::Conflict);
+            Error::new(kind, message).naming("retryAt", until.to_string())
+        }))
+    }
+
+    fn shown(&self) -> String {
+        format!("{}: {:?}", self.files.describe(), self.whole)
     }
 }
 
-impl fmt::Debug for Fills {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Fills({} under way)", lock(&self.runs).len())
-    }
-}
-
-/// How a call's claim of a path came out.
-pub(crate) enum Hand {
-    /// A live file is there: the call reads it.
-    There,
-    /// A run of this process holds the path; the waiter is called as it ends.
-    Waiting,
-    /// The run is the caller's.
-    Yours(Filling),
-}
-
-/// What the claim's transaction found.
-enum Claimed {
-    There,
-    Waiting,
-    Mine,
-}
-
-/// A run a call holds the claim of; dropping it ends the run, and the calls
-/// that waited for it look again, or fail with what [`Filling::fail`] gave.
+/// A run a call holds its path for; dropping it ends the run, and the calls
+/// that waited for it look again, or get what it told.
 pub(crate) struct Filling {
-    files: Files,
-    whole: String,
-    owner: i64,
-    failure: Option<Arc<Error>>,
-}
-
-impl Files {
-    /// Claims the path at `whole` for a run of the caller's, unless a live
-    /// file is there or a run of this process holds it, `waiter` then called
-    /// once that run ends. `timeout` bounds how long the claim is renewed.
-    /// A blocking caller names its thread, so that a call of the path inside
-    /// its own run is `Invalid` rather than a wait for itself.
-    pub(crate) fn hand(
-        &self,
-        whole: &str,
-        timeout: Duration,
-        caller: Option<ThreadId>,
-        waiter: Waiter,
-    ) -> Result<Hand> {
-        let owner = drawn();
-        let (blobs, set, path) = (Arc::clone(&self.blobs), self.set, whole.to_owned());
-        let renew_for = crate::clock::millis(timeout);
-        let claimed = self.blobs.file.write(0, move |tx| {
-            let asked = Asked { set, path: &path, owner, renew_for, caller };
-            claim(tx, &blobs, &asked, waiter)
-        });
-        match claimed {
-            Ok(Claimed::There) => Ok(Hand::There),
-            Ok(Claimed::Waiting) => Ok(Hand::Waiting),
-            Ok(Claimed::Mine) => {
-                Ok(Hand::Yours(Filling { files: self.clone(), whole: whole.to_owned(), owner, failure: None }))
-            }
-            Err(error) => {
-                self.blobs.fills.end(owner, None);
-                Err(error)
-            }
-        }
-    }
-}
-
-/// A claim as its transaction asks it.
-struct Asked<'a> {
-    set: i64,
-    path: &'a str,
-    owner: i64,
-    /// How long the claim is renewed, in milliseconds.
-    renew_for: i64,
-    caller: Option<ThreadId>,
-}
-
-/// The claim's transaction: a live file is there, or the run that holds the
-/// path is joined, or the path is claimed for `owner`, taking over a claim no
-/// run of this process holds or whose lease ended. That run's waiters look
-/// again, and find this claim.
-fn claim(tx: &Tx<'_>, blobs: &Blobs, asked: &Asked<'_>, waiter: Waiter) -> Result<Claimed> {
-    let change = Change::new(tx, blobs);
-    if change.current(asked.set, asked.path)?.is_some_and(|current| current.live(change.now)) {
-        return Ok(Claimed::There);
-    }
-    let held: Option<(i64, i64)> = tx
-        .prepare_cached(SELECT_CLAIM)
-        .and_then(|mut select| select.query_row(params![asked.set, asked.path], |row| Ok((row.get(0)?, row.get(1)?))))
-        .optional()
-        .map_err(|error| sql_error("blobs: a path's claim", error))?;
-    if let Some((holder, until)) = held {
-        if until > change.now {
-            match blobs.fills.join(holder, asked.caller, waiter) {
-                Joined::Waiting => return Ok(Claimed::Waiting),
-                Joined::Itself => {
-                    return Err(Error::invalid("a getOrCreate of a path inside its own run would wait for itself"));
-                }
-                Joined::NotHere => {}
-            }
-        }
-        blobs.fills.end(holder, None);
-    }
-    let until = change.now.saturating_add(crate::clock::millis(LEASE));
-    blobs.fills.start(asked.owner, (asked.set, asked.path), change.now.saturating_add(asked.renew_for), asked.caller);
-    change.execute(UPSERT_CLAIM, params![asked.set, asked.path, asked.owner, until])?;
-    Ok(Claimed::Mine)
+    asked: Asked,
+    mine: Mine<String, Ending>,
 }
 
 impl Filling {
-    #[cfg(feature = "wire")]
-    pub(crate) fn owner(&self) -> i64 {
-        self.owner
+    #[cfg(any(feature = "wire", feature = "async"))]
+    pub(crate) fn asked(&self) -> &Asked {
+        &self.asked
     }
 
-    /// Whether the run is of these files' path at `whole`.
-    #[cfg(feature = "wire")]
-    pub(crate) fn is_of(&self, files: &Files, whole: &str) -> bool {
-        Arc::ptr_eq(&self.files.blobs, &files.blobs) && self.files.set == files.set && self.whole == whole
+    /// Runs `work`, the call's function or a poll of it, on this thread.
+    pub(crate) fn inside<R>(&self, work: impl FnOnce() -> R) -> R {
+        self.mine.inside(work)
     }
 
-    /// Writes what the function gave, with the call's `options`, unless the
-    /// run lost its claim or a file is there; says what it wrote.
-    pub(crate) fn land(&self, fill: Fill, options: &Options) -> Result<Option<FileInfo>> {
-        let mut options = Options { fill: Some(self.owner), ..options.clone() };
-        if let Some(content_type) = fill.content_type {
-            options.content_type = Some(content_type);
+    /// What the write of its file carries: its number, which the write checks
+    /// still holds the path, and what the file is made from.
+    pub(crate) fn landing(&self) -> Landing {
+        Landing { run: self.mine.number(), input: self.asked.options.input }
+    }
+
+    /// Ends the run with what its function gave: writes the file, unless the
+    /// run lost its path, or hands out the one it is not to keep. None when a
+    /// look at the path says what came of it. A failure is every waiting
+    /// call's too.
+    pub(crate) fn finish(mut self, fill: Fill) -> Result<Option<StoredFile>> {
+        let finished = self.options_of(&fill).and_then(|options| {
+            if fill.cache {
+                return self.write(fill.body, options).map(|()| None);
+            }
+            let given = self.hold(fill.body, &options)?;
+            Ok(Some(self.give(given)))
+        });
+        finished.inspect_err(|error| self.fail(error.duplicate()))
+    }
+
+    /// The call's options, the function's type and meta in the place of its
+    /// own.
+    fn options_of(&self, fill: &Fill) -> Result<Options> {
+        let mut options = Options { fill: Some(self.landing()), ..self.asked.options.clone() };
+        if let Some(content_type) = &fill.content_type {
+            options.content_type = Some(content_type.clone());
         }
         if !fill.meta.is_empty() {
-            options.meta = fill.meta;
+            options.meta = fill.meta.clone();
             options.meta_given = true;
         }
-        options.check().map_err(|error| self.files.fail(&self.whole, error))?;
-        let mut upload = Upload::start(self.files.clone(), self.whole.clone(), options)?;
-        match fill.body {
+        options.check().map_err(|error| error.within(self.asked.shown()))?;
+        Ok(options)
+    }
+
+    fn write(&self, body: Body, options: Options) -> Result<()> {
+        let mut upload = Upload::start(self.asked.files.clone(), self.asked.whole.clone(), options)?;
+        match body {
             Body::Bytes(bytes) => upload.take(&bytes)?,
-            Body::Reader(reader) => pour(&mut upload, reader)?,
-            Body::Path(path) => {
-                let file = std::fs::File::open(&path)
-                    .map_err(|error| Error::io(format!("blobs: open {}", path.display()), error))
-                    .map_err(|error| self.files.fail(&self.whole, error))?;
-                pour(&mut upload, file)?;
-            }
+            Body::Reader(reader) => pour(reader, |piece| upload.take(piece))?,
+            Body::Path(path) => pour(self.open(&path)?, |piece| upload.take(piece))?,
         }
-        upload.publish(true)
+        upload.publish(true).map(drop)
     }
 
-    /// Ends the run with `failure`, which every call that waited for it gets.
-    pub(crate) fn fail(mut self, failure: Error) {
-        self.failure = Some(Arc::new(failure));
+    /// Takes the bytes of a file not to be kept into the store's memory.
+    fn hold(&self, body: Body, options: &Options) -> Result<Given> {
+        const WHAT: &str = "blobs: a file given out and not kept";
+        let blobs = &self.asked.files.blobs;
+        let named = |error: Error| error.within(self.asked.shown());
+        let mut reserved = blobs.memory.reserve(0, WHAT, PATIENCE).map_err(named)?;
+        let mut bytes = Vec::new();
+        let mut take = |piece: &[u8]| {
+            reserved.grow(piece.len() as u64, WHAT).map_err(named)?;
+            bytes.extend_from_slice(piece);
+            Ok(())
+        };
+        match body {
+            Body::Bytes(whole) => take(&whole)?,
+            Body::Reader(reader) => pour(reader, take)?,
+            Body::Path(path) => pour(self.open(&path)?, take)?,
+        }
+        let sha256 = Sha256::digest(&bytes).to_vec();
+        let info = FileInfo {
+            path: self.asked.files.folder.relative(&self.asked.whole).to_owned(),
+            size: bytes.len() as u64,
+            etag: etag_of(&sha256),
+            content_type: options.content_type(),
+            last_modified: from_unix_millis(blobs.now()),
+            expires: None,
+            meta: options.meta.clone(),
+        };
+        Ok(Given { info, sha256, bytes, _reserved: reserved })
     }
-}
 
-impl Drop for Filling {
-    fn drop(&mut self) {
-        self.files.blobs.fills.end(self.owner, self.failure.take());
+    fn open(&self, path: &std::path::Path) -> Result<std::fs::File> {
+        std::fs::File::open(path)
+            .map_err(|error| Error::io(format!("blobs: open {}", path.display()), error).within(self.asked.shown()))
+    }
+
+    /// Gives a file not to be kept to the calls that wait, as the run ends,
+    /// and to this one.
+    fn give(&mut self, given: Given) -> StoredFile {
+        let given = Arc::new(given);
+        self.mine.tell(Ending::Given(Arc::clone(&given)));
+        StoredFile::given(&given, &self.asked.files, &self.asked.whole)
+    }
+
+    /// Gives the calls that wait what a client's function made and did not
+    /// keep; says what it carries.
+    #[cfg(feature = "wire")]
+    pub(crate) fn given(
+        &mut self,
+        bytes: Vec<u8>,
+        content_type: Option<String>,
+        meta: BTreeMap<String, String>,
+    ) -> Result<FileInfo> {
+        let fill = Fill { content_type, meta, ..Fill::bytes(Vec::new()) };
+        let options = self.options_of(&fill)?;
+        let given = self.hold(Body::Bytes(bytes), &options)?;
+        Ok(self.give(given).info().clone())
+    }
+
+    /// Ends the run with `failure`, which every call that waited for it gets,
+    /// and every call of its input until the call's `backoff` is over.
+    pub(crate) fn fail(&mut self, failure: Error) {
+        // a caller that gave up, or a store that closed, says nothing of the file
+        let lasting = !matches!(failure.kind(), ErrorKind::Cancelled | ErrorKind::Closed);
+        if let Some(after) = self.asked.options.backoff.filter(|_| lasting)
+            && let Err(error) = self.keep_failure(&failure, after)
+        {
+            tracing::warn!(
+                target: "tinystore",
+                %error,
+                "a getOrCreate's failure was not kept; the next call of its path runs its function again",
+            );
+        }
+        self.mine.tell(Ending::Failed(failure));
+    }
+
+    fn keep_failure(&self, failure: &Error, after: Duration) -> Result<()> {
+        let blobs = Arc::clone(&self.asked.files.blobs);
+        let (set, path, input) = self.asked.failures_of();
+        let (key, input, run) = ((set, path.to_owned()), input.to_vec(), self.mine.number());
+        let (kind, message) = (failure.kind().as_str(), failure.what().to_owned());
+        self.asked.files.blobs.file.write(message.len(), move |tx| {
+            let change = Change::new(tx, &blobs);
+            // a write or a delete of the path meanwhile says that the failure is past
+            if !blobs.fills.is_held_by(&key, run, change.now) {
+                return Ok(());
+            }
+            let until = change.now.saturating_add(millis(after));
+            change.execute(KEEP_FAILURE, params![key.0, key.1, input, kind, message, until])
+        })
     }
 }
 
 impl fmt::Debug for Filling {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Filling({:?}, {})", self.files, self.whole)
+        write!(f, "Filling({})", self.asked.shown())
     }
 }
 
-/// Takes every byte `reader` gives into the upload, a piece at a time.
-fn pour(upload: &mut Upload, mut reader: impl Read) -> Result<()> {
+/// Gives `take` every byte `reader` has, a piece at a time.
+fn pour(mut reader: impl Read, mut take: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut piece = vec![0; PIECE];
     loop {
         match reader.read(&mut piece) {
             Ok(0) => return Ok(()),
-            Ok(read) => upload.take(&piece[..read])?,
+            Ok(read) => take(&piece[..read])?,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(Error::io("blobs: read what a getOrCreate's function gave", error)),
         }
@@ -454,110 +511,106 @@ fn pour(upload: &mut Upload, mut reader: impl Read) -> Result<()> {
 }
 
 impl Blobs {
-    /// Renews the claims of the runs under way, and deletes those whose lease
-    /// ended: the store's background work every [`RENEW_EVERY`]. A run whose
-    /// claim is gone is renewed no more.
-    pub(crate) fn renew_claims(self: &Arc<Self>) -> Result<()> {
-        let now = self.now();
-        let renewing = self.fills.renewing(now);
-        if renewing.is_empty() && lock(&self.fills.runs).is_empty() {
-            return Ok(());
-        }
-        let until = now.saturating_add(crate::clock::millis(LEASE));
+    /// Deletes the failures whose `backoff` is over, which no call reads.
+    pub(super) fn forget_failures_over(self: &Arc<Self>) -> Result<()> {
         let blobs = Arc::clone(self);
-        let lost = own_work(|| {
+        own_work(|| {
             self.file.write(0, move |tx| {
                 let change = Change::new(tx, &blobs);
-                let mut lost = Vec::new();
-                for (owner, set, path) in renewing {
-                    let renewed = tx
-                        .prepare_cached(RENEW_CLAIM)
-                        .and_then(|mut renew| renew.execute(params![set, path, owner, until, change.now]))
-                        .map_err(|error| sql_error("blobs: renew a claim", error))?;
-                    if renewed == 0 {
-                        lost.push(owner);
-                    }
-                }
-                change.execute(PURGE_CLAIMS, params![change.now])?;
-                Ok(lost)
-            })
-        })?;
-        for owner in lost {
-            self.fills.stop_renewing(owner);
-        }
-        Ok(())
-    }
-
-    /// Deletes every claim as the engine opens: no run of this process holds
-    /// one yet, so each is a process's that died.
-    pub(super) fn forget_claims(&self) -> Result<()> {
-        own_work(|| {
-            self.file.write(0, |tx| {
-                tx.execute(FORGET_CLAIMS, []).map(drop).map_err(|error| sql_error("blobs: forget the claims", error))
+                change.execute(PURGE_FAILURES, params![change.now])
             })
         })
     }
 }
 
 /// The file at the path, or the one `work` makes, written once while the
-/// calls of the path wait for it: the blocking `get_or_create`.
-pub(super) fn get_or_create<T, E>(
-    files: &Files,
-    whole: &str,
-    options: &Options,
-    mut work: impl FnMut() -> std::result::Result<T, E>,
+/// calls of the path wait for it: the blocking `get_or_create`. An old file
+/// served with a run `behind` it hands that run and `work` on.
+pub(super) fn get_or_create<T, E, W>(
+    asked: &Asked,
+    mut work: W,
+    behind: impl FnOnce(Filling, W),
 ) -> std::result::Result<StoredFile, E>
 where
     T: Into<Fill>,
     E: From<Error> + fmt::Display + 'static,
+    W: FnMut() -> std::result::Result<T, E>,
 {
-    let timeout = options.timeout.unwrap_or(TIMEOUT);
+    let asking = asked.asking();
     let mut outcome = Outcome::Hit;
     let answered = loop {
-        match files.get_whole(whole) {
-            Ok(Some(file)) => break Ok(file),
-            Ok(None) => {}
+        let mine = match outcomes::settle(asked, &asking) {
             Err(error) => break Err(E::from(error)),
-        }
-        let (told, ended) = mpsc::channel();
-        let waiter: Waiter = Box::new(move |failure| {
-            let _ = told.send(failure);
-        });
-        let handed = crate::polled::may_wait(|| format!("{}: {whole:?}: a getOrCreate", files.describe()))
-            .and_then(|()| files.hand(whole, timeout, Some(thread::current().id()), waiter))
-            .map_err(|error| files.fail(whole, error));
-        let filling = match handed {
-            Err(error) => break Err(E::from(error)),
-            Ok(Hand::There) => continue,
-            Ok(Hand::Waiting) => {
-                outcome = outcome.max(Outcome::Wait);
-                // a waiter dropped unsent, as the store closes, is a look again
-                match ended.recv() {
-                    Ok(Some(failure)) => break Err(E::from(failure.duplicate())),
-                    _ => continue,
+            Ok((step, waited)) => {
+                outcome = outcome.max(if waited { Outcome::Wait } else { Outcome::Hit });
+                match step {
+                    Step::Kept(file) => break Ok(file),
+                    Step::Told(ending) => break asked.told(&ending).map_err(E::from),
+                    Step::Yours(mine) => mine,
+                    Step::Old(file, mine) => {
+                        outcome = Outcome::Stale;
+                        if let Some(mine) = mine {
+                            behind(asked.filling(mine), work);
+                        }
+                        break Ok(file);
+                    }
+                    Step::Wait(_) => continue,
                 }
             }
-            Ok(Hand::Yours(filling)) => filling,
         };
         outcome = Outcome::Run;
-        let fill = match work() {
+        let mut filling = asked.filling(mine);
+        let fill = match filling.inside(&mut work) {
             Ok(fill) => fill.into(),
             Err(error) => {
-                filling.fail(failure_of(&error).within(format!("files {}: {whole:?}", files.name())));
+                filling.fail(failure_of(&error).within(asked.shown()));
                 break Err(error);
             }
         };
-        if let Err(error) = filling.land(fill, options) {
-            filling.fail(error.duplicate());
-            break Err(E::from(error));
+        match filling.finish(fill) {
+            Ok(Some(given)) => break Ok(given),
+            // landed, or lost to a write or its timeout: either way the path says now
+            Ok(None) => {}
+            Err(error) => break Err(E::from(error)),
         }
-        // landed, or lost to a write or a lease: either way the path says now
     };
     if answered.is_err() {
         outcome = Outcome::Failed;
     }
-    outcome.count(files);
+    outcome.count(&asked.files);
     answered
+}
+
+/// Makes the file after an old one on the store's build threads, while the old
+/// one is served: its failure is no caller's, and keeps the old file.
+pub(super) fn make_behind<T, E>(
+    mut filling: Filling,
+    mut work: impl FnMut() -> std::result::Result<T, E> + Send + 'static,
+) where
+    T: Into<Fill>,
+    E: fmt::Display + 'static,
+{
+    let Ok(builds) = filling.asked.files.blobs.store().and_then(|store| Builds::of(&store)) else { return };
+    builds.run(Box::new(move || {
+        let files = filling.asked.files.clone();
+        let made = match catch_unwind(AssertUnwindSafe(|| filling.inside(&mut work))) {
+            Ok(Ok(fill)) => filling.finish(fill.into()).map(drop).is_ok(),
+            Ok(Err(error)) => {
+                filling.fail(failure_of(&error).within(filling.asked.shown()));
+                false
+            }
+            Err(_) => {
+                filling.fail(panicked().within(filling.asked.shown()));
+                false
+            }
+        };
+        (if made { Outcome::Run } else { Outcome::Failed }).count(&files);
+    }));
+}
+
+/// What the calls that waited for a run whose function panicked get.
+pub(crate) fn panicked() -> Error {
+    Error::new(ErrorKind::Conflict, "the function that makes the file panicked")
 }
 
 /// What the calls that waited for a run whose function failed with `error`
@@ -567,11 +620,11 @@ where
 pub(crate) fn failure_of<E: fmt::Display + 'static>(error: &E) -> Error {
     match (error as &dyn std::any::Any).downcast_ref::<Error>() {
         Some(error) => error.duplicate(),
-        None => Error::new(ErrorKind::Conflict, format!("the run waited for failed: {error}")),
+        None => Error::new(ErrorKind::Conflict, format!("the function that makes the file failed: {error}")),
     }
 }
 
-/// 63 bits for a run's owner that no earlier call gave, as records' event
+/// 63 bits for a hold's id that no earlier call gave, as records' event
 /// ids draw theirs: SipHash of a count under keys std draws from the system.
 pub(super) fn drawn() -> i64 {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -583,3 +636,7 @@ pub(super) fn drawn() -> i64 {
 #[cfg(test)]
 #[path = "filling_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "inputs_tests.rs"]
+mod inputs_tests;

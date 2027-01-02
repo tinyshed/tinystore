@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { ConflictError, type Store } from '../src/index.ts'
+import { ConflictError, InvalidError, LimitError, type Store } from '../src/index.ts'
 import { caught, removed, ways } from './ways.ts'
 
 function pattern(n: number, seed = 7): Uint8Array<ArrayBuffer> {
@@ -172,6 +172,105 @@ for (const way of ways) {
 			expect(await caught(waiting)).toBeInstanceOf(Error)
 			open()
 			expect(text(await (await run).bytes())).toBe('made')
+		})
+
+		// contract: BLOB-40, BLOB-41
+		test('a file is made again when its input differs, the old one served meanwhile', async () => {
+			const pdfs = store.files('inputs')
+			const made = (data: string) => () => ({ data })
+			const one = await pdfs.getOrCreate('book.pdf', made('one'), {
+				input: { pages: 12, style: 'mono' },
+			})
+			expect(one.stale).toBe(false)
+			const same = { input: { style: 'mono', pages: 12 } }
+			expect(text(await (await pdfs.getOrCreate('book.pdf', made('no'), same)).bytes())).toBe('one')
+
+			const { opened, open } = gate()
+			const next = { input: { pages: 13, style: 'mono' }, serveStale: true }
+			let builds = 0
+			const slow = async () => {
+				builds++
+				await opened
+				return { data: 'two' }
+			}
+			const old = await pdfs.getOrCreate('book.pdf', slow, next)
+			expect([old.stale, text(await old.bytes())]).toEqual([true, 'one'])
+			expect((await pdfs.getOrCreate('book.pdf', slow, next)).stale).toBe(true)
+			open()
+			let now = await pdfs.getOrCreate('book.pdf', slow, next)
+			for (let tries = 0; now.stale && tries < 500; tries++) {
+				await sleep(10)
+				now = await pdfs.getOrCreate('book.pdf', slow, next)
+			}
+			expect([now.stale, text(await now.bytes()), builds]).toEqual([false, 'two', 1])
+
+			await pdfs.put('book.pdf', 'by hand')
+			const over = await pdfs.getOrCreate('book.pdf', made('three'), { input: 3 })
+			expect(text(await over.bytes())).toBe('three')
+			const none = await caught(pdfs.getOrCreate('book.pdf', made('no'), { serveStale: true }))
+			expect(none).toBeInstanceOf(InvalidError)
+		})
+
+		// contract: BLOB-42
+		test('a failure kept with backoff answers its input and runs nothing', async () => {
+			const pdfs = store.files('failures')
+			let tries = 0
+			const broken = () => {
+				tries++
+				throw new Error('line 12: undefined command')
+			}
+			const options = { input: 1, backoff: '10m' } as const
+			for (let asked = 0; asked < 5; asked++) {
+				const failed = (await caught(pdfs.getOrCreate('a.pdf', broken, options))) as Error
+				expect(failed.message).toContain('line 12: undefined command')
+			}
+			expect(tries).toBe(1)
+			const fixed = await pdfs.getOrCreate('a.pdf', () => ({ data: 'fixed' }), { input: 2 })
+			expect(text(await fixed.bytes())).toBe('fixed')
+		})
+
+		// contract: BLOB-43
+		test('a file given with cache false reaches every call that waited and is kept nowhere', async () => {
+			const pdfs = store.files('uncached')
+			const { opened, open } = gate()
+			const large = pattern(3 << 20)
+			const first = pdfs.getOrCreate('a.pdf', async () => {
+				await opened
+				return { data: large, contentType: 'application/pdf', cache: false }
+			})
+			await sleep(100)
+			const second = pdfs.getOrCreate('a.pdf', () => ({ data: 'ran again' }))
+			await sleep(200)
+			open()
+			for (const given of await Promise.all([first, second])) {
+				expect([given.size, given.contentType]).toEqual([large.length, 'application/pdf'])
+				expect(Buffer.compare(await given.bytes(), large)).toBe(0)
+				expect((await given.slice(1, 4).bytes()).length).toBe(3)
+			}
+			expect(await pdfs.head('a.pdf')).toBeUndefined()
+		})
+
+		// contract: BLOB-44
+		test('a build past its bound waits its turn, and past maxWaiting is a LimitError at once', async () => {
+			const pdfs = store.files('bounded', { builds: { concurrency: 2, maxWaiting: 3 } })
+			let now = 0
+			let peak = 0
+			const build = async () => {
+				peak = Math.max(peak, ++now)
+				await sleep(150)
+				now--
+				return { data: 'x' }
+			}
+			const asked = Array.from({ length: 12 }, (_, i) =>
+				pdfs.getOrCreate(`${i}.pdf`, build).then(
+					() => 'made',
+					(err: unknown) => (err instanceof LimitError ? 'busy' : String(err)),
+				),
+			)
+			const came = await Promise.all(asked)
+			expect(came.filter(one => one === 'made').length).toBe(5)
+			expect(came.filter(one => one === 'busy').length).toBe(7)
+			expect(peak).toBe(2)
 		})
 	})
 }

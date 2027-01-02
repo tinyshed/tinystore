@@ -14,18 +14,24 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import inspect
 import io
 import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
+from ._builds import in_background
 from ._connection import check_name, piece_of
-from ._handles import handle_on, via_link
+from ._handles import Place, TakenIn, handle_on, via_link
+from ._input import NO_INPUT, input_json
+from ._page import Page, page_of
 from ._session import ConnectionLostError, Stream
 from ._time import Duration, date_of, moment, ms, unix_ms
+from ._unawaited import noted
 from ._wire.protocol import (
     BlobsAt,
     BlobsClaim,
@@ -57,11 +63,11 @@ from ._wire.protocol import (
     BlobsWritten,
     methods,
 )
-from .errors import ClosedError, InvalidError, OutcomeUnknownError, TinystoreError
+from .errors import ClosedError, InvalidError, TinystoreError, mistake
 
 if TYPE_CHECKING:
     import os
-    from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Mapping
     from types import TracebackType
 
     from ._connection import Connection, Idempotence, Link
@@ -75,8 +81,11 @@ class _Readable(Protocol):
     def read(self, size: int = -1, /) -> bytes: ...
 
 
-type Body = bytes | bytearray | memoryview | str | _Readable | AsyncIterable[bytes]
-"""What a write takes: bytes, text as UTF-8, a file object opened for bytes, or an async iterator of bytes."""
+type _Handed = tuple[Stream, Connection, StoredFile | None]
+"""A run the core handed over: its stream, its connection, and the old file its caller gets at once."""
+
+type Body = bytes | bytearray | memoryview | str | _Readable | AsyncIterable[bytes] | Iterable[bytes]
+"""What a write takes: bytes, text as UTF-8, a file object opened for bytes, or an iterator of bytes, async or plain."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,23 +115,18 @@ class Fill:
     """
 
     data: Body | None = None
-    """bytes, text as UTF-8, a file object opened for bytes, or an async iterator of bytes"""
+    """bytes, text as UTF-8, a file object opened for bytes, or an iterator of bytes, async or plain"""
     path: str | os.PathLike[str] | None = field(default=None, kw_only=True)
     content_type: str | None = field(default=None, kw_only=True)
     meta: Mapping[str, str] | None = field(default=None, kw_only=True)
+    cache: bool = field(default=True, kw_only=True)
+    """False gives the file to this call and to those that waited for it, and writes it nowhere: an older file at the
+    path stays, and the next call runs its function again. For a stand-in made while what makes the real one is
+    down. It travels whole, so it is held in memory here and in the store."""
 
     def __post_init__(self) -> None:
         if (self.data is None) == (self.path is None):
             raise InvalidError("a Fill takes its bytes or a file's path, one of the two")
-
-
-@dataclass(frozen=True, slots=True)
-class FilePage:
-    """A page of a folder's files in the byte order of their paths, and where the next starts."""
-
-    files: list[FileInfo]
-    next: str | None
-    """None on the last page"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +156,20 @@ type WhenFull = Literal["evict", "refuse"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Builds:
+    """The bound of a set's builds, the functions its get_or_creates run, every program's counted::
+
+    store.files("pdfs", builds=tinystore.Builds(concurrency=2, max_waiting=20))
+    """
+
+    concurrency: int
+    """how many run at once, one at least"""
+    max_waiting: int | None = None
+    """how many more builds wait for their turn, not how many callers of one file: those join its build. A call that
+    needs one more build is LimitError at once. Any number when None."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class S3:
     """A bucket of S3, or of a service that speaks as it does: R2, Yandex Object Storage, MinIO.
 
@@ -170,8 +188,12 @@ class S3:
     """
 
     endpoint: str
-    """the service's address, https://s3.eu-west-1.amazonaws.com"""
+    """the service's address without the bucket in it, https://s3.eu-west-1.amazonaws.com"""
     bucket: str
+    addressing: Literal["path", "virtual"] = "path"
+    """where requests and links name the bucket: "path" is https://host/bucket/key, and "virtual" is
+    https://bucket.host/key, which some services ask for before a browser may use a link. The same bucket either way, so
+    a set may change it."""
     region: str = ""
     """the region requests are signed for: us-east-1 when empty"""
     prefix: str = ""
@@ -195,6 +217,8 @@ class FilesOptions:
     when_full: WhenFull | None = None
     max_folder_size: Size | None = None
     """the most each folder directly in the set may hold, its files and its slots together"""
+    builds: Builds | None = None
+    """how many get_or_creates of the set run their function at once"""
     s3: S3 | None = None
     """the bucket the files' bytes lie in; the store's disk when None"""
 
@@ -270,6 +294,9 @@ def files_open(name: str, options: FilesOptions, database: int | None = None) ->
         max_size=None if options.max_size is None else bytes_of(options.max_size),
         when_full=options.when_full,
         max_folder_size=None if options.max_folder_size is None else bytes_of(options.max_folder_size),
+        builds=None
+        if options.builds is None
+        else {"concurrency": options.builds.concurrency, "max_waiting": options.builds.max_waiting},
         s3=None if options.s3 is None else _bucket_of(options.s3, name),
     )
 
@@ -279,6 +306,8 @@ def _bucket_of(s3: S3, name: str) -> dict[str, Any]:
     return {
         "endpoint": s3.endpoint,
         "bucket": s3.bucket,
+        # a server before this option takes the default alone, which needs no word
+        "addressing": None if s3.addressing == "path" else s3.addressing,
         "region": s3.region,
         "prefix": s3.prefix,
         "access_key": s3.access_key,
@@ -288,7 +317,104 @@ def _bucket_of(s3: S3, name: str) -> dict[str, Any]:
     }
 
 
-class Files:
+@noted
+class FileReads:
+    """What a set of files and a directory are both read by, each path within the folder they are on."""
+
+    def __init__(
+        self, link: Link, name: str, open_method: int, opener: Opener, folder: tuple[str, ...], via: Via
+    ) -> None:
+        self.name = name
+        self._link = link
+        self._open_method = open_method
+        self._opener = opener
+        self._folder = folder
+        self._via = via
+
+    def folder(self, *segments: str | int) -> Self:
+        """The folder of these segments, one each: ``folder("users", 42)`` is users/42, never users/420."""
+        inner = copy.copy(self)
+        inner._folder = (*self._folder, *(segment_of(s) for s in segments))
+        return inner
+
+    async def get(self, path: str) -> StoredFile | None:
+        """What the file carries, and its bytes; None when the path holds none.
+
+        A file up to about a megabyte comes with them, and a larger one's are
+        read when they are read, on its ETag, as S3's GET with If-Match reads
+        them. A directory's file is as a scan listed it and as the disk holds
+        it now, None when no scan listed it or it is gone; a read of one that
+        moved since is ConflictError, but in a growing directory, which reads
+        up to the size now.
+        """
+        answer = await self._call("blobs.get", lambda h: BlobsAt.encode(handle=h, folder=list(self._folder), path=path))
+        return self._stored(path, BlobsGot.decode(answer))
+
+    def _stored(self, path: str, got: dict[str, Any]) -> StoredFile | None:
+        """The file a get's answer carries, or a getOrCreate's, which numbers its info and bytes the same."""
+        found = got.get("info")
+        if found is None:
+            return None
+        info = info_of(found)
+        whole: bytes | None = got.get("bytes", b"")
+        if whole is not None and len(whole) != info.size:
+            whole = None
+        return StoredFile(
+            info,
+            whole,
+            lambda offset, length: self._read(path, info.etag, offset, length),
+            stale=bool(got.get("stale")),
+        )
+
+    async def head(self, path: str) -> FileInfo | None:
+        """What the file carries and none of its bytes; None when the path holds none.
+
+        A directory answers what its last scan wrote down, and reads no disk.
+        """
+        answer = await self._call(
+            "blobs.head", lambda h: BlobsAt.encode(handle=h, folder=list(self._folder), path=path)
+        )
+        found = BlobsHead.decode(answer).get("info")
+        return None if found is None else info_of(found)
+
+    async def list(self, *, prefix: str = "", after: str | None = None, limit: int | None = None) -> Page[FileInfo]:
+        """A page of the files in the folder and in the folders in it, in the byte order of their paths."""
+        answer = await self._call(
+            "blobs.list",
+            lambda h: BlobsList.encode(handle=h, folder=list(self._folder), prefix=prefix, after=after, limit=limit),
+        )
+        page = BlobsPage.decode(answer)
+        return page_of("FilePage", [info_of(each) for each in page.get("files", [])], page.get("next"))
+
+    async def usage(self) -> Usage:
+        """The files in the folder and their bytes, as it is now, with a set's ceiling and its evictions.
+
+        It renews nothing. A directory's are those its last scan listed.
+        """
+        answer = await self._call("blobs.usage", lambda h: BlobsFolder.encode(handle=h, folder=list(self._folder)))
+        usage = BlobsUsage.decode(answer)
+        return Usage(
+            usage.get("count", 0),
+            usage.get("size", 0),
+            usage.get("max_size"),
+            usage.get("evictions", 0),
+            usage.get("reserved", 0),
+        )
+
+    async def _handle(self, connection: Connection) -> int:
+        return await handle_on(connection, self._open_method, self._opener)
+
+    async def _call(self, method: str, body: Callable[[int], bytes], idempotence: Idempotence = "read") -> bytes:
+        return await self._via.call(self._open_method, self._opener, methods[method], body, idempotence)
+
+    def _read(self, path: str, if_match: str, offset: int | None, length: int | None) -> AsyncIterator[bytes]:
+        """A file's bytes on the ETag a get gave, as read_stream reads them."""
+        at = ReadAt(self._folder, path, if_match, offset, length)
+        return read_stream(self._link, self._handle, at)
+
+
+@noted
+class Files(FileReads, TakenIn):
     """A named set of files by path, or a folder of it, whose calls are the folder's.
 
     A path in a folder is the folder's segments and then its own. Files come
@@ -305,32 +431,22 @@ class Files:
         home: Home | None = None,
         via: Via | None = None,
     ) -> None:
-        self.name = name
-        self._link = link
-        self._via = via or (home.via(f"files {name}") if home is not None else via_link(link))
-        self.opener = opener
-        """what opens the files' handle on a connection"""
-        self.home = home
+        reached = via or (home.via(f"files {name}") if home is not None else via_link(link))
+        super().__init__(link, name, methods["blobs.open"], opener, folder, reached)
+        self._home = home
         """the database whose file keeps the files; the store's own when None"""
-        self._folder = folder
-        self._inside = via is not None
+        self._in_tx = via is not None
 
-    def folder(self, *segments: str | int) -> Files:
-        """The folder of these segments, one each: ``folder("users", 42)`` is users/42, never users/420."""
-        folder = (*self._folder, *(segment_of(s) for s in segments))
-        return Files(self._link, self.name, self.opener, folder, self.home, self._via if self._inside else None)
+    def _place(self) -> Place:
+        return Place(self._link, self._home, self._opener, f"files {self.name}")
 
-    def through(self, via: Via) -> Files:
-        """The same files, their calls through a database's transaction."""
-        return Files(self._link, self.name, self.opener, self._folder, self.home, via)
+    def _inside(self, via: Via) -> Files:
+        return Files(self._link, self.name, self._opener, self._folder, self._home, via)
 
     def _outside(self, what: str) -> None:
         """Refuses what streams a file's bytes inside a transaction, which takes a put's bytes whole."""
-        if self._inside:
-            raise InvalidError(
-                f"files {self.name}: {what} inside a transaction: put a file's bytes whole, "
-                "and read them after its commit"
-            )
+        if self._in_tx:
+            raise mistake("tx/streams-inside", f"files {self.name}: {what} inside a transaction")
 
     async def put(
         self,
@@ -366,27 +482,6 @@ class Files:
         fields = self._fields(path, content_type, meta, ttl, None, size)
         return await self._write(path, body, fields, True) is not None
 
-    async def get(self, path: str) -> StoredFile | None:
-        """What the file carries, and its bytes; None when the path holds none.
-
-        A file up to about a megabyte comes with them, and a larger one's are
-        read when they are read, on its ETag, as S3's GET with If-Match reads
-        them.
-        """
-        answer = await self._call("blobs.get", lambda h: BlobsAt.encode(handle=h, folder=list(self._folder), path=path))
-        return self._stored(path, BlobsGot.decode(answer))
-
-    def _stored(self, path: str, got: dict[str, Any]) -> StoredFile | None:
-        """The file a get's answer carries, or a getOrCreate's, which numbers its info and bytes the same."""
-        found = got.get("info")
-        if found is None:
-            return None
-        info = info_of(found)
-        whole: bytes | None = got.get("bytes", b"")
-        if whole is not None and len(whole) != info.size:
-            whole = None
-        return StoredFile(info, whole, lambda offset, length: self._read(path, info.etag, offset, length))
-
     async def get_or_create(
         self,
         path: str,
@@ -396,52 +491,81 @@ class Files:
         meta: dict[str, str] | None = None,
         ttl: Duration | None = None,
         timeout: Duration | None = None,
+        input: Any = NO_INPUT,
+        serve_stale: bool = False,
+        backoff: Duration | None = None,
     ) -> StoredFile:
         """The file at the path, or, on a miss, the one fn makes, written once while every other call waits.
 
         While one call runs fn, every other get_or_create of the path, in
         this process or another, waits for it and gets the file it wrote.
-        The store claims the path for the run and renews the claim while fn
-        runs, up to timeout, 10 minutes unless given; what fn gives lands
-        only while the claim still holds the path and no file is there. A
-        put of the path meanwhile wins, and the calls get the put's file; a
-        delete ends the claim, what fn gave is dropped, and one of the calls
-        runs it again, so fn may run more than once. An exception of fn is
-        raised here, and every call that waited for that run gets an
-        ConflictError with its text, or the store's own error as it is;
-        the next call runs fn again::
+        The call holds the path while fn runs, up to timeout, 10 minutes
+        unless given; what fn gives lands only while it still does. A put of
+        the path meanwhile wins, and the calls get the put's file, unless
+        they have an input, which it is not known to be made from; a delete
+        drops what fn gave, and one of the calls runs it again, so fn may run
+        more than once. An exception of fn is raised here, and every call
+        that waited for that run gets a ConflictError with its text, or the
+        store's own error as it is; the next call runs fn again::
 
             page = await pages.get_or_create(f"{hash}.pdf", lambda: Fill(convert(doc), content_type="application/pdf"))
+
+        ``input`` is what the file is made from: its source, its style, the
+        version of the code that makes it. A digest of its JSON is kept beside
+        the file, and a call with another input makes the file again, as it
+        does over one put by hand or made without an input.
+        ``serve_stale`` gives the file made from another input at once, its
+        ``stale`` True, while one call's fn makes the new one in the
+        background. ``backoff`` is how long after a failure of fn its
+        input is not built again: until then its calls fail with the kept
+        error and run nothing::
+
+            pdf = await pdfs.get_or_create(
+                "book/42.pdf", build, input=[pages, style, 30], serve_stale=True, backoff="10m"
+            )
         """
         self._outside("a getOrCreate")
-        claim_for = None if timeout is None else ms(timeout, f"files {self.name}: a getOrCreate's timeout")
+        what = f"files {self.name}: {path!r}"
+        asked = {
+            "timeout": None if timeout is None else ms(timeout, f"{what}: a getOrCreate's timeout"),
+            "input": input_json(input, what),
+            "serve_stale": serve_stale,
+            "backoff": None if backoff is None else ms(backoff, f"{what}: a getOrCreate's backoff"),
+        }
+        given = (content_type, meta, ttl)
         while True:
-            claimed = await self._claim(path, claim_for)
+            claimed = await self._claim(path, asked)
             if isinstance(claimed, StoredFile):
                 return claimed
-            stream, connection = claimed
+            stream, connection, old = claimed
+            if old is not None:
+                in_background(self._link, stream, partial(self._run, stream, connection, path, fn, given))
+                return old
             try:
-                landed = await self._run(stream, connection, path, fn, (content_type, meta, ttl))
+                landed = await self._run(stream, connection, path, fn, given)
             except ConnectionLostError:
-                # the claim went with the connection: the run is asked for again on the next
+                # the run went with the connection: it is asked for again on the next
                 continue
+            if isinstance(landed, StoredFile):
+                return landed
             if landed:
                 found = await self.get(path)
                 if found is not None:
                     return found
 
-    async def _claim(self, path: str, timeout: int | None) -> StoredFile | tuple[Stream, Connection]:
-        """The file at the path, or the run the core handed over and the connection it holds its claim on."""
+    async def _claim(self, path: str, asked: dict[str, Any]) -> StoredFile | _Handed:
+        """The file at the path, or the run the core handed over and the connection it holds its path on."""
 
-        async def attempt(connection: Connection) -> StoredFile | tuple[Stream, Connection]:
+        async def attempt(connection: Connection) -> StoredFile | _Handed:
             handle = await self._handle(connection)
-            claim = BlobsClaim.encode(handle=handle, folder=list(self._folder), path=path, timeout=timeout)
+            claim = BlobsClaim.encode(asked, handle=handle, folder=list(self._folder), path=path)
             stream = await connection.session.open(methods["blobs.getOrCreate"], claim, False)
             try:
                 first = await stream.next()
+                answer = BlobsFilled.decode(first.body)
+                found = self._stored(path, answer)
                 if not first.end:
-                    return stream, connection
-                found = self._stored(path, BlobsFilled.decode(first.body))
+                    return stream, connection, found if answer.get("refresh") else None
                 if found is None:
                     raise InvalidError(f"files {self.name}: {path!r}: a getOrCreate ended without its file")
                 return found
@@ -458,10 +582,11 @@ class Files:
         path: str,
         fn: Callable[[], Fill | Awaitable[Fill]],
         given: tuple[str | None, dict[str, str] | None, Duration | None],
-    ) -> bool:
+    ) -> bool | StoredFile:
         """Runs fn for the run handed over, writes what it gave on the run's connection, and ends the run.
 
-        It says whether the write landed; one the claim no longer held lands nothing.
+        It says whether the write landed, which one the run no longer held its
+        path for does not; or gives the file fn said not to keep.
         """
         content_type, meta, ttl = given
         try:
@@ -477,7 +602,8 @@ class Files:
                 None,
                 None,
             )
-            written = await self._fill(connection, stream.id, fields, fill)
+            unkept = None if fill.cache else await self._give(connection, stream.id, fields, fill)
+            written = None if unkept is not None else await self._fill(connection, stream.id, fields, fill)
         except ConnectionLostError:
             raise
         except asyncio.CancelledError:
@@ -489,7 +615,23 @@ class Files:
                 await _end_run(stream, _failure_of(err))
             raise
         await _end_run(stream, None)
-        return written is not None
+        return unkept if unkept is not None else written is not None
+
+    async def _give(self, connection: Connection, run: int, fields: dict[str, Any], fill: Fill) -> StoredFile:
+        """Gives a file not to be kept to the calls that wait for the run, and to this one."""
+        file = None if fill.path is None else await asyncio.to_thread(open, fill.path, "rb")
+        try:
+            source = _source_of(cast("Body", file if file is not None else fill.data))
+            whole = b"".join([piece async for piece in source.chunks()])
+        finally:
+            if file is not None:
+                file.close()
+        handle = await self._handle(connection)
+        write = BlobsWrite.encode(fields, handle=handle, bytes=whole, fill=run, uncached=True)
+        info = _written_of(await connection.session.call(methods["blobs.put"], write))
+        if info is None:
+            raise InvalidError(f"files {self.name}: a getOrCreate's file given to nobody")
+        return StoredFile(info, whole, lambda _offset, _length: _one(whole))
 
     async def _fill(self, connection: Connection, run: int, fields: dict[str, Any], fill: Fill) -> FileInfo | None:
         """Writes a Fill on the connection that holds the run's claim, naming the run it lands."""
@@ -509,14 +651,6 @@ class Files:
         finally:
             if file is not None:
                 file.close()
-
-    async def head(self, path: str) -> FileInfo | None:
-        """What the file carries and none of its bytes; None when the path holds none."""
-        answer = await self._call(
-            "blobs.head", lambda h: BlobsAt.encode(handle=h, folder=list(self._folder), path=path)
-        )
-        found = BlobsHead.decode(answer).get("info")
-        return None if found is None else info_of(found)
 
     async def delete(self, path: str, *, if_match: str | None = None) -> None:
         """Deletes the file, or with if_match only that version of it; no file there is not an error."""
@@ -555,40 +689,16 @@ class Files:
         )
         return BlobsFound.decode(answer).get("found", False)
 
-    async def list(self, *, prefix: str = "", after: str | None = None, limit: int | None = None) -> FilePage:
-        """A page of the files in the folder and in the folders in it, in the byte order of their paths."""
-        answer = await self._call(
-            "blobs.list",
-            lambda h: BlobsList.encode(handle=h, folder=list(self._folder), prefix=prefix, after=after, limit=limit),
-        )
-        page = BlobsPage.decode(answer)
-        return FilePage([info_of(each) for each in page.get("files", [])], page.get("next"))
-
     async def all(self, *, prefix: str = "") -> AsyncIterator[FileInfo]:
         """Every file of the folder, a page at a time, holding nothing between pages."""
         after: str | None = None
         while True:
             page = await self.list(prefix=prefix, after=after)
-            for file in page.files:
+            for file in page.items:
                 yield file
             if page.next is None:
                 return
             after = page.next
-
-    async def usage(self) -> Usage:
-        """The files in the folder and their bytes, as it is now, with the set's ceiling and its evictions.
-
-        It renews nothing.
-        """
-        answer = await self._call("blobs.usage", lambda h: BlobsFolder.encode(handle=h, folder=list(self._folder)))
-        usage = BlobsUsage.decode(answer)
-        return Usage(
-            usage.get("count", 0),
-            usage.get("size", 0),
-            usage.get("max_size"),
-            usage.get("evictions", 0),
-            usage.get("reserved", 0),
-        )
 
     async def set_max_size(
         self, size: Size, *, if_current: Size | None = None, when_full: WhenFull | None = None
@@ -647,11 +757,11 @@ class Files:
     def _begin(self, fields: dict[str, Any]) -> Upload:
         """An upload of what the fields write, opened as its block is entered."""
 
-        async def begin() -> tuple[Stream, int]:
+        async def begin() -> tuple[Stream, int, Callable[[], None]]:
             connection = await self._link.connection()
             write = BlobsWrite.encode(fields, handle=await self._handle(connection))
             stream = await connection.session.open(methods["blobs.upload"], write, False)
-            return stream, piece_of(connection)
+            return stream, piece_of(connection), self._link.follow(stream)
 
         return Upload(begin)
 
@@ -715,7 +825,7 @@ class Files:
         One reserved inside a transaction takes its bytes after it, so its
         calls go outside, and ``tx.with_(slot)`` takes it in again.
         """
-        files = Files(self._link, self.name, self.opener, self._folder, self.home) if self._inside else self
+        files = Files(self._link, self.name, self._opener, self._folder, self._home) if self._in_tx else self
         path: str = held.get("path", "")
         at: dict[str, Any] = {"folder": list(self._folder), "path": path, "id": held.get("id", 0)}
         fields = {"folder": at["folder"], "path": path, "size": held.get("size", 0), "slot": at["id"]}
@@ -728,30 +838,16 @@ class Files:
         def asking(via: Via) -> _AskSlot:
             return lambda method: via.call(
                 methods["blobs.open"],
-                self.opener,
+                self._opener,
                 methods[method],
                 lambda h: BlobsSlotAt.encode(at, handle=h),
                 "write",
             )
 
-        def inside(via: Via) -> TxSlot:
-            return TxSlot(asking(via))
-
         parts = SlotParts(
-            self.name, self.opener, self.home, put, lambda: files._begin(fields), asking(files._via), inside
+            self._link, self.name, self._opener, self._home, put, lambda: files._begin(fields), asking, files._via
         )
         return Slot(held, parts)
-
-    async def _handle(self, connection: Connection) -> int:
-        return await handle_on(connection, methods["blobs.open"], self.opener)
-
-    async def _call(self, method: str, body: Callable[[int], bytes], idempotence: Idempotence = "read") -> bytes:
-        return await self._via.call(methods["blobs.open"], self.opener, methods[method], body, idempotence)
-
-    def _read(self, path: str, if_match: str, offset: int | None, length: int | None) -> AsyncIterator[bytes]:
-        """A file's bytes on the ETag a get gave, as read_stream reads them."""
-        at = ReadAt(self._folder, path, if_match, offset, length)
-        return read_stream(self._link, self._handle, at)
 
     async def _move(self, method: str, source: str, to: str, if_match: str | None) -> FileInfo:
         answer = await self._call(
@@ -789,7 +885,7 @@ class Files:
         fields = {**fields, "create": create or None}
         if fields["size"] is None:
             fields["size"] = source.size
-        if self._inside:
+        if self._in_tx:
             data = b"".join([chunk async for chunk in source.chunks()])
             written = await self._call(
                 "blobs.put", lambda handle: BlobsWrite.encode(fields, handle=handle, bytes=data), "write"
@@ -856,12 +952,24 @@ def _source_of(body: Body) -> _Source:
         return _Source(len(data), True, lambda: _one(data), fits)
     if hasattr(body, "read"):
         return _file_source(cast("_Readable", body))
-    stream = cast("AsyncIterable[bytes]", body)
 
     async def never(piece: int) -> bytes | None:
         return None
 
-    return _Source(None, False, stream.__aiter__, never)
+    if hasattr(body, "__aiter__"):
+        return _Source(None, False, cast("AsyncIterable[bytes]", body).__aiter__, never)
+    if not hasattr(body, "__iter__"):
+        raise InvalidError(
+            f"a file's body of {type(body).__name__}: bytes, text, a file object or an iterator of bytes"
+        )
+    return _Source(None, False, lambda: _from_plain(cast("Iterable[bytes]", body)), never)
+
+
+async def _from_plain(body: Iterable[bytes]) -> AsyncIterator[bytes]:
+    """A plain iterator's bytes, each asked for on a thread, since it may block."""
+    chunks = iter(body)
+    while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
+        yield chunk
 
 
 def _file_source(file: _Readable) -> _Source:
@@ -927,7 +1035,7 @@ async def _uploaded(stream: Stream, source: _Source, piece: int) -> FileInfo | N
 def _lost_as(err: ConnectionLostError, ending: bool) -> BaseException:
     """What a lost connection means for an upload: nothing left before its last DATA, unknown after."""
     if ending:
-        return OutcomeUnknownError(f"the connection was lost as the upload committed: {err}")
+        return mistake("store/outcome-unknown", f"the connection was lost as the upload committed: {err}")
     return ClosedError(f"the connection was lost during the upload, which left nothing: {err}")
 
 
@@ -944,9 +1052,10 @@ class Upload:
         self._piece = 1 << 20
         self._held = bytearray()
         self._done = False
+        self._unfollow: Callable[[], None] = lambda: None
 
     async def __aenter__(self) -> Self:
-        self._stream, self._piece = await self._begin()
+        self._stream, self._piece, self._unfollow = await self._begin()
         return self
 
     async def __aexit__(
@@ -977,6 +1086,8 @@ class Upload:
             written = _written_of((await stream.next()).body)
         except ConnectionLostError as err:
             raise _lost_as(err, True) from err
+        finally:
+            self._unfollow()
         assert written is not None
         return written
 
@@ -986,6 +1097,7 @@ class Upload:
             return
         self._done = True
         self._stream.cancel()
+        self._unfollow()
 
     def _open(self) -> Stream:
         if self._done:
@@ -999,37 +1111,43 @@ type _AskSlot = Callable[[str], Awaitable[bytes]]
 """Makes a call, by its method, that names a slot and nothing more."""
 
 
+@noted
 class TxSlot:
-    """A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits with the rows."""
+    """A slot's calls that a transaction of its database takes too, from ``tx.with_(slot)``: they commit with it."""
 
     def __init__(self, ask: _AskSlot) -> None:
         self._ask = ask
 
     async def commit(self) -> FileInfo:
-        """Makes the bytes put the file, once the transaction commits."""
+        """Makes the bytes put the file, replacing what the path held.
+
+        It never fails for room, which was held; without bytes it is
+        InvalidError and the slot stays.
+        """
         return info_of(BlobsInfo.decode(await self._ask("blobs.commit")))
 
     async def cancel(self) -> None:
-        """Gives the place back, once the transaction commits."""
+        """Gives the place back and lets the bytes put go; a slot that ended already is not an error."""
         await self._ask("blobs.cancel")
 
 
 @dataclass(frozen=True, slots=True)
 class SlotParts:
-    """What a slot's calls send through the files it was reserved from, and what a transaction needs of it."""
+    """What a slot's calls send through the files it was reserved from."""
 
+    link: Link
     name: str
     opener: Opener
     home: Home | None
     put: Callable[[Body], Awaitable[FileInfo]]
     upload: Callable[[], Upload]
-    ask: _AskSlot
-    """its other calls, outside a transaction"""
-    inside: Callable[[Via], TxSlot]
-    """its commit and cancel through a transaction"""
+    asking: Callable[[Via], _AskSlot]
+    """its other calls, through the store or a transaction"""
+    via: Via
+    """how they go outside a transaction"""
 
 
-class Slot:
+class Slot(TxSlot, TakenIn):
     """A place held for a file, as ``files.reserve`` takes it and ``files.slot`` finds it again.
 
     Its bytes go in with put or upload, and commit makes them the file. Once
@@ -1038,6 +1156,7 @@ class Slot:
     """
 
     def __init__(self, held: Mapping[str, Any], parts: SlotParts) -> None:
+        super().__init__(parts.asking(parts.via))
         self.path: str = held.get("path", "")
         """the file's path within the folder it was reserved in"""
         self.size: int = held.get("size", 0)
@@ -1046,7 +1165,13 @@ class Slot:
         self.meta: dict[str, str] = dict(held.get("meta", {}))
         self.expires = moment(held.get("expires", 0))
         """when its hold runs out"""
-        self.parts = parts
+        self._parts = parts
+
+    def _place(self) -> Place:
+        return Place(self._parts.link, self._parts.home, self._parts.opener, f"files {self._parts.name}")
+
+    def _inside(self, via: Via) -> TxSlot:
+        return TxSlot(self._parts.asking(via))
 
     async def put(self, body: Body) -> FileInfo:
         """Lands the file's bytes in the place held, over any put before, and says what the commit publishes.
@@ -1054,7 +1179,7 @@ class Slot:
         No reader sees them until then. A body that is not the slot's size
         is InvalidError and leaves the slot as it was.
         """
-        return await self.parts.put(body)
+        return await self._parts.put(body)
 
     def upload(self) -> Upload:
         """The file's bytes a piece at a time, as files.upload takes them: ``async with slot.upload() as upload``.
@@ -1062,19 +1187,7 @@ class Slot:
         They land in the slot at the upload's commit, and the slot's own
         commit makes them the file.
         """
-        return self.parts.upload()
-
-    async def commit(self) -> FileInfo:
-        """Makes the bytes put the file, replacing what the path held.
-
-        It never fails for room, which was held; without bytes it is
-        InvalidError and the slot stays.
-        """
-        return info_of(BlobsInfo.decode(await self.parts.ask("blobs.commit")))
-
-    async def cancel(self) -> None:
-        """Gives the place back and lets the bytes put go; a slot that ended already is not an error."""
-        await self.parts.ask("blobs.cancel")
+        return self._parts.upload()
 
     async def link(self) -> str:
         """An address a browser puts the file's bytes to, straight into the set's bucket, until the hold ends.
@@ -1083,7 +1196,7 @@ class Slot:
         GiB at most. What it writes after the bytes landed changes nothing.
         Files on the store's disk have none: InvalidError.
         """
-        url: str = BlobsLinked.decode(await self.parts.ask("blobs.slotLink"))["url"]
+        url: str = BlobsLinked.decode(await self._ask("blobs.slotLink"))["url"]
         return url
 
     async def check(self) -> bool:
@@ -1092,7 +1205,7 @@ class Slot:
         A commit outside a transaction does it by itself, and one inside
         needs it before, since no transaction waits for a bucket.
         """
-        return BlobsFound.decode(await self.parts.ask("blobs.check")).get("found", False)
+        return BlobsFound.decode(await self._ask("blobs.check")).get("found", False)
 
 
 @dataclass(frozen=True)
@@ -1128,6 +1241,7 @@ async def read_stream(link: Link, handle: Callable[[Connection], Awaitable[int]]
         return stream, first.body, first.end
 
     stream, first, end = await link.run("read", open_read)
+    unfollow = link.follow(stream)
     try:
         # the RESPONSE's piece is no DATA, so it takes none of the credit
         piece = BlobsPiece.decode(first).get("bytes", b"")
@@ -1144,6 +1258,7 @@ async def read_stream(link: Link, handle: Callable[[Connection], Awaitable[int]]
                 yield piece
     finally:
         stream.cancel()
+        unfollow()
 
 
 class FileBytes:
@@ -1180,7 +1295,12 @@ class StoredFile(FileBytes):
     """
 
     def __init__(
-        self, info: FileInfo, whole: bytes | None, read: Callable[[int | None, int | None], AsyncIterator[bytes]]
+        self,
+        info: FileInfo,
+        whole: bytes | None,
+        read: Callable[[int | None, int | None], AsyncIterator[bytes]],
+        *,
+        stale: bool = False,
     ) -> None:
         super().__init__(info.size, (lambda: _one(whole)) if whole is not None else (lambda: read(None, None)))
         self.info = info
@@ -1190,6 +1310,8 @@ class StoredFile(FileBytes):
         self.last_modified = info.last_modified
         self.expires = info.expires
         self.meta = info.meta
+        self.stale = stale
+        """a get_or_create with serve_stale gave it while the file of its input is to be made"""
         self._whole = whole
         self._range = read
 

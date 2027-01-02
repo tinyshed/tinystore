@@ -63,7 +63,7 @@ fn many(files: &Files, prefix: &str, count: usize) {
 }
 
 fn paths(files: &Files) -> Vec<String> {
-    files.list().page().unwrap().files.into_iter().map(|info| info.path).collect()
+    files.list().page().unwrap().items.into_iter().map(|info| info.path).collect()
 }
 
 #[test]

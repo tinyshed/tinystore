@@ -100,11 +100,7 @@ func (a after) since(s *wire.BlobsSince) {
 // a set of files' calls with a set of files' answers, answered from the list
 // the last scan wrote but a Get's bytes, which come from the disk.
 type Directory struct {
-	store   *core.Store
-	name    string
-	opener  *core.Opener
-	via     core.Via
-	folder  []string
+	listing
 	growing bool
 }
 
@@ -127,30 +123,22 @@ func OpenDirectory(home tinystore.Home, name, path string, opts ...DirectoryOpti
 			return nil, err
 		}
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	if of.Database != nil {
 		return nil, core.Errorf(core.Invalid, "directory %s: a directory is the store's, not a database's", name)
 	}
+	opener := &core.Opener{Method: wire.MethodBlobsDirectory, Body: wire.Encode(&message)}
 	return &Directory{
-		store: of.Store, name: name,
-		opener:  &core.Opener{Method: wire.MethodBlobsDirectory, Body: wire.Encode(&message)},
-		via:     core.ViaLink{Link: of.Store.Link},
+		listing: listing{store: of.Store, name: name, opener: opener, via: core.ViaLink{Link: of.Store.Link}},
 		growing: message.Growing,
 	}, nil
 }
-
-// Name is the directory's name.
-func (d *Directory) Name() string { return d.name }
 
 // Folder is the folder of these segments, one each, whose paths are relative to it.
 func (d *Directory) Folder(segments ...any) *Directory {
 	in := *d
 	in.folder = folderOf(d.folder, segments)
 	return &in
-}
-
-func (d *Directory) call(ctx context.Context, method uint16, body func(handle uint64) []byte, idempotence core.Idempotence) ([]byte, error) {
-	return d.via.Call(ctx, d.opener, method, body, idempotence)
 }
 
 // Scan walks the folder and writes down what appeared, changed or went since the last scan.
@@ -231,65 +219,8 @@ func (d *Directory) Get(ctx context.Context, path string) (*StoredFile, bool, er
 	return stored, true, nil
 }
 
-// Head is what the last scan wrote down of the file at path, and whether it
-// listed one; it reads no disk.
-func (d *Directory) Head(ctx context.Context, path string) (FileInfo, bool, error) {
-	answer, err := d.call(ctx, wire.MethodBlobsHead, func(handle uint64) []byte {
-		return wire.Encode(&wire.BlobsAt{Handle: handle, Folder: d.folder, Path: path})
-	}, core.Reading)
-	if err != nil {
-		return FileInfo{}, false, err
-	}
-	var head wire.BlobsHead
-	if err := core.Decode(answer, &head); err != nil || head.Info == nil {
-		return FileInfo{}, false, err
-	}
-	return infoOf(*head.Info), true, nil
-}
-
-// List is a page of the folder's files in the byte order of their paths, as
-// the last scan wrote them.
-func (d *Directory) List(ctx context.Context, opts ...ListOption) (Page, error) {
-	message := wire.BlobsList{Folder: d.folder}
-	for _, opt := range opts {
-		opt.list(&message)
-	}
-	answer, err := d.call(ctx, wire.MethodBlobsList, func(handle uint64) []byte {
-		message.Handle = handle
-		return wire.Encode(&message)
-	}, core.Reading)
-	if err != nil {
-		return Page{}, err
-	}
-	var page wire.BlobsPage
-	if err := core.Decode(answer, &page); err != nil {
-		return Page{}, err
-	}
-	files := make([]FileInfo, 0, len(page.Files))
-	for _, info := range page.Files {
-		files = append(files, infoOf(info))
-	}
-	out := Page{Files: files}
-	if page.Next != nil {
-		out.Next = *page.Next
-	}
-	return out, nil
-}
-
 // Usage is the files the last scan listed in the folder, and their bytes.
-func (d *Directory) Usage(ctx context.Context) (Usage, error) {
-	answer, err := d.call(ctx, wire.MethodBlobsUsage, func(handle uint64) []byte {
-		return wire.Encode(&wire.BlobsFolder{Handle: handle, Folder: d.folder})
-	}, core.Reading)
-	if err != nil {
-		return Usage{}, err
-	}
-	var usage wire.BlobsUsage
-	if err := core.Decode(answer, &usage); err != nil {
-		return Usage{}, err
-	}
-	return Usage{Count: int64(usage.Count), Size: int64(usage.Size)}, nil
-}
+func (d *Directory) Usage(ctx context.Context) (Usage, error) { return d.usage(ctx) }
 
 // Forget removes every file of the list, each told Removed, and nothing on the disk.
 func (d *Directory) Forget(ctx context.Context) error {

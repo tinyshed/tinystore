@@ -57,22 +57,22 @@ pub use directory::{Change, Changes, ChangesCall, Directory, DirectoryBuilder, D
 pub(crate) use engine::set_as_it_is;
 #[cfg(all(feature = "wire", feature = "sql"))]
 pub(crate) use engine::set_in_file_as_it_is;
-pub use files::{FileCall, Files, FilesBuilder};
+pub use files::{Builds, FileCall, Files, FilesBuilder, StaleCall};
 #[cfg(feature = "async")]
 pub(crate) use files::{Freed, Options as CallOptions};
 pub use filling::Fill;
-#[cfg(feature = "async")]
-pub(crate) use filling::failure_of;
 #[cfg(any(feature = "wire", feature = "async"))]
-pub(crate) use filling::{Filling, Hand, Outcome, TIMEOUT, Waiter};
-pub use info::{FileInfo, Page, Usage};
+pub(crate) use filling::{Asked, Filling, Outcome};
+#[cfg(feature = "async")]
+pub(crate) use filling::{failure_of, panicked};
+pub use info::{FileInfo, Usage};
 pub use list::{All, List, PAGE_FILES};
 pub use maintain::{Maintenance, maintain};
 pub use read::StoredFile;
 #[cfg(feature = "async")]
 pub(crate) use read::{PIECE, position_after};
 #[cfg(feature = "s3")]
-pub use s3::S3;
+pub use s3::{Addressing, S3};
 #[cfg(feature = "wire")]
 pub(crate) use slot::HoldAt;
 pub use slot::Slot;
@@ -81,6 +81,11 @@ pub use slot::TxSlot;
 #[cfg(feature = "sql")]
 pub use tx::TxFiles;
 pub use upload::Upload;
+#[cfg(feature = "wire")]
+pub(crate) use {
+    files::Landing,
+    filling::{Ending, FillEnd, FillWaiter},
+};
 
 use crate::Store;
 

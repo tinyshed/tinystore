@@ -7,28 +7,38 @@
 
 # Opens a set of files by name, made the first time.
 message blobs.Open {
-  1 name: str             # [a-z0-9][a-z0-9_-]{0,63}
-  2 ttl: duration?        # the term of every file written without its own
-  3 maxFileSize: uint?    # the largest file a write may leave
-  4 database: uint?       # a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its transactions; blobs.db when absent
-  5 idle: duration?       # the term of every file written without its own, from its last get or head; never beside ttl
-  6 maxSize: uint?        # the set's ceiling, kept in the set: an open with another is a conflict
-  7 whenFull: str?        # evict or refuse, what a write past the ceiling does; kept with it
-  8 maxFolderSize: uint?  # the most a write through this handle may grow a folder directly in the set to, its files and its reservations together
-  9 s3: blobs.S3?         # keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set
+  1 name: str               # [a-z0-9][a-z0-9_-]{0,63}
+  2 ttl: duration?          # the term of every file written without its own
+  3 maxFileSize: uint?      # the largest file a write may leave
+  4 database: uint?         # a database's handle: the files live in its file, and put, head, delete, copy, rename, list and clear join its transactions; blobs.db when absent
+  5 idle: duration?         # the term of every file written without its own, from its last get or head; never beside ttl
+  6 maxSize: uint?          # the set's ceiling, kept in the set: an open with another is a conflict
+  7 whenFull: str?          # evict or refuse, what a write past the ceiling does; kept with it
+  8 maxFolderSize: uint?    # the most a write through this handle may grow a folder directly in the set to, its files and its reservations together
+  9 s3: blobs.S3?           # keeps the files' bytes in a bucket; a connection that came with a token names none, and reaches the one its server was given for the set
+  10 builds: blobs.Builds?  # how many getOrCreates of the set run their function at once for this handle, every client's counted
+}
+
+# The bound of a set's builds: a getOrCreate past it waits for its turn, and
+# one past maxWaiting fails limit at once. One that waits for another's run of
+# its path is no build.
+message blobs.Builds {
+  1 concurrency: uint       # one at least
+  2 maxWaiting: uint?       # any number when absent
 }
 
 # A bucket of S3, or of a service that speaks as it does. The set keeps the
 # endpoint, the bucket and the prefix; its keys stay in the server's memory.
 message blobs.S3 {
-  1 endpoint: str         # https:// and a host
+  1 endpoint: str           # https:// and a host
   2 bucket: str
-  3 region: str           # us-east-1 when empty
-  4 prefix: str           # what every object's key starts with
+  3 region: str             # us-east-1 when empty
+  4 prefix: str             # what every object's key starts with
   5 accessKey: str
   6 secretKey: str
-  7 keep: duration?       # how long an object stays once no file names it; 7 days when absent
-  8 adopt: bool           # takes the prefix over from the store that wrote it first
+  7 keep: duration?         # how long an object stays once no file names it; 7 days when absent
+  8 adopt: bool             # takes the prefix over from the store that wrote it first
+  9 addressing: str?        # path, https://host/bucket/key, or virtual, https://bucket.host/key; path when absent
 }
 
 # Where a call stands: the files, a folder's segments, a path within it.
@@ -40,9 +50,9 @@ message blobs.At {
 
 # What a file carries: what serving it needs.
 message blobs.Info {
-  1 path: str             # within the folder the call stood in
+  1 path: str               # within the folder the call stood in
   2 size: uint
-  3 etag: str             # the SHA-256 of its bytes in hex, quoted
+  3 etag: str               # the SHA-256 of its bytes in hex, quoted
   4 contentType: str
   5 lastModified: time
   6 expires: time?
@@ -57,13 +67,14 @@ message blobs.Write {
   3 path: str
   4 contentType: str?
   5 meta: {str}?
-  6 ttl: duration?        # the file's own term, from its write
-  7 ifMatch: str?         # the ETag of the one file it may replace
-  8 size: uint?           # the body's length: one longer or shorter is refused
-  9 create: bool          # writes only where no file is
-  10 bytes: bin           # a put's whole body; nothing for an upload
-  11 fill: uint?          # a getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path and only where no file is, and info is none when it did not
-  12 slot: uint?          # the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill
+  6 ttl: duration?          # the file's own term, from its write
+  7 ifMatch: str?           # the ETag of the one file it may replace
+  8 size: uint?             # the body's length: one longer or shorter is refused
+  9 create: bool            # writes only where no file is
+  10 bytes: bin             # a put's whole body; nothing for an upload
+  11 fill: uint?            # a getOrCreate's stream on this connection: the write lands its run, only while that run's claim holds the path and only where no file is, and info is none when it did not
+  12 slot: uint?            # the id of the path's reservation, which the bytes land in rather than the path: beside size alone, never contentType, meta, ttl, ifMatch, create or fill
+  13 uncached: bool         # beside fill, a put's alone: the bytes go to the getOrCreates that waited for the run, as it ends, and are written nowhere; info is what they carry
 }
 
 # What a write wrote: none when a create found a file there.
@@ -85,7 +96,7 @@ message blobs.Piece {
 # so that a read of a range sends no byte before it.
 message blobs.Got {
   1 info: blobs.Info?
-  2 bytes: bin            # the whole file, or nothing when it is larger
+  2 bytes: bin              # the whole file, or nothing when it is larger
 }
 
 # A read of a file's bytes, as S3's GET with a range and If-Match: the whole
@@ -95,9 +106,9 @@ message blobs.Read {
   1 handle: uint
   2 folder: [str]
   3 path: str
-  4 ifMatch: str?         # the ETag a get gave: another file there, or none, is a conflict
-  5 offset: uint?         # from the first byte when absent
-  6 length: uint?         # to the last byte when absent
+  4 ifMatch: str?           # the ETag a get gave: another file there, or none, is a conflict
+  5 offset: uint?           # from the first byte when absent
+  6 length: uint?           # to the last byte when absent
 }
 
 message blobs.Head {
@@ -136,9 +147,9 @@ message blobs.Found {
 message blobs.List {
   1 handle: uint
   2 folder: [str]
-  3 prefix: str           # text within the folder
-  4 after: str?           # a page's next
-  5 limit: uint?          # 1000 at most, and when absent
+  3 prefix: str             # text within the folder
+  4 after: str?             # a page's next
+  5 limit: uint?            # 1000 at most, and when absent
 }
 
 message blobs.Page {
@@ -154,9 +165,9 @@ message blobs.Folder {
 message blobs.Usage {
   1 count: uint
   2 size: uint
-  3 maxSize: uint?        # the set's ceiling, none when it keeps none
-  4 evictions: uint       # the files the ceiling removed since the store opened
-  5 reserved: uint        # the bytes held for files to come, which count toward the ceilings beside size
+  3 maxSize: uint?          # the set's ceiling, none when it keeps none
+  4 evictions: uint         # the files the ceiling removed since the store opened
+  5 reserved: uint          # the bytes held for files to come, which count toward the ceilings beside size
 }
 
 # Holds the place of a file before its bytes come: its size counts toward the
@@ -165,23 +176,23 @@ message blobs.Usage {
 message blobs.Reserve {
   1 handle: uint
   2 folder: [str]
-  3 path: str             # one that holds a live reservation is a conflict
-  4 size: uint            # what its body is exactly
-  5 hold: duration        # how long the place is held
+  3 path: str               # one that holds a live reservation is a conflict
+  4 size: uint              # what its body is exactly
+  5 hold: duration          # how long the place is held
   6 contentType: str?
   7 meta: {str}?
-  8 ttl: duration?        # the file's own term, from its commit
+  8 ttl: duration?          # the file's own term, from its commit
 }
 
 # A place held: what its commit publishes once its bytes landed, by a
 # blobs.put or a blobs.upload whose slot names its id.
 message blobs.Slot {
-  1 path: str             # within the folder the call stood in
+  1 path: str               # within the folder the call stood in
   2 id: uint
   3 size: uint
   4 contentType: str
   5 meta: {str}?
-  6 expires: time         # when its hold runs out
+  6 expires: time           # when its hold runs out
 }
 
 message blobs.SlotFound {
@@ -200,21 +211,21 @@ message blobs.Link {
   1 handle: uint
   2 folder: [str]
   3 path: str
-  4 ttl: duration         # 7 days at most
-  5 download: str?        # what a browser saves the file as, rather than show it
+  4 ttl: duration           # 7 days at most
+  5 download: str?          # what a browser saves the file as, rather than show it
 }
 
 message blobs.Linked {
-  1 url: str?             # none when no file is there; a slot's always is
+  1 url: str?               # none when no file is there; a slot's always is
 }
 
 # A change of a set's ceiling, which every handle follows from its commit:
 # a lower one evicts at once, and one the set keeps already writes nothing.
 message blobs.SetMaxSize {
   1 handle: uint
-  2 maxSize: uint?        # none removes the ceiling
-  3 whenFull: str?        # evict or refuse; what the set does now when absent
-  4 ifCurrent: uint?      # changes it only while the set keeps this ceiling: another is a conflict
+  2 maxSize: uint?          # none removes the ceiling
+  3 whenFull: str?          # evict or refuse; what the set does now when absent
+  4 ifCurrent: uint?        # changes it only while the set keeps this ceiling: another is a conflict
 }
 
 # Removes files in the eviction's order until the set holds at most to
@@ -226,7 +237,7 @@ message blobs.Trim {
 
 message blobs.Trimmed {
   1 evictions: uint
-  2 freed: uint           # the files' sizes, as usage counts them
+  2 freed: uint             # the files' sizes, as usage counts them
 }
 
 # Opens a directory by name: a folder of the server's machine, which the
@@ -237,11 +248,11 @@ message blobs.Trimmed {
 # token names no path: it opens the directory the server was given under the
 # name, and one the server was not given is invalid.
 message blobs.Directory {
-  1 name: str             # [a-z0-9][a-z0-9_-]{0,63}, never a set of files' name too
-  2 path: str?            # the folder on the server's machine; the server's own when absent
-  3 every: duration?      # a scan on the store's background work, a period apart
-  4 ignore: [str]         # names a scan passes over, * for any run of a name's characters
-  5 growing: bool         # a read holds to no version and goes up to the size now
+  1 name: str               # [a-z0-9][a-z0-9_-]{0,63}, never a set of files' name too
+  2 path: str?              # the folder on the server's machine; the server's own when absent
+  3 every: duration?        # a scan on the store's background work, a period apart
+  4 ignore: [str]           # names a scan passes over, * for any run of a name's characters
+  5 growing: bool           # a read holds to no version and goes up to the size now
 }
 
 # What a scan found, and what the list holds once it ended.
@@ -249,7 +260,7 @@ message blobs.Scanned {
   1 added: uint
   2 changed: uint
   3 removed: uint
-  4 skipped: uint         # what it met and could not list: a link, a folder it cannot read, another disk
+  4 skipped: uint           # what it met and could not list: a link, a folder it cannot read, another disk
   5 count: uint
   6 size: uint
 }
@@ -258,13 +269,13 @@ message blobs.Scanned {
 # when absent.
 message blobs.Since {
   1 handle: uint
-  2 after: str?           # a page's next
+  2 after: str?             # a page's next
 }
 
 message blobs.Change {
-  1 path: str             # the whole path in the directory
-  2 change: str           # added, changed or removed
-  3 info: blobs.Info?     # none once removed
+  1 path: str               # the whole path in the directory
+  2 change: str             # added, changed or removed
+  3 info: blobs.Info?       # none once removed
 }
 
 # A page of changes in the order the scans wrote them, 1000 at most; next is
@@ -280,7 +291,10 @@ message blobs.Claim {
   1 handle: uint
   2 folder: [str]
   3 path: str
-  4 timeout: duration?    # how long the server renews the claim while the run goes; 10 minutes when absent
+  4 timeout: duration?      # how long the run holds the path; 10 minutes when absent
+  5 input: bin?             # the JSON the file is made from: a file made from another, or from nothing the server knows, is made again
+  6 serveStale: bool        # answers a file made from another input at once, stale; never without input
+  7 backoff: duration?      # how long the run's failure answers the getOrCreates of its input, which build nothing until then
 }
 
 # A getOrCreate's answer. As the server's RESPONSE·END: the file at the path,
@@ -294,6 +308,8 @@ message blobs.Filled {
   1 info: blobs.Info?
   2 bytes: bin
   3 failure: Failure?
+  4 stale: bool             # the file was made from another input, and a new one is to be made
+  5 refresh: bool           # the client makes the new one in the background
 }
 
 read  0x0401 blobs.open(blobs.Open)             -> Handle

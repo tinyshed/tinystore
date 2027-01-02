@@ -33,6 +33,7 @@ pub struct StoredFile {
     /// share: a read in order takes it alone, as its hash moves with it.
     file: Arc<RwLock<crate::blobs::StoredFile>>,
     inline: bool,
+    stale: bool,
     /// What its errors call it, as the blocking reader's do:
     /// `files avatars: "users/42/1.png"`.
     label: String,
@@ -56,12 +57,19 @@ impl fmt::Debug for StoredFile {
 impl StoredFile {
     pub(super) fn new(file: crate::blobs::StoredFile, pool: Arc<Pool>) -> StoredFile {
         let (info, inline, label) = (file.info().clone(), file.is_inline(), file.label().to_owned());
+        let stale = file.stale();
         let file = Arc::new(RwLock::new(file));
-        StoredFile { info, file, inline, label, pool, position: 0, piece: None, ended: false }
+        StoredFile { info, file, inline, stale, label, pool, position: 0, piece: None, ended: false }
     }
 
     pub fn info(&self) -> &FileInfo {
         &self.info
+    }
+
+    /// Whether it is an old file, served while a new one is made, as
+    /// [`crate::blobs::StoredFile::stale`] says.
+    pub fn stale(&self) -> bool {
+        self.stale
     }
 
     /// The whole file from its first byte, checked; it holds every byte in

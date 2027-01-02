@@ -8,9 +8,9 @@ use std::task::{Context, Poll, ready};
 use futures_core::Stream;
 
 use super::{Files, describe, write};
-use crate::Result;
 use crate::aio::run;
-use crate::blobs::{FileInfo, PAGE_FILES, Page, Usage};
+use crate::blobs::{FileInfo, PAGE_FILES, Usage};
+use crate::{Page, Result};
 
 impl Files {
     /// A page of this folder's files and of the folders in it, in the byte
@@ -70,7 +70,7 @@ impl List<'_> {
         self
     }
 
-    pub fn page(self) -> impl Future<Output = Result<Page>> + Send + 'static {
+    pub fn page(self) -> impl Future<Output = Result<Page<FileInfo>>> + Send + 'static {
         let List { files, prefix, after, limit } = self;
         let blocking = files.blocking.clone();
         run::read(&files.pool, describe(&blocking, "", "a page"), move || {
@@ -83,7 +83,7 @@ impl List<'_> {
     }
 
     /// The page past `after` when one is given, the first otherwise.
-    fn after_page(self, after: Option<String>) -> impl Future<Output = Result<Page>> + Send + 'static {
+    fn after_page(self, after: Option<String>) -> impl Future<Output = Result<Page<FileInfo>>> + Send + 'static {
         match after {
             Some(after) => self.after(after).page(),
             None => self.page(),
@@ -100,8 +100,10 @@ pub struct All {
     after: Option<String>,
     page: std::vec::IntoIter<FileInfo>,
     done: bool,
-    reading: Option<Pin<Box<dyn Future<Output = Result<Page>> + Send>>>,
+    reading: Option<PageRead>,
 }
+
+type PageRead = Pin<Box<dyn Future<Output = Result<Page<FileInfo>>> + Send>>;
 
 impl std::fmt::Debug for All {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -132,7 +134,7 @@ impl Stream for All {
                 Ok(page) => {
                     self.done = page.next.is_none();
                     self.after = page.next;
-                    self.page = page.files.into_iter();
+                    self.page = page.items.into_iter();
                 }
                 Err(error) => {
                     self.done = true;

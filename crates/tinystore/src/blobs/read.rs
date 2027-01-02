@@ -2,6 +2,7 @@
 //! replace, a delete or an expiry after do not change.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -10,9 +11,11 @@ use super::change::hidden;
 use super::directory::{Outside, time_of, version_etag};
 use super::disk::{being_removed, read_at};
 use super::files::Files;
+use super::filling::Given;
 use super::info::{FileInfo, FileRow, file_columns};
 use super::uses::{Seen, ceiled};
 use crate::limits::FILE_BYTES;
+use crate::outcomes::Input;
 use crate::sqlite::sql_error;
 use crate::{Error, Result};
 
@@ -28,7 +31,7 @@ const SELECT_OPEN: &str = concat!(
     file_columns!(),
     ", f.content, c.id, c.inline, c.damaged, b.bytes, f.revision, f.used, c.key, c.set_id, c.hashed, ",
     ceiled!(),
-    "
+    ", f.input
     from _tinystore_blobs_files as f left join _tinystore_blobs_contents as c on c.id = f.content
         left join _tinystore_blobs_bodies as b on c.inline and b.id = f.content
     where f.set_id = ?1 and f.path = ?2 and (f.expires is null or f.expires > ?3) and not ",
@@ -56,11 +59,16 @@ pub struct StoredFile {
     /// The hash of the bytes read in order from the first, and how far.
     hash: Sha256,
     hashed: u64,
+    /// What a getOrCreate made it from, when its call said so.
+    pub(super) made_from: Option<Input>,
+    stale: bool,
 }
 
 enum Body {
     /// An inline file's bytes, checked when it was found.
     Inline(Vec<u8>),
+    /// What a getOrCreate made and kept nowhere.
+    Given(Arc<Given>),
     /// A file held open: the engine can remove it, and this reader reads on.
     File(std::fs::File),
     /// A directory's file on the disk, held to the version it opened.
@@ -92,6 +100,7 @@ struct Found {
     key: Option<String>,
     remote: Option<i64>,
     hashed: Option<bool>,
+    input: Option<Vec<u8>>,
 }
 
 impl StoredFile {
@@ -168,8 +177,9 @@ impl StoredFile {
                 Err(error) => return Ok(Err(Error::io("blobs: open a file", error))),
             }
         };
-        let info = match found.row.info(&files.folder) {
-            Ok(info) => info,
+        let made_from = found.input.as_deref().map(Input::kept).transpose();
+        let (info, made_from) = match found.row.info(&files.folder).and_then(|info| Ok((info, made_from?))) {
+            Ok(read) => read,
             Err(error) => return Ok(Err(error)),
         };
         // an inline file's bytes were hashed as they were found, and a read
@@ -184,6 +194,8 @@ impl StoredFile {
             position: 0,
             hash: Sha256::new(),
             hashed,
+            made_from,
+            stale: false,
         }))
     }
 
@@ -198,7 +210,38 @@ impl StoredFile {
             position: 0,
             hash: Sha256::new(),
             hashed,
+            made_from: None,
+            stale: false,
         }
+    }
+
+    /// A file a getOrCreate made and kept nowhere, for one of its calls, whose
+    /// `files` and whole path name it.
+    pub(super) fn given(given: &Arc<Given>, files: &Files, whole: &str) -> StoredFile {
+        let info = FileInfo { path: files.folder.relative(whole).to_owned(), ..given.info.clone() };
+        StoredFile {
+            hashed: info.size,
+            info,
+            body: Body::Given(Arc::clone(given)),
+            label: format!("{}: {whole:?}", files.describe()),
+            sha256: given.sha256.clone(),
+            position: 0,
+            hash: Sha256::new(),
+            made_from: None,
+            stale: false,
+        }
+    }
+
+    /// The same file, for a call it is served while a new one is made.
+    pub(super) fn served_stale(self) -> StoredFile {
+        StoredFile { stale: true, ..self }
+    }
+
+    /// Whether a `get_or_create` with [`serve_stale`](super::FileCall::serve_stale)
+    /// gave it while a new one is to be made from the call's input. Never true
+    /// of a file any other call gave.
+    pub fn stale(&self) -> bool {
+        self.stale
     }
 
     pub fn info(&self) -> &FileInfo {
@@ -237,7 +280,7 @@ impl StoredFile {
     /// them touches no disk.
     #[cfg(feature = "async")]
     pub(crate) fn is_inline(&self) -> bool {
-        matches!(self.body, Body::Inline(_))
+        self.in_memory().is_some()
     }
 
     /// Reads up to `most` bytes from `at`, as many as the file holds there,
@@ -295,6 +338,15 @@ impl StoredFile {
         Ok(())
     }
 
+    /// Its bytes, when they are in memory.
+    fn in_memory(&self) -> Option<&[u8]> {
+        match &self.body {
+            Body::Inline(bytes) => Some(bytes),
+            Body::Given(given) => Some(&given.bytes),
+            _ => None,
+        }
+    }
+
     /// Reads at `offset` without moving where the next read begins, from
     /// several threads at once; like any range it is not checked.
     pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
@@ -305,16 +357,16 @@ impl StoredFile {
             return Ok(0);
         }
         let wanted = usize::try_from(self.info.size - offset).map_or(bytes.len(), |left| left.min(bytes.len()));
+        if let Some(body) = self.in_memory() {
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            bytes[..wanted].copy_from_slice(&body[at..at + wanted]);
+            return Ok(wanted);
+        }
         let read = match &self.body {
-            Body::Inline(body) => {
-                let at = usize::try_from(offset).unwrap_or(usize::MAX);
-                bytes[..wanted].copy_from_slice(&body[at..at + wanted]);
-                wanted
-            }
             Body::File(file) => read_at(file, &mut bytes[..wanted], offset)?,
             #[cfg(feature = "s3")]
             Body::Far(far) => far.read_at(&mut bytes[..wanted], offset).map_err(|error| self.labelled(error))?,
-            Body::Outside(_) => unreachable!("a directory's file reads above"),
+            Body::Outside(_) | Body::Inline(_) | Body::Given(_) => unreachable!("read above"),
         };
         if read == 0 && wanted > 0 {
             return Err(io::Error::other(self.corrupt("its file ends before it does")));
@@ -480,6 +532,7 @@ fn lookup(files: &Files, whole: &str) -> Result<Option<Found>> {
                             remote: row.get(15)?,
                             hashed: row.get(16)?,
                             ceiled: row.get(17)?,
+                            input: row.get(18)?,
                         })
                     })
                     .optional()

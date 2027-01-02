@@ -23,10 +23,11 @@ What a file carries: what serving it needs.
 ```python
 @dataclass(frozen=True, slots=True)
 class Fill:
-    data: Body | None = None  # bytes, text as UTF-8, a file object opened for bytes, or an async iterator of bytes
+    data: Body | None = None  # bytes, text as UTF-8, a file object opened for bytes, or an iterator of bytes, async or plain
     path: str | os.PathLike[str] | None = field(default=None, kw_only=True)
     content_type: str | None = field(default=None, kw_only=True)
     meta: Mapping[str, str] | None = field(default=None, kw_only=True)
+    cache: bool = field(default=True, kw_only=True)  # False gives the file to this call and to those that waited for it, and writes it nowhere: an older file at the path stays, and the next call runs its function again. For a stand-in made while what makes the real one is down. It travels whole, so it is held in memory here and in the store.
 ```
 
 What a get_or_create's function gives: the file's bytes, or a file of this machine to read them from.
@@ -35,17 +36,6 @@ Its content_type and meta take the place of the call's:
 
     Fill(pdf, content_type="application/pdf")
     Fill(path="/tmp/7f3a.pdf")  # streamed, never whole in memory
-
-## FilePage
-
-```python
-@dataclass(frozen=True, slots=True)
-class FilePage:
-    files: list[FileInfo]
-    next: str | None  # None on the last page
-```
-
-A page of a folder's files in the byte order of their paths, and where the next starts.
 
 ## Usage
 
@@ -72,13 +62,27 @@ class Trim:
 
 What a trim removed: its files, and their sizes as usage counts them.
 
+## Builds
+
+```python
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Builds:
+    concurrency: int  # how many run at once, one at least
+    max_waiting: int | None = None  # how many more builds wait for their turn, not how many callers of one file: those join its build. A call that needs one more build is LimitError at once. Any number when None.
+```
+
+The bound of a set's builds, the functions its get_or_creates run, every program's counted:
+
+store.files("pdfs", builds=tinystore.Builds(concurrency=2, max_waiting=20))
+
 ## S3
 
 ```python
 @dataclass(frozen=True, slots=True, kw_only=True)
 class S3:
-    endpoint: str  # the service's address, https://s3.eu-west-1.amazonaws.com
+    endpoint: str  # the service's address without the bucket in it, https://s3.eu-west-1.amazonaws.com
     bucket: str
+    addressing: Literal['path', 'virtual'] = 'path'  # where requests and links name the bucket: "path" is https://host/bucket/key, and "virtual" is https://bucket.host/key, which some services ask for before a browser may use a link. The same bucket either way, so a set may change it.
     region: str = ''  # the region requests are signed for: us-east-1 when empty
     prefix: str = ''  # what every object's key starts with, prod/, so that several stores share a bucket
     access_key: str = field(repr=False)
@@ -105,10 +109,9 @@ no repr shows:
 ## Files
 
 ```python
+@noted
 class Files:
     name: str
-    opener: Opener  # what opens the files' handle on a connection
-    home: Home | None  # the database whose file keeps the files; the store's own when None
 ```
 
 A named set of files by path, or a folder of it, whose calls are the folder's.
@@ -120,18 +123,58 @@ from ``tx.with_(files)``, whose writes go through the transaction.
 ### Files.folder
 
 ```python
-def folder(*segments: str | int) -> Files: ...
+def folder(*segments: str | int) -> Self: ...
 ```
 
 The folder of these segments, one each: ``folder("users", 42)`` is users/42, never users/420.
 
-### Files.through
+### Files.get
 
 ```python
-def through(via: Via) -> Files: ...
+async def get(path: str) -> StoredFile | None: ...
 ```
 
-The same files, their calls through a database's transaction.
+What the file carries, and its bytes; None when the path holds none.
+
+A file up to about a megabyte comes with them, and a larger one's are
+read when they are read, on its ETag, as S3's GET with If-Match reads
+them. A directory's file is as a scan listed it and as the disk holds
+it now, None when no scan listed it or it is gone; a read of one that
+moved since is ConflictError, but in a growing directory, which reads
+up to the size now.
+
+### Files.head
+
+```python
+async def head(path: str) -> FileInfo | None: ...
+```
+
+What the file carries and none of its bytes; None when the path holds none.
+
+A directory answers what its last scan wrote down, and reads no disk.
+
+### Files.list
+
+```python
+async def list(
+    *,
+    prefix: str = '',
+    after: str | None = None,
+    limit: int | None = None,
+) -> Page[FileInfo]: ...
+```
+
+A page of the files in the folder and in the folders in it, in the byte order of their paths.
+
+### Files.usage
+
+```python
+async def usage() -> Usage: ...
+```
+
+The files in the folder and their bytes, as it is now, with a set's ceiling and its evictions.
+
+It renews nothing. A directory's are those its last scan listed.
 
 ### Files.put
 
@@ -169,18 +212,6 @@ async def create(
 
 Writes the file only where the path holds none, and says whether it did.
 
-### Files.get
-
-```python
-async def get(path: str) -> StoredFile | None: ...
-```
-
-What the file carries, and its bytes; None when the path holds none.
-
-A file up to about a megabyte comes with them, and a larger one's are
-read when they are read, on its ETag, as S3's GET with If-Match reads
-them.
-
 ### Files.get_or_create
 
 ```python
@@ -192,6 +223,9 @@ async def get_or_create(
     meta: dict[str, str] | None = None,
     ttl: Duration | None = None,
     timeout: Duration | None = None,
+    input: Any = NO_INPUT,
+    serve_stale: bool = False,
+    backoff: Duration | None = None,
 ) -> StoredFile: ...
 ```
 
@@ -199,25 +233,30 @@ The file at the path, or, on a miss, the one fn makes, written once while every 
 
 While one call runs fn, every other get_or_create of the path, in
 this process or another, waits for it and gets the file it wrote.
-The store claims the path for the run and renews the claim while fn
-runs, up to timeout, 10 minutes unless given; what fn gives lands
-only while the claim still holds the path and no file is there. A
-put of the path meanwhile wins, and the calls get the put's file; a
-delete ends the claim, what fn gave is dropped, and one of the calls
-runs it again, so fn may run more than once. An exception of fn is
-raised here, and every call that waited for that run gets an
-ConflictError with its text, or the store's own error as it is;
-the next call runs fn again:
+The call holds the path while fn runs, up to timeout, 10 minutes
+unless given; what fn gives lands only while it still does. A put of
+the path meanwhile wins, and the calls get the put's file, unless
+they have an input, which it is not known to be made from; a delete
+drops what fn gave, and one of the calls runs it again, so fn may run
+more than once. An exception of fn is raised here, and every call
+that waited for that run gets a ConflictError with its text, or the
+store's own error as it is; the next call runs fn again:
 
     page = await pages.get_or_create(f"{hash}.pdf", lambda: Fill(convert(doc), content_type="application/pdf"))
 
-### Files.head
+``input`` is what the file is made from: its source, its style, the
+version of the code that makes it. A digest of its JSON is kept beside
+the file, and a call with another input makes the file again, as it
+does over one put by hand or made without an input.
+``serve_stale`` gives the file made from another input at once, its
+``stale`` True, while one call's fn makes the new one in the
+background. ``backoff`` is how long after a failure of fn its
+input is not built again: until then its calls fail with the kept
+error and run nothing:
 
-```python
-async def head(path: str) -> FileInfo | None: ...
-```
-
-What the file carries and none of its bytes; None when the path holds none.
+    pdf = await pdfs.get_or_create(
+        "book/42.pdf", build, input=[pages, style, 30], serve_stale=True, backoff="10m"
+    )
 
 ### Files.delete
 
@@ -257,19 +296,6 @@ async def expire(path: str, after: Duration | datetime) -> bool: ...
 
 Sets when the file expires, a span from now or a time; says whether there was a file.
 
-### Files.list
-
-```python
-async def list(
-    *,
-    prefix: str = '',
-    after: str | None = None,
-    limit: int | None = None,
-) -> FilePage: ...
-```
-
-A page of the files in the folder and in the folders in it, in the byte order of their paths.
-
 ### Files.all
 
 ```python
@@ -277,16 +303,6 @@ async def all(*, prefix: str = '') -> AsyncIterator[FileInfo]: ...
 ```
 
 Every file of the folder, a page at a time, holding nothing between pages.
-
-### Files.usage
-
-```python
-async def usage() -> Usage: ...
-```
-
-The files in the folder and their bytes, as it is now, with the set's ceiling and its evictions.
-
-It renews nothing.
 
 ### Files.set_max_size
 
@@ -437,11 +453,12 @@ Ends the upload, which leaves nothing; after commit it does nothing.
 ## TxSlot
 
 ```python
+@noted
 class TxSlot:
     ...
 ```
 
-A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits with the rows.
+A slot's calls that a transaction of its database takes too, from ``tx.with_(slot)``: they commit with it.
 
 ### TxSlot.commit
 
@@ -449,7 +466,10 @@ A slot inside a database's transaction, from ``tx.with_(slot)``: its end commits
 async def commit() -> FileInfo: ...
 ```
 
-Makes the bytes put the file, once the transaction commits.
+Makes the bytes put the file, replacing what the path held.
+
+It never fails for room, which was held; without bytes it is
+InvalidError and the slot stays.
 
 ### TxSlot.cancel
 
@@ -457,14 +477,13 @@ Makes the bytes put the file, once the transaction commits.
 async def cancel() -> None: ...
 ```
 
-Gives the place back, once the transaction commits.
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ## Slot
 
 ```python
-class Slot:
+class Slot(TxSlot):
     expires: moment  # when its hold runs out
-    parts: SlotParts
 ```
 
 A place held for a file, as ``files.reserve`` takes it and ``files.slot`` finds it again.
@@ -472,6 +491,25 @@ A place held for a file, as ``files.reserve`` takes it and ``files.slot`` finds 
 Its bytes go in with put or upload, and commit makes them the file. Once
 its hold ran out its place is anyone's, and its put and commit are
 LostError.
+
+### Slot.commit
+
+```python
+async def commit() -> FileInfo: ...
+```
+
+Makes the bytes put the file, replacing what the path held.
+
+It never fails for room, which was held; without bytes it is
+InvalidError and the slot stays.
+
+### Slot.cancel
+
+```python
+async def cancel() -> None: ...
+```
+
+Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ### Slot.put
 
@@ -494,25 +532,6 @@ The file's bytes a piece at a time, as files.upload takes them: ``async with slo
 
 They land in the slot at the upload's commit, and the slot's own
 commit makes them the file.
-
-### Slot.commit
-
-```python
-async def commit() -> FileInfo: ...
-```
-
-Makes the bytes put the file, replacing what the path held.
-
-It never fails for room, which was held; without bytes it is
-InvalidError and the slot stays.
-
-### Slot.cancel
-
-```python
-async def cancel() -> None: ...
-```
-
-Gives the place back and lets the bytes put go; a slot that ended already is not an error.
 
 ### Slot.link
 
@@ -577,6 +596,7 @@ class StoredFile(FileBytes):
     last_modified: datetime
     expires: datetime | None
     meta: dict[str, str]
+    stale: bool  # a get_or_create with serve_stale gave it while the file of its input is to be made
 ```
 
 A file as get found it: what it carries, and its bytes.
@@ -584,6 +604,26 @@ A file as get found it: what it carries, and its bytes.
 A whole read is checked against its SHA-256 and fails CorruptError
 before its last bytes when they changed; slice reads a range, which is
 not checked.
+
+### StoredFile.read
+
+```python
+async def read() -> bytes: ...
+```
+
+Every byte, held in memory: a large file is read a chunk at a time with async for.
+
+### StoredFile.text
+
+```python
+async def text() -> str: ...
+```
+
+### StoredFile.json
+
+```python
+async def json() -> Any: ...
+```
 
 ### StoredFile.slice
 
@@ -593,4 +633,135 @@ def slice(start: int | None = None, end: int | None = None) -> FileBytes: ...
 
 A range of its bytes, as Python slices them: slice(-500) is the last 500 bytes.
 
-<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/blobs.py. Edit the doc comments there, not this file. -->
+## Scan
+
+```python
+@dataclass(frozen=True)
+class Scan:
+    added: int
+    changed: int
+    removed: int
+    skipped: int  # what it met and could not list: a link, a folder it cannot read, another disk
+    count: int
+    size: int
+```
+
+What a scan found, and what the list holds once it ended.
+
+## FileChange
+
+```python
+@dataclass(frozen=True)
+class FileChange:
+    path: str
+    change: Change
+    info: FileInfo | None
+```
+
+A file's change since a cursor: its path in the directory, and what it carries now, None once removed.
+
+## Changes
+
+```python
+@dataclass(frozen=True)
+class Changes:
+    items: list[FileChange]
+    next: str
+```
+
+A page of changes in the order the scans wrote them; next is always there.
+
+## Directory
+
+```python
+class Directory:
+    name: str
+```
+
+A directory, or a folder of it.
+
+get, head, list and usage are a set of files' calls with a set of files'
+answers, answered from the list the last scan wrote but a get's bytes,
+which come from the disk. Directories come from ``store.directory``.
+
+### Directory.folder
+
+```python
+def folder(*segments: str | int) -> Self: ...
+```
+
+The folder of these segments, one each: ``folder("users", 42)`` is users/42, never users/420.
+
+### Directory.get
+
+```python
+async def get(path: str) -> StoredFile | None: ...
+```
+
+What the file carries, and its bytes; None when the path holds none.
+
+A file up to about a megabyte comes with them, and a larger one's are
+read when they are read, on its ETag, as S3's GET with If-Match reads
+them. A directory's file is as a scan listed it and as the disk holds
+it now, None when no scan listed it or it is gone; a read of one that
+moved since is ConflictError, but in a growing directory, which reads
+up to the size now.
+
+### Directory.head
+
+```python
+async def head(path: str) -> FileInfo | None: ...
+```
+
+What the file carries and none of its bytes; None when the path holds none.
+
+A directory answers what its last scan wrote down, and reads no disk.
+
+### Directory.list
+
+```python
+async def list(
+    *,
+    prefix: str = '',
+    after: str | None = None,
+    limit: int | None = None,
+) -> Page[FileInfo]: ...
+```
+
+A page of the files in the folder and in the folders in it, in the byte order of their paths.
+
+### Directory.usage
+
+```python
+async def usage() -> Usage: ...
+```
+
+The files in the folder and their bytes, as it is now, with a set's ceiling and its evictions.
+
+It renews nothing. A directory's are those its last scan listed.
+
+### Directory.scan
+
+```python
+async def scan() -> Scan: ...
+```
+
+Walks the folder and writes down what appeared, changed or went since the last scan.
+
+### Directory.changes
+
+```python
+async def changes(*, after: str | None = None) -> Changes: ...
+```
+
+The changes past a cursor, a page's next, or from the first file the directory listed.
+
+### Directory.forget
+
+```python
+async def forget() -> None: ...
+```
+
+Removes every file of the list, each told removed, and nothing on the disk.
+
+<!-- Generated by `bun run reference` in web/ from sdk/python/src/tinystore/blobs.py, sdk/python/src/tinystore/directory.py. Edit the doc comments there, not this file. -->
