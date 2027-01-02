@@ -37,7 +37,10 @@ todo = "deny"
 [profile.dev]
 debug = 0
 
-# SQLite's C optimised under the tests, which spend their time in it: compiled
-# once, and kept by the cache.
+# SQLite's C optimised under the tests, compiled once and kept by the cache. The
+# library's 2,767 tests took 244 s on GitHub's windows-latest, and 311 to 344 s
+# in three runs without it; 134 s on ubuntu-latest, and 149 to 213 s in four;
+# on macos-latest no more than the runs differ by (2 January 2027, Rust 1.100.1,
+# `cargo test --workspace --features tinystore/async,tinystore/testing`).
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
