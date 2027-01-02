@@ -36,3 +36,8 @@ todo = "deny"
 # CARGO_PROFILE_DEV_DEBUG=line-tables-only or =full.
 [profile.dev]
 debug = 0
+
+# SQLite's C optimised under the tests, which spend their time in it: compiled
+# once, and kept by the cache.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
