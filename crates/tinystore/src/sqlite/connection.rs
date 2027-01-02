@@ -9,7 +9,8 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use super::given::{self, OWN, own};
 use super::{Config, Durability};
-use crate::{Error, ErrorKind, Result};
+use crate::reason::Reason;
+use crate::{Error, ErrorKind, Result, reasons};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -124,7 +125,7 @@ pub(crate) fn commit(writer: &Connection) -> rusqlite::Result<()> {
 /// each other, and its settings: no statement attaches another, the store's
 /// own included, and a statement the store was
 /// given changes nothing the connection's next user would meet.
-fn keep_to_its_file(connection: &mut Connection) -> rusqlite::Result<()> {
+pub(super) fn keep_to_its_file(connection: &mut Connection) -> rusqlite::Result<()> {
     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     given::guard(connection)
 }
@@ -232,6 +233,8 @@ fn configure_reader(connection: &mut Connection, config: &Config) -> rusqlite::R
 fn configure_shared(connection: &Connection, config: &Config) -> rusqlite::Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "trusted_schema", false)?;
+    // SQLite's stable plans: a change of it compiles every statement again, so it is set once
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, !config.plans_by_values)?;
     if config.keep_wal {
         // The last connection to close would checkpoint frames its log may
         // not hold durably yet.
@@ -254,7 +257,7 @@ pub(crate) fn read_copy<T>(path: &Path, read: impl FnOnce(&Connection) -> rusqli
 /// store asks of a file no engine may have opened yet. The connection writes
 /// nothing, not even the checkpoint SQLite runs as the last one closes, which
 /// would move a node's frames into the file before its log holds them.
-#[cfg(any(feature = "kv", all(feature = "blobs", feature = "client")))]
+#[cfg(any(feature = "kv", feature = "sql", all(feature = "blobs", feature = "client")))]
 pub(crate) fn read_file<T>(path: &Path, read: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
     let what = || format!("read {}", path.display());
     super::give_mutexes();
@@ -365,7 +368,25 @@ fn error_of(what: impl Into<String>, error: rusqlite::Error, plain: ErrorKind) -
     };
     let what = what.into();
     let what = if matches!(error, rusqlite::Error::MultipleStatement) { format!("{what}: {SEVERAL}") } else { what };
-    super::name_constraint(Error::new(kind, what), &error).with_source(error)
+    let named = super::name_constraint(Error::new(kind, what), &error);
+    let named = match missing_in(&error).filter(|_| kind == ErrorKind::Invalid) {
+        Some(reason) => named.because(reason),
+        None => named,
+    };
+    named.with_source(error)
+}
+
+/// Why a statement names what its database does not have, as SQLite says it.
+fn missing_in(error: &rusqlite::Error) -> Option<Reason> {
+    let (rusqlite::Error::SqliteFailure(_, Some(said)) | rusqlite::Error::SqlInputError { msg: said, .. }) = error
+    else {
+        return None;
+    };
+    if said.starts_with("no such table: ") {
+        return Some(reasons::SQL_MISSING_TABLE);
+    }
+    let no_column = said.starts_with("no such column: ") || said.contains(" has no column named ");
+    no_column.then_some(reasons::SQL_MISSING_COLUMN)
 }
 
 /// What a text of two statements or more is told: SQLite would run only its

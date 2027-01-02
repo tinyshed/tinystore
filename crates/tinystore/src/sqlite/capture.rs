@@ -36,7 +36,7 @@ use super::Config;
 use super::checkpoint::{HARD, restart, restart_again_at};
 use super::connection::sql_error;
 use super::given::own;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
 const HEADER: usize = 32;
 const FRAME_HEADER: usize = 24;
@@ -251,7 +251,7 @@ impl Capture {
         ANSWERING.set(false);
         let broken = |error: Error| {
             self.broken.store(true, Ordering::SeqCst);
-            Error::new(ErrorKind::OutcomeUnknown, "a commit is in the file and not in its log").with_source(error)
+            reasons::STORE_OUTCOME_UNKNOWN.error("a commit is in the file and not in its log").with_source(error)
         };
         if !in_the_file(&handed) {
             return handed.map_err(broken);

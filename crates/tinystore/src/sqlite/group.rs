@@ -14,7 +14,7 @@ use super::deferred;
 use super::given::own;
 use super::{Committed, Config, GroupLimits, Left, Settlers, Tx};
 use crate::probe::FileProbe;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
 pub(crate) type Work = Box<dyn FnOnce(&Tx<'_>) -> Result<()> + Send>;
 
@@ -207,7 +207,7 @@ impl Group {
             std::mem::take(&mut queue.waiting)
         };
         for write in waiting {
-            self.answer(&write, Err(Error::closed("a grouped write")));
+            self.answer(&write, Err(reasons::STORE_CLOSED.error("a grouped write")));
         }
         self.grew.notify_all();
     }
@@ -227,7 +227,7 @@ impl Group {
     fn enqueue(&self, write: &Arc<Write>, elsewhere: bool) -> Result<bool> {
         let mut queue = self.lock();
         if queue.closed {
-            return Err(Error::closed("a grouped write"));
+            return Err(reasons::STORE_CLOSED.error("a grouped write"));
         }
         queue.waiting.push_back(Arc::clone(write));
         if queue.leading {
@@ -284,7 +284,7 @@ impl Group {
                         if !connection.is_autocommit() {
                             let _ = execute(&connection, ROLLBACK);
                         }
-                        let panicked = Error::new(ErrorKind::OutcomeUnknown, "a grouped commit panicked");
+                        let panicked = reasons::STORE_OUTCOME_UNKNOWN.error("a grouped commit panicked");
                         batch.iter().map(|_| Err(panicked.duplicate())).collect()
                     });
             let held = started.elapsed();
@@ -565,7 +565,8 @@ impl Group {
         }
         committed.unknown();
         let failure = sql_error("a grouped commit", error);
-        let unknown = || Error::new(ErrorKind::OutcomeUnknown, "a grouped commit").with_source(failure.duplicate());
+        let unknown = || reasons::STORE_OUTCOME_UNKNOWN.error("a grouped commit").with_source(failure.duplicate());
+        self.settlers.ended(&Err(unknown()));
         answers.into_iter().map(|answer| answer.and_then(|()| Err(unknown()))).collect()
     }
 
@@ -627,6 +628,7 @@ impl Group {
             }
         };
         committed.ended(&handed);
+        self.settlers.ended(&handed);
         handed
     }
 }

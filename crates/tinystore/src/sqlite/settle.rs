@@ -17,7 +17,8 @@
 use std::sync::{PoisonError, RwLock, Weak};
 
 use super::Tx;
-use crate::Result;
+use super::capture::in_the_file;
+use crate::{ErrorKind, Result};
 
 /// Whose writes left the work a settle does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,11 @@ pub(crate) trait Settle: Send + Sync {
     /// Brings the engine up to date inside `tx`. It runs on the writer, so it
     /// waits for nothing that may wait for the writer.
     fn settle(&self, tx: &Tx<'_>, left: Left) -> Result<()>;
+
+    /// A commit of the file ended and is in it, or may be, its outcome not
+    /// known. The writer is still held, so it waits for nothing. An engine
+    /// added while the transaction ran is told of it too.
+    fn committed(&self) {}
 }
 
 /// The engines a file's transactions settle: none until one is kept in it,
@@ -56,5 +62,16 @@ impl Settlers {
             settle.settle(tx, left)?;
         }
         Ok(())
+    }
+
+    /// Tells each engine of a commit that ended with `outcome`, unless it is
+    /// known to have rolled back.
+    pub(crate) fn ended(&self, outcome: &Result<()>) {
+        let unknown = outcome.as_ref().is_err_and(|error| error.kind() == ErrorKind::OutcomeUnknown);
+        if !unknown && !in_the_file(outcome) {
+            return;
+        }
+        let settlers = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        settlers.iter().filter_map(Weak::upgrade).for_each(|settle| settle.committed());
     }
 }

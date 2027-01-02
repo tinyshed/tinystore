@@ -45,8 +45,12 @@ mod mutex;
 mod pages;
 mod prefix;
 mod readers;
+#[cfg(feature = "sql")]
+mod scratch;
 mod settle;
 mod vacuum;
+#[cfg(feature = "sql")]
+mod whole;
 
 use std::cell::RefCell;
 use std::fmt;
@@ -60,7 +64,7 @@ pub use config::Durability;
 #[cfg(feature = "sql")]
 pub(crate) use config::Join;
 pub(crate) use config::{CatchUp, Config, GroupLimits};
-#[cfg(any(feature = "kv", all(feature = "blobs", feature = "client")))]
+#[cfg(any(feature = "kv", feature = "sql", all(feature = "blobs", feature = "client")))]
 pub(crate) use connection::read_file;
 #[cfg(test)]
 pub(crate) use connection::refuse_the_next_commit;
@@ -68,20 +72,32 @@ pub(crate) use connection::{
     disk_full, execute_cached, given_sql_error, query_cached, quote_ident, read_copy, sql_error, unheard_warnings,
 };
 pub(crate) use constraint::named as name_constraint;
+#[cfg(feature = "sql")]
+pub(crate) use deferred::{broken as breaks_a_foreign_key, defer as defer_foreign_keys};
 pub(crate) use drafts::Drafts;
 #[cfg(feature = "replication")]
 pub(crate) use file::Switch;
 pub(crate) use file::{Begun, File, Mark, a_copy_takes_no_transaction, in_a_transaction, refuse_when_rolled_back};
 pub(crate) use given::given;
+#[cfg(feature = "sql")]
+pub(crate) use given::given_telling;
 pub(crate) use inserted::watching as watching_inserts;
 #[cfg(test)]
 pub(crate) use memory::used as memory_used;
 pub(crate) use migrate::Migration;
+#[cfg(feature = "sql")]
+pub(crate) use migrate::{
+    Migrating, apply as migrate_within, check_foreign_keys, compare as compare_migrations, run_whole,
+};
+#[cfg(feature = "sql")]
+pub(crate) use moment::copy_one;
 pub(crate) use moment::{Gate, Source, copy_at_one_moment};
 pub(crate) use mutex::{give as give_mutexes, given as mutexes_given};
 pub(crate) use pages::{Chunk, Pages, Snapshot};
 pub(crate) use prefix::{TextBytes, prefix_end};
 pub(crate) use readers::Readers;
+#[cfg(feature = "sql")]
+pub(crate) use scratch::{migrated, rehearsing, rehearsing_beside};
 pub(crate) use settle::{Left, Settle, Settlers};
 
 /// The writer inside a transaction: a grouped write's savepoint, or a
@@ -119,7 +135,7 @@ impl<'a> Tx<'a> {
     /// commit is in the file, and also once a commit whose outcome is
     /// unknown, told that: what the call placed beside the file may be named
     /// by a row that committed after all. A rollback runs nothing.
-    #[cfg(all(feature = "blobs", feature = "sql"))]
+    #[cfg(feature = "sql")]
     pub(crate) fn after_commit_or_unknown(&self, hook: Hook) {
         self.committed.push_told(hook);
     }
@@ -155,7 +171,7 @@ impl Committed {
         }));
     }
 
-    #[cfg(any(feature = "channels", feature = "records", feature = "blobs"))]
+    #[cfg(any(feature = "channels", feature = "records", feature = "blobs", feature = "sql"))]
     fn push_told(&self, hook: Hook) {
         self.0.borrow_mut().push(hook);
     }

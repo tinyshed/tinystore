@@ -42,12 +42,12 @@ pub(super) fn keep(path: &Path, copy: &Path, busy_timeout: Duration) -> Result<(
 
 /// Writes every page of `copy` over the file at `path`, in one transaction
 /// of the file's, then removes the copy: the file is again what it was
-/// before its drafts, the steps they applied and what was written since gone.
+/// as the copy was made, the steps applied and what was written since gone.
 pub(super) fn take_back(path: &Path, copy: &Path, busy_timeout: Duration) -> Result<()> {
     let what = || format!("take {} back to {}", path.display(), copy.display());
     if !copy.is_file() {
         return Err(Error::invalid(format!(
-            "{}: the copy of the database from before its drafts is gone, so nothing takes them back",
+            "{}: the copy of the database from before is gone, so nothing takes it back",
             copy.display()
         )));
     }

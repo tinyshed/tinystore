@@ -30,10 +30,19 @@ pub(crate) fn kept(connection: &Connection, who: &str) -> Result<()> {
     Err(sql_error(format!("{who}: a foreign key it deferred to its commit"), failure))
 }
 
+/// Has the open transaction on `connection` check its foreign keys as it
+/// commits rather than at each statement; SQLite goes back to each one's own
+/// way once it ends.
+#[cfg(feature = "sql")]
+pub(crate) fn defer(connection: &Connection) -> Result<()> {
+    super::connection::execute(connection, super::given::own!("pragma defer_foreign_keys = on"))
+        .map_err(|error| sql_error("defer its foreign keys", error))
+}
+
 /// Whether SQLite counts broken any foreign key that the open transaction on
 /// `connection` defers, in the whole of it. A build that does not know the
 /// question answers an error, and the commit finds the key, as it did before.
-fn broken(connection: &Connection) -> bool {
+pub(crate) fn broken(connection: &Connection) -> bool {
     let (mut current, mut highest): (c_int, c_int) = (0, 0);
     // SAFETY: the handle is `connection`'s, open while it is borrowed here,
     // and run on by this thread alone, since `Connection` is not `Sync`: no

@@ -14,7 +14,7 @@ use super::given::own;
 use crate::cancel::{self, Given};
 #[cfg(feature = "replication")]
 use crate::sync::lock;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
 /// How often a reader that comes back goes to the read that has waited
 /// longest, rather than to the first thread that asks. A thread already
@@ -245,7 +245,7 @@ impl Readers {
             }
             if pool.closed {
                 pool.leave(ticket);
-                return Err(Error::closed(format!("{}: a read", self.path.display())));
+                return Err(reasons::STORE_CLOSED.error(format!("{}: a read", self.path.display())));
             }
             if let Some(idle) = pool.idle.pop() {
                 pool.leave(ticket);
@@ -290,7 +290,7 @@ impl Readers {
     fn take_idle(&self) -> Result<Connection> {
         let mut pool = self.lock();
         if pool.closed {
-            return Err(Error::closed(format!("{}: a read", self.path.display())));
+            return Err(reasons::STORE_CLOSED.error(format!("{}: a read", self.path.display())));
         }
         if pool.waiting.is_empty()
             && pool.paused == 0

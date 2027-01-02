@@ -4,8 +4,9 @@ use rusqlite::{Connection, params};
 
 use super::Tx;
 use super::connection::{given_sql_error, sql_error};
+use super::drafts::Drafts;
 use super::given::given;
-use crate::{Error, Result};
+use crate::{Error, Result, reasons};
 
 /// One step of a schema's history: applied once, in order, and never edited
 /// or renamed after it shipped. Until `v0.1.0` an engine keeps one step and
@@ -31,11 +32,20 @@ const CREATE_HISTORY: &str = "create table if not exists _tinystore_migrations (
     sql text not null,
     primary key (history, version)
 ) strict, without rowid";
-const SELECT_APPLIED: &str = "select version, name, sql from _tinystore_migrations where history = ?1 order by version";
+const SELECT_APPLIED: &str = "select m.version, m.name, m.sql, exists (select 1 from _tinystore_migrations a
+        where a.history = ?1 || ': additive' and a.version = m.version)
+    from _tinystore_migrations m where m.history = ?1 order by m.version";
 const INSERT_APPLIED: &str = "insert into _tinystore_migrations (history, version, name, sql) values (?1, ?2, ?3, ?4)";
+/// Notes beside a step that it was found to be additive, as it says: a
+/// history of its own, which every release before reads past, so that each of
+/// them still refuses a file that applied a step it lacks.
+const INSERT_ADDITIVE: &str =
+    "insert into _tinystore_migrations (history, version, name, sql) values (?1 || ': additive', ?2, ?3, '')";
 const RENAME_APPLIED: &str = "update _tinystore_migrations set name = ?3 where history = ?1 and version = ?2";
 const FOREIGN_KEY_CHECK: &str = "pragma foreign_key_check";
 const HISTORY_KEPT: &str = "select count(*) from sqlite_schema where name = '_tinystore_migrations'";
+
+const ANY_MADE: &str = "select exists (select 1 from sqlite_schema where name not glob '_tinystore_*')";
 
 /// How a step that has not shipped is named: `0007_messages.draft.sql`, which
 /// ships as `0007_messages.sql`.
@@ -50,14 +60,51 @@ fn shipped_name(draft: &str) -> Option<String> {
     draft.strip_suffix(DRAFT).map(|stem| format!("{stem}.sql"))
 }
 
-/// Where a file's applied steps stand beside the program's: how many it
-/// applied, those it applied as drafts that the program has shipped since,
-/// and whether one it applied is a draft still.
+/// Where a file's applied steps stand beside the program's.
 #[derive(Debug, Default)]
 pub(crate) struct Compared {
+    /// How many of the program's the file applied.
     pub(crate) applied: usize,
+    /// Those it applied as drafts that the program has shipped since.
     pub(crate) shipped: Vec<(u32, String)>,
+    /// Whether one it applied is a draft still.
     pub(crate) drafts_applied: bool,
+    /// Those a newer program applied after the program's last, each of them
+    /// additive: the program reads and writes the file as if they were not.
+    pub(crate) beyond: Vec<String>,
+}
+
+/// Runs a step's statements inside the transaction that applies it, and says
+/// whether the step is marked additive and is.
+pub(crate) type RunStep<'r> = &'r dyn Fn(&Tx<'_>, &Migration) -> Result<bool>;
+
+/// Runs a step as its text stands, as every engine's own runs.
+pub(crate) fn run_whole(tx: &Tx<'_>, step: &Migration) -> Result<bool> {
+    given(&step.sql, || tx.execute_batch(&step.sql).map_err(|error| given_sql_error("its statements", error)))?;
+    Ok(false)
+}
+
+/// How the steps of a database's history are applied, beyond their order.
+#[derive(Clone, Copy)]
+pub(crate) struct Migrating<'m> {
+    pub(crate) drafts: Option<&'m Drafts>,
+    /// Keeps a copy of the file as it stands, its writer held, before the
+    /// step of this number, the first that shipped and it lacks.
+    pub(crate) keep_a_copy: Option<&'m dyn Fn(u32) -> Result<()>>,
+    pub(crate) run: RunStep<'m>,
+}
+
+impl Default for Migrating<'_> {
+    fn default() -> Self {
+        Migrating { drafts: None, keep_a_copy: None, run: &run_whole }
+    }
+}
+
+impl Migrating<'_> {
+    /// The command that takes an edited draft back, which a refusal names.
+    pub(super) fn redo_command(&self) -> Option<&str> {
+        self.drafts.map(|drafts| drafts.command.as_str())
+    }
 }
 
 /// Applies the steps of `history` the file has not seen, after checking that
@@ -69,7 +116,7 @@ pub(crate) fn apply(tx: &Tx<'_>, history: &str, migrations: &[Migration]) -> Res
     tx.execute_batch(CREATE_HISTORY).map_err(|error| sql_error("its migration history", error))?;
     let applied = applied(tx, history)?;
     let compared = check_applied(history, migrations, &applied, None)?;
-    apply_steps(tx, history, &migrations[compared.applied..])
+    apply_steps(tx, history, &migrations[compared.applied..], &run_whole)
 }
 
 /// Where the file's steps of `history` stand beside `migrations`, read on
@@ -95,17 +142,19 @@ pub(crate) fn ship(tx: &Tx<'_>, history: &str, shipped: &[(u32, String)]) -> Res
 }
 
 /// Applies `steps`, the next of `history` the file has not seen.
-pub(crate) fn apply_steps(tx: &Tx<'_>, history: &str, steps: &[Migration]) -> Result<()> {
+pub(crate) fn apply_steps(tx: &Tx<'_>, history: &str, steps: &[Migration], run: RunStep<'_>) -> Result<()> {
     tx.execute_batch(CREATE_HISTORY).map_err(|error| sql_error("its migration history", error))?;
     for migration in steps {
         let what = || format!("{history}: {}", migration.name);
-        given(&migration.sql, || {
-            tx.execute_batch(&migration.sql).map_err(|error| given_sql_error("its statements", error))
-        })
-        .map_err(|error| error.within(what()))?;
+        let additive = run(tx, migration).map_err(|error| error.within(what()))?;
         tx.prepare_cached(INSERT_APPLIED)
             .and_then(|mut insert| insert.execute(params![history, migration.version, migration.name, migration.sql]))
             .map_err(|error| sql_error(what(), error))?;
+        if additive {
+            tx.prepare_cached(INSERT_ADDITIVE)
+                .and_then(|mut insert| insert.execute(params![history, migration.version, migration.name]))
+                .map_err(|error| sql_error(what(), error))?;
+        }
     }
     Ok(())
 }
@@ -119,21 +168,25 @@ pub(crate) enum Behind {
     Missing(String),
 }
 
-/// Checks that the file applied these steps of `history` and no other, and
-/// says what it lacks, if anything: on a copy the steps are its home's to
-/// run and arrive as its pages, and beside a store's holder they are the
-/// holder's.
-pub(crate) fn behind(
-    connection: &Connection,
-    history: &str,
-    migrations: &[Migration],
-    redo: Option<&str>,
-) -> Result<Option<Behind>> {
-    let compared = compare(connection, history, migrations, redo)?;
-    if let Some((_, name)) = compared.shipped.into_iter().next() {
-        return Ok(Some(Behind::Shipped(name)));
+impl Compared {
+    /// What the file lacks of `migrations`, if anything: on a copy the steps
+    /// are its home's to run and arrive as its pages, and beside a store's
+    /// holder they are the holder's.
+    pub(crate) fn behind(&self, migrations: &[Migration]) -> Option<Behind> {
+        if let Some((_, name)) = self.shipped.first() {
+            return Some(Behind::Shipped(name.clone()));
+        }
+        migrations.get(self.applied).map(|missing| Behind::Missing(missing.name.to_string()))
     }
-    Ok(migrations.get(compared.applied).map(|missing| Behind::Missing(missing.name.to_string())))
+}
+
+/// Whether the file holds nothing a program made: no step of `history`, and
+/// no table of its own.
+pub(crate) fn is_empty(connection: &Connection, history: &str) -> Result<bool> {
+    let made: bool = connection
+        .query_row(ANY_MADE, [], |row| row.get(0))
+        .map_err(|error| sql_error(format!("{history}: its tables"), error))?;
+    Ok(!made && applied_if_kept(connection, history)?.is_empty())
 }
 
 /// Whether a step the file applied of `history` is a draft, whatever its
@@ -194,20 +247,31 @@ struct Applied {
     version: u32,
     name: String,
     sql: String,
+    /// It was marked additive, and was as it was applied.
+    additive: bool,
 }
 
 fn applied(connection: &Connection, history: &str) -> Result<Vec<Applied>> {
     let read = || -> rusqlite::Result<Vec<Applied>> {
         let mut select = connection.prepare_cached(SELECT_APPLIED)?;
-        let rows = select
-            .query_map([history], |row| Ok(Applied { version: row.get(0)?, name: row.get(1)?, sql: row.get(2)? }))?;
+        let rows = select.query_map([history], |row| {
+            Ok(Applied { version: row.get(0)?, name: row.get(1)?, sql: row.get(2)?, additive: row.get(3)? })
+        })?;
         rows.collect()
     };
     read().map_err(|error| sql_error(format!("{history}: its applied migrations"), error))
 }
 
 fn check_applied(history: &str, migrations: &[Migration], applied: &[Applied], redo: Option<&str>) -> Result<Compared> {
-    let mut compared = Compared { applied: applied.len(), ..Compared::default() };
+    let beyond = applied.get(migrations.len()..).unwrap_or_default();
+    // the first that is not additive is why the file is refused, whatever came before it
+    let breaks = beyond.iter().position(|step| !step.additive || is_draft(&step.name));
+    let (applied, beyond) = match breaks {
+        None => (&applied[..applied.len() - beyond.len()], beyond),
+        Some(_) => (applied, &beyond[..0]),
+    };
+    let beyond = beyond.iter().map(|step| step.name.clone()).collect();
+    let mut compared = Compared { applied: applied.len(), beyond, ..Compared::default() };
     for (index, step) in applied.iter().enumerate() {
         let shipped_as = shipped_name(&step.name);
         let shipped = migrations.get(index).is_some_and(|migration| shipped_as.as_deref() == Some(&*migration.name));
@@ -218,26 +282,28 @@ fn check_applied(history: &str, migrations: &[Migration], applied: &[Applied], r
         });
         // a draft edited, renamed or dropped is taken back, whatever changed
         if let Some(redo) = redo.filter(|_| !same && is_draft(&step.name)) {
-            return Err(Error::invalid(format!(
+            return Err(reasons::SQL_EDITED_DRAFT.error(format!(
                 "{history}: the draft {} changed after it was applied: `{redo}` takes the database back to \
                  its copy from before its drafts and applies them again, losing what was written since",
                 step.name
             )));
         }
         let Some(migration) = migrations.get(index) else {
-            return Err(Error::invalid(format!(
+            let breaks = &applied[index + breaks.unwrap_or_default()];
+            return Err(reasons::SQL_NEWER_DATABASE.error(format!(
                 "{history}: the file applied {}, which this program does not have: a newer program migrated it",
-                step.name
+                breaks.name
             )));
         };
         if migration.version != step.version || (migration.name != step.name.as_str() && !shipped) {
-            return Err(Error::invalid(format!(
+            return Err(reasons::SQL_MOVED_MIGRATION.error(format!(
                 "{history}: the file applied {} as step {}, where this program has {}: a shipped migration was renamed or one was put before it",
                 step.name, step.version, migration.name
             )));
         }
         if !same_statements(&migration.sql, &step.sql) {
-            return Err(changed(history, &step.name, index + 1 == applied.len()));
+            let changed = format!("{history}: {} changed after it was applied", step.name);
+            return Err(reasons::SQL_EDITED_MIGRATION.error(changed));
         }
         if shipped {
             compared.shipped.push((step.version, migration.name.to_string()));
@@ -245,20 +311,6 @@ fn check_applied(history: &str, migrations: &[Migration], applied: &[Applied], r
         compared.drafts_applied |= is_draft(&step.name) && !shipped;
     }
     Ok(compared)
-}
-
-/// Why a step the file applied, its text since changed, refuses the file:
-/// one that shipped never changes, and the newest says how to write a step
-/// that has not.
-fn changed(history: &str, name: &str, newest: bool) -> Error {
-    match newest && !is_draft(name) {
-        true => Error::invalid(format!(
-            "{history}: {name} changed after it was applied: one that shipped never changes, so write the change \
-             as the next migration; one still being written is named NNNN_name.draft.sql before it is first \
-             applied, and the database is copied before it, for an edited draft to be applied again"
-        )),
-        false => Error::invalid(format!("{history}: {name} changed after it was applied")),
-    }
 }
 
 /// Whether two texts of a step say the same, whatever their lines end with:

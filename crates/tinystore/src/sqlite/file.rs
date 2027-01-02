@@ -16,14 +16,16 @@ use super::connection::{self, Role, execute, sql_error};
 use super::deferred;
 use super::given::own;
 use super::group::{BEGIN, Done, Group, ROLLBACK, Work};
-use super::migrate::{self, Migration};
+use super::migrate::{self, Migrating, Migration};
 use super::readers::Readers;
-use super::{Committed, Config, Drafts, Left, Settle, Settlers, Tx, drafts, vacuum};
+use super::{Committed, Config, Left, Settle, Settlers, Tx, drafts, vacuum};
 use crate::probe::FileProbe;
 use crate::sync::lock;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, reasons};
 
 pub(super) const TRUNCATE: &str = super::given::own!("pragma wal_checkpoint(truncate)");
+#[cfg(feature = "sql")]
+const DATA_VERSION: &str = own!("pragma data_version");
 const FOREIGN_KEYS_OFF: &str = own!("pragma foreign_keys = off");
 const FOREIGN_KEYS_ON: &str = own!("pragma foreign_keys = on");
 /// What a commit frees is written over with zeros, its pages freed whole
@@ -79,6 +81,12 @@ pub(crate) struct File {
     /// The files its readers read beside each other, by address, which their
     /// owner keeps open for as long as this one.
     joins: Vec<usize>,
+    /// Whether it was said that a newer program's additive steps are applied.
+    beyond_said: AtomicBool,
+    /// What its bytes are read through where it is copied as one file: last,
+    /// so that it closes after every connection above.
+    #[cfg(feature = "sql")]
+    descriptor: super::whole::Descriptor,
 }
 
 /// What a node holds of an engine's file to change its mode as the file's
@@ -142,6 +150,13 @@ impl File {
         self.copy.load(Ordering::SeqCst)
     }
 
+    /// Whether an engine's background work has a file to work on here: a
+    /// copy's is its home's, and a fork dropped while its handles are held
+    /// has none.
+    pub(crate) fn takes_upkeep(&self) -> bool {
+        !self.is_copy() && !self.closed.load(Ordering::SeqCst)
+    }
+
     /// How far its commits go, as its engine opened it.
     #[cfg(feature = "blobs")]
     pub(crate) fn durability(&self) -> super::Durability {
@@ -193,6 +208,9 @@ impl File {
             vacuum_failed: AtomicBool::new(false),
             unneeded: Mutex::default(),
             joins: Vec::new(),
+            beyond_said: AtomicBool::new(false),
+            #[cfg(feature = "sql")]
+            descriptor: super::whole::Descriptor::default(),
         })
     }
 
@@ -228,6 +246,9 @@ impl File {
             vacuum_failed: AtomicBool::new(false),
             unneeded: Mutex::default(),
             joins: files.iter().map(|(_, file)| file.address()).collect(),
+            beyond_said: AtomicBool::new(false),
+            #[cfg(feature = "sql")]
+            descriptor: super::whole::Descriptor::default(),
         })
     }
 
@@ -404,6 +425,7 @@ impl File {
         open.finished = true;
         let handed = self.commit(connection, waited);
         committed.ended(&handed);
+        self.settlers.ended(&handed);
         handed.map(|()| value).map_err(E::from)
     }
 
@@ -437,7 +459,8 @@ impl File {
             if !connection.is_autocommit() {
                 let _ = execute(connection, ROLLBACK);
             }
-            Error::new(ErrorKind::OutcomeUnknown, format!("{}: a transaction's commit", self.describe()))
+            reasons::STORE_OUTCOME_UNKNOWN
+                .error(format!("{}: a transaction's commit", self.describe()))
                 .with_source(error)
         })?;
         match &capture {
@@ -627,13 +650,42 @@ impl File {
         vacuumed.map_err(|error| error.within(self.describe()))
     }
 
+    /// A number that is another once a connection other than the one that
+    /// reads it committed to the file: the writer's, so that the store's own
+    /// commits leave it as it was, or, for a file another program writes,
+    /// that of `reader`, opened at the first look and kept by the caller. A
+    /// node's copy has none, since its home's commits are told as they come.
+    #[cfg(feature = "sql")]
+    pub(crate) fn data_version(&self, reader: &mut Option<Connection>) -> Result<Option<i64>> {
+        self.refuse_when_closed("a look for commits beside the store")?;
+        let read = |connection: &Connection| {
+            let version = connection.prepare_cached(DATA_VERSION).and_then(|mut read| read.query_row([], |r| r.get(0)));
+            version.map(Some).map_err(|error| sql_error(format!("{}: its version", self.describe()), error))
+        };
+        if self.config.beside {
+            if reader.is_none() {
+                *reader = Some(connection::open(&self.path, &self.config, Role::Reader)?);
+            }
+            return reader.as_ref().map_or(Ok(None), read);
+        }
+        if self.is_copy() {
+            return Ok(None);
+        }
+        read(&self.take_writer())
+    }
+
     /// The file as a snapshot copies it at the store's moment: its writer,
     /// which the moment holds, unless the file is a copy, which its home
     /// writes.
     pub(crate) fn source(&self) -> Result<super::Source> {
         self.refuse_when_closed("a snapshot")?;
         let writer = (!self.is_copy()).then(|| Arc::clone(&self.writer));
-        Ok(super::Source { path: self.path.clone(), writer })
+        Ok(super::Source {
+            path: self.path.clone(),
+            writer,
+            #[cfg(feature = "sql")]
+            descriptor: Some(self.descriptor.clone()),
+        })
     }
 
     /// The writer, once the store's gate lets this thread take it.
@@ -659,10 +711,23 @@ impl File {
     /// answers, and no writer is taken, so that a file which takes no writes,
     /// as an old home's, still opens.
     fn migrated(&self, history: &str, migrations: &[Migration], redo: Option<&str>) -> Result<bool> {
-        match self.read(|connection| migrate::behind(connection, history, migrations, redo)) {
-            Ok(behind) => Ok(behind.is_none()),
-            Err(error) => Err(error.within(self.describe())),
+        let compared = self.read(|connection| migrate::compare(connection, history, migrations, redo));
+        let compared = compared.map_err(|error| error.within(self.describe()))?;
+        self.say_what_lies_beyond(history, &compared.beyond);
+        Ok(compared.behind(migrations).is_none())
+    }
+
+    /// Says once for the file that a newer program migrated it, each step of
+    /// `beyond` additive, and that this one reads and writes it all the same.
+    fn say_what_lies_beyond(&self, history: &str, beyond: &[String]) {
+        if beyond.is_empty() || self.beyond_said.swap(true, Ordering::Relaxed) {
+            return;
         }
+        let (file, steps) = (self.describe(), beyond.join(", "));
+        tracing::warn!(
+            target: "tinystore",
+            "{file}: {history}: the file applied {steps}, which this program does not have: additive, so it opens"
+        );
     }
 
     /// The migrations of a file read without its writer are its writer's: a
@@ -677,7 +742,13 @@ impl File {
     /// the home's to run. Beside its holder, a file a release before wrote
     /// lacks this one's steps until the holder opens its engine.
     fn check_its_writer_migrated(&self, history: &str, migrations: &[Migration]) -> Result<()> {
-        let behind = || self.read(|connection| migrate::behind(connection, history, migrations, None));
+        let behind = || {
+            self.read(|connection| {
+                let compared = migrate::compare(connection, history, migrations, None)?;
+                self.say_what_lies_beyond(history, &compared.beyond);
+                Ok(compared.behind(migrations))
+            })
+        };
         let mut found = behind();
         if let (Ok(Some(_)), Some(catch_up)) = (&found, &self.config.catch_up)
             && (catch_up.0)().is_ok()
@@ -712,6 +783,9 @@ impl File {
     /// table asks: with them on, rebuilding a parent table deletes its
     /// children through `on delete cascade`, and nothing says so.
     ///
+    /// Before the first step that shipped, `how.keep_a_copy` keeps the file
+    /// as it is, for a program of the version before to go back to.
+    ///
     /// The newest may be drafts, named `….draft.sql`: the steps that
     /// shipped commit first, and the drafts after them once the file is
     /// copied to `drafts.copy`, unless one is applied already and the copy
@@ -720,27 +794,24 @@ impl File {
     /// to the copy, and its drafts applied again. A draft that shipped under
     /// its name without `.draft` has the copy removed.
     ///
-    /// A file a node logs or copies takes no draft: taking it back would
-    /// write past the log, and its copies could not follow.
-    pub(crate) fn migrate_checked(
-        &self,
-        history: &str,
-        migrations: &[Migration],
-        drafts: Option<&Drafts>,
-    ) -> Result<()> {
+    /// A file a node logs or copies takes no draft and keeps no copy: taking
+    /// it back would write past the log, and its copies could not follow.
+    pub(crate) fn migrate_checked(&self, history: &str, migrations: &[Migration], how: &Migrating<'_>) -> Result<()> {
         self.refuse_when_closed("a migration")?;
         self.refuse_inside_a_transaction("a migration", "would wait for the writer the transaction holds")?;
         self.refuse_while_polled("a migration")?;
         let drafted = migrations.iter().any(|migration| migrate::is_draft(&migration.name));
-        if drafted && (self.is_copy() || logged(&self.capture).is_some()) {
-            let refused = format!("{history}: a draft in a file a node keeps, whose copies would not follow it back");
-            return Err(Error::invalid(refused).within(self.describe()));
+        if drafted {
+            self.refuse_on_a_node(&format!("{history}: a draft"))?;
+        }
+        if how.keep_a_copy.is_some() {
+            self.refuse_on_a_node(&format!("{history}: a copy from before each migration"))?;
         }
         if self.is_copy() {
             return self.check_its_writer_migrated(history, migrations);
         }
-        let redo = drafts.is_some_and(|drafts| drafts.redo);
-        if !redo && self.migrated(history, migrations, drafts.map(|drafts| drafts.command.as_str()))? {
+        let redo = how.drafts.is_some_and(|drafts| drafts.redo);
+        if !redo && self.migrated(history, migrations, how.redo_command())? {
             return Ok(());
         }
         let waiting = self.wait_for_the_writer("a migration")?;
@@ -749,7 +820,7 @@ impl File {
         let what = || format!("{}: {history}: foreign keys", self.describe());
         // foreign_keys cannot change inside a transaction, so it changes around one.
         execute(&connection, FOREIGN_KEYS_OFF).map_err(|error| sql_error(what(), error))?;
-        let applied = own_work(|| self.apply_on(&connection, history, migrations, drafts));
+        let applied = own_work(|| self.apply_on(&connection, history, migrations, how));
         let restored = execute(&connection, FOREIGN_KEYS_ON).map_err(|error| sql_error(what(), error));
         applied.map_err(|error| error.within(self.describe())).and(restored)
     }
@@ -761,9 +832,9 @@ impl File {
         connection: &Connection,
         history: &str,
         migrations: &[Migration],
-        drafts: Option<&Drafts>,
+        how: &Migrating<'_>,
     ) -> Result<()> {
-        let busy = self.config.busy_timeout;
+        let (busy, drafts) = (self.config.busy_timeout, how.drafts);
         // a list the open would refuse takes nothing back first
         migrate::check_order(history, migrations)?;
         if let Some(drafts) = drafts.filter(|drafts| drafts.redo)
@@ -771,15 +842,21 @@ impl File {
         {
             drafts::take_back(&self.path, &drafts.copy, busy)?;
         }
-        let compared = migrate::compare(connection, history, migrations, drafts.map(|drafts| drafts.command.as_str()))?;
+        let compared = migrate::compare(connection, history, migrations, how.redo_command())?;
         // without a copy to keep, a draft is a step as any other
         let first_draft =
             drafts.and_then(|_| migrations.iter().position(|migration| migrate::is_draft(&migration.name)));
         let drafts_from = first_draft.unwrap_or(migrations.len()).max(compared.applied);
+        if let Some(keep) = how.keep_a_copy
+            && compared.applied < drafts_from
+            && !migrate::is_empty(connection, history)?
+        {
+            keep(migrations[compared.applied].version)?;
+        }
         if compared.applied < drafts_from || !compared.shipped.is_empty() {
             self.transaction_on(connection, None, |tx| {
                 migrate::ship(tx, history, &compared.shipped)?;
-                migrate::apply_steps(tx, history, &migrations[compared.applied..drafts_from])?;
+                migrate::apply_steps(tx, history, &migrations[compared.applied..drafts_from], how.run)?;
                 migrate::check_foreign_keys(tx, history)
             })?;
         }
@@ -788,7 +865,14 @@ impl File {
                 if !compared.drafts_applied {
                     drafts::keep(&self.path, &drafts.copy, busy)?;
                 }
-                self.apply_drafts(connection, history, new, drafts)
+                self.apply_drafts(connection, history, new, how)?;
+                let names: Vec<&str> = new.iter().map(|migration| &*migration.name).collect();
+                let (file, names, copy) = (self.describe(), names.join(", "), drafts.copy.display());
+                tracing::warn!(
+                    target: "tinystore",
+                    "{file}: applied the drafts {names}; the file before them is {copy}"
+                );
+                Ok(())
             }
             // no draft is applied and none comes: a copy left from before is no one's
             (Some(drafts), _) if !compared.drafts_applied => drafts::remove(&drafts.copy),
@@ -796,17 +880,44 @@ impl File {
         }
     }
 
-    /// Applies `new`, the drafts the file lacks, in a transaction of their
-    /// own, and says so once, since a draft is no file's to keep for good.
-    fn apply_drafts(&self, connection: &Connection, history: &str, new: &[Migration], drafts: &Drafts) -> Result<()> {
+    /// Applies `new`, the drafts the file lacks, in a transaction of their own.
+    fn apply_drafts(
+        &self,
+        connection: &Connection,
+        history: &str,
+        new: &[Migration],
+        how: &Migrating<'_>,
+    ) -> Result<()> {
         self.transaction_on(connection, None, |tx| {
-            migrate::apply_steps(tx, history, new)?;
+            migrate::apply_steps(tx, history, new, how.run)?;
             migrate::check_foreign_keys(tx, history)
-        })?;
-        let names: Vec<&str> = new.iter().map(|migration| &*migration.name).collect();
-        let (file, copy) = (self.describe(), drafts.copy.display());
-        tracing::warn!(target: "tinystore", "{file}: applied the drafts {}; the file before them is {copy}", names.join(", "));
-        Ok(())
+        })
+    }
+
+    /// Refuses `what` in a file a node logs or copies, which goes back to no
+    /// earlier copy: that would write past the log, and its copies could not
+    /// follow.
+    fn refuse_on_a_node(&self, what: &str) -> Result<()> {
+        if !self.is_copy() && logged(&self.capture).is_none() {
+            return Ok(());
+        }
+        let refused = format!("{what} in a file a node keeps, whose copies would not follow it back");
+        Err(reasons::SQL_WAY_BACK_ON_NODE.error(refused).within(self.describe()))
+    }
+
+    /// Takes the file back to `copy`, one kept of it before, its writer held
+    /// meanwhile; the copy goes.
+    #[cfg(feature = "sql")]
+    pub(crate) fn take_back(&self, copy: &Path) -> Result<()> {
+        self.refuse_when_closed("a way back")?;
+        self.refuse_inside_a_transaction("a way back", "would wait for the writer the transaction holds")?;
+        self.refuse_while_polled("a way back")?;
+        self.refuse_on_a_node("a way back")?;
+        let waiting = self.wait_for_the_writer("a way back")?;
+        let _writing = self.take_writer();
+        drop(waiting);
+        own_work(|| drafts::take_back(&self.path, copy, self.config.busy_timeout))
+            .map_err(|error| error.within(self.describe()))
     }
 
     /// Closes the readers left unused for too long; the store runs it now and
@@ -876,9 +987,24 @@ impl File {
             .map_err(|error| sql_error(format!("{}: its last checkpoint", self.describe()), error))
     }
 
+    /// Closes the file and every connection of it, a read under way waited
+    /// for up to `at_most`: says whether none is left, so that Windows lets
+    /// the file be removed.
+    #[cfg(feature = "sql")]
+    pub(crate) fn close_to_remove(&self, at_most: Duration) -> Result<bool> {
+        let closed = self.close();
+        *lock(&self.writer) = no_writer(&self.describe())?;
+        let deadline = Instant::now() + at_most;
+        while self.readers.open() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.descriptor.close();
+        closed.map(|()| self.readers.open() == 0)
+    }
+
     fn refuse_when_closed(&self, what: &str) -> Result<()> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err(Error::closed(format!("{}: {what}", self.describe())));
+            return Err(reasons::STORE_CLOSED.error(format!("{}: {what}", self.describe())));
         }
         Ok(())
     }
@@ -894,14 +1020,10 @@ impl File {
         let (thread, file) = (thread::current().id(), self.address());
         let mut waits = Waits::lock();
         if waits.closes_a_ring(thread, file) {
-            return Err(Error::new(
-                ErrorKind::Unavailable,
-                format!(
-                    "{}: {what} from inside a transaction would wait for the writer of a transaction that waits \
-                     for this one: roll this one back, and run it again",
-                    self.describe()
-                ),
-            ));
+            return Err(reasons::TX_DEADLOCK.error(format!(
+                "{}: {what} from inside a transaction would wait for the writer of a transaction that waits for this one",
+                self.describe()
+            )));
         }
         waits.waiting.push((thread, file));
         Ok(Waiting(Some((thread, file))))
@@ -928,10 +1050,8 @@ impl File {
         if !self.held_here() {
             return Ok(());
         }
-        Err(Error::invalid(format!(
-            "{}: {what} from inside a transaction of the file {why}: make it through the transaction",
-            self.describe()
-        )))
+        Err(reasons::TX_BYPASSED
+            .error(format!("{}: {what} from inside a transaction of the file {why}", self.describe())))
     }
 
     fn address(&self) -> usize {
@@ -1075,6 +1195,7 @@ impl Begun<'_> {
         self.committed = true;
         let handed = self.file.commit(&self.connection, self.waited);
         self.hooks.ended(&handed);
+        self.file.settlers.ended(&handed);
         let file = self.file;
         drop(self);
         file.checkpoints.run_due();

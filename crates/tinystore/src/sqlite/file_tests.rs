@@ -1298,3 +1298,59 @@ fn a_blocking_write_a_close_took_while_its_caller_led_fails_closed() {
     assert_eq!(answer.unwrap_err().kind(), ErrorKind::Closed);
     closer.join().unwrap().unwrap();
 }
+
+/// How often SQLite compiled `text` again while it was run from the
+/// connection's cache with each of `bound` in turn.
+fn compiled_again(config: Config, text: &str, bound: &[[i64; 3]]) -> i32 {
+    let (_dir, file) = open(config);
+    file.transaction(|tx| {
+        tx.execute_batch(
+            "create table due (queue integer, next integer, id integer, grp integer, primary key (queue, next, id))
+                without rowid;
+             create index parked on due (queue, grp, next) where next >= 1000",
+        )
+        .map_err(|error| sql_error("due", error))
+    })
+    .unwrap();
+    file.read(|connection| {
+        let mut again = 0;
+        for values in bound {
+            let mut select = connection.prepare_cached(text).map_err(|error| sql_error("due", error))?;
+            let found = select.query_map(*values, |row| row.get::<_, i64>(0)).map(Iterator::count);
+            found.map_err(|error| sql_error("due", error))?;
+            again += select.reset_status(rusqlite::StatementStatus::RePrepare);
+        }
+        Ok(again)
+    })
+    .unwrap()
+}
+
+/// A claim of a job took a third longer for it: the first queue is number 1.
+#[test]
+fn an_engines_statement_is_compiled_once_whatever_is_bound_to_it() {
+    let claim = "select id from due where queue = ?1 and next <= ?2 order by next, id limit cast(?3 as integer)";
+    let bound = [[1, 9, 1], [1, 9, 64], [1, 7, 1], [0, 9, 0], [2, 9, 1], [1, 9, 1]];
+    assert_eq!(compiled_again(Config::default(), claim, &bound), 0);
+    let by_values = Config { plans_by_values: true, ..Config::default() };
+    assert!(compiled_again(by_values, claim, &bound) > 0, "SQLite no longer does so: plans_by_values can go");
+}
+
+#[test]
+fn a_programs_like_finds_an_index_by_the_value_bound_to_it() {
+    let (_dir, file) = open(Config { plans_by_values: true, ..Config::default() });
+    file.transaction(|tx| {
+        tx.execute_batch(
+            "create table users (id integer primary key, name text collate nocase);
+            create index users_name on users (name)",
+        )
+        .map_err(|error| sql_error("users", error))
+    })
+    .unwrap();
+    let plan: String = file
+        .read(|connection| {
+            let text = "explain query plan select id from users where name like ?1";
+            connection.query_row(text, ["ann%"], |row| row.get(3)).map_err(|error| sql_error("a plan", error))
+        })
+        .unwrap();
+    assert!(plan.contains("users_name (name>"), "{plan}");
+}

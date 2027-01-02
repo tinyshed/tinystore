@@ -6,7 +6,7 @@
 //! and the change says nothing. The writer's update hook says it. It is set
 //! once, as the writer opens, and looks at a row only while a statement asks.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use rusqlite::Connection;
 use rusqlite::hooks::Action;
@@ -14,8 +14,6 @@ use rusqlite::hooks::Action;
 thread_local! {
     /// The rowid the statement this thread runs is asked about.
     static ASKED: Cell<Option<i64>> = const { Cell::new(None) };
-    /// The table the statement fills beside its own: a row's past version.
-    static BESIDE: RefCell<Option<String>> = const { RefCell::new(None) };
     static AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -30,15 +28,15 @@ pub(super) fn hook(writer: &mut Connection) -> rusqlite::Result<()> {
 
 /// Whether a row of `table` is the statement's. The store's own tables take
 /// rows only from its triggers, never from the statement: a table's index
-/// notes an updated row's key as row 1 of a table emptied at every commit.
+/// notes an updated row's key as row 1 of a table emptied at every commit,
+/// and the copy of a changed row is row 1 of a temporary one.
 fn is_the_statements(table: &str) -> bool {
-    !table.starts_with("_tinystore_") && BESIDE.with_borrow(|beside| beside.as_deref() != Some(table))
+    !table.starts_with("_tinystore_") && !table.starts_with("__tinystore_")
 }
 
-/// Runs `statement` and says whether it inserted a row of the rowid `rowid`,
-/// in a table of its own rather than in `beside`.
-pub(crate) fn watching<T>(rowid: i64, beside: Option<String>, statement: impl FnOnce() -> T) -> (T, bool) {
-    let _watch = Watch::over(rowid, beside);
+/// Runs `statement` and says whether it inserted a row of the rowid `rowid`.
+pub(crate) fn watching<T>(rowid: i64, statement: impl FnOnce() -> T) -> (T, bool) {
+    let _watch = Watch::over(rowid);
     let ran = statement();
     (ran, AGAIN.get())
 }
@@ -47,9 +45,8 @@ pub(crate) fn watching<T>(rowid: i64, beside: Option<String>, statement: impl Fn
 struct Watch;
 
 impl Watch {
-    fn over(rowid: i64, beside: Option<String>) -> Watch {
+    fn over(rowid: i64) -> Watch {
         ASKED.set(Some(rowid));
-        BESIDE.set(beside);
         AGAIN.set(false);
         Watch
     }
@@ -58,6 +55,5 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         ASKED.set(None);
-        BESIDE.set(None);
     }
 }

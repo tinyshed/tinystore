@@ -12,6 +12,10 @@
 //! | a `pragma` that sets                       | change a setting every connection opens with                |
 //! | a temporary table, view, trigger or index  | stay on the connection, a table found before the file's own |
 //!
+//! The store's own temporary triggers, which copy the rows a statement changes
+//! for a history or an undo (`sql/changes/`), write a temporary table on its
+//! behalf: what they do is allowed, and told of as nothing of the statement's.
+//!
 //! A pragma that only reads runs: one without a value, and those of [`READS`].
 //!
 //! Nor may a given statement write `sqlite_dbpage`, the file's pages as they
@@ -75,6 +79,9 @@ const NUL: &str = "a statement holds no NUL character: SQLite reads its text onl
 
 /// The virtual table of a file's pages as they lie.
 const RAW_PAGES: &str = "sqlite_dbpage";
+/// What the store's own temporary triggers and the tables they copy a
+/// statement's rows into are named with.
+const COPIES: &str = "__tinystore_";
 const AS_OWN: &str = "a statement starts with no `/* tinystore */`, which the store's own statements do";
 
 thread_local! {
@@ -82,7 +89,14 @@ thread_local! {
     static GIVEN: Cell<bool> = const { Cell::new(false) };
     /// Why the authorizer refused the given statement this thread runs.
     static REFUSED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// Who is told what the given statement this thread runs does, as SQLite
+    /// says it while it compiles it.
+    static TOLD: Cell<Option<Tell>> = const { Cell::new(None) };
 }
+
+/// What [`given_telling`] tells of a statement: an action SQLite asked the
+/// authorizer about, its table and its column.
+pub(crate) type Tell = fn(&AuthContext<'_>);
 
 /// Has `connection` refuse what a given statement may not do.
 pub(super) fn guard(connection: &mut Connection) -> rusqlite::Result<()> {
@@ -103,20 +117,59 @@ pub(crate) fn given<T>(text: &str, work: impl FnOnce() -> Result<T>) -> Result<T
     let _running = Running::enter();
     let done = work();
     match REFUSED.take() {
-        Some(why) if done.is_err() => Err(Error::invalid(why)),
+        Some(why) if done.is_err() => Err(crate::reasons::SQL_SHARED_CONNECTION.error(why)),
         _ => done,
     }
 }
 
+/// [`given`], which also tells `tell` each action SQLite asks about while it
+/// compiles `text`. It compiles a statement kept by its text again when the
+/// schema changed, as the statement steps: `work` is told of that too. A
+/// statement taken compiled from the connection's cache tells nothing.
+#[cfg(feature = "sql")]
+pub(crate) fn given_telling<T>(text: &str, tell: Tell, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    given(text, || {
+        let _telling = Telling(TOLD.replace(Some(tell)));
+        work()
+    })
+}
+
+/// This thread telling of the statement it runs, until it is dropped.
+#[cfg(feature = "sql")]
+struct Telling(Option<Tell>);
+
+#[cfg(feature = "sql")]
+impl Drop for Telling {
+    fn drop(&mut self) {
+        TOLD.set(self.0);
+    }
+}
+
 fn authorize(context: AuthContext<'_>) -> Authorization {
-    if !GIVEN.get() {
+    if !GIVEN.get() || copies_its_rows(&context) {
         return Authorization::Allow;
+    }
+    if let Some(tell) = TOLD.get() {
+        tell(&context);
     }
     let Some(why) = refused(&context) else {
         return Authorization::Allow;
     };
     REFUSED.set(Some(why));
     Authorization::Deny
+}
+
+/// Whether this is a trigger of the store's, which copies the rows a given
+/// statement changes into a temporary table: what it reads and writes is the
+/// store's doing and not the statement's.
+fn copies_its_rows(context: &AuthContext<'_>) -> bool {
+    let is_the_stores = |name: &str| name.starts_with(COPIES);
+    let copied = match &context.action {
+        AuthAction::Insert { table_name } | AuthAction::Delete { table_name } => is_the_stores(table_name),
+        AuthAction::Read { .. } | AuthAction::Select => true,
+        _ => false,
+    };
+    copied && context.accessor.is_some_and(is_the_stores)
 }
 
 fn refused(context: &AuthContext<'_>) -> Option<&'static str> {

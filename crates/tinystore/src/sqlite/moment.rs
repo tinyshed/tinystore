@@ -22,12 +22,15 @@ use rusqlite::{Connection, OpenFlags};
 use super::Config;
 use super::connection::{self, Role, execute, sql_error};
 use super::given::own;
+#[cfg(feature = "sql")]
+use super::whole::{self, Descriptor, Standing};
 use crate::sync::lock;
 use crate::{Error, Result};
 
 const BEGIN: &str = own!("begin");
 const END: &str = own!("commit");
 const PAGES: &str = "pragma page_count";
+const ANY: &str = "select count(*) from sqlite_schema";
 
 /// How long the moment waits, its gate shut, for a writer a transaction
 /// keeps; past it the gate opens while the wait goes on.
@@ -82,12 +85,27 @@ impl Drop for Shut<'_> {
 pub(crate) struct Source {
     pub(super) path: PathBuf,
     pub(super) writer: Option<Arc<Mutex<Connection>>>,
+    /// What its bytes are read through where they are copied as one file;
+    /// none for a file no `File` of this process is known to hold.
+    #[cfg(feature = "sql")]
+    pub(super) descriptor: Option<Descriptor>,
 }
 
 impl Source {
     /// A file that lies in the store's directory with no engine holding it.
     pub(crate) fn unheld(path: PathBuf) -> Source {
-        Source { path, writer: None }
+        Source {
+            path,
+            writer: None,
+            #[cfg(feature = "sql")]
+            descriptor: None,
+        }
+    }
+
+    /// The same file, its writer held by the caller already.
+    #[cfg(feature = "sql")]
+    pub(crate) fn writer_held(self) -> Source {
+        Source { writer: None, ..self }
     }
 }
 
@@ -110,6 +128,74 @@ pub(crate) fn copy_at_one_moment<T>(
         read.copy_to(target)?;
     }
     Ok(kept)
+}
+
+/// Copies one file to `target`, which is not there yet, as it stands at one
+/// moment, its free pages too, synced to the disk. `at_the_moment` runs as in
+/// [`copy_at_one_moment`], and the file's commits go on meanwhile.
+///
+/// The file is copied as one file, which a disk that shares blocks does at
+/// once, and else a page at a time through SQLite; written once either way,
+/// where a backup's copy, which is sent and kept, is packed.
+#[cfg(feature = "sql")]
+pub(crate) fn copy_one<T>(gate: &Gate, source: &Source, target: &Path, at_the_moment: impl FnOnce() -> T) -> Result<T> {
+    let what = || format!("copy {} to {}", source.path.display(), target.display());
+    let (read, beside) = (Read::open(&source.path)?, Read::open(&source.path)?);
+    let writers: Vec<&Mutex<Connection>> = source.writer.as_deref().into_iter().collect();
+    let (kept, frames) = {
+        let _still = hold_still(gate, &writers);
+        let frames = read.begin_seeing(&beside)?;
+        (at_the_moment(), frames)
+    };
+    drop(beside);
+    let copied = match frames {
+        Some(frames) => as_a_file(source, target, (frames, &read.connection)).or_else(|error| {
+            let file = source.path.display();
+            tracing::debug!(target: "tinystore", %error, "{file}: copied a page at a time");
+            remove_copy(target)?;
+            read.pages_into(target)
+        }),
+        None => read.pages_into(target),
+    };
+    let ended = execute(&read.connection, END).map_err(|error| sql_error(what(), error));
+    let synced = copied.and(ended).and_then(|()| one_piece(target)).and_then(|connection| {
+        drop(connection);
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(target);
+        file.and_then(|file| file.sync_all()).map_err(|error| Error::io("its sync", error))
+    });
+    synced.map(|()| kept).map_err(|error| error.within(what()))
+}
+
+/// Copies the file `source` is, and the first `frames` of its WAL, whose
+/// reader's moment they are, and has SQLite recover the copy from the two.
+#[cfg(feature = "sql")]
+fn as_a_file(source: &Source, target: &Path, moment: (u64, &Connection)) -> Result<()> {
+    let frames = moment.0;
+    let descriptor = source.descriptor.clone().unwrap_or_else(Descriptor::kept_for_good);
+    whole::copy((&source.path, &descriptor), target, moment).map_err(|error| Error::io("as one file", error))?;
+    let failed = |error| sql_error("recover the copy", error);
+    let copy = Connection::open(target).map_err(failed)?;
+    copy.query_row(ANY, [], |row| row.get::<_, i64>(0)).map_err(failed)?;
+    if frames > 0 && !whole::recovered(&copy, frames).map_err(failed)? {
+        return Err(Error::internal("the copy's WAL does not end where its moment does"));
+    }
+    Ok(())
+}
+
+/// Removes what a copy cut short left.
+#[cfg(feature = "sql")]
+fn remove_copy(target: &Path) -> Result<()> {
+    for journal in ["", "-wal", "-shm"] {
+        let mut file = target.as_os_str().to_owned();
+        file.push(journal);
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io(format!("remove {}", target.display()), error));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Every writer held and the gate shut, until it is dropped: the writers
@@ -205,6 +291,26 @@ impl Read {
         pinned.map(drop).map_err(|error| sql_error(what(), error))
     }
 
+    /// Begins the read, and says how many frames of the WAL a copy of the
+    /// file needs beside it to be what the read sees; none where others
+    /// commit so often that no look beside it tells.
+    #[cfg(feature = "sql")]
+    fn begin_seeing(&self, beside: &Read) -> Result<Option<u64>> {
+        const LOOKS: usize = 20;
+        let failed = |error| sql_error(format!("{}: where its WAL stands", self.path.display()), error);
+        let look = || Standing::of(&self.path, &beside.connection).map_err(failed);
+        for _ in 0..LOOKS {
+            let before = look()?;
+            self.begin()?;
+            let after = look()?;
+            if before.is_still(&after) {
+                return Ok(Some(after.needed()));
+            }
+            execute(&self.connection, END).map_err(failed)?;
+        }
+        self.begin().map(|()| None)
+    }
+
     /// Copies the read's pages beside `target`, then gives the copy its name
     /// as a file of one piece with no free page, as `vacuum into` writes one.
     fn copy_to(&self, target: &Path) -> Result<()> {
@@ -228,6 +334,8 @@ impl Read {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_EXRESCODE;
         let mut copy = Connection::open_with_flags(pages, flags).map_err(failed)?;
+        // a copy cut short is removed, so nothing journals it: its maker syncs it once it is whole
+        copy.execute_batch("pragma journal_mode = off; pragma synchronous = off").map_err(failed)?;
         let backup = Backup::new(&self.connection, &mut copy).map_err(failed)?;
         match backup.step(-1).map_err(failed)? {
             StepResult::Done => Ok(()),
@@ -237,15 +345,23 @@ impl Read {
     }
 }
 
-/// Makes the pages a file of one piece at `target`. Page 1 says WAL, as the
-/// file read had it: a first read opens the copy's WAL, and the journal mode
-/// set back writes it a file of one piece. Its free pages go where the file
-/// gives them back; where it cannot, `vacuum into` writes it again without.
-fn settle(pages: &Path, target: &Path) -> Result<()> {
+/// Opens copied pages and makes them a file of one piece. Page 1 says WAL,
+/// as the file read had it: a first read opens the copy's WAL, and the
+/// journal mode set back writes it a file of one piece.
+fn one_piece(pages: &Path) -> Result<Connection> {
     let failed = |error: rusqlite::Error| sql_error(format!("settle {}", pages.display()), error);
     let connection = Connection::open(pages).map_err(failed)?;
-    connection.query_row("select count(*) from sqlite_schema", [], |row| row.get::<_, i64>(0)).map_err(failed)?;
+    connection.query_row(ANY, [], |row| row.get::<_, i64>(0)).map_err(failed)?;
     connection.pragma_update(None, "journal_mode", "delete").map_err(failed)?;
+    Ok(connection)
+}
+
+/// Makes the pages a file of one piece at `target`. Its free pages go where
+/// the file gives them back; where it cannot, `vacuum into` writes it again
+/// without.
+fn settle(pages: &Path, target: &Path) -> Result<()> {
+    let failed = |error: rusqlite::Error| sql_error(format!("settle {}", pages.display()), error);
+    let connection = one_piece(pages)?;
     connection.execute_batch("pragma incremental_vacuum").map_err(failed)?;
     let free: i64 = connection.query_row("pragma freelist_count", [], |row| row.get(0)).map_err(failed)?;
     if free > 0 {

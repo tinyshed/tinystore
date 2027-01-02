@@ -31,6 +31,11 @@ pub(crate) struct Config {
     /// Prepared statements each connection keeps, the least recently used
     /// closed first.
     pub(crate) statements: usize,
+    /// Whether SQLite may plan a statement by the values bound to it, and
+    /// compile it again for others: a program's `like ?` finds an index only
+    /// so. It costs an engine's statements a compilation at every call that
+    /// binds a 0 or a 1, as SQLite 3.55 does it, and wins them nothing.
+    pub(crate) plans_by_values: bool,
     /// Whether a long read looks, as it runs, for its call's cancel: always,
     /// but in a test of what stops a read between two looks.
     pub(crate) looks_for_cancels: bool,
@@ -89,6 +94,7 @@ impl Default for Config {
             reader_idle: Duration::from_secs(60),
             reader_patience: Duration::from_secs(10),
             statements: 32,
+            plans_by_values: false,
             looks_for_cancels: true,
             busy_timeout: Duration::from_secs(5),
             group: GroupLimits::default(),

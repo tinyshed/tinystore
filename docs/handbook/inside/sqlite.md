@@ -118,7 +118,11 @@ statement is not a cached result: each read still starts a new snapshot.
 
 A limit is always written `limit cast(? as integer)`. A bare `limit ?` lets
 SQLite throw the compiled statement away on rebinding and compile it again
-at every call, which costs more than the query on a small table.
+at every call, which costs more than the query on a small table. SQLite 3.55
+does the same for some values of other parameters, so the engines' own files
+tell it to plan a statement without looking at its values. Your databases keep
+SQLite's default, because a query such as `name like ?` can only use an index
+when SQLite sees the value.
 
 ## Mutexes and caches
 
