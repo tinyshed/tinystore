@@ -25,7 +25,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
@@ -39,9 +39,10 @@ use super::read::{PIECE, StoredFile};
 use super::upload::Upload;
 use crate::clock::{from_unix_millis, millis};
 use crate::memory::{PATIENCE, Reservation};
-use crate::outcomes::{self, Asking, Builds, Input, Look, Mine, Runs, Shelf, Step};
+use crate::outcomes::{self, Asking, Builds, Input, Look, Mine, Runs, Shelf, Step, Stop};
 use crate::sqlite::{own_work, sql_error};
-use crate::{Error, ErrorKind, Result};
+use crate::sync::lock;
+use crate::{CancellationToken, Error, ErrorKind, Result, Store};
 
 /// How long a run holds its path unless `timeout` says: a function still
 /// running then has lost it.
@@ -249,22 +250,60 @@ pub(crate) struct Asked {
     /// The whole path, its folder's segments among it.
     pub(crate) whole: String,
     pub(crate) options: Options,
+    /// What the last look at the path found, which a run's log line says.
+    pub(crate) found: Arc<Mutex<Found>>,
+}
+
+/// What lay at a path that a run makes a file for.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum Found {
+    /// Never made, or gone: expired, evicted or deleted.
+    #[default]
+    Nothing,
+    OfAnotherInput,
+    /// Put by hand, or made by a call that gave no input.
+    WithoutInput,
+}
+
+impl Found {
+    fn why(self) -> &'static str {
+        match self {
+            Found::Nothing => "no file is there",
+            Found::OfAnotherInput => "the one there was made from another input",
+            Found::WithoutInput => "the one there was made without an input",
+        }
+    }
 }
 
 impl Asked {
     /// What the call brings beside its path: its input, its `timeout` and the
     /// bound of its set.
     pub(crate) fn asking(&self) -> Asking {
-        Asking {
-            bound: self.files.builds(),
-            lasts: Some(millis(self.options.timeout.unwrap_or(TIMEOUT))),
-            ..Asking::here(self.options.input)
-        }
+        Asking { bound: self.files.builds(), lasts: Some(millis(self.timeout())), ..Asking::here(self.options.input) }
     }
 
-    /// The run of the path that is this call's.
+    /// How long a run of the call holds its path.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.options.timeout.unwrap_or(TIMEOUT)
+    }
+
+    /// The run of the path that is this call's, its function one the call
+    /// does not wait for on this thread.
     pub(crate) fn filling(&self, mine: Mine<String, Ending>) -> Filling {
-        Filling { asked: self.clone(), mine }
+        self.started(mine, Stop::after)
+    }
+
+    /// The run of the path that is this call's, its function run here and
+    /// told to stop by the call's own tokens too.
+    fn filling_here(&self, mine: Mine<String, Ending>) -> Filling {
+        self.started(mine, Stop::with_its_caller)
+    }
+
+    fn started(&self, mine: Mine<String, Ending>, stop: impl Fn(Result<Store>, Duration) -> Stop) -> Filling {
+        let why = lock(&self.found).why();
+        tracing::debug!(target: "tinystore", set = self.files.name(), path = %self.whole, why, "blobs: a file is built");
+        let stop = stop(self.files.blobs.store(), self.timeout());
+        Filling { asked: self.clone(), mine, stop }
     }
 
     /// What the run the call waited for told it: the file made and not kept,
@@ -300,7 +339,13 @@ impl Shelf for Asked {
     }
 
     fn look(&self) -> Result<Look<StoredFile>> {
-        let Some(file) = self.files.get_whole(&self.whole)? else { return Ok(Look::Nothing) };
+        let file = self.files.get_whole(&self.whole)?;
+        *lock(&self.found) = match &file {
+            None => Found::Nothing,
+            Some(file) if file.made_from.is_none() => Found::WithoutInput,
+            Some(_) => Found::OfAnotherInput,
+        };
+        let Some(file) = file else { return Ok(Look::Nothing) };
         if self.runs().counts(self.options.input, file.made_from) {
             return Ok(Look::Good(file));
         }
@@ -340,6 +385,7 @@ impl Shelf for Asked {
 pub(crate) struct Filling {
     asked: Asked,
     mine: Mine<String, Ending>,
+    stop: Stop,
 }
 
 impl Filling {
@@ -348,9 +394,15 @@ impl Filling {
         &self.asked
     }
 
-    /// Runs `work`, the call's function or a poll of it, on this thread.
+    /// Runs `work`, the call's function or a poll of it, on this thread, under
+    /// the token that tells it to stop.
     pub(crate) fn inside<R>(&self, work: impl FnOnce() -> R) -> R {
-        self.mine.inside(work)
+        self.mine.inside(|| self.stop.token().run(work))
+    }
+
+    /// What tells the function to stop, its time over or its store closing.
+    pub(crate) fn stop(&self) -> &CancellationToken {
+        self.stop.token()
     }
 
     /// What the write of its file carries: its number, which the write checks
@@ -559,9 +611,11 @@ where
             }
         };
         outcome = Outcome::Run;
-        let mut filling = asked.filling(mine);
+        let mut filling = asked.filling_here(mine);
         let fill = match filling.inside(&mut work) {
             Ok(fill) => fill.into(),
+            // one told to stop says nothing of the file: the calls that wait look again
+            Err(error) if filling.stop().is_cancelled() => break Err(error),
             Err(error) => {
                 filling.fail(failure_of(&error).within(asked.shown()));
                 break Err(error);
@@ -595,6 +649,7 @@ pub(super) fn make_behind<T, E>(
         let files = filling.asked.files.clone();
         let made = match catch_unwind(AssertUnwindSafe(|| filling.inside(&mut work))) {
             Ok(Ok(fill)) => filling.finish(fill.into()).map(drop).is_ok(),
+            Ok(Err(_)) if filling.stop().is_cancelled() => false,
             Ok(Err(error)) => {
                 filling.fail(failure_of(&error).within(filling.asked.shown()));
                 false

@@ -238,7 +238,10 @@ unless given; what fn gives lands only while it still does. A put of
 the path meanwhile wins, and the calls get the put's file, unless
 they have an input, which it is not known to be made from; a delete
 drops what fn gave, and one of the calls runs it again, so fn may run
-more than once. An exception of fn is raised here, and every call
+more than once. An async fn is cancelled once its timeout is over, the
+store closes or the caller's task is cancelled; past the timeout this
+raises CallCancelledError, and the calls that waited ask again. A
+plain fn runs to its end. An exception of fn is raised here, and every call
 that waited for that run gets a ConflictError with its text, or the
 store's own error as it is; the next call runs fn again:
 

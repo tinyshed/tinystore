@@ -99,7 +99,15 @@ impl Source<'_> {
         let Some(first) = of.first() else { return Reads::Unsaid };
         let refuses_null = refuses_null(of) && !self.declares(&first.text);
         let (file, line) = (self.path.clone(), first.line);
-        Reads::Value(Field { column: String::new(), written: written(of), file, line, refuses_null, optional: false })
+        Reads::Value(Field {
+            column: String::new(),
+            written: written(of),
+            file,
+            line,
+            refuses_null,
+            refuses_text: refuses_text(of),
+            optional: false,
+        })
     }
 
     /// The fields of the class `of` names, of this file or of the one it
@@ -218,6 +226,7 @@ fn field(line: &[Token], path: &Path) -> Option<Field> {
         file: path.to_owned(),
         line: name.line,
         refuses_null: refuses_null(of),
+        refuses_text: refuses_text(of),
         optional: parts.len() > 1 || first.is("NotRequired"),
     })
 }
@@ -242,4 +251,13 @@ fn refuses_null(of: &[Token]) -> bool {
         [module, dot, one] if dot.is(".") => module.is("uuid") && one.is("UUID") || module.is("datetime"),
         _ => false,
     })
+}
+
+/// Whether an annotation takes no text, for sure: a number or a `bool`, a
+/// `None` beside it or not. A list, a `dict` or a class reads the text as JSON.
+fn refuses_text(of: &[Token]) -> bool {
+    let parts = split_at(of, "|").into_iter().filter(|part| !matches!(part, [none] if none.is("None")));
+    let mut parts = parts.peekable();
+    let number = |part: &[Token]| matches!(part, [one] if ["int", "float", "bool"].iter().any(|known| one.is(known)));
+    parts.peek().is_some() && parts.all(number)
 }

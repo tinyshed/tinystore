@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::named;
+use crate::aio::oneshot::pending;
 use crate::aio::{Store, run};
 use crate::cancel;
 use crate::kv::{Allowance, Key};
@@ -78,6 +79,11 @@ impl RateLimit {
         self.step(what, move |limit| limit.allow_n(&*key, n))
     }
 
+    /// A key, for an `allow` that waits for its turn.
+    pub fn key(&self, key: impl Key) -> RateLimitKey<'_> {
+        RateLimitKey { call: self.limit.key(key), limit: self }
+    }
+
     /// Whether one request of `key` would pass now, using nothing.
     pub fn peek(&self, key: impl Key) -> impl Future<Output = Result<Allowance>> + Send + 'static {
         let (limit, key) = (self.limit.clone(), key.text().into_owned());
@@ -127,6 +133,49 @@ impl RateLimit {
             }
             tokens.run(None, || run::step(&pool, what, move || step(&limit))).await
         }
+    }
+}
+
+/// A key of a rate limit, for an `allow` that waits for its turn, awaited.
+#[must_use = "a key is asked with allow() or allow_n()"]
+pub struct RateLimitKey<'a> {
+    call: crate::kv::RateLimitKey<'a>,
+    limit: &'a RateLimit,
+}
+
+impl RateLimitKey<'_> {
+    /// How long the call waits for its turn, as the blocking
+    /// [`wait`](crate::kv::RateLimitKey::wait) does; not at all unless said.
+    /// It takes its place in line in its first poll and holds no thread while
+    /// it waits. Its future dropped, it leaves the line and uses nothing.
+    pub fn wait(self, wait: Duration) -> Self {
+        RateLimitKey { call: self.call.wait(wait), ..self }
+    }
+
+    /// Asks for one request of the key.
+    pub fn allow(self) -> impl Future<Output = Result<Allowance>> + Send + 'static {
+        self.allow_n(1)
+    }
+
+    /// Asks for `n` requests of the key at once: all of them pass or none
+    /// does.
+    pub fn allow_n(self, n: u64) -> impl Future<Output = Result<Allowance>> + Send + 'static {
+        let (limit, key, wait) = self.call.into_parts();
+        let at_once = wait.is_zero().then(|| self.limit.allow_n(key.clone(), n));
+        async move {
+            if let Some(answer) = at_once {
+                return answer.await;
+            }
+            let (answer, answered) = pending(named(limit.scope.shown_key(&key), "a wait for its turn"));
+            let _waiting = limit.wait_turn(&key, n, wait, Box::new(move |turn| answer.send(turn)));
+            answered.await?.take()
+        }
+    }
+}
+
+impl fmt::Debug for RateLimitKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.call, f)
     }
 }
 

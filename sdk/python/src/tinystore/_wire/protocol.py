@@ -118,6 +118,9 @@ methods: dict[str, int] = {
     "kv.counters.clear": 0x0114,
     "kv.rateLimit.open": 0x0120,
     "kv.quota.open": 0x0121,
+    # An allow with a wait is answered once its turn came, or at once when it
+    # cannot come in time or 512 of the connection's wait already, so that they
+    # never take every stream it may have; a CANCEL leaves the line.
     "kv.allow": 0x0122,
     "kv.peek": 0x0123,
     "kv.reset": 0x0124,
@@ -5758,107 +5761,6 @@ KvBucketOpen = Message(
 )
 
 
-def _write_kv_call(w: Writer, v: Mapping[str, Any]) -> None:
-    head = w.open_map()
-    n = 0
-    if (x := v.get("handle")) is not None:
-        w.uint(1)
-        w.uint(x)
-        n += 1
-    if (x := v.get("under")) is not None:
-        w.uint(2)
-        w.array(len(x))
-        for item0 in x:
-            key.write(w, item0)
-        n += 1
-    if (x := v.get("key")) is not None:
-        w.uint(3)
-        key.write(w, x)
-        n += 1
-    if (x := v.get("value")) is not None:
-        w.uint(4)
-        kv_value.write(w, x)
-        n += 1
-    if (x := v.get("ttl")) is not None:
-        w.uint(5)
-        w.uint(x)
-        n += 1
-    if (x := v.get("expires_at")) is not None:
-        w.uint(6)
-        w.int(x)
-        n += 1
-    if (x := v.get("if_version")) is not None:
-        w.uint(7)
-        w.bin(x)
-        n += 1
-    if (x := v.get("n")) is not None:
-        w.uint(8)
-        w.int(x)
-        n += 1
-    if (x := v.get("input")) is not None:
-        w.uint(9)
-        w.bin(x)
-        n += 1
-    w.close_map(head, n)
-
-
-def _read_kv_call(r: Reader) -> dict[str, Any]:
-    read: dict[str, Any] = {}
-    seen: set[int] = set()
-    for _ in range(r.map()):
-        match r.field(seen):
-            case 1:
-                read["handle"] = r.uint()
-            case 2:
-                items0 = [key.read(r) for _ in range(r.array())]
-                r.leave()
-                read["under"] = items0
-            case 3:
-                read["key"] = key.read(r)
-            case 4:
-                read["value"] = kv_value.read(r)
-            case 5:
-                read["ttl"] = r.uint()
-            case 6:
-                read["expires_at"] = r.int()
-            case 7:
-                read["if_version"] = r.bin()
-            case 8:
-                read["n"] = r.int()
-            case 9:
-                read["input"] = r.bin()
-            case _:
-                r.skip()
-    r.leave()
-    return read
-
-
-# A call on one key of a handle's branch.
-KvCall = Message(
-    "kv.Call",
-    {
-        "handle": (1, uint),
-        # the branch's owners, outermost first; the bucket's root when empty
-        "under": (2, list_(key)),
-        "key": (3, key),
-        # what a set or a create writes
-        "value": (4, kv_value),
-        # the expiry a write gives, or how long a pause lasts, from now
-        "ttl": (5, uint),
-        # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
-        "expires_at": (6, int_),
-        # the version the key must still be at
-        "if_version": (7, bin_),
-        # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
-        "n": (8, int_),
-        # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
-        "input": (9, bin_),
-    },
-    _write_kv_call,
-    _read_kv_call,
-)
-
-
 def _write_kv_entry(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -6842,98 +6744,6 @@ KvCheck = Message(
     },
     _write_kv_check,
     _read_kv_check,
-)
-
-
-def _write_kv_op(w: Writer, v: Mapping[str, Any]) -> None:
-    head = w.open_map()
-    n = 0
-    if (x := v.get("method")) is not None:
-        w.uint(1)
-        w.uint(x)
-        n += 1
-    if (x := v.get("call")) is not None:
-        w.uint(2)
-        KvCall.write(w, x)
-        n += 1
-    w.close_map(head, n)
-
-
-def _read_kv_op(r: Reader) -> dict[str, Any]:
-    read: dict[str, Any] = {}
-    seen: set[int] = set()
-    for _ in range(r.map()):
-        match r.field(seen):
-            case 1:
-                read["method"] = r.uint()
-            case 2:
-                read["call"] = KvCall.read(r)
-            case _:
-                r.skip()
-    r.leave()
-    return read
-
-
-# One write of a transaction: the method it is, and its call.
-KvOp = Message(
-    "kv.Op",
-    {
-        # kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add
-        "method": (1, uint),
-        "call": (2, KvCall),
-    },
-    _write_kv_op,
-    _read_kv_op,
-)
-
-
-def _write_kv_tx(w: Writer, v: Mapping[str, Any]) -> None:
-    head = w.open_map()
-    n = 0
-    if (x := v.get("checks")) is not None:
-        w.uint(1)
-        w.array(len(x))
-        for item0 in x:
-            KvCheck.write(w, item0)
-        n += 1
-    if (x := v.get("writes")) is not None:
-        w.uint(2)
-        w.array(len(x))
-        for item0 in x:
-            KvOp.write(w, item0)
-        n += 1
-    w.close_map(head, n)
-
-
-def _read_kv_tx(r: Reader) -> dict[str, Any]:
-    read: dict[str, Any] = {}
-    seen: set[int] = set()
-    for _ in range(r.map()):
-        match r.field(seen):
-            case 1:
-                items0 = [KvCheck.read(r) for _ in range(r.array())]
-                r.leave()
-                read["checks"] = items0
-            case 2:
-                items0 = [KvOp.read(r) for _ in range(r.array())]
-                r.leave()
-                read["writes"] = items0
-            case _:
-                r.skip()
-    r.leave()
-    return read
-
-
-# A transaction across the wire: its reads' checks, then its writes, all
-# applied or none. A failed check or write names its place in what.
-KvTx = Message(
-    "kv.Tx",
-    {
-        "checks": (1, list_(KvCheck)),
-        "writes": (2, list_(KvOp)),
-    },
-    _write_kv_tx,
-    _read_kv_tx,
 )
 
 
@@ -16538,6 +16348,220 @@ ConfigGiven = Message(
 )
 
 
+def _write_kv_call(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("handle")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("under")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            key.write(w, item0)
+        n += 1
+    if (x := v.get("key")) is not None:
+        w.uint(3)
+        key.write(w, x)
+        n += 1
+    if (x := v.get("value")) is not None:
+        w.uint(4)
+        kv_value.write(w, x)
+        n += 1
+    if (x := v.get("ttl")) is not None:
+        w.uint(5)
+        w.uint(x)
+        n += 1
+    if (x := v.get("expires_at")) is not None:
+        w.uint(6)
+        w.int(x)
+        n += 1
+    if (x := v.get("if_version")) is not None:
+        w.uint(7)
+        w.bin(x)
+        n += 1
+    if (x := v.get("n")) is not None:
+        w.uint(8)
+        w.int(x)
+        n += 1
+    if (x := v.get("input")) is not None:
+        w.uint(9)
+        w.bin(x)
+        n += 1
+    if (x := v.get("windows")) is not None:
+        w.uint(10)
+        w.array(len(x))
+        for item0 in x:
+            KvWindowUse.write(w, item0)
+        n += 1
+    if (x := v.get("wait")) is not None:
+        w.uint(11)
+        w.uint(x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_kv_call(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["handle"] = r.uint()
+            case 2:
+                items0 = [key.read(r) for _ in range(r.array())]
+                r.leave()
+                read["under"] = items0
+            case 3:
+                read["key"] = key.read(r)
+            case 4:
+                read["value"] = kv_value.read(r)
+            case 5:
+                read["ttl"] = r.uint()
+            case 6:
+                read["expires_at"] = r.int()
+            case 7:
+                read["if_version"] = r.bin()
+            case 8:
+                read["n"] = r.int()
+            case 9:
+                read["input"] = r.bin()
+            case 10:
+                items0 = [KvWindowUse.read(r) for _ in range(r.array())]
+                r.leave()
+                read["windows"] = items0
+            case 11:
+                read["wait"] = r.uint()
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A call on one key of a handle's branch.
+KvCall = Message(
+    "kv.Call",
+    {
+        "handle": (1, uint),
+        # the branch's owners, outermost first; the bucket's root when empty
+        "under": (2, list_(key)),
+        "key": (3, key),
+        # what a set or a create writes
+        "value": (4, kv_value),
+        # the expiry a write gives, or how long a pause lasts, from now
+        "ttl": (5, uint),
+        # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
+        "expires_at": (6, int_),
+        # the version the key must still be at
+        "if_version": (7, bin_),
+        # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
+        "n": (8, int_),
+        # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
+        "input": (9, bin_),
+        # the windows a refund's uses were counted in, as an allow or a charge answered them, their names and resets
+        # alone; every window there is now when empty
+        "windows": (10, list_(KvWindowUse)),
+        # how long an allow of a rate limit waits for its turn in the key's line; not at all when absent
+        "wait": (11, uint),
+    },
+    _write_kv_call,
+    _read_kv_call,
+)
+
+
+def _write_kv_op(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("method")) is not None:
+        w.uint(1)
+        w.uint(x)
+        n += 1
+    if (x := v.get("call")) is not None:
+        w.uint(2)
+        KvCall.write(w, x)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_kv_op(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                read["method"] = r.uint()
+            case 2:
+                read["call"] = KvCall.read(r)
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# One write of a transaction: the method it is, and its call.
+KvOp = Message(
+    "kv.Op",
+    {
+        # kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add
+        "method": (1, uint),
+        "call": (2, KvCall),
+    },
+    _write_kv_op,
+    _read_kv_op,
+)
+
+
+def _write_kv_tx(w: Writer, v: Mapping[str, Any]) -> None:
+    head = w.open_map()
+    n = 0
+    if (x := v.get("checks")) is not None:
+        w.uint(1)
+        w.array(len(x))
+        for item0 in x:
+            KvCheck.write(w, item0)
+        n += 1
+    if (x := v.get("writes")) is not None:
+        w.uint(2)
+        w.array(len(x))
+        for item0 in x:
+            KvOp.write(w, item0)
+        n += 1
+    w.close_map(head, n)
+
+
+def _read_kv_tx(r: Reader) -> dict[str, Any]:
+    read: dict[str, Any] = {}
+    seen: set[int] = set()
+    for _ in range(r.map()):
+        match r.field(seen):
+            case 1:
+                items0 = [KvCheck.read(r) for _ in range(r.array())]
+                r.leave()
+                read["checks"] = items0
+            case 2:
+                items0 = [KvOp.read(r) for _ in range(r.array())]
+                r.leave()
+                read["writes"] = items0
+            case _:
+                r.skip()
+    r.leave()
+    return read
+
+
+# A transaction across the wire: its reads' checks, then its writes, all
+# applied or none. A failed check or write names its place in what.
+KvTx = Message(
+    "kv.Tx",
+    {
+        "checks": (1, list_(KvCheck)),
+        "writes": (2, list_(KvOp)),
+    },
+    _write_kv_tx,
+    _read_kv_tx,
+)
+
+
 def _write_metrics_plan(w: Writer, v: Mapping[str, Any]) -> None:
     head = w.open_map()
     n = 0
@@ -17829,7 +17853,6 @@ messages: dict[str, Message] = {
     "jobs.Tx": JobsTx,
     "jobs.TxResults": JobsTxResults,
     "kv.BucketOpen": KvBucketOpen,
-    "kv.Call": KvCall,
     "kv.Entry": KvEntry,
     "kv.Written": KvWritten,
     "kv.Found": KvFound,
@@ -17848,8 +17871,6 @@ messages: dict[str, Message] = {
     "kv.Answer": KvAnswer,
     "kv.Kept": KvKept,
     "kv.Check": KvCheck,
-    "kv.Op": KvOp,
-    "kv.Tx": KvTx,
     "kv.Outcome": KvOutcome,
     "kv.TxResults": KvTxResults,
     "locks.Hold": LocksHold,
@@ -18015,6 +18036,9 @@ messages: dict[str, Message] = {
     "blobs.Filled": BlobsFilled,
     "channels.Batch": ChannelsBatch,
     "config.Given": ConfigGiven,
+    "kv.Call": KvCall,
+    "kv.Op": KvOp,
+    "kv.Tx": KvTx,
     "metrics.Plan": MetricsPlan,
     "records.AggregateAsked": RecordsAggregateAsked,
     "search.Open": SearchOpen,

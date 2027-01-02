@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::Calendar::{Day, Month, Week};
 use crate::ErrorKind;
@@ -87,8 +87,8 @@ fn peek_counts_nothing_and_a_refund_never_goes_below_nothing() {
     expect(&tokens.allow_n("user-1", 800).unwrap(), true, 200, &[800, 800]);
     expect(&tokens.allow_n("user-1", 300).unwrap(), false, 200, &[800, 800]);
     expect(&tokens.peek("user-1").unwrap(), true, 200, &[800, 800]);
-    tokens.refund_n("user-1", 300).unwrap();
-    tokens.refund_n("user-1", 600).unwrap();
+    tokens.refund_n("user-1", 300, None).unwrap();
+    tokens.refund_n("user-1", 600, None).unwrap();
     expect(&tokens.peek("user-1").unwrap(), true, 1000, &[0, 0]);
     assert_eq!(tokens.allow_n("user-1", 1001).unwrap_err().kind(), ErrorKind::Invalid);
     tokens.reset("user-1").unwrap();
@@ -280,11 +280,53 @@ fn a_refund_after_a_reset_takes_from_the_new_windows_uses() {
     let messages = f.store.quota("messages").window("hour", 10, HOUR).window("day", 50, DAY).open().unwrap();
     messages.allow_n("user-1", 4).unwrap();
     f.clock.advance(HOUR);
-    messages.refund_n("user-1", 1).unwrap();
+    messages.refund_n("user-1", 1, None).unwrap();
     expect(&messages.peek("user-1").unwrap(), true, 10, &[0, 3]);
     messages.allow_n("user-1", 2).unwrap();
-    messages.refund_n("user-1", 1).unwrap();
+    messages.refund_n("user-1", 1, None).unwrap();
     expect(&messages.peek("user-1").unwrap(), true, 9, &[1, 4]);
+}
+
+// contract: KV-25
+#[test]
+fn a_refund_of_an_answer_goes_to_the_windows_it_was_counted_in() {
+    let f = fixture();
+    let tokens = f.store.quota("tokens").window("hour", 1000, HOUR).window("day", 5000, DAY).open().unwrap();
+    let held = tokens.allow_n("team-1", 400).unwrap();
+    tokens.refund_n("team-1", 150, &held).unwrap();
+    expect(&tokens.peek("team-1").unwrap(), true, 750, &[250, 250]);
+
+    f.clock.advance(HOUR);
+    tokens.allow_n("team-1", 300).unwrap();
+    tokens.refund_n("team-1", 100, &held).unwrap();
+    expect(&tokens.peek("team-1").unwrap(), true, 700, &[300, 450]);
+    let over = tokens.charge("team-1", 900).unwrap();
+    tokens.refund_n("team-1", 5000, &over).unwrap();
+    expect(&tokens.peek("team-1").unwrap(), true, 1000, &[0, 0]);
+
+    let before = tokens.peek("team-2").unwrap();
+    tokens.allow_n("team-2", 10).unwrap();
+    tokens.refund_n("team-2", 10, &before).unwrap();
+    expect(&tokens.peek("team-2").unwrap(), true, 990, &[10, 10]);
+}
+
+// contract: KV-25
+#[test]
+fn a_refund_of_an_answer_knows_a_calendars_window_and_one_that_never_ends() {
+    let f = fixture();
+    f.clock.set(time("2027-01-31T20:50:00Z")).unwrap();
+    let ever = Duration::from_millis(i64::MAX as u64);
+    let tokens = f.store.quota("tokens").calendar("daily", 1000, Day, "Europe/Moscow").window("ever", 9000, ever);
+    let tokens = tokens.open().unwrap();
+    let held = tokens.allow_n("team-1", 400).unwrap();
+    f.clock.set(time("2027-01-31T21:00:00Z")).unwrap();
+    tokens.allow_n("team-1", 50).unwrap();
+    tokens.refund_n("team-1", 400, &held).unwrap();
+    expect(&tokens.peek("team-1").unwrap(), true, 950, &[50, 50]);
+
+    let limited = f.store.rate_limit("api").rate(1, SECOND).open().unwrap().allow("team-1").unwrap();
+    let refused = tokens.refund_n("team-1", 1, &limited).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Invalid, "a rate limit's answer names no window: {refused}");
 }
 
 #[test]

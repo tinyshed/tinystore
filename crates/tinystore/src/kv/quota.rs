@@ -14,7 +14,7 @@ use crate::calendar::{Calendar, LocalUnit};
 use crate::clock::{from_unix_millis, millis};
 use crate::engine::Home;
 use crate::sqlite::Tx;
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, unix_millis};
 
 /// The windows one quota counts.
 const MOST_WINDOWS: usize = 8;
@@ -124,6 +124,10 @@ enum Past {
 /// What a key's row keeps: each window's use and when it resets, in unix
 /// milliseconds, by the window's name.
 type Held = BTreeMap<String, (u64, i64)>;
+
+/// The windows a use was counted in: when each resets, in unix milliseconds,
+/// by its name.
+pub(crate) type Counted = BTreeMap<String, i64>;
 
 impl Quota {
     /// The same quota seen from the branch `owner` names under this one, whose
@@ -246,45 +250,91 @@ impl Quota {
         Ok(answer(&standing, &without_room(&standing, 1)))
     }
 
-    /// Gives one use back to each of `key`'s windows as they are now. A refund
-    /// does not know which use it gives back: one counted before a window
-    /// reset and refunded after it is taken from the uses of the new window,
-    /// where there are any.
+    /// Gives one use back to each of `key`'s windows as they are now: one
+    /// counted before a window reset is taken from the new window's uses,
+    /// where there are any. `refund_n` takes the answer it gives back.
     pub fn refund(&self, key: impl Key) -> Result<()> {
-        self.refund_n(key, 1)
+        self.refund_n(key, 1, None)
     }
 
-    /// Gives `n` uses back, never below nothing.
-    pub fn refund_n(&self, key: impl Key, n: u64) -> Result<()> {
-        let key = key.text();
+    /// Gives `n` uses back, never below nothing. Given `of`, the answer of the
+    /// `allow` or the `charge` that counted them, it gives them to the windows
+    /// they were counted in, and leaves alone one that reset since; with
+    /// `None`, to the windows as they are now.
+    ///
+    /// ```no_run
+    /// # fn call_the_model() -> u64 { 250 }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let tokens = store.quota("tokens").window("daily", 1000, std::time::Duration::from_secs(86_400)).open()?;
+    /// let held = tokens.allow_n("team-1", 400)?; // the most the call may cost
+    /// if held.ok {
+    ///     let used = call_the_model();
+    ///     tokens.refund_n("team-1", 400 - used, &held)?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn refund_n<'a>(&self, key: impl Key, n: u64, of: impl Into<Option<&'a Allowance>>) -> Result<()> {
+        let counted = self.counted_in(of.into())?;
+        self.refund_counted(&key.text(), n, counted)
+    }
+
+    /// Gives `n` uses back to the windows `counted` names, or to all of them.
+    pub(super) fn refund_counted(&self, key: &str, n: u64, counted: Option<Counted>) -> Result<()> {
         #[cfg(feature = "replication")]
         if self.scope.kv.file().is_copy() {
-            return self.pass_on(&key, &super::forward::Call::Refund(n)).map(drop);
+            return self.pass_on(key, &super::forward::Call::Refund { n, counted }).map(drop);
         }
-        self.scope.write(&key, ROW, self.refund_work(&key, n)?)
+        self.scope.write(key, ROW, self.refund_work(key, n, counted)?)
     }
 
     /// `refund_n` without waiting for its commit.
     #[cfg(any(feature = "wire", feature = "async"))]
-    pub(crate) fn refund_n_then(&self, key: &str, n: u64, done: impl FnOnce(Result<()>) + Send + 'static) {
+    pub(crate) fn refund_n_then(
+        &self,
+        key: &str,
+        (n, of): (u64, Option<&Allowance>),
+        done: impl FnOnce(Result<()>) + Send + 'static,
+    ) {
         #[cfg(feature = "replication")]
         if self.scope.kv.file().is_copy() {
-            let (quota, key) = (self.clone(), key.to_owned());
-            std::thread::spawn(move || done(quota.refund_n(key, n)));
+            let (quota, key, of) = (self.clone(), key.to_owned(), of.cloned());
+            std::thread::spawn(move || done(quota.refund_n(key, n, of.as_ref())));
             return;
         }
-        self.scope.submit_made(key, ROW, self.refund_work(key, n), done);
+        let work = self.counted_in(of).and_then(|counted| self.refund_work(key, n, counted));
+        self.scope.submit_made(key, ROW, work, done);
     }
 
-    fn refund_work(&self, key: &str, n: u64) -> Result<impl Work<()> + use<>> {
+    /// The windows an answer's uses were counted in, as `refund_n` takes it.
+    fn counted_in(&self, of: Option<&Allowance>) -> Result<Option<Counted>> {
+        let Some(answer) = of else { return Ok(None) };
+        if answer.windows.is_empty() {
+            let message = "a refund of an answer without windows: give it what the quota's allow or charge answered";
+            return Err(Error::invalid(message).within(self.scope.shown()));
+        }
+        let started = answer.windows.iter().filter_map(|window| Some((window.name.clone(), window.resets_at?)));
+        Ok(Some(started.map(|(name, resets)| (name, unix_millis(resets))).collect()))
+    }
+
+    fn refund_work(&self, key: &str, n: u64, counted: Option<Counted>) -> Result<impl Work<()> + use<>> {
         let now = self.scope.now();
         let (id, path) = (self.scope.id, self.scope.path(key)?);
         Ok(move |tx: &Tx<'_>, revision: &Revision| {
             let (held, spill) = held(tx, id, &path, now)?;
+            let gets_back = |name: &str, resets: i64| match &counted {
+                // by the time the answer shows, which holds a window that never ends at the last one there is
+                Some(counted) => counted.get(name) == Some(&unix_millis(from_unix_millis(resets))),
+                None => true,
+            };
             let next: Held = held
                 .into_iter()
                 .filter(|(_, (_, resets))| *resets > now)
-                .map(|(name, (used, resets))| (name, (used.saturating_sub(n), resets)))
+                .map(|(name, (used, resets))| {
+                    let n = if gets_back(&name, resets) { n } else { 0 };
+                    (name, (used.saturating_sub(n), resets))
+                })
                 .collect();
             if next.is_empty() {
                 return Ok(());

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::kv::fixture::{Fixture, fixture};
 use crate::pipe::Capability;
-use crate::pipe::fixture::Client;
+use crate::pipe::fixture::{Client, answered};
 use crate::wire::codec::{Message, Row};
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
@@ -179,6 +179,74 @@ fn a_pause_over_the_wire_is_a_time_or_a_span_and_a_rate_limits_alone() {
     let wrong = KvCall { handle: bucket, ttl: Some(1000), ..on("k") };
     let wrong = client.call::<Empty>(method::KV_PAUSE, &wrong).unwrap_err();
     assert!(wrong.message.contains("is a bucket, not a rate limit"), "{wrong:?}");
+}
+
+// contract: KV-26, KV-27
+#[test]
+fn an_allow_waits_for_its_turn_over_the_wire_and_a_cancel_leaves_the_line() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let open = KvRateLimitOpen { name: "remote".to_owned(), rate: 1, per: 1000, burst: None };
+    let handle = client.call::<Handle>(method::KV_RATE_LIMIT_OPEN, &open).unwrap().handle;
+    let plain = KvCall { handle, key: "account-1".to_owned(), ..KvCall::default() };
+    let patient = KvCall { wait: Some(60_000), ..plain.clone() };
+    assert!(client.call::<KvAllowance>(method::KV_ALLOW, &patient).unwrap().ok, "its turn is now");
+
+    let gone = client.start(method::KV_ALLOW, &patient);
+    let next = client.start(method::KV_ALLOW, &patient);
+    client.write(Frame::new(Kind::Cancel, gone, Vec::new()));
+    assert_eq!(answered::<KvAllowance>(&client.next_on(gone)).unwrap_err().code, "cancelled");
+    f.clock.advance(Duration::from_secs(1));
+    f.store.clock_moved();
+    assert!(answered::<KvAllowance>(&client.next_on(next)).unwrap().ok, "the turn the cancelled one left");
+
+    let hurried = KvCall { wait: Some(200), ..plain.clone() };
+    let refused = client.call::<KvAllowance>(method::KV_ALLOW, &hurried).unwrap();
+    assert_eq!((refused.ok, refused.retry_at), (false, Some(crate::unix_millis(f.store.now()) + 1000)));
+    let never = client.call::<KvAllowance>(method::KV_ALLOW, &KvCall { n: Some(2), ..patient }).unwrap_err();
+    assert_eq!(never.code, "invalid", "past the burst: {never:?}");
+}
+
+// contract: KV-26, KV-27
+#[test]
+fn the_waits_of_one_connection_leave_it_streams_and_go_with_it() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let open = KvRateLimitOpen { name: "remote".to_owned(), rate: 1, per: 1000, burst: None };
+    let handle = client.call::<Handle>(method::KV_RATE_LIMIT_OPEN, &open).unwrap().handle;
+    let patient = KvCall { handle, key: "account-1".to_owned(), wait: Some(86_400_000), ..KvCall::default() };
+    assert!(client.call::<KvAllowance>(method::KV_ALLOW, &patient).unwrap().ok);
+    for _ in 0..512 {
+        client.start(method::KV_ALLOW, &patient);
+    }
+    let one_more = client.call::<KvAllowance>(method::KV_ALLOW, &patient).unwrap();
+    let after_them = crate::unix_millis(f.store.now()) + 513_000;
+    assert_eq!((one_more.ok, one_more.retry_at), (false, Some(after_them)), "answered at once, as without a wait");
+
+    drop(client);
+    let api = f.store.rate_limit("remote").rate(1, Duration::from_secs(1)).open().unwrap();
+    crate::kv::fixture::eventually("the line goes with the connection", || {
+        api.peek("account-1").unwrap().retry_at == Some(f.store.now() + Duration::from_secs(1))
+    });
+}
+
+// contract: KV-25
+#[test]
+fn a_refund_over_the_wire_names_the_windows_it_was_counted_in() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let hour = KvWindow { name: "hour".to_owned(), limit: 1000, per: 3_600_000, ..KvWindow::default() };
+    let open = KvQuotaOpen { name: "tokens".to_owned(), windows: vec![hour] };
+    let handle = client.call::<Handle>(method::KV_QUOTA_OPEN, &open).unwrap().handle;
+    let uses = |n: i64| KvCall { handle, key: "team-1".to_owned(), n: Some(n), ..KvCall::default() };
+    let held = client.call::<KvAllowance>(method::KV_ALLOW, &uses(400)).unwrap();
+    f.clock.advance(Duration::from_secs(3600));
+    client.call::<KvAllowance>(method::KV_ALLOW, &uses(300)).unwrap();
+    client.call::<Empty>(method::KV_REFUND, &KvCall { windows: held.windows, ..uses(100) }).unwrap();
+    let after = client.call::<KvAllowance>(method::KV_PEEK, &uses(1)).unwrap();
+    assert_eq!(after.windows[0].used, 300, "the window it was counted in is over");
+    client.call::<Empty>(method::KV_REFUND, &uses(100)).unwrap();
+    assert_eq!(client.call::<KvAllowance>(method::KV_PEEK, &uses(1)).unwrap().windows[0].used, 200);
 }
 
 // contract: KV-23, KV-24

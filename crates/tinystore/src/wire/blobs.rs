@@ -266,7 +266,7 @@ fn is_of(filling: &Filling, files: &Files, whole: &str) -> bool {
 pub(crate) enum ClientFill {
     /// Asking for its path, or waiting for the run that holds it, or for its
     /// turn among its set's, which dropping it gives up.
-    Asking(u64, #[expect(dead_code, reason = "held until the turn comes: dropping it gives it up")] Option<Turn>),
+    Asking(u64, Option<Turn>),
     /// Handed to the client, until its last DATA, a CANCEL or the session's end.
     Handed(Box<Filling>),
 }

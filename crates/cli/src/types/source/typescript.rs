@@ -25,6 +25,13 @@ pub(super) fn statements(files: &mut Files, path: &Path) -> Found {
     found
 }
 
+/// What a type may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Takes {
+    Null,
+    Text,
+}
+
 /// One file being read, and the others its types come from.
 struct Source<'f> {
     files: &'f mut Files,
@@ -154,10 +161,15 @@ impl Source<'_> {
     /// The type a scalar reads into.
     fn value(&mut self, of: &[Token], at: usize) -> Reads {
         let Some(first) = of.first() else { return Reads::Unsaid };
-        let refuses_null = self.refuses_null(of, at, 0);
-        let shown = written(of);
-        let (file, line) = (self.path.clone(), first.line);
-        Reads::Value(Field { column: String::new(), written: shown, file, line, refuses_null, optional: false })
+        Reads::Value(Field {
+            column: String::new(),
+            written: written(of),
+            file: self.path.clone(),
+            line: first.line,
+            refuses_null: self.refuses(Takes::Null, of, at, 0),
+            refuses_text: self.refuses(Takes::Text, of, at, 0),
+            optional: false,
+        })
     }
 
     /// The fields of a row's type: a type literal's, or those of an
@@ -202,29 +214,35 @@ impl Source<'_> {
                 written: written(member),
                 file: self.path.clone(),
                 line: member[0].line,
-                refuses_null: self.refuses_null(of, at, 0),
+                refuses_null: self.refuses(Takes::Null, of, at, 0),
+                refuses_text: self.refuses(Takes::Text, of, at, 0),
                 optional,
             });
         }
         Some(fields)
     }
 
-    /// Whether a type takes no null, for sure: every part of a union is a
-    /// type that is none.
-    fn refuses_null(&mut self, of: &[Token], at: usize, deep: usize) -> bool {
+    /// Whether a type takes no `what`, for sure: every part of a union is a
+    /// type that takes none. A null beside them takes no text.
+    fn refuses(&mut self, what: Takes, of: &[Token], at: usize, deep: usize) -> bool {
         let of = if of.first().is_some_and(|first| first.is("|")) { &of[1..] } else { of };
-        !of.is_empty() && split_at(of, "|").into_iter().all(|part| self.part_refuses_null(part, at, deep))
+        let none = |part: &[Token]| matches!(part, [one] if one.is("null") || one.is("undefined"));
+        let mut parts = split_at(of, "|");
+        if what == Takes::Text {
+            parts.retain(|part| !none(part));
+        }
+        !of.is_empty() && !parts.is_empty() && parts.into_iter().all(|part| self.part_refuses(what, part, at, deep))
     }
 
-    fn part_refuses_null(&mut self, part: &[Token], at: usize, deep: usize) -> bool {
-        const KNOWN: [&str; 10] =
-            ["string", "number", "boolean", "bigint", "true", "false", "Date", "Uint8Array", "Buffer", "object"];
+    fn part_refuses(&mut self, what: Takes, part: &[Token], at: usize, deep: usize) -> bool {
+        const NEITHER: [&str; 7] = ["number", "boolean", "bigint", "true", "false", "Date", "object"];
+        // a text column may hold bytes all the same
+        const NO_NULL: [&str; 3] = ["string", "Uint8Array", "Buffer"];
+        let known = |name: &str| NEITHER.contains(&name) || what == Takes::Null && NO_NULL.contains(&name);
         match part {
             _ if deep > 8 => false,
-            [one] if one.kind == Kind::Word => {
-                KNOWN.contains(&one.text.as_str()) || self.named_refuses_null(&one.text, at, deep)
-            }
-            [one] => matches!(one.kind, Kind::Text | Kind::Number),
+            [one] if one.kind == Kind::Word => known(&one.text) || self.named_refuses(what, &one.text, at, deep),
+            [one] => one.kind == Kind::Number || what == Takes::Null && one.kind == Kind::Text,
             [.., open, close] if open.is("[") && close.is("]") => true,
             [open, .., close] if open.is("{") && close.is("}") => true,
             [list, open, .., close] if open.is("<") && close.is(">") => list.is("Array") || list.is("Record"),
@@ -232,15 +250,15 @@ impl Source<'_> {
         }
     }
 
-    fn named_refuses_null(&mut self, name: &str, at: usize, deep: usize) -> bool {
+    fn named_refuses(&mut self, what: Takes, name: &str, at: usize, deep: usize) -> bool {
         let refuses = match self.declared(name, at) {
             Some(Declared::Here { interface: true, .. }) => Some(true),
             Some(Declared::Here { body, at, .. }) => {
                 let tokens = Rc::clone(&self.tokens);
-                Some(self.refuses_null(&tokens[body], at, deep + 1))
+                Some(self.refuses(what, &tokens[body], at, deep + 1))
             }
             Some(Declared::There { path, name }) => self.there(&path).and_then(|mut there| {
-                there.exported(&name, deep + 1, |source, of, at| Some(source.refuses_null(of, at, deep + 1)))
+                there.exported(&name, deep + 1, |source, of, at| Some(source.refuses(what, of, at, deep + 1)))
             }),
             None => None,
         };

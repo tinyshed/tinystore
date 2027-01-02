@@ -5,17 +5,22 @@
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::pin::pin;
-use std::sync::Arc;
+use std::pin::{Pin, pin};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Instant;
 
 use super::StoredFile;
+use crate::aio::oneshot::{Pending, pending};
 use crate::aio::outcomes::{Call, Spawn};
 use crate::aio::run;
 use crate::blobs::{Asked, Fill, Filling, Outcome, failure_of, panicked};
-use crate::cancel;
+use crate::cancel::{self, Given};
 use crate::outcomes::{Shelf, Step};
 use crate::pool::Pool;
-use crate::{Error, Result};
+use crate::sync::lock;
+use crate::timer::Set;
+use crate::{Error, ErrorKind, Result};
 
 type Answered<E> = std::result::Result<StoredFile, E>;
 
@@ -65,8 +70,10 @@ where
         outcome = Outcome::Run;
         let filling = call.shelf.filling(mine);
         let fill = match polled(&filling, work()).await {
-            Ok(fill) => fill.into(),
-            Err(error) => {
+            Some(Ok(fill)) => fill.into(),
+            // the run goes back unfinished, and the calls that wait look again
+            None => break Err(E::from(stopped(&filling))),
+            Some(Err(error)) => {
                 let failure = failure_of(&error);
                 let _ = fail(&call.pool, filling, failure).await;
                 break Err(error);
@@ -85,10 +92,64 @@ where
     answered
 }
 
-/// The function's future, polled as the run's own.
-async fn polled<F: Future>(filling: &Filling, function: F) -> F::Output {
+/// The function's future, polled as the run's own; none when it was told to
+/// stop, its time over or its store closing, and is dropped where it stood.
+async fn polled<F: Future>(filling: &Filling, function: F) -> Option<F::Output> {
     let mut function = pin!(function);
-    poll_fn(|context| filling.inside(|| function.as_mut().poll(context))).await
+    let mut told = pin!(Told::of(filling));
+    poll_fn(|context| match filling.inside(|| function.as_mut().poll(context)) {
+        Poll::Ready(output) => Poll::Ready(Some(output)),
+        Poll::Pending => told.as_mut().poll(context).map(|()| None),
+    })
+    .await
+}
+
+/// What a caller is answered whose function was told to stop.
+fn stopped(filling: &Filling) -> Error {
+    let why = "the function that makes the file was stopped: its timeout passed, or the store closed";
+    Error::new(ErrorKind::Cancelled, why).within(filling.asked().shown())
+}
+
+/// Wakes a build's task as its function is told to stop.
+struct Told {
+    stopped: Pending<()>,
+    alarm: Option<Set>,
+    _given: Given,
+}
+
+impl Told {
+    fn of(filling: &Filling) -> Told {
+        let (tell, stopped) = pending("a build's stop");
+        let tell = Mutex::new(Some(tell));
+        let stop = filling.stop();
+        let given = stop.when_cancelled(move || {
+            if let Some(tell) = lock(&tell).take() {
+                tell.send(Ok(()));
+            }
+        });
+        // the token's own timeout wakes nobody, so the store's timer cancels it
+        let alarm = filling.asked().files.blobs.store().ok().map(|store| {
+            let (at, token) = (Instant::now() + filling.asked().timeout(), stop.clone());
+            store.timer().at(at, move |_| token.cancel())
+        });
+        Told { stopped, alarm, _given: given }
+    }
+}
+
+impl Future for Told {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.stopped).poll(context).map(drop)
+    }
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        if let Some(alarm) = self.alarm.take() {
+            alarm.cancel();
+        }
+    }
 }
 
 /// Writes what the run's function gave on the pool, where a reader's bytes
@@ -124,16 +185,17 @@ where
     spawn(Box::pin(async move {
         let files = filling.asked().files.clone();
         let made = {
-            let mut function = pin!(async { work().await });
+            let mut function = pin!(polled(&filling, async { work().await }));
             poll_fn(|context| {
-                let polled = catch_unwind(AssertUnwindSafe(|| filling.inside(|| function.as_mut().poll(context))));
-                polled.map_or_else(|panic| std::task::Poll::Ready(Err(panic)), |polled| polled.map(Ok))
+                let polled = catch_unwind(AssertUnwindSafe(|| function.as_mut().poll(context)));
+                polled.map_or_else(|panic| Poll::Ready(Err(panic)), |polled| polled.map(Ok))
             })
             .await
         };
         let ended = match made {
-            Ok(Ok(fill)) => finish(&pool, filling, fill.into()).await.map(drop).is_ok(),
-            Ok(Err(error)) => {
+            Ok(Some(Ok(fill))) => finish(&pool, filling, fill.into()).await.map(drop).is_ok(),
+            Ok(None) => false,
+            Ok(Some(Err(error))) => {
                 let _ = fail(&pool, filling, failure_of(&error)).await;
                 false
             }

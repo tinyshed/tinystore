@@ -8,17 +8,26 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use crate::sync::lock;
 
 /// Runs `work`, and gives the warnings the store logged on this thread
-/// meanwhile.
-pub(super) fn hearing<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
+/// meanwhile, which `work` may look at as they come.
+pub(super) fn hearing<T>(work: impl FnOnce(&Heard) -> T) -> (T, Vec<String>) {
     let heard = Heard::default();
+    // with one subscriber alive, tracing asks the thread that logs a line first whether anybody wants
+    // it, and a test beside this one that heard nothing would answer for all
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let subscriber = tracing_subscriber::registry().with(heard.clone());
-    let done = tracing::subscriber::with_default(subscriber, work);
-    let said = lock(&heard.0).clone();
+    let done = tracing::subscriber::with_default(subscriber, || work(&heard));
+    let said = heard.so_far();
     (done, said)
 }
 
 #[derive(Clone, Default)]
-struct Heard(Arc<Mutex<Vec<String>>>);
+pub(super) struct Heard(Arc<Mutex<Vec<String>>>);
+
+impl Heard {
+    pub(super) fn so_far(&self) -> Vec<String> {
+        lock(&self.0).clone()
+    }
+}
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {

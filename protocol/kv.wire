@@ -7,33 +7,35 @@
 # Opens a bucket of values by key. Its keys expire ttl after they are written,
 # or idle after they were last read or written; not both.
 message kv.BucketOpen {
-  1 name: str                # [a-z0-9][a-z0-9_-]{0,63}
+  1 name: str                 # [a-z0-9][a-z0-9_-]{0,63}
   2 ttl: duration?
   3 idle: duration?
-  4 database: uint?          # a database's handle: the bucket lives in its file; kv.db when absent
-  5 encrypted: bool          # its values are sealed with the server's encryption key; a read connection opens none
+  4 database: uint?           # a database's handle: the bucket lives in its file; kv.db when absent
+  5 encrypted: bool           # its values are sealed with the server's encryption key; a read connection opens none
 }
 
 # A call on one key of a handle's branch.
 message kv.Call {
   1 handle: uint
-  2 under: [key]             # the branch's owners, outermost first; the bucket's root when empty
+  2 under: [key]              # the branch's owners, outermost first; the bucket's root when empty
   3 key: key
-  4 value: value?            # what a set or a create writes
-  5 ttl: duration?           # the expiry a write gives, or how long a pause lasts, from now
-  6 expiresAt: time?         # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
-  7 ifVersion: bin?          # the version the key must still be at
-  8 n: int64?                # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
-  9 input: bin?              # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
+  4 value: value?             # what a set or a create writes
+  5 ttl: duration?            # the expiry a write gives, or how long a pause lasts, from now
+  6 expiresAt: time?          # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
+  7 ifVersion: bin?           # the version the key must still be at
+  8 n: int64?                 # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
+  9 input: bin?               # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
+  10 windows: [kv.WindowUse]  # the windows a refund's uses were counted in, as an allow or a charge answered them, their names and resets alone; every window there is now when empty
+  11 wait: duration?          # how long an allow of a rate limit waits for its turn in the key's line; not at all when absent
 }
 
 # A key's value with what a conditional write needs.
 message kv.Entry {
   1 found: bool
   2 value: value?
-  3 version: bin?            # compared only for equality
-  4 expiresAt: time?         # absent for a key that never expires
-  5 key: key?                # a page's entry alone
+  3 version: bin?             # compared only for equality
+  4 expiresAt: time?          # absent for a key that never expires
+  5 key: key?                 # a page's entry alone
 }
 
 # What a write left: whether it wrote, and the version and expiry the key has
@@ -64,8 +66,8 @@ message kv.Branch {
 message kv.List {
   1 handle: uint
   2 under: [key]
-  3 after: key?              # the key the page starts after
-  4 limit: uint?             # 100 when absent, 1000 at most
+  3 after: key?               # the key the page starts after
+  4 limit: uint?              # 100 when absent, 1000 at most
 }
 
 # A page of entries, as many as the limit asks and the body holds, and where
@@ -78,8 +80,8 @@ message kv.Page {
 # Opens counters: numbers by key that only add up.
 message kv.CountersOpen {
   1 name: str
-  2 ttl: duration?           # a counter lasts this long from its first add
-  3 flushEvery: duration?    # kept in memory and written every span; each add written when absent
+  2 ttl: duration?            # a counter lasts this long from its first add
+  3 flushEvery: duration?     # kept in memory and written every span; each add written when absent
 }
 
 # A counter's value, or how many keys a branch holds.
@@ -92,22 +94,22 @@ message kv.RateLimitOpen {
   1 name: str
   2 rate: uint
   3 per: duration
-  4 burst: uint?             # the rate when absent
+  4 burst: uint?              # the rate when absent
 }
 
 # One window of a quota: a key may use up to limit every per from its first
 # use, or every local day, week or month of a time zone.
 message kv.Window {
-  1 name: str                # [a-z][a-z0-9_]{0,31}
+  1 name: str                 # [a-z][a-z0-9_]{0,31}
   2 limit: uint
-  3 per: duration            # 0 beside a calendar
-  4 calendar: str?           # day, week or month, in the place of per; with timeZone
-  5 timeZone: str?           # an IANA name, Europe/Moscow
+  3 per: duration             # 0 beside a calendar
+  4 calendar: str?            # day, week or month, in the place of per; with timeZone
+  5 timeZone: str?            # an IANA name, Europe/Moscow
 }
 
 message kv.QuotaOpen {
   1 name: str
-  2 windows: [kv.Window]     # one to eight
+  2 windows: [kv.Window]      # one to eight
 }
 
 # One window of a quota as a key stands in it.
@@ -116,15 +118,15 @@ message kv.WindowUse {
   2 used: uint
   3 limit: uint
   4 left: uint
-  5 resetsAt: time?          # absent for a span not started
+  5 resetsAt: time?           # absent for a span not started
 }
 
 # What a rate limit or a quota answers a request.
 message kv.Allowance {
   1 ok: bool
-  2 left: uint               # how many more would pass now
-  3 retryAt: time?           # when the request would pass; absent when it did
-  4 windows: [kv.WindowUse]  # a quota's, in the order it names them
+  2 left: uint                # how many more would pass now
+  3 retryAt: time?            # when the request would pass; absent when it did
+  4 windows: [kv.WindowUse]   # a quota's, in the order it names them
 }
 
 # Opens once's answers: a function run once a key, its answer kept. Only a
@@ -132,11 +134,11 @@ message kv.Allowance {
 # build in the background.
 message kv.OnceOpen {
   1 name: str
-  2 keep: duration?          # a day when absent
-  3 fresh: duration?         # how long an answer is answered without making a new one, shorter than keep
-  4 aged: bool               # the client reads age and stale; an older one sends none and is sent neither
-  5 encrypted: bool          # its answers are sealed with the server's encryption key; a read connection opens none
-  6 database: uint?          # a database's handle: the answers live in its file, and join its transactions; kv.db when absent
+  2 keep: duration?           # a day when absent
+  3 fresh: duration?          # how long an answer is answered without making a new one, shorter than keep
+  4 aged: bool                # the client reads age and stale; an older one sends none and is sent neither
+  5 encrypted: bool           # its answers are sealed with the server's encryption key; a read connection opens none
+  6 database: uint?           # a database's handle: the answers live in its file, and join its transactions; kv.db when absent
 }
 
 # An answer of once: in the server's RESPONSE, found when one was kept, and
@@ -148,9 +150,9 @@ message kv.OnceOpen {
 message kv.Answer {
   1 found: bool
   2 value: value?
-  3 age: duration?           # how old the kept answer is, to a handle opened aged
-  4 stale: bool              # older than the handle's fresh
-  5 refresh: bool            # the client makes the new answer in the background
+  3 age: duration?            # how old the kept answer is, to a handle opened aged
+  4 stale: bool               # older than the handle's fresh
+  5 refresh: bool             # the client makes the new answer in the background
 }
 
 # The end of a run a database's transaction claimed: what it answered, kept in
@@ -170,12 +172,12 @@ message kv.Check {
   1 handle: uint
   2 under: [key]
   3 key: key
-  4 version: bin?            # absent: the read found nothing
+  4 version: bin?             # absent: the read found nothing
 }
 
 # One write of a transaction: the method it is, and its call.
 message kv.Op {
-  1 method: uint             # kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add
+  1 method: uint              # kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add
   2 call: kv.Call
 }
 
@@ -188,12 +190,12 @@ message kv.Tx {
 
 # What one write of a transaction did.
 message kv.Outcome {
-  1 found: bool              # a take, a delete or an expire found a live key
-  2 written: bool            # a set or a create wrote
-  3 value: value?            # what a take took
+  1 found: bool               # a take, a delete or an expire found a live key
+  2 written: bool             # a set or a create wrote
+  3 value: value?             # what a take took
   4 version: bin?
   5 expiresAt: time?
-  6 count: int64?            # a counter's value after its add
+  6 count: int64?             # a counter's value after its add
 }
 
 message kv.TxResults {
@@ -221,6 +223,9 @@ write 0x0114 kv.counters.clear(kv.Branch)      -> Empty
 
 read  0x0120 kv.rateLimit.open(kv.RateLimitOpen) -> Handle
 read  0x0121 kv.quota.open(kv.QuotaOpen)         -> Handle
+# An allow with a wait is answered once its turn came, or at once when it
+# cannot come in time or 512 of the connection's wait already, so that they
+# never take every stream it may have; a CANCEL leaves the line.
 write 0x0122 kv.allow(kv.Call)                   -> kv.Allowance
 read  0x0123 kv.peek(kv.Call)                    -> kv.Allowance
 write 0x0124 kv.reset(kv.Call)                   -> Empty

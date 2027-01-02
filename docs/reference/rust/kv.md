@@ -1136,18 +1136,33 @@ pass now.
 pub fn refund(&self, key: impl Key) -> Result<()>
 ```
 
-Gives one use back to each of `key`'s windows as they are now. A refund
-does not know which use it gives back: one counted before a window
-reset and refunded after it is taken from the uses of the new window,
-where there are any.
+Gives one use back to each of `key`'s windows as they are now: one
+counted before a window reset is taken from the new window's uses,
+where there are any. `refund_n` takes the answer it gives back.
 
 ### Quota.refund_n
 
 ```rust
-pub fn refund_n(&self, key: impl Key, n: u64) -> Result<()>
+pub fn refund_n<'a>(
+    &self,
+    key: impl Key,
+    n: u64,
+    of: impl Into<Option<&'a Allowance>>,
+) -> Result<()>
 ```
 
-Gives `n` uses back, never below nothing.
+Gives `n` uses back, never below nothing. Given `of`, the answer of the
+`allow` or the `charge` that counted them, it gives them to the windows
+they were counted in, and leaves alone one that reset since; with
+`None`, to the windows as they are now.
+
+```rust
+let held = tokens.allow_n("team-1", 400)?; // the most the call may cost
+if held.ok {
+    let used = call_the_model();
+    tokens.refund_n("team-1", 400 - used, &held)?;
+}
+```
 
 ### Quota.reset
 
@@ -1226,6 +1241,10 @@ if api.allow("account-1")?.ok {
 assert!(!api.allow("account-1")?.ok); // until then, whoever asks
 ```
 
+A caller that would sleep until `retry_at` waits for its turn instead,
+`api.key("account-1").wait(Duration::from_secs(10)).allow()`: who came
+first goes first.
+
 ### RateLimit.under
 
 ```rust
@@ -1251,6 +1270,14 @@ pub fn allow_n(&self, key: impl Key, n: u64) -> Result<Allowance>
 
 Asks for `n` requests of `key` at once: all of them pass or none does.
 More than the burst never passes, and is `Invalid`.
+
+### RateLimit.key
+
+```rust
+pub fn key(&self, key: impl Key) -> RateLimitKey<'_>
+```
+
+A key, for an `allow` that waits for its turn.
 
 ### RateLimit.peek
 
@@ -1313,6 +1340,56 @@ rate's count unless said.
 ```rust
 pub fn open(self) -> Result<RateLimit>
 ```
+
+## RateLimitKey
+
+```rust
+pub struct RateLimitKey<'a> { /* private fields */ }
+```
+
+A key of a rate limit, for an `allow` that waits for its turn.
+
+### RateLimitKey.wait
+
+```rust
+pub fn wait(self, wait: Duration) -> Self
+```
+
+How long the call waits for its turn; not at all unless said. Who came
+first goes first, whichever process of the store it came from, and an
+`allow` that does not wait is refused while others do. One whose turn
+cannot come within the wait, as when the key is paused for longer, is
+refused at once, its `retry_at` saying when to come back.
+
+```rust
+let api = store.rate_limit("remote").rate(20, Duration::from_secs(1)).open()?;
+if api.key("account-1").wait(Duration::from_secs(10)).allow()?.ok {
+    // call the service
+}
+```
+
+A `CancellationToken` around the call ends
+the wait, and a caller gone uses nothing. Inside a transaction, which
+would keep its writer meanwhile, a wait is `Invalid`. On a node that
+copies kv.db those who wait ask its home again as their turns come, in
+no promised order.
+
+### RateLimitKey.allow
+
+```rust
+pub fn allow(self) -> Result<Allowance>
+```
+
+Asks for one request of the key.
+
+### RateLimitKey.allow_n
+
+```rust
+pub fn allow_n(self, n: u64) -> Result<Allowance>
+```
+
+Asks for `n` requests of the key at once: all of them pass or none
+does. More than the burst never passes, and is `Invalid`.
 
 ## TxBucket
 
@@ -2383,10 +2460,17 @@ counted before a window reset taken from the new window's.
 ### aio::kv::Quota.refund_n
 
 ```rust
-pub fn refund_n(&self, key: impl Key, n: u64) -> impl Future<Output = Result<()>> + Send + 'static
+pub fn refund_n<'a>(
+    &self,
+    key: impl Key,
+    n: u64,
+    of: impl Into<Option<&'a Allowance>>,
+) -> impl Future<Output = Result<()>> + Send + 'static
 ```
 
-Gives `n` uses back, never below nothing.
+Gives `n` uses back, never below nothing. Given `of`, the answer of the
+`allow` or the `charge` that counted them, it gives them to the windows
+they were counted in, and leaves alone one that reset since.
 
 ### aio::kv::Quota.reset
 
@@ -2429,6 +2513,15 @@ pub fn window(self, name: &str, limit: u64, span: Duration) -> Self
 ```
 
 Lets a key use up to `limit` every `span` from its first use.
+
+### aio::kv::QuotaBuilder.calendar
+
+```rust
+pub fn calendar(self, name: &str, limit: u64, unit: Calendar, zone: &str) -> Self
+```
+
+Lets a key use up to `limit` every local day, week or month in `zone`,
+as `crate::kv::QuotaBuilder::calendar` says.
 
 ### aio::kv::QuotaBuilder.open
 
@@ -2480,6 +2573,14 @@ pub fn allow_n(
 
 Asks for `n` requests of `key` at once: all of them pass or none does.
 More than the burst never passes, and is `Invalid`.
+
+### aio::kv::RateLimit.key
+
+```rust
+pub fn key(&self, key: impl Key) -> RateLimitKey<'_>
+```
+
+A key, for an `allow` that waits for its turn.
 
 ### aio::kv::RateLimit.peek
 
@@ -2562,5 +2663,41 @@ pub fn open(self) -> Result<RateLimit>
 ```
 
 Opens the rate limit: a plain call, made once at start.
+
+## aio::kv::RateLimitKey
+
+```rust
+pub struct RateLimitKey<'a> { /* private fields */ }
+```
+
+A key of a rate limit, for an `allow` that waits for its turn, awaited.
+
+### aio::kv::RateLimitKey.wait
+
+```rust
+pub fn wait(self, wait: Duration) -> Self
+```
+
+How long the call waits for its turn, as the blocking
+`wait` does; not at all unless said.
+It takes its place in line in its first poll and holds no thread while
+it waits. Its future dropped, it leaves the line and uses nothing.
+
+### aio::kv::RateLimitKey.allow
+
+```rust
+pub fn allow(self) -> impl Future<Output = Result<Allowance>> + Send + 'static
+```
+
+Asks for one request of the key.
+
+### aio::kv::RateLimitKey.allow_n
+
+```rust
+pub fn allow_n(self, n: u64) -> impl Future<Output = Result<Allowance>> + Send + 'static
+```
+
+Asks for `n` requests of the key at once: all of them pass or none
+does.
 
 <!-- Generated by `bun run reference` in web/ from crates/tinystore through rustdoc. Edit the doc comments there, not this file. -->

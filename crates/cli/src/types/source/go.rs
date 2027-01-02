@@ -133,6 +133,7 @@ fn fields(tokens: &[Token], name: &str, path: &Path) -> Option<Vec<Field>> {
         if line.len() < 2 || line[1].is(".") || names.is_empty() {
             return None;
         }
+        let type_at = line.iter().rposition(|token| token.is(",")).map_or(1, |comma| comma + 2);
         for field in &names[..typed.min(names.len())] {
             let exported = field.text.starts_with(char::is_uppercase);
             let tagged = ["db", "json"].iter().find_map(|key| tag_of(&tag, key));
@@ -146,6 +147,7 @@ fn fields(tokens: &[Token], name: &str, path: &Path) -> Option<Vec<Field>> {
                     file: path.to_owned(),
                     line: field.line,
                     refuses_null: false,
+                    refuses_text: refuses_text(&line[type_at.min(of)..of]),
                     optional: false,
                 });
             }
@@ -165,6 +167,20 @@ fn lines(body: &[Token]) -> Vec<&[Token]> {
     }
     begins.push(body.len());
     begins.windows(2).map(|two| &body[two[0]..two[1]]).filter(|line| !line.is_empty()).collect()
+}
+
+/// Whether a field's type takes no text, for sure: a number or a `bool`, or
+/// a pointer to one. A struct, a map or a slice reads the text as JSON.
+fn refuses_text(of: &[Token]) -> bool {
+    const KNOWN: [&str; 13] = [
+        "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32",
+        "float64",
+    ];
+    match of {
+        [one] => KNOWN.contains(&one.text.as_str()),
+        [pointer, one] => pointer.is("*") && KNOWN.contains(&one.text.as_str()),
+        _ => false,
+    }
 }
 
 /// The name a struct's tag gives under `key`: `db:"user_id"`.

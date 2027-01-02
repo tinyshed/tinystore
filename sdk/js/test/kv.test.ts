@@ -5,14 +5,17 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import {
+	CancelledError,
 	ConflictError,
 	CorruptError,
 	type Duration,
 	InvalidError,
 	type Rate,
 	type Store,
+	withSignal,
 } from '../src/index.ts'
 import { patience } from '../src/race.ts'
 import { caught, removed, ways } from './ways.ts'
@@ -343,6 +346,52 @@ for (const way of ways) {
 			})
 
 			// contract: KV-22
+			// contract: KV-25
+			test('a refund of an answer goes to the windows it was counted in', async () => {
+				const tokens = store.quota('held', { short: '10/1s', daily: '50/1d' })
+				const held = await tokens.allow('team-1', 4)
+				await sleep((held.windows.short.resetsAt?.getTime() ?? 0) - Date.now() + 20)
+				await tokens.allow('team-1', 2)
+				await tokens.refund('team-1', 3, { of: held })
+				const { short, daily } = (await tokens.peek('team-1')).windows
+				expect([short.used, daily.used]).toEqual([2, 3])
+				await tokens.refund('team-1', { of: held })
+				expect((await tokens.peek('team-1')).windows.daily.used).toBe(2)
+				const api = await store.rateLimit('no-windows', { rate: '1/s' }).allow('k')
+				expect(await caught(tokens.refund('team-1', 1, { of: api as never }))).toBeInstanceOf(
+					InvalidError,
+				)
+			})
+
+			// contract: KV-26, KV-27
+			test('an allow waits for its turn, in the order the calls came', async () => {
+				const api = store.rateLimit('turns', { rate: '10/2s', burst: 1 })
+				expect((await api.allow('account-1', { wait: '10s' })).ok).toBe(true)
+				const began = performance.now()
+				const order: number[] = []
+				const gone = new AbortController()
+				const cancelled = withSignal(gone.signal, () =>
+					caught(api.allow('account-1', { wait: '10s' })),
+				)
+				const calls = [0, 1, 2].map(async n => {
+					const turn = await api.allow('account-1', { wait: '10s' })
+					order.push(n)
+					return turn.ok
+				})
+				gone.abort()
+				expect(await cancelled).toBeInstanceOf(CancelledError)
+				const behind = await api.allow('account-1')
+				expect(behind.ok).toBe(false)
+				expect(behind.retryAt?.getTime()).toBeGreaterThan(Date.now() + 300)
+				const hurried = await api.allow('account-1', 1, { wait: '1ms' })
+				expect(hurried.ok).toBe(false)
+				expect(await Promise.all(calls)).toEqual([true, true, true])
+				expect(order).toEqual([0, 1, 2])
+				expect(performance.now() - began).toBeGreaterThan(450)
+				const inside = store.tx(async () => api.allow('account-1', { wait: '1s' }))
+				expect(await caught(inside)).toBeInstanceOf(InvalidError)
+			})
+
 			test('a paused key passes nothing until its pause ends, which only grows and a reset ends', async () => {
 				const api = store.rateLimit('remote', { rate: '20/s', burst: 20 })
 				const until = new Date(Date.now() + 3_600_000)

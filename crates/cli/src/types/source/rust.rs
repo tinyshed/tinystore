@@ -127,6 +127,7 @@ impl Source {
             file: self.path.clone(),
             line: whole.first().map_or(0, |first| first.line),
             refuses_null: refuses_null(of),
+            refuses_text: refuses_text(of),
             optional,
         }
     }
@@ -182,6 +183,20 @@ fn constant_of<'t>(tokens: &'t [Token], name: &str) -> Option<&'t Token> {
     let Some(at) = at else { return constant(tokens, name) };
     let equals = tokens[at..].iter().take(8).position(|token| token.is("="))?;
     tokens.get(at + equals + 1).filter(|string| string.kind == Kind::Text)
+}
+
+/// Whether a type takes no text, for sure: a number or a `bool`, or an
+/// `Option` of one.
+fn refuses_text(of: &[Token]) -> bool {
+    const KNOWN: [&str; 13] =
+        ["bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize"];
+    match of {
+        [one] => KNOWN.contains(&one.text.as_str()),
+        [option, open, one, close] if option.is("Option") && open.is("<") && close.is(">") => {
+            KNOWN.contains(&one.text.as_str())
+        }
+        _ => false,
+    }
 }
 
 /// Whether a type takes no null, for sure: one of the language's own that is

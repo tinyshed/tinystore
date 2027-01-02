@@ -339,6 +339,52 @@ async def test_a_quota_counts_in_every_window_or_in_none_and_gives_uses_back(sto
     assert (await ai.peek("user-1")).windows["daily"].used == 0
 
 
+# contract: KV-25
+async def test_a_refund_of_an_answer_goes_to_the_windows_it_was_counted_in(store: tinystore.Store) -> None:
+    tokens = store.quota("held", short="10/1s", daily="50/1d")
+    held = await tokens.allow("team-1", 4)
+    resets = held.windows["short"].resets_at
+    assert resets is not None
+    await asyncio.sleep((resets - datetime.now(UTC)).total_seconds() + 0.02)
+    await tokens.allow("team-1", 2)
+    await tokens.refund("team-1", 3, of=held)
+    now = (await tokens.peek("team-1")).windows
+    assert (now["short"].used, now["daily"].used) == (2, 3)
+    with pytest.raises(tinystore.InvalidError):
+        await tokens.refund("team-1", of=await store.rate_limit("no-windows", rate="1/s").allow("k"))
+
+
+# contract: KV-26, KV-27
+async def test_an_allow_waits_for_its_turn_in_the_order_the_calls_came(store: tinystore.Store) -> None:
+    api = store.rate_limit("turns", rate="10/2s", burst=1)
+    assert (await api.allow("account-1", wait="10s")).ok
+    order: list[int] = []
+
+    async def turn(n: int) -> bool:
+        passed = await api.allow("account-1", wait="10s")
+        order.append(n)
+        return passed.ok
+
+    gone = asyncio.create_task(turn(9))
+    await asyncio.sleep(0)
+    calls = [asyncio.create_task(turn(n)) for n in range(3)]
+    await asyncio.sleep(0.05)
+    gone.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    behind = await api.allow("account-1")
+    assert not behind.ok and behind.retry_at is not None and behind.retry_at > datetime.now(UTC)
+    assert not (await api.allow("account-1", wait=timedelta(milliseconds=1))).ok
+    assert await asyncio.gather(*calls) == [True, True, True]
+    assert order == [0, 1, 2]
+
+    async def inside(_: object) -> None:
+        await api.allow("account-1", wait="1s")
+
+    with pytest.raises(tinystore.InvalidError):
+        await store.tx(inside)
+
+
 # contract: KV-22
 async def test_a_paused_key_passes_nothing_until_its_pause_ends_which_only_grows_and_a_reset_ends(
     store: tinystore.Store,

@@ -69,6 +69,8 @@ A call with `input` rebuilds any file made from a different input or written wit
 
 While one build runs, a call with a different `input` waits for that build to finish, then runs its own.
 
+To see why a file was built again, read the store's log at debug level. It says if the input changed, the file was gone, or it had no input.
+
 ## Serve stale files while rebuilding
 
 Set `serveStale` with `input` to return the old file right away while one background build refreshes it.
@@ -230,14 +232,43 @@ _, err = pages.GetOrCreate(ctx, id+".mp4", transcode, blobs.Timeout(30*time.Minu
 pages.key(&format!("{id}.mp4")).timeout(Duration::from_secs(30 * 60)).get_or_create(|| transcode(&id))?;
 ```
 
-| Event while `fn` runs        | Result                                                               |
-|------------------------------|----------------------------------------------------------------------|
-| `put`, calls gave no `input` | `put` wins, and waiters receive its file.                            |
-| `put`, calls gave `input`    | Build result is dropped. One waiter runs `fn` again.                 |
-| `delete`                     | Build result is dropped. One waiter runs `fn` again.                 |
-| Waiter times out or cancels  | That waiter leaves. The build keeps running.                         |
-| Build passes `timeout`       | Its slot frees and result is dropped. Callers wait for the next run. |
-| Server connection drops      | Path frees at once. The SDK may retry on reconnect.                  |
+Your function is told to stop when its `timeout` passes, when the store closes, or when its caller gives up:
+
+```ts
+await pages.getOrCreate(`${id}.mp4`, ({ signal }) => transcode(id, { signal }), { timeout: '30m' })
+```
+
+```python
+async def build() -> Fill:
+    return Fill(await transcode(id))  # cancelled here, as any task is
+
+
+await pages.get_or_create(f"{id}.mp4", build, timeout="30m")
+```
+
+```go
+_, err = pages.GetOrCreate(ctx, id+".mp4", func(ctx context.Context) (blobs.Fill, error) {
+	return transcode(ctx, id) // this ctx ends
+}, blobs.Timeout(30*time.Minute))
+```
+
+```rust
+pages.key(&format!("{id}.mp4")).timeout(Duration::from_secs(30 * 60)).get_or_create(|| {
+    let stop = CancellationToken::current();
+    transcode(&id, || stop.is_cancelled())
+})?;
+```
+
+A background build has no caller, so only the first two stop it. A plain Python function cannot be stopped and runs to its end. In async Rust, the future is dropped.
+
+| Event while `fn` runs        | Result                                                                |
+|------------------------------|-----------------------------------------------------------------------|
+| `put`, calls gave no `input` | `put` wins, and waiters receive its file.                             |
+| `put`, calls gave `input`    | Build result is dropped. One waiter runs `fn` again.                  |
+| `delete`                     | Build result is dropped. One waiter runs `fn` again.                  |
+| Waiter times out or cancels  | That waiter leaves. The build keeps running.                          |
+| Build passes `timeout`       | It is told to stop and its slot frees. Callers wait for the next run. |
+| Server connection drops      | Path frees at once. The SDK may retry on reconnect.                   |
 
 Run state stays in memory only. A crash clears all active runs on the next open.
 

@@ -109,11 +109,16 @@ mod tests {
     #[test]
     fn what_takes_long_says_so_now_and_then_and_what_does_not_says_nothing() {
         let applying = Applying { said_every: Duration::from_millis(40), ..Applying::of("sql app") };
-        let ((), heard) = hearing(|| {
-            assert_eq!(applying.telling("applying 0001_quick.sql", || 7), 7);
-            applying.telling("applying 0002_slow.sql", || thread::sleep(Duration::from_millis(200)));
+        let ((), heard) = hearing(|heard| {
+            assert_eq!(Applying::of("sql app").telling("applying 0001_quick.sql", || 7), 7);
+            applying.telling("applying 0002_slow.sql", || {
+                let began = Instant::now();
+                while heard.so_far().len() < 2 && began.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
         });
-        assert!(heard.iter().all(|said| said.starts_with("sql app: applying 0002_slow.sql, 0 s so far")), "{heard:?}");
+        assert!(heard.iter().all(|said| said.starts_with("sql app: applying 0002_slow.sql, ")), "{heard:?}");
         assert!(heard.len() >= 2, "{heard:?}");
     }
 }

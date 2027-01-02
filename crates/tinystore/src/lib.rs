@@ -73,7 +73,7 @@ mod page;
 pub mod pipe;
 #[cfg(feature = "store")]
 mod polled;
-#[cfg(any(feature = "wire", feature = "sql", feature = "s3", all(feature = "async", feature = "store")))]
+#[cfg(any(feature = "kv", feature = "sql", feature = "s3", all(feature = "async", feature = "store")))]
 mod pool;
 #[cfg(feature = "store")]
 mod probe;
@@ -114,7 +114,7 @@ mod sync;
 ))]
 pub mod testing;
 mod text;
-#[cfg(any(feature = "sql", all(feature = "async", feature = "store")))]
+#[cfg(any(feature = "kv", feature = "sql", all(feature = "async", feature = "store")))]
 mod timer;
 #[cfg(any(feature = "s3", feature = "replication-tls"))]
 mod tls;

@@ -57,7 +57,7 @@ No call commits, syncs the disk, or waits on your executor's thread. TinyStore r
 
 - A future does nothing until polled.
 - Dropping a polled read stops its SQLite query and frees its reader. `tokio::time::timeout` stops reads the same way.
-- Dropping a polled write or transaction does not cancel it. It finishes in the background, and only its return value is lost.
+- Dropping a polled write or transaction does not cancel it. It finishes in the background, and only its return value is lost. A rate limit's `allow` that still waits for its turn is different: it leaves the line and uses nothing.
 - On a copy node, writes and `once` claims wait for the home on a dedicated thread. They never hold the store's pool.
 - A `CancellationToken` cancels reads inside `token.run(...)` with `ErrorKind::Cancelled`.
 

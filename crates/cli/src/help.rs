@@ -612,10 +612,10 @@ pub(crate) const TYPES: Command = Command {
     ],
     more: "It opens no store: the migrations, drafts too, run on an empty database in memory. A comment beside a \
            column says what SQLite cannot: -- bool, -- time, -- json, or -- json: Settings. --check compiles each \
-           statement it finds in TypeScript, Python, Go and Rust, compares the type its rows read into by name and \
-           by null, and exits 1 on a finding; a statement put together as the program runs is counted and not \
-           checked. Give --check more than once for several paths, and several folders of migrations for a program \
-           of several databases.",
+           statement it finds in TypeScript, Python, Go and Rust, compares the type its rows read into by name, by \
+           null, and where a column of text with no json beside it reads into an object or a number, and exits 1 on \
+           a finding; a statement put together as the program runs is counted and not checked. Give --check more \
+           than once for several paths, and several folders of migrations for a program of several databases.",
 };
 
 pub(crate) const AGENTS: Command = Command {

@@ -6823,6 +6823,10 @@ pub(crate) struct KvCall {
     pub(crate) n: Option<i64>,
     /// The JSON a once's answer is made from: one made from another is a conflict, kept or still being made.
     pub(crate) input: Option<Vec<u8>>,
+    /// The windows a refund's uses were counted in, as an allow or a charge answered them, their names and resets alone; every window there is now when empty.
+    pub(crate) windows: Vec<KvWindowUse>,
+    /// How long an allow of a rate limit waits for its turn in the key's line; not at all when absent. Milliseconds.
+    pub(crate) wait: Option<u64>,
 }
 
 #[cfg(feature = "kv")]
@@ -6843,6 +6847,8 @@ impl Message for KvCall {
                 7 => message.if_version = Some(codec::bin(r, "ifVersion")?),
                 8 => message.n = Some(codec::int(r, "n")?),
                 9 => message.input = Some(codec::bin(r, "input")?),
+                10 => message.windows = codec::list(r, "windows", codec::message::<KvWindowUse>)?,
+                11 => message.wait = Some(codec::uint(r, "wait")?),
                 number => return Err(codec::unknown(number, Self::NAME)),
             }
         }
@@ -6887,6 +6893,14 @@ impl Message for KvCall {
             map.field(out, 9);
             codec::write_bin(out, input);
         }
+        if !self.windows.is_empty() {
+            map.field(out, 10);
+            codec::write_list(out, &self.windows, codec::write_message);
+        }
+        if let Some(wait) = &self.wait {
+            map.field(out, 11);
+            codec::write_uint(out, wait);
+        }
         map.close(out);
     }
 
@@ -6901,6 +6915,8 @@ impl Message for KvCall {
             + self.if_version.as_ref().map_or(0, |if_version| 1 + 5 + if_version.len())
             + self.n.map_or(0, |_| 10)
             + self.input.as_ref().map_or(0, |input| 1 + 5 + input.len())
+            + 1 + codec::list_size(&self.windows, codec::message_size)
+            + self.wait.map_or(0, |_| 10)
     }
 
     fn is_zero(&self) -> bool {
@@ -6913,6 +6929,8 @@ impl Message for KvCall {
             && self.if_version.is_none()
             && self.n.is_none()
             && self.input.is_none()
+            && self.windows.is_empty()
+            && self.wait.is_none()
     }
 }
 
@@ -19867,6 +19885,9 @@ pub(crate) mod method {
     pub(crate) const KV_RATE_LIMIT_OPEN: u16 = 0x0120;
     #[cfg(feature = "kv")]
     pub(crate) const KV_QUOTA_OPEN: u16 = 0x0121;
+    /// An allow with a wait is answered once its turn came, or at once when it
+    /// cannot come in time or 512 of the connection's wait already, so that they
+    /// never take every stream it may have; a CANCEL leaves the line.
     #[cfg(feature = "kv")]
     pub(crate) const KV_ALLOW: u16 = 0x0122;
     #[cfg(feature = "kv")]

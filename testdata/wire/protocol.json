@@ -3471,9 +3471,35 @@
         },
         "value": {
           "bin": "01ff"
+        },
+        "wait": {
+          "uint": "1500"
+        },
+        "windows": {
+          "list": [
+            {
+              "fields": {
+                "left": {
+                  "uint": "407"
+                },
+                "limit": {
+                  "uint": "307"
+                },
+                "name": {
+                  "str": "name"
+                },
+                "resetsAt": {
+                  "int": "1790000000000"
+                },
+                "used": {
+                  "uint": "207"
+                }
+              }
+            }
+          ]
         }
       },
-      "hex": "89016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
+      "hex": "8b016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff0a918501a46e616d6502cccf03cd013304cd019705cf000001a0c4506c000bcd05dc",
       "message": "kv.Call",
       "name": "kv.Call with every field"
     },
@@ -4013,6 +4039,32 @@
             },
             "value": {
               "bin": "01ff"
+            },
+            "wait": {
+              "uint": "1500"
+            },
+            "windows": {
+              "list": [
+                {
+                  "fields": {
+                    "left": {
+                      "uint": "407"
+                    },
+                    "limit": {
+                      "uint": "307"
+                    },
+                    "name": {
+                      "str": "name"
+                    },
+                    "resetsAt": {
+                      "int": "1790000000000"
+                    },
+                    "used": {
+                      "uint": "207"
+                    }
+                  }
+                }
+              ]
             }
           }
         },
@@ -4020,7 +4072,7 @@
           "uint": "107"
         }
       },
-      "hex": "82016b0289016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
+      "hex": "82016b028b016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff0a918501a46e616d6502cccf03cd013304cd019705cf000001a0c4506c000bcd05dc",
       "message": "kv.Op",
       "name": "kv.Op with every field"
     },
@@ -4092,6 +4144,32 @@
                     },
                     "value": {
                       "bin": "01ff"
+                    },
+                    "wait": {
+                      "uint": "1500"
+                    },
+                    "windows": {
+                      "list": [
+                        {
+                          "fields": {
+                            "left": {
+                              "uint": "407"
+                            },
+                            "limit": {
+                              "uint": "307"
+                            },
+                            "name": {
+                              "str": "name"
+                            },
+                            "resetsAt": {
+                              "int": "1790000000000"
+                            },
+                            "used": {
+                              "uint": "207"
+                            }
+                          }
+                        }
+                      ]
                     }
                   }
                 },
@@ -4103,7 +4181,7 @@
           ]
         }
       },
-      "hex": "82019184016b0291a16b03a16b04c40201ff029182016b0289016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff",
+      "hex": "82019184016b0291a16b03a16b04c40201ff029182016b028b016b0291a16b03a16b04c40201ff05cd05dc06cf000001a0c4506c0007c40201ff08cf002000000000000109c40201ff0a918501a46e616d6502cccf03cd013304cd019705cf000001a0c4506c000bcd05dc",
       "message": "kv.Tx",
       "name": "kv.Tx with every field"
     },

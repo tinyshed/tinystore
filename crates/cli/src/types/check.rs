@@ -128,15 +128,17 @@ impl Checked {
                 for field in fields {
                     let column = columns.iter().find(|column| column.name == field.column);
                     match column {
-                        Some(column) => self.nulls(field, column, file, statement),
+                        Some(column) => self.values(field, column, file, statement),
                         None if field.optional => {}
                         None => self.find(field, file, statement, "the statement answers no such column".to_owned()),
                     }
                 }
             }
-            Reads::Value(field) => columns.iter().take(1).for_each(|column| self.nulls(field, column, file, statement)),
+            Reads::Value(field) => {
+                columns.iter().take(1).for_each(|column| self.values(field, column, file, statement))
+            }
             Reads::Places(fields) if fields.len() == columns.len() => {
-                fields.iter().zip(columns).for_each(|(field, column)| self.nulls(field, column, file, statement));
+                fields.iter().zip(columns).for_each(|(field, column)| self.values(field, column, file, statement));
             }
             Reads::Places(fields) => {
                 let problem = format!("the statement answers {} columns", columns.len());
@@ -145,7 +147,11 @@ impl Checked {
         }
     }
 
-    fn nulls(&mut self, field: &Field, column: &Answered, file: &str, statement: &Statement) {
+    /// Notes where a column gives what the field's type does not take.
+    fn values(&mut self, field: &Field, column: &Answered, file: &str, statement: &Statement) {
+        if column.plain_text && field.refuses_text {
+            self.find(field, file, statement, "holds text, and no comment says json".to_owned());
+        }
         if let Null::May(why) = column.nulls
             && field.refuses_null
         {

@@ -150,6 +150,11 @@ export const methods = {
 	'kv.counters.clear': 0x0114,
 	'kv.rateLimit.open': 0x0120,
 	'kv.quota.open': 0x0121,
+	/**
+	 * An allow with a wait is answered once its turn came, or at once when it
+	 * cannot come in time or 512 of the connection's wait already, so that they
+	 * never take every stream it may have; a CANCEL leaves the line.
+	 */
 	'kv.allow': 0x0122,
 	'kv.peek': 0x0123,
 	'kv.reset': 0x0124,
@@ -7248,148 +7253,6 @@ export const KvBucketOpen = message(
 )
 
 /**
- * A call on one key of a handle's branch.
- */
-export const KvCall = message(
-	'kv.Call',
-	{
-		handle: [1, uint],
-		/** the branch's owners, outermost first; the bucket's root when empty */
-		under: [2, list(key)],
-		key: [3, key],
-		/** what a set or a create writes */
-		value: [4, kvValue],
-		/** the expiry a write gives, or how long a pause lasts, from now */
-		ttl: [5, uint],
-		/** the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two */
-		expiresAt: [6, int],
-		/** the version the key must still be at */
-		ifVersion: [7, bin],
-		/** what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent */
-		n: [8, int64],
-		/** the JSON a once's answer is made from: one made from another is a conflict, kept or still being made */
-		input: [9, bin],
-	},
-	{
-		write(w, v) {
-			const head = w.openMap()
-			let n = 0
-			if (v.handle !== undefined) {
-				w.field(1)
-				w.uint(v.handle)
-				n++
-			}
-			if (v.under !== undefined) {
-				w.field(2)
-				w.array(v.under.length)
-				for (const item0 of v.under) {
-					key.write(w, item0)
-				}
-				n++
-			}
-			if (v.key !== undefined) {
-				w.field(3)
-				key.write(w, v.key)
-				n++
-			}
-			if (v.value !== undefined) {
-				w.field(4)
-				kvValue.write(w, v.value)
-				n++
-			}
-			if (v.ttl !== undefined) {
-				w.field(5)
-				w.uint(v.ttl)
-				n++
-			}
-			if (v.expiresAt !== undefined) {
-				w.field(6)
-				w.int(v.expiresAt)
-				n++
-			}
-			if (v.ifVersion !== undefined) {
-				w.field(7)
-				w.bin(v.ifVersion)
-				n++
-			}
-			if (v.n !== undefined) {
-				w.field(8)
-				w.int(v.n)
-				n++
-			}
-			if (v.input !== undefined) {
-				w.field(9)
-				w.bin(v.input)
-				n++
-			}
-			w.closeMap(head, n)
-		},
-		read(r) {
-			let $handle: number | undefined
-			let $under: (string | Uint8Array)[] | undefined
-			let $key: string | Uint8Array | undefined
-			let $value: Raw | undefined
-			let $ttl: number | undefined
-			let $expiresAt: number | undefined
-			let $ifVersion: Uint8Array | undefined
-			let $n: bigint | undefined
-			let $input: Uint8Array | undefined
-			for (let n = r.message(); n > 0; n--) {
-				switch (r.field()) {
-					case 1:
-						$handle = r.uint()
-						break
-					case 2: {
-						const items0: (string | Uint8Array)[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(key.read(r))
-						}
-						r.leave()
-						$under = items0
-						break
-					}
-					case 3:
-						$key = key.read(r)
-						break
-					case 4:
-						$value = kvValue.read(r)
-						break
-					case 5:
-						$ttl = r.uint()
-						break
-					case 6:
-						$expiresAt = r.int()
-						break
-					case 7:
-						$ifVersion = r.bytes()
-						break
-					case 8:
-						$n = r.int64()
-						break
-					case 9:
-						$input = r.bytes()
-						break
-					default:
-						r.skip()
-				}
-			}
-			r.leave()
-			return {
-				handle: $handle,
-				under: $under,
-				key: $key,
-				value: $value,
-				ttl: $ttl,
-				expiresAt: $expiresAt,
-				ifVersion: $ifVersion,
-				n: $n,
-				input: $input,
-			}
-		},
-	},
-)
-
-/**
  * A key's value with what a conditional write needs.
  */
 export const KvEntry = message(
@@ -8577,118 +8440,6 @@ export const KvCheck = message(
 			}
 			r.leave()
 			return { handle: $handle, under: $under, key: $key, version: $version }
-		},
-	},
-)
-
-/**
- * One write of a transaction: the method it is, and its call.
- */
-export const KvOp = message(
-	'kv.Op',
-	{
-		/** kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add */
-		method: [1, uint],
-		call: [2, KvCall],
-	},
-	{
-		write(w, v) {
-			const head = w.openMap()
-			let n = 0
-			if (v.method !== undefined) {
-				w.field(1)
-				w.uint(v.method)
-				n++
-			}
-			if (v.call !== undefined) {
-				w.field(2)
-				KvCall.write(w, v.call)
-				n++
-			}
-			w.closeMap(head, n)
-		},
-		read(r) {
-			let $method: number | undefined
-			let $call: Read<typeof KvCall.fields> | undefined
-			for (let n = r.message(); n > 0; n--) {
-				switch (r.field()) {
-					case 1:
-						$method = r.uint()
-						break
-					case 2:
-						$call = KvCall.read(r)
-						break
-					default:
-						r.skip()
-				}
-			}
-			r.leave()
-			return { method: $method, call: $call }
-		},
-	},
-)
-
-/**
- * A transaction across the wire: its reads' checks, then its writes, all
- * applied or none. A failed check or write names its place in what.
- */
-export const KvTx = message(
-	'kv.Tx',
-	{
-		checks: [1, list(KvCheck)],
-		writes: [2, list(KvOp)],
-	},
-	{
-		write(w, v) {
-			const head = w.openMap()
-			let n = 0
-			if (v.checks !== undefined) {
-				w.field(1)
-				w.array(v.checks.length)
-				for (const item0 of v.checks) {
-					KvCheck.write(w, item0)
-				}
-				n++
-			}
-			if (v.writes !== undefined) {
-				w.field(2)
-				w.array(v.writes.length)
-				for (const item0 of v.writes) {
-					KvOp.write(w, item0)
-				}
-				n++
-			}
-			w.closeMap(head, n)
-		},
-		read(r) {
-			let $checks: Read<typeof KvCheck.fields>[] | undefined
-			let $writes: Read<typeof KvOp.fields>[] | undefined
-			for (let n = r.message(); n > 0; n--) {
-				switch (r.field()) {
-					case 1: {
-						const items0: Read<typeof KvCheck.fields>[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(KvCheck.read(r))
-						}
-						r.leave()
-						$checks = items0
-						break
-					}
-					case 2: {
-						const items0: Read<typeof KvOp.fields>[] = []
-						for (let i0 = r.array(); i0 > 0; i0--) {
-							items0.push(KvOp.read(r))
-						}
-						r.leave()
-						$writes = items0
-						break
-					}
-					default:
-						r.skip()
-				}
-			}
-			r.leave()
-			return { checks: $checks, writes: $writes }
 		},
 	},
 )
@@ -20424,6 +20175,293 @@ export const ConfigGiven = message(
 			}
 			r.leave()
 			return { value: $value, from: $from }
+		},
+	},
+)
+
+/**
+ * A call on one key of a handle's branch.
+ */
+export const KvCall = message(
+	'kv.Call',
+	{
+		handle: [1, uint],
+		/** the branch's owners, outermost first; the bucket's root when empty */
+		under: [2, list(key)],
+		key: [3, key],
+		/** what a set or a create writes */
+		value: [4, kvValue],
+		/** the expiry a write gives, or how long a pause lasts, from now */
+		ttl: [5, uint],
+		/** the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two */
+		expiresAt: [6, int],
+		/** the version the key must still be at */
+		ifVersion: [7, bin],
+		/** what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent */
+		n: [8, int64],
+		/** the JSON a once's answer is made from: one made from another is a conflict, kept or still being made */
+		input: [9, bin],
+		/** the windows a refund's uses were counted in, as an allow or a charge answered them, their names and resets alone; every window there is now when empty */
+		windows: [10, list(KvWindowUse)],
+		/** how long an allow of a rate limit waits for its turn in the key's line; not at all when absent */
+		wait: [11, uint],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.handle !== undefined) {
+				w.field(1)
+				w.uint(v.handle)
+				n++
+			}
+			if (v.under !== undefined) {
+				w.field(2)
+				w.array(v.under.length)
+				for (const item0 of v.under) {
+					key.write(w, item0)
+				}
+				n++
+			}
+			if (v.key !== undefined) {
+				w.field(3)
+				key.write(w, v.key)
+				n++
+			}
+			if (v.value !== undefined) {
+				w.field(4)
+				kvValue.write(w, v.value)
+				n++
+			}
+			if (v.ttl !== undefined) {
+				w.field(5)
+				w.uint(v.ttl)
+				n++
+			}
+			if (v.expiresAt !== undefined) {
+				w.field(6)
+				w.int(v.expiresAt)
+				n++
+			}
+			if (v.ifVersion !== undefined) {
+				w.field(7)
+				w.bin(v.ifVersion)
+				n++
+			}
+			if (v.n !== undefined) {
+				w.field(8)
+				w.int(v.n)
+				n++
+			}
+			if (v.input !== undefined) {
+				w.field(9)
+				w.bin(v.input)
+				n++
+			}
+			if (v.windows !== undefined) {
+				w.field(10)
+				w.array(v.windows.length)
+				for (const item0 of v.windows) {
+					KvWindowUse.write(w, item0)
+				}
+				n++
+			}
+			if (v.wait !== undefined) {
+				w.field(11)
+				w.uint(v.wait)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $handle: number | undefined
+			let $under: (string | Uint8Array)[] | undefined
+			let $key: string | Uint8Array | undefined
+			let $value: Raw | undefined
+			let $ttl: number | undefined
+			let $expiresAt: number | undefined
+			let $ifVersion: Uint8Array | undefined
+			let $n: bigint | undefined
+			let $input: Uint8Array | undefined
+			let $windows: Read<typeof KvWindowUse.fields>[] | undefined
+			let $wait: number | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$handle = r.uint()
+						break
+					case 2: {
+						const items0: (string | Uint8Array)[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(key.read(r))
+						}
+						r.leave()
+						$under = items0
+						break
+					}
+					case 3:
+						$key = key.read(r)
+						break
+					case 4:
+						$value = kvValue.read(r)
+						break
+					case 5:
+						$ttl = r.uint()
+						break
+					case 6:
+						$expiresAt = r.int()
+						break
+					case 7:
+						$ifVersion = r.bytes()
+						break
+					case 8:
+						$n = r.int64()
+						break
+					case 9:
+						$input = r.bytes()
+						break
+					case 10: {
+						const items0: Read<typeof KvWindowUse.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(KvWindowUse.read(r))
+						}
+						r.leave()
+						$windows = items0
+						break
+					}
+					case 11:
+						$wait = r.uint()
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return {
+				handle: $handle,
+				under: $under,
+				key: $key,
+				value: $value,
+				ttl: $ttl,
+				expiresAt: $expiresAt,
+				ifVersion: $ifVersion,
+				n: $n,
+				input: $input,
+				windows: $windows,
+				wait: $wait,
+			}
+		},
+	},
+)
+
+/**
+ * One write of a transaction: the method it is, and its call.
+ */
+export const KvOp = message(
+	'kv.Op',
+	{
+		/** kv.set, kv.create, kv.take, kv.delete, kv.expire, kv.clear or kv.counters.add */
+		method: [1, uint],
+		call: [2, KvCall],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.method !== undefined) {
+				w.field(1)
+				w.uint(v.method)
+				n++
+			}
+			if (v.call !== undefined) {
+				w.field(2)
+				KvCall.write(w, v.call)
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $method: number | undefined
+			let $call: Read<typeof KvCall.fields> | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1:
+						$method = r.uint()
+						break
+					case 2:
+						$call = KvCall.read(r)
+						break
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { method: $method, call: $call }
+		},
+	},
+)
+
+/**
+ * A transaction across the wire: its reads' checks, then its writes, all
+ * applied or none. A failed check or write names its place in what.
+ */
+export const KvTx = message(
+	'kv.Tx',
+	{
+		checks: [1, list(KvCheck)],
+		writes: [2, list(KvOp)],
+	},
+	{
+		write(w, v) {
+			const head = w.openMap()
+			let n = 0
+			if (v.checks !== undefined) {
+				w.field(1)
+				w.array(v.checks.length)
+				for (const item0 of v.checks) {
+					KvCheck.write(w, item0)
+				}
+				n++
+			}
+			if (v.writes !== undefined) {
+				w.field(2)
+				w.array(v.writes.length)
+				for (const item0 of v.writes) {
+					KvOp.write(w, item0)
+				}
+				n++
+			}
+			w.closeMap(head, n)
+		},
+		read(r) {
+			let $checks: Read<typeof KvCheck.fields>[] | undefined
+			let $writes: Read<typeof KvOp.fields>[] | undefined
+			for (let n = r.message(); n > 0; n--) {
+				switch (r.field()) {
+					case 1: {
+						const items0: Read<typeof KvCheck.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(KvCheck.read(r))
+						}
+						r.leave()
+						$checks = items0
+						break
+					}
+					case 2: {
+						const items0: Read<typeof KvOp.fields>[] = []
+						for (let i0 = r.array(); i0 > 0; i0--) {
+							items0.push(KvOp.read(r))
+						}
+						r.leave()
+						$writes = items0
+						break
+					}
+					default:
+						r.skip()
+				}
+			}
+			r.leave()
+			return { checks: $checks, writes: $writes }
 		},
 	},
 )

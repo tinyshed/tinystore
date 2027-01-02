@@ -440,7 +440,7 @@ func TestARateLimitLetsItsBurstThroughThenSaysWhenToTryAgain(t *testing.T) {
 		if !ways.Must(api.Allow(ctx, "user-1")).OK {
 			t.Fatal("another branch counts apart")
 		}
-		_, err := tenant.Allow(ctx, "user-2", 3)
+		_, err := tenant.Allow(ctx, "user-2", kv.Uses(3))
 		is(t, err, tinystore.ErrInvalid)
 		check(t, tenant.Reset(ctx, "user-1"))
 		if !ways.Must(tenant.Allow(ctx, "user-1")).OK {
@@ -474,6 +474,62 @@ func TestAQuotaCountsInEveryWindowOrInNoneAndGivesUsesBack(t *testing.T) {
 		check(t, ai.Reset(ctx, "user-1"))
 		if ways.Must(ai.Peek(ctx, "user-1")).Windows["daily"].Used != 0 {
 			t.Fatal("a reset forgets the uses")
+		}
+	})
+}
+
+// contract: KV-25
+func TestARefundOfAnAnswerGoesToTheWindowsItWasCountedIn(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		tokens := ways.Must(kv.OpenQuota(store, "held", kv.Window("short", 10, time.Second), kv.Window("daily", 50, 24*time.Hour)))
+		held := ways.Must(tokens.Allow(ctx, "team-1", kv.Uses(4)))
+		time.Sleep(time.Until(held.Windows["short"].ResetsAt) + 20*time.Millisecond)
+		ways.Must(tokens.Allow(ctx, "team-1", kv.Uses(2)))
+		check(t, tokens.Refund(ctx, "team-1", kv.Uses(3), kv.Of(held)))
+		now := ways.Must(tokens.Peek(ctx, "team-1")).Windows
+		if now["short"].Used != 2 || now["daily"].Used != 3 {
+			t.Fatalf("after the refund %+v", now)
+		}
+		api := ways.Must(kv.OpenRateLimit(store, "no-windows", kv.Rate(1, time.Second)))
+		is(t, tokens.Refund(ctx, "team-1", kv.Of(ways.Must(api.Allow(ctx, "k")))), tinystore.ErrInvalid)
+	})
+}
+
+// contract: KV-26, KV-27
+func TestAnAllowWaitsForItsTurnAndTheEndOfItsContextLeavesTheLine(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		api := ways.Must(kv.OpenRateLimit(store, "turns", kv.Rate(10, 2*time.Second), kv.Burst(1)))
+		turn := func(ctx context.Context) (kv.Allowance, error) {
+			return api.Allow(ctx, "account-1", kv.Wait(10*time.Second))
+		}
+		if !ways.Must(turn(ctx)).OK {
+			t.Fatal("its turn is now")
+		}
+		short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		if _, err := turn(short); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a wait past its context: %v", err)
+		}
+		began := time.Now()
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if got, err := turn(ctx); err != nil || !got.OK {
+					t.Errorf("a turn: %+v, %v", got, err)
+				}
+			}()
+		}
+		wg.Wait()
+		if took := time.Since(began); took < 400*time.Millisecond {
+			t.Fatalf("three turns in %s", took)
+		}
+		hurried := ways.Must(api.Allow(ctx, "account-1", kv.Wait(time.Millisecond)))
+		if hurried.OK || hurried.RetryAt.IsZero() {
+			t.Fatalf("hurried %+v", hurried)
 		}
 	})
 }

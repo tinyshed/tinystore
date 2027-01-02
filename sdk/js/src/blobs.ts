@@ -7,7 +7,7 @@ import { createReadStream } from 'node:fs'
 
 import { currentSignal, withoutSignal, withSignal } from './cancel.ts'
 import { type Connection, type Idempotence, type Link, pieceOf } from './connection.ts'
-import { ClosedError, InvalidError, mistake, TinystoreError } from './errors.ts'
+import { CancelledError, ClosedError, InvalidError, mistake, TinystoreError } from './errors.ts'
 import {
 	checkName,
 	type Home,
@@ -22,7 +22,7 @@ import { inputBytes } from './input.ts'
 import { withoutHolding } from './locks.ts'
 import { checkOptions, named } from './options.ts'
 import { ConnectionLostError, type Stream, watch } from './session.ts'
-import { type Duration, dateOf, ms, unixMs } from './time.ts'
+import { type Duration, dateOf, ms, spelled, unixMs } from './time.ts'
 import {
 	BlobsAt,
 	BlobsClaim,
@@ -770,17 +770,20 @@ export class Files extends FolderReads {
 	 * does. A put of the path meanwhile wins, and the calls get the put's
 	 * file, unless they have an `input`, which it is not known to be made
 	 * from; a delete drops fn's file and one of the calls runs fn again, so fn
-	 * may run more than once, as it may after a lost connection. A throw of fn
+	 * may run more than once, as it may after a lost connection. fn is given a
+	 * signal that aborts once its `timeout` is over, the store closes or its
+	 * caller's own signal aborts: what it makes then lands nowhere, and the
+	 * calls that waited ask again. A throw of fn
 	 * is this call's own error and the ConflictError of every call that waited
 	 * for it, with its message, or the store's own error as it is; the next
 	 * call runs fn again, unless `backoff` keeps the failure.
 	 *
-	 *     const page = await pages.getOrCreate(`${hash}.pdf`, async () => ({ data: await convert(doc), contentType: 'application/pdf' }))
+	 *     const page = await pages.getOrCreate(`${hash}.pdf`, async ({ signal }) => ({ data: await convert(doc, signal), contentType: 'application/pdf' }))
 	 *     const pdf = await pdfs.getOrCreate('book/42.pdf', build, { input: { pages, style }, serveStale: true, backoff: '10m' })
 	 */
 	async getOrCreate(
 		path: string,
-		fn: () => Fill | Promise<Fill>,
+		fn: (run: { signal: AbortSignal }) => Fill | Promise<Fill>,
 		options?: GetOrCreateOptions,
 	): Promise<StoredFile> {
 		this.#outside('a getOrCreate')
@@ -856,20 +859,26 @@ export class Files extends FolderReads {
 	async #fill(
 		path: string,
 		run: Handed,
-		fn: () => Fill | Promise<Fill>,
+		fn: Build,
 		options: GetOrCreateOptions | undefined,
 	): Promise<StoredFile | undefined> {
+		const stop = new Stop(`files ${this.name}: ${JSON.stringify(path)}`, run, options)
 		let fill: Fill
 		try {
-			fill = await fn()
+			fill = await fn({ signal: stop.signal })
 		} catch (err) {
-			if (options?.signal?.aborted === true && run.old === undefined) {
-				// this caller gave up: its run goes back, and is no failure of the file
+			if (stop.signal.aborted) {
+				if (await goneWithItsConnection(run.stream)) {
+					return undefined
+				}
+				// it was told to stop: its run goes back, and is no failure of the file
 				run.stream.cancel()
 				throw err
 			}
 			await ended(run.stream, failureOf(err)).catch(() => {})
 			throw err
+		} finally {
+			stop.over()
 		}
 		let written: FileInfo | undefined
 		let given: StoredFile | undefined
@@ -1704,6 +1713,43 @@ interface Handed {
 	old: StoredFile | undefined
 }
 
+/** A getOrCreate's function. */
+type Build = (run: { signal: AbortSignal }) => Fill | Promise<Fill>
+
+/** How long a call holds its path while its function runs, unless its timeout says. */
+const buildTimeout = 600_000
+/** The longest a timer runs: a longer one fires at once. */
+const longestTimer = 2 ** 31 - 1
+
+/** What tells a getOrCreate's function to stop, until it is over. */
+class Stop {
+	readonly signal: AbortSignal
+	readonly over: () => void
+
+	constructor(what: string, run: Handed, options: GetOrCreateOptions | undefined) {
+		const controller = new AbortController()
+		const stop = (why: string) => () =>
+			controller.abort(new CancelledError(`${what}: its function was told to stop: ${why}`))
+		const timeout = options?.timeout === undefined ? buildTimeout : ms(options.timeout)
+		const timer =
+			timeout > longestTimer
+				? undefined
+				: setTimeout(stop(`it ran past its timeout of ${spelled(timeout)}`), timeout)
+		timer?.unref()
+		// a build in the background outlives its caller, whose signal it is not told
+		const signals = run.old === undefined ? [currentSignal(), options?.signal] : []
+		const given = signals.filter(signal => signal !== undefined)
+		this.signal = AbortSignal.any([controller.signal, ...given])
+		const ended = stop('its store closed or its connection was lost')
+		let over = false
+		void run.stream.finishing().then(() => over || ended())
+		this.over = () => {
+			over = true
+			clearTimeout(timer)
+		}
+	}
+}
+
 /**
  * Makes the file after an old one in the background, its caller answered
  * already: its failure went to the store, which keeps the old file, and is
@@ -1725,6 +1771,17 @@ async function ended(
 ): Promise<void> {
 	await stream.send(BlobsFilled.encode({ failure }), true)
 	await stream.next()
+}
+
+/** Whether a run ended as its connection was lost, which has its call ask again. */
+async function goneWithItsConnection(stream: Stream): Promise<boolean> {
+	return (
+		stream.finished &&
+		(await stream.next().then(
+			() => false,
+			err => err instanceof ConnectionLostError,
+		))
+	)
 }
 
 /** What a run's failure tells the calls that waited for it: a store's error its code, any other conflict. */

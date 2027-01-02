@@ -30,7 +30,7 @@ from ._handles import Place, TakenIn, handle_on, via_link
 from ._input import NO_INPUT, input_json
 from ._page import Page, page_of
 from ._session import ConnectionLostError, Stream
-from ._time import Duration, date_of, moment, ms, unix_ms
+from ._time import Duration, date_of, moment, ms, spelled, unix_ms
 from ._unawaited import noted
 from ._wire.protocol import (
     BlobsAt,
@@ -63,7 +63,7 @@ from ._wire.protocol import (
     BlobsWritten,
     methods,
 )
-from .errors import ClosedError, InvalidError, TinystoreError, mistake
+from .errors import CallCancelledError, ClosedError, InvalidError, TinystoreError, mistake
 
 if TYPE_CHECKING:
     import os
@@ -222,6 +222,9 @@ class FilesOptions:
     s3: S3 | None = None
     """the bucket the files' bytes lie in; the store's disk when None"""
 
+
+_BUILD_TIMEOUT = 600_000
+"""How long a call holds its path while its function runs, unless its timeout says, in milliseconds."""
 
 _BINARY = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)(KiB|MiB|GiB|TiB)")
@@ -504,7 +507,10 @@ class Files(FileReads, TakenIn):
         the path meanwhile wins, and the calls get the put's file, unless
         they have an input, which it is not known to be made from; a delete
         drops what fn gave, and one of the calls runs it again, so fn may run
-        more than once. An exception of fn is raised here, and every call
+        more than once. An async fn is cancelled once its timeout is over, the
+        store closes or the caller's task is cancelled; past the timeout this
+        raises CallCancelledError, and the calls that waited ask again. A
+        plain fn runs to its end. An exception of fn is raised here, and every call
         that waited for that run gets a ConflictError with its text, or the
         store's own error as it is; the next call runs fn again::
 
@@ -526,23 +532,25 @@ class Files(FileReads, TakenIn):
         """
         self._outside("a getOrCreate")
         what = f"files {self.name}: {path!r}"
+        holds = None if timeout is None else ms(timeout, f"{what}: a getOrCreate's timeout")
         asked = {
-            "timeout": None if timeout is None else ms(timeout, f"{what}: a getOrCreate's timeout"),
+            "timeout": holds,
             "input": input_json(input, what),
             "serve_stale": serve_stale,
             "backoff": None if backoff is None else ms(backoff, f"{what}: a getOrCreate's backoff"),
         }
         given = (content_type, meta, ttl)
+        build = partial(self._made, what, fn, _BUILD_TIMEOUT if holds is None else holds)
         while True:
             claimed = await self._claim(path, asked)
             if isinstance(claimed, StoredFile):
                 return claimed
             stream, connection, old = claimed
             if old is not None:
-                in_background(self._link, stream, partial(self._run, stream, connection, path, fn, given))
+                in_background(self._link, stream, partial(self._run, stream, connection, path, build, given))
                 return old
             try:
-                landed = await self._run(stream, connection, path, fn, given)
+                landed = await self._run(stream, connection, path, build, given)
             except ConnectionLostError:
                 # the run went with the connection: it is asked for again on the next
                 continue
@@ -580,18 +588,17 @@ class Files(FileReads, TakenIn):
         stream: Stream,
         connection: Connection,
         path: str,
-        fn: Callable[[], Fill | Awaitable[Fill]],
+        build: Callable[[Stream], Awaitable[Fill]],
         given: tuple[str | None, dict[str, str] | None, Duration | None],
     ) -> bool | StoredFile:
-        """Runs fn for the run handed over, writes what it gave on the run's connection, and ends the run.
+        """Builds for the run handed over, writes what it gave on the run's connection, and ends the run.
 
         It says whether the write landed, which one the run no longer held its
         path for does not; or gives the file fn said not to keep.
         """
         content_type, meta, ttl = given
         try:
-            made = fn()
-            fill = await made if inspect.isawaitable(made) else made
+            fill = await build(stream)
             if not isinstance(fill, Fill):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise InvalidError(f"files {self.name}: {path!r}: a getOrCreate's function gives a Fill")
             fields = self._fields(
@@ -616,6 +623,38 @@ class Files(FileReads, TakenIn):
             raise
         await _end_run(stream, None)
         return unkept if unkept is not None else written is not None
+
+    async def _made(self, what: str, fn: Callable[[], Fill | Awaitable[Fill]], timeout: int, stream: Stream) -> Fill:
+        """What fn gives, an async one cancelled once timeout, its milliseconds, is over or its run's stream ended."""
+        made = fn()
+        if not inspect.isawaitable(made):
+            return made
+        loop = asyncio.get_running_loop()
+        finishing = asyncio.ensure_future(stream.finishing())
+        limit = asyncio.timeout(timeout / 1000)
+
+        def stop(_: object) -> None:
+            limit.reschedule(loop.time())
+
+        try:
+            async with limit:
+                finishing.add_done_callback(stop)
+                try:
+                    return await made
+                finally:
+                    finishing.remove_done_callback(stop)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            if stream.finished:
+                # the run went with its connection, whose failure says whether the call asks again
+                await stream.next()
+            # it goes back, and is no failure of the file
+            stream.cancel()
+            late = f"{what}: a getOrCreate's function was told to stop: it ran past its timeout of {spelled(timeout)}"
+            raise CallCancelledError(late) from None
+        finally:
+            finishing.cancel()
 
     async def _give(self, connection: Connection, run: int, fields: dict[str, Any], fill: Fill) -> StoredFile:
         """Gives a file not to be kept to the calls that wait for the run, and to this one."""

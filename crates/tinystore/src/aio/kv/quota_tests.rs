@@ -9,6 +9,15 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 }
 
 #[tokio::test]
+async fn a_calendars_window_opens_as_its_blocking_twin() {
+    let f = fixture();
+    let store = Store::from(f.store.clone());
+    let tokens = store.quota("tokens").calendar("daily", 1000, Calendar::Day, "Europe/Moscow").open().unwrap();
+    let blocking = f.store.quota("twin").calendar("daily", 1000, Calendar::Day, "Europe/Moscow").open().unwrap();
+    assert_eq!(tokens.allow_n("team-1", 900).await.unwrap(), blocking.allow_n("team-1", 900).unwrap());
+}
+
+#[tokio::test]
 async fn each_call_answers_as_its_blocking_twin_on_the_same_clock() {
     let f = fixture();
     let store = Store::from(f.store.clone());
@@ -26,8 +35,8 @@ async fn each_call_answers_as_its_blocking_twin_on_the_same_clock() {
     assert_eq!(messages.charge(43, 9).await.unwrap(), blocking.charge(43, 9).unwrap(), "past both limits");
     messages.refund(42).await.unwrap();
     blocking.refund(42).unwrap();
-    messages.refund_n(43, 2).await.unwrap();
-    blocking.refund_n(43, 2).unwrap();
+    messages.refund_n(43, 2, None).await.unwrap();
+    blocking.refund_n(43, 2, None).unwrap();
     assert_eq!(messages.peek(42).await.unwrap(), blocking.peek(42).unwrap());
     assert_eq!(messages.peek(43).await.unwrap(), blocking.peek(43).unwrap());
     f.clock.advance(6 * HOUR);

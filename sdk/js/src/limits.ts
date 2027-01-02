@@ -8,7 +8,17 @@ import { InvalidError, mistake } from './errors.ts'
 import { checkName } from './handles.ts'
 import { type CallFields, callOn, keyText } from './kv.ts'
 import { checkOptions, named } from './options.ts'
-import { type Calendar, type DurationText, dateOf, ms, type Unit, unixMs } from './time.ts'
+import { insideDatabaseTx } from './sql.ts'
+import {
+	type Calendar,
+	type Duration,
+	type DurationText,
+	dateOf,
+	ms,
+	type Unit,
+	unixMs,
+} from './time.ts'
+import { insideStoreTx } from './tx.ts'
 import type { Key } from './wire/codec.ts'
 import { KvAllowance, KvQuotaOpen, KvRateLimitOpen, type Method } from './wire/protocol.ts'
 
@@ -39,6 +49,18 @@ export interface CalendarWindow {
 }
 
 const windowNames = named<CalendarWindow>({ limit: true, calendar: true, timeZone: true })
+
+interface AllowOptions {
+	wait?: Duration | undefined
+}
+
+const allowNames = named<AllowOptions>({ wait: true })
+
+interface RefundOptions<W extends string = string> {
+	of?: Allowance<W> | undefined
+}
+
+const refundNames = named<RefundOptions>({ of: true })
 
 /** One window of a quota as a key stands in it. */
 export interface WindowUse {
@@ -145,6 +167,14 @@ abstract class Limit<W extends string> {
 	}
 }
 
+/** A call's n and options, given as `(n, options)`, `(n)` or `(options)`. */
+function asked<O extends object>(
+	n: number | O | undefined,
+	options: O | undefined,
+): [number, O | undefined] {
+	return typeof n === 'object' ? [1, n] : [n ?? 1, options]
+}
+
 /** A key's n uses as a call carries them: one goes unsaid. */
 function counted(key: Key, n: number): CallFields {
 	return { key, n: n === 1 ? undefined : n }
@@ -165,6 +195,41 @@ export class RateLimit extends Limit<never> {
 	/** @internal */
 	protected override branch(under: readonly string[]): RateLimit {
 		return new RateLimit(this.#link, this.name, this.#open, under)
+	}
+
+	/**
+	 * Asks for n requests of key, one unless given: all pass or none. More than
+	 * the burst is InvalidError. With `wait` the call waits for its turn:
+	 *
+	 *     const { ok, retryAt } = await api.allow('account-1', { wait: '10s' })
+	 *
+	 * Who came first goes first, whichever process of the store it came from,
+	 * and a call that does not wait is refused while others do. One whose turn
+	 * cannot come within the wait, as when the key is paused for longer, is
+	 * answered at once with its retryAt. A withSignal around the call ends the
+	 * wait and uses nothing. Inside a transaction a wait is InvalidError. Past
+	 * 512 calls of this program that wait, one more is answered without waiting.
+	 */
+	override allow(key: Key, options?: { wait?: Duration | undefined }): Promise<Allowance>
+	override allow(key: Key, n: number, options?: { wait?: Duration | undefined }): Promise<Allowance>
+	override async allow(
+		key: Key,
+		n?: number | AllowOptions,
+		options?: AllowOptions,
+	): Promise<Allowance> {
+		const [count, terms] = asked(n, options)
+		checkOptions(`kv rate limit ${this.name}: allow`, terms, allowNames)
+		if (terms?.wait === undefined) {
+			return super.allow(key, count)
+		}
+		if (insideStoreTx() || insideDatabaseTx()) {
+			throw mistake(
+				'tx/slow-call',
+				`kv rate limit ${this.name}: key ${JSON.stringify(keyText(key))}: a wait for a turn inside a transaction would keep its writer meanwhile`,
+			)
+		}
+		const fields = { ...counted(key, count), wait: ms(terms.wait) }
+		return allowanceOf(await this.ask('kv.allow', fields, 'write'))
 	}
 
 	/**
@@ -225,12 +290,36 @@ export class Quota<W extends string = string> extends Limit<W> {
 	}
 
 	/**
-	 * Gives n uses back to every window of key as it is now, one unless given:
-	 * a use counted before a window reset is taken from the new window's.
+	 * Gives n uses back, one unless given, and never below none. With `of`,
+	 * what the allow or the charge answered, they go to the windows they were
+	 * counted in, and a window that reset since is left alone; without it, to
+	 * every window of key as it is now.
+	 *
+	 *     const held = await tokens.allow('team-1', 400)
+	 *     await tokens.refund('team-1', 400 - used, { of: held })
 	 */
-	async refund(key: Key, n = 1): Promise<void> {
-		await this.ask('kv.refund', counted(key, n), 'write')
+	refund(key: Key, options?: { of?: Allowance<W> | undefined }): Promise<void>
+	refund(key: Key, n: number, options?: { of?: Allowance<W> | undefined }): Promise<void>
+	async refund(key: Key, n?: number | RefundOptions<W>, options?: RefundOptions<W>): Promise<void> {
+		const [count, terms] = asked(n, options)
+		checkOptions(`kv quota ${this.name}: refund`, terms, refundNames)
+		const windows = terms?.of && countedIn(`kv quota ${this.name}: refund`, terms.of)
+		await this.ask('kv.refund', { ...counted(key, count), windows }, 'write')
 	}
+}
+
+/** The windows an answer's uses were counted in, as a refund names them. */
+function countedIn(what: string, answer: Allowance<string>): CallFields['windows'] {
+	const windows = Object.entries(answer.windows ?? {})
+	if (windows.length === 0) {
+		throw new InvalidError(
+			`${what}: of an answer without windows: give it what the quota's allow or charge answered`,
+		)
+	}
+	return windows.map(([name, { resetsAt }]) => ({
+		name,
+		resetsAt: resetsAt === undefined ? undefined : unixMs(resetsAt),
+	}))
 }
 
 /** A rate limit's open: its name and rate, checked before anything leaves. */

@@ -147,6 +147,31 @@ impl CancellationToken {
         call()
     }
 
+    /// The token of the call this thread runs, the innermost, for work that
+    /// stops by itself, as the function that builds a file: one nobody cancels
+    /// outside of any. Code it calls on another thread takes the token along.
+    ///
+    /// ```
+    /// use tinystore::CancellationToken;
+    ///
+    /// let token = CancellationToken::new();
+    /// token.cancel();
+    /// assert!(token.run(|| CancellationToken::current().is_cancelled()));
+    /// assert!(!CancellationToken::current().is_cancelled());
+    /// ```
+    pub fn current() -> CancellationToken {
+        let innermost = SCOPE.with(|scope| scope.try_borrow().ok().and_then(|scope| scope.last().map(Arc::clone)));
+        innermost.map_or_else(CancellationToken::new, |inner| CancellationToken { inner })
+    }
+
+    /// Runs `stop` when the token is cancelled, until what this returns is
+    /// dropped; not as its timeout passes, which wakes nobody.
+    #[cfg(all(feature = "async", feature = "blobs"))]
+    pub(crate) fn when_cancelled(&self, stop: impl Fn() + Send + Sync + 'static) -> Given {
+        let id = self.inner.add(Arc::new(stop));
+        Given { stops: vec![(Arc::clone(&self.inner), id)] }
+    }
+
     /// Whether `other` is a clone of this token.
     #[cfg(any(feature = "wire", feature = "mcp"))]
     fn same(&self, other: &CancellationToken) -> bool {

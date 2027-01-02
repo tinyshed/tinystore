@@ -921,6 +921,10 @@ func (st *Stream) finish() {
 	}
 }
 
+// Ended is closed once the server's final frame came, or the connection
+// ended.
+func (st *Stream) Ended() <-chan struct{} { return st.ended }
+
 // Finished says the server's final frame came, or the connection ended.
 func (st *Stream) Finished() bool {
 	st.s.mu.Lock()

@@ -945,6 +945,33 @@ impl<'f> FileCall<'f> {
     /// text, and the next call runs it again, unless
     /// [`backoff`](Self::backoff) keeps the failure.
     ///
+    /// `work` is told to stop once its time is over, the store closes, or a
+    /// token around the call is cancelled: its reads of the store then fail
+    /// `Cancelled`, and [`CancellationToken::current`](crate::CancellationToken::current)
+    /// says so to a `work` that looks, as one that waits for another program:
+    ///
+    /// ```no_run
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// # let pages = store.files("pages").open()?;
+    /// use std::process::Command;
+    /// use tinystore::{CancellationToken, Error};
+    ///
+    /// pages.key("book.pdf").get_or_create(|| {
+    ///     let stop = CancellationToken::current();
+    ///     let mut latex = Command::new("latexmk").spawn().map_err(|error| Error::io("latexmk", error))?;
+    ///     while latex.try_wait().is_ok_and(|ended| ended.is_none()) {
+    ///         if stop.is_cancelled() {
+    ///             let _ = latex.kill();
+    ///         }
+    ///         std::thread::sleep(std::time::Duration::from_millis(50));
+    ///     }
+    ///     std::fs::read("book.pdf").map_err(|error| Error::io("the page", error))
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// Inside a database's transaction, or on a node's copy of blobs.db, it
     /// is `Invalid`; so is a call of the path inside its own `work`.
     pub fn get_or_create<T, E>(
@@ -977,7 +1004,8 @@ impl<'f> FileCall<'f> {
             let refused = Error::invalid("a getOrCreate on a node's copy of blobs.db: call it at the file's home");
             return Err(self.files.fail(&whole, refused));
         }
-        Ok(super::filling::Asked { files: self.files.clone(), whole, options: self.options.clone() })
+        let (files, options) = (self.files.clone(), self.options.clone());
+        Ok(super::filling::Asked { files, whole, options, found: Arc::default() })
     }
 
     /// The write lands the run of a getOrCreate, only while it holds the path.

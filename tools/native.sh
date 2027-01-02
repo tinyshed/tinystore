@@ -47,10 +47,10 @@ sh tools/core.sh "$out"
 # called fsync for want of HAVE_FDATASYNC, and nothing failed
 case "$TRIPLE" in
 *-linux-*)
-	# found by its name, since Cargo moved it from build/libsqlite3-sys-<hash>/ to build/libsqlite3-sys/<hash>/ in 1.100
+	# found wherever this cargo keeps a build script's output: 1.100 moved it
 	archives=$(find "$built/build" -name libsqlite3.a)
 	if [ -z "$archives" ]; then
-		echo "$built/build holds no libsqlite3.a to read which sync it calls" >&2
+		echo "$built/build: no libsqlite3.a, so nobody can say which sync SQLite calls" >&2
 		exit 1
 	fi
 	for archive in $archives; do

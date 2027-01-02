@@ -26,6 +26,11 @@ pub struct Window {
 }
 
 impl Allowance {
+    /// A rate limit's refusal: a request passes at `retry_at`.
+    pub(super) fn refused_until(retry_at: SystemTime) -> Allowance {
+        Allowance { ok: false, left: 0, retry_at: Some(retry_at), windows: Vec::new() }
+    }
+
     /// The window named `name`, of a quota's answer.
     pub fn window(&self, name: &str) -> Option<&Window> {
         self.windows.iter().find(|window| window.name == name)

@@ -238,6 +238,71 @@ fn files<'a>(db: &'a Database) -> Result<()> {
     assert_eq!(checked.statements, 7, "{checked:?}");
 }
 
+/// The findings of `files` against a table of texts, two of them JSON by
+/// their comments.
+fn checked_against_texts(files: &[(&str, &str)]) -> Vec<String> {
+    let schema = "create table files (\n id integer primary key, name text not null,\n \
+        settings text not null,\n tags text not null, -- json\n \
+        style text not null, -- json: Style\n size integer not null\n);\n\
+        create view named as select id, settings as s, style from files;";
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source) in files {
+        std::fs::write(dir.path().join(name), source).unwrap();
+    }
+    let database = Migrated::of([("0001_files.sql", schema)]).unwrap();
+    let checked = check(&[&database], &[dir.path().display().to_string()]).unwrap();
+    let within = format!("{}{}", dir.path().display(), std::path::MAIN_SEPARATOR);
+    let said = |found: &Finding| format!("{} {} | {}", found.line, found.what, found.problem.replace(&within, ""));
+    checked.findings.iter().map(said).collect()
+}
+
+const TEXT: &str = "holds text, and no comment says json";
+
+// contract: CLI-18
+#[test]
+fn an_object_read_from_plain_text_is_found_and_one_its_comment_calls_json_is_not() {
+    let source = r#"
+type Crop = { crop: boolean }
+interface Style { dark: boolean }
+await db.all<{ id: number; name: string; settings: { crop: boolean } }>`select * from files`
+await db.all<{ settings: Crop | null; style: Style; tags: string[] }>`select settings, style, tags from files`
+await db.all<{ name: 'a' | 'b'; settings: unknown; bytes: Uint8Array }>`select name, settings, name as bytes from files`
+await db.scalar<number>`select name from files where id = ${id}`
+await db.scalar<number>`select length(name) from files where id = ${id}`
+await db.all<{ s: Style; style: Style }>`select s, style from named`
+"#;
+    let found = checked_against_texts(&[("a.ts", source)]);
+    let expected = [
+        format!("4 settings: {{ crop: boolean }} | {TEXT}"),
+        format!("5 settings: Crop | null | {TEXT}"),
+        format!("7 number | {TEXT}"),
+        format!("9 s: Style | {TEXT}"),
+    ];
+    assert_eq!(found, expected);
+}
+
+// contract: CLI-18
+#[test]
+fn a_number_read_from_plain_text_is_found_where_lists_and_structs_read_it_as_json() {
+    let python = "\n@dataclass\nclass File:\n    name: int\n    settings: dict[str, bool]\n    size: int | None\n\n\n\
+        async def files(db):\n    await db.all(File, \"select name, settings, size from files\")\n\
+        \x20   await db.scalar(float | None, \"select settings from files\")\n";
+    assert_eq!(
+        checked_against_texts(&[("a.py", python)]),
+        [format!("4 name: int | {TEXT}, read at a.py:10"), format!("11 float | None | {TEXT}")]
+    );
+    let go = "package app\ntype File struct {\n\tID, Name int64\n\tSettings map[string]bool\n\tStyle *float64\n\tTags *bool\n}\n\
+        func files() {\n\tsqldb.All[File](ctx, db, `select id, name, settings, style, tags from files`)\n}\n";
+    assert_eq!(checked_against_texts(&[("a.go", go)]), [format!("3 ID, Name int64 | {TEXT}, read at a.go:9")]);
+    let rust = "struct File {\n    name: i64,\n    settings: Settings,\n}\n\
+        fn files() {\n    let all: Vec<File> = db.all(\"select name, settings from files\")?;\n\
+        \x20   let pairs: Vec<(i64, Option<bool>)> = db.all(\"select id, settings from files\")?;\n}\n";
+    assert_eq!(
+        checked_against_texts(&[("a.rs", rust)]),
+        [format!("2 name: i64 | {TEXT}, read at a.rs:6"), format!("7 Option<bool> | {TEXT}")]
+    );
+}
+
 // contract: CLI-18
 #[test]
 fn a_program_of_several_databases_finds_each_statements_own() {

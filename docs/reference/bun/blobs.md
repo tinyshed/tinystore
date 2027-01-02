@@ -477,7 +477,9 @@ the store's disk have none: InvalidError.
 ### Files.getOrCreate
 
 ```ts
-getOrCreate(path: string, fn: () => Fill | Promise<Fill>, options?: GetOrCreateOptions): Promise<StoredFile>
+getOrCreate(path: string, fn: (run: {
+        signal: AbortSignal
+    }) => Fill | Promise<Fill>, options?: GetOrCreateOptions): Promise<StoredFile>
 ```
 
 The file at the path, or, on a miss, the one fn's Fill makes. While
@@ -487,12 +489,15 @@ path while fn runs, up to `timeout`; fn's file lands only while it still
 does. A put of the path meanwhile wins, and the calls get the put's
 file, unless they have an `input`, which it is not known to be made
 from; a delete drops fn's file and one of the calls runs fn again, so fn
-may run more than once, as it may after a lost connection. A throw of fn
+may run more than once, as it may after a lost connection. fn is given a
+signal that aborts once its `timeout` is over, the store closes or its
+caller's own signal aborts: what it makes then lands nowhere, and the
+calls that waited ask again. A throw of fn
 is this call's own error and the ConflictError of every call that waited
 for it, with its message, or the store's own error as it is; the next
 call runs fn again, unless `backoff` keeps the failure.
 
-    const page = await pages.getOrCreate(`${hash}.pdf`, async () => ({ data: await convert(doc), contentType: 'application/pdf' }))
+    const page = await pages.getOrCreate(`${hash}.pdf`, async ({ signal }) => ({ data: await convert(doc, signal), contentType: 'application/pdf' }))
     const pdf = await pdfs.getOrCreate('book/42.pdf', build, { input: { pages, style }, serveStale: true, backoff: '10m' })
 
 ## Upload

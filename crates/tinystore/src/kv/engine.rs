@@ -8,6 +8,7 @@ use super::buffer::Buffer;
 use super::cells;
 use super::renewals::Renewals;
 use super::scope::Kind;
+use super::turns::Turns;
 use crate::encryption::Keyring;
 use crate::engine::{Claim, Copying, Engine, Home, Host, to_copy};
 use crate::sqlite::{Config, File, Left, Migration, Settle, Tx, own_work};
@@ -56,6 +57,8 @@ pub(crate) struct Kv {
     renewals: Renewals,
     runs: Arc<OnceRuns>,
     pauses: Pauses,
+    /// The callers that wait for their turn at a rate limit.
+    turns: Turns,
     /// Once's runs inside the transaction that holds the file's writer now,
     /// each by its key, until it ends.
     in_tx: Mutex<Vec<(OnceKey, Handed)>>,
@@ -148,6 +151,7 @@ impl Kv {
             renewals: Renewals::new(store.clock()),
             runs: OnceRuns::new(crate::outcomes::unless_another),
             pauses: Pauses::default(),
+            turns: Turns::default(),
             in_tx: Mutex::default(),
             #[cfg(feature = "replication")]
             passed: Mutex::default(),
@@ -261,6 +265,10 @@ impl Kv {
 
     pub(super) fn pauses(&self) -> &Pauses {
         &self.pauses
+    }
+
+    pub(crate) fn turns(&self) -> &Turns {
+        &self.turns
     }
 
     /// Keeps a run of the transaction under way until it ends; says whether it
@@ -518,6 +526,7 @@ impl Engine for Kv {
     /// error, and the file closes either way. A file another engine lends is
     /// that engine's to close.
     fn close(&self) -> Result<()> {
+        self.turns.close();
         let renewed = if self.file.is_copy() { Ok(()) } else { self.renewals.flush(&self.file).map(drop) };
         let flushed = self.flush_buffers();
         let closed = if self.lent_by.is_none() { self.file.close() } else { Ok(()) };
@@ -528,6 +537,10 @@ impl Engine for Kv {
             hubs.iter().for_each(|hub| hub.close());
         }
         renewed.and(flushed).and(closed)
+    }
+
+    fn clock_moved(&self) {
+        self.turns.clock_moved();
     }
 
     /// Writes what memory holds, so that the copy has every counter and

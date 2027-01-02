@@ -17,7 +17,7 @@ use super::bucket::{Bucket, Expires, Expiry, Put, Stamp, Version, WriteOptions};
 use super::cells::Cell;
 use super::counters::Counters;
 use super::engine::Kv;
-use super::quota::{Lasts, Quota, Window as QuotaWindow};
+use super::quota::{Counted, Lasts, Quota, Window as QuotaWindow};
 use super::rate_limit::RateLimit;
 use super::renewals::Renewal;
 use super::scope::Kind;
@@ -135,8 +135,12 @@ pub(crate) enum Call {
     },
     /// Asks a rate limit or a quota for `n` of a key.
     Allow(u64),
-    /// Gives `n` uses of a quota's key back.
-    Refund(u64),
+    /// Gives `n` uses of a quota's key back, to the windows they were counted
+    /// in when it says which.
+    Refund {
+        n: u64,
+        counted: Option<Counted>,
+    },
     /// Forgets a rate limit's or a quota's key.
     Reset,
     /// Counts `n` uses of a quota's key, past its limits too.
@@ -260,7 +264,14 @@ fn call_out(out: &mut Out, call: &Call) {
             options_out(out, options)
         }
         Call::Allow(n) => out.byte(10).long(*n),
-        Call::Refund(n) => out.byte(11).long(*n),
+        Call::Refund { n, counted: None } => out.byte(11).long(*n),
+        // a byte of its own: a home of a release before would take it from whatever windows are there
+        Call::Refund { n, counted: Some(counted) } => {
+            let windows: Vec<(&String, &i64)> = counted.iter().collect();
+            out.byte(24).long(*n).list(&windows, |out, (name, resets)| {
+                out.text(name).long(**resets as u64);
+            })
+        }
         Call::Reset => out.byte(12),
         // one with an input takes a byte of its own: a home of a release before would give another request's answer
         Call::OnceClaim { input: None } => out.byte(13),
@@ -357,7 +368,7 @@ fn call_in(at: &mut In<'_>) -> Result<Call> {
         8 => Call::Open,
         9 => Call::PutSealed { raw: raw_in(at)?, key_id: at.text()?, put: put_in(at)?, options: options_in(at)? },
         10 => Call::Allow(at.long()?),
-        11 => Call::Refund(at.long()?),
+        11 => Call::Refund { n: at.long()?, counted: None },
         12 => Call::Reset,
         13 => Call::OnceClaim { input: None },
         14 => Call::OnceKeep { token: at.long()?, answer: if at.byte()? == 1 { Some(raw_in(at)?) } else { None } },
@@ -374,6 +385,11 @@ fn call_in(at: &mut In<'_>) -> Result<Call> {
         }),
         22 => Call::OnceClaim { input: Some(Input::kept(at.bytes()?)?) },
         23 => Call::OnceClaimSealed { key_id: at.text()?, input: Some(Input::kept(at.bytes()?)?) },
+        24 => {
+            let n = at.long()?;
+            let windows = at.list(1 << 10, |at| Ok((at.text()?, at.long()? as i64)))?;
+            Call::Refund { n, counted: Some(windows.into_iter().collect()) }
+        }
         _ => return Err(corrupt("a call")),
     })
 }
@@ -507,8 +523,8 @@ fn on_quota(quota: &Quota, key: &str, call: Call) -> Result<Answer> {
     Ok(match call {
         Call::Allow(n) => Answer::Allowance(quota.allow_n(key, n)?),
         Call::Charge(n) => Answer::Allowance(quota.charge(key, n)?),
-        Call::Refund(n) => {
-            quota.refund_n(key, n)?;
+        Call::Refund { n, counted } => {
+            quota.refund_counted(key, n, counted)?;
             Answer::Done
         }
         Call::Reset => {

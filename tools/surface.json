@@ -5,15 +5,15 @@
 		"fields": 689
 	},
 	"python": {
-		"calls": 314,
+		"calls": 315,
 		"names": 216
 	},
 	"go": {
-		"calls": 491,
-		"names": 376
+		"calls": 492,
+		"names": 381
 	},
 	"rust": {
-		"calls": 1490,
-		"names": 526
+		"calls": 1500,
+		"names": 528
 	}
 }

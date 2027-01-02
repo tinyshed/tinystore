@@ -120,6 +120,25 @@ once the token is cancelled, each read under way fails `Cancelled` and
 each one after it fails before it starts. Tokens nest: a read stops
 when any token around it does.
 
+### CancellationToken.current
+
+```rust
+pub fn current() -> CancellationToken
+```
+
+The token of the call this thread runs, the innermost, for work that
+stops by itself, as the function that builds a file: one nobody cancels
+outside of any. Code it calls on another thread takes the token along.
+
+```rust
+use tinystore::CancellationToken;
+
+let token = CancellationToken::new();
+token.cancel();
+assert!(token.run(|| CancellationToken::current().is_cancelled()));
+assert!(!CancellationToken::current().is_cancelled());
+```
+
 ## When
 
 ```rust
