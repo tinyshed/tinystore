@@ -2,6 +2,7 @@
 //! key, through the server that holds the directory, another hold refused
 //! meanwhile, and the command stopped once its lease is lost.
 
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -45,21 +46,19 @@ fn a_command_runs_while_it_holds_the_key_and_ends_with_its_own_exit() {
     let dirs = tempfile::tempdir().unwrap();
     let data = dirs.path().join("data");
     Store::open(&data, Options::default()).unwrap().close().unwrap();
-    let first = hold(&data, &["--ttl", "1s"], 4).spawn().unwrap();
-    // the first hold has the key once its command has said its fence
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let refused = loop {
-        let second = hold(&data, &["--wait", "0"], 0).output().unwrap();
-        if said(&second).contains("is held by another") || Instant::now() > deadline {
-            break second;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let mut first = hold(&data, &["--ttl", "1s"], 6).spawn().unwrap();
+    // The first hold has the key once its command has said its fence.
+    let mut printed = BufReader::new(first.stdout.take().unwrap());
+    let mut fence = String::new();
+    while !fence.contains("fence ") {
+        assert_ne!(printed.read_line(&mut fence).unwrap(), 0, "it ended without its command's fence: {fence}");
+    }
+    let refused = hold(&data, &["--wait", "0"], 0).output().unwrap();
+    assert!(said(&refused).contains("is held by another"), "{}", said(&refused));
     assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
     assert!(!said(&refused).contains("fence"), "a hold refused runs nothing: {}", said(&refused));
     let ended = first.wait_with_output().unwrap();
     assert_eq!(ended.status.code(), Some(7), "renewed past its ttl, it ends as its command did: {}", said(&ended));
-    assert!(said(&ended).contains("fence "), "{}", said(&ended));
     let stop = Command::new(BINARY).arg("stop").arg(&data).output().unwrap();
     assert!(stop.status.success(), "{}", said(&stop));
 }
