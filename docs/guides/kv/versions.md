@@ -86,8 +86,12 @@ let next = settings.update("home", |current| {
 `update` reads the key and calls your function with its value, or with
 nothing when the key is not there. It writes what your function returns at
 the version it read, or creates the key. If another write came first,
-`update` reads the key again and calls your function again, so no change is
-lost (contract KV-14). It returns the value that it wrote.
+`update` waits a moment, reads the key again and calls your function again, so
+no change is lost (contract KV-14). It returns the value that it wrote.
+
+Many callers can update one key at the same moment: 200 buyers of the same
+pen all get through, in one process or in several. An update that nobody races
+never waits.
 
 > [!WARNING]
 > **Your function can run more than once**
@@ -147,17 +151,22 @@ let pinned = courses.update(student_id, |pinned| {
 
 ## When other writes keep coming first
 
-If another write came first every time `update` tried, it fails with a
-conflict error (`ConflictError` in Bun and Python, `tinystore.ErrConflict` in
+`update` tries again for 30 seconds, and at least 8 times. If another write
+came first every time, it fails with a conflict error (`ConflictError` in Bun and Python, `tinystore.ErrConflict` in
 Go, `ErrorKind::Conflict` in Rust) and writes nothing:
 
 ```text
-kv bucket settings: key "home": other writes came first each time it was tried
+kv bucket settings: key "home": other writes came first each time it was tried, for 30 seconds
 ```
 
-This happens only when many callers write the same key all the time. If the
-value only adds up, use [counters](counters.md) instead. Otherwise, split the
-key, for example by user.
+This happens only when more callers write the key than the disk can commit, or
+when your function itself writes the key that it updates. If the value only
+adds up, use [counters](counters.md) instead. Otherwise, split the key, for
+example by user.
+
+To wait for less time, cancel the call: with `withSignal` in TypeScript,
+`asyncio.timeout` in Python, the context's deadline in Go, and a
+`CancellationToken` in Rust.
 
 ## Where update works
 
@@ -197,8 +206,8 @@ settings.key("home").if_version(entry.version).set(&next).await?; // a Conflict 
 
 Your function runs on the thread that polls the future, so it must be `Send`
 and `'static`. Each read and each write of `update` runs as a `get` and a
-`set` do. If you drop the future after a write was queued, that write
-commits, and no new try starts.
+`set` do, and the wait before a new try holds no thread. If you drop the
+future after a write was queued, that write commits, and no new try starts.
 
 `key`, `if_version`, `ttl` and `expires_at` are plain calls, and only the
 last step, `set`, `create`, `take`, `delete` or `expire`, is awaited. A ttl
@@ -207,9 +216,10 @@ or a time on a `take` or a `delete` fails with an invalid error
 
 ## Limits and defaults
 
-| What                                              | Value |
-|---------------------------------------------------|-------|
-| Tries before `update` fails with a conflict error | 8     |
+| What                                                    | Value                                                   |
+|---------------------------------------------------------|---------------------------------------------------------|
+| How long `update` tries before it fails with a conflict | 30 seconds, and 8 tries at least                        |
+| The wait before a new try                               | random, up to 2 ms at first, doubling to 128 ms at most |
 
 ## See also
 
