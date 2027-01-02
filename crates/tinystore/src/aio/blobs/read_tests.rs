@@ -96,14 +96,22 @@ async fn a_range_reads_as_the_blocking_one_does_and_is_not_checked() {
 #[test]
 fn a_get_answers_a_file_kept_inline_in_its_first_poll_and_opens_one_on_disk_on_the_pool() {
     let f = fixture();
-    let (_store, docs) = awaited(&f);
+    let (store, docs) = awaited(&f);
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(docs.head("small")).unwrap(); // a read leaves its reader idle
     let mut context = Context::from_waker(Waker::noop());
     let mut small = pin!(docs.get("small"));
     assert!(matches!(small.as_mut().poll(&mut context), Poll::Ready(Ok(Some(_)))), "answered in its poll");
+    // Every thread of the pool waits at the gate, so that none is done before the poll ends.
+    let gate = std::sync::Arc::new(std::sync::RwLock::new(()));
+    let closed = gate.write().unwrap();
+    for _ in 0..crate::pool::MOST {
+        let gate = std::sync::Arc::clone(&gate);
+        store.pool().run(Box::new(move || drop(gate.read())));
+    }
     let mut large = pin!(docs.get("large"));
     assert!(large.as_mut().poll(&mut context).is_pending(), "its file is opened on the pool");
+    drop(closed);
     let opened = runtime.block_on(large).unwrap().unwrap();
     assert_eq!(opened.info().size, SIZE as u64);
 }
