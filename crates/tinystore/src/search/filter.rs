@@ -591,7 +591,8 @@ impl Reader<'_> {
         let Some(filter) = self.settings.filter(path) else {
             let paths = self.settings.filters.iter().map(|filter| filter.path.as_str());
             let meant = meant(path, paths).map(|meant| format!("; did you mean {meant}?")).unwrap_or_default();
-            return Err(Error::invalid(format!("a filter on {path}, which the index was not opened with{meant}")));
+            let refused = format!("a filter on {path}, which the index was not opened with{meant}");
+            return Err(crate::reasons::SEARCH_UNKNOWN_FILTER.error(refused));
         };
         let segments = segments::of_index(self.connection, self.index)?;
         let mut holding = Vec::new();

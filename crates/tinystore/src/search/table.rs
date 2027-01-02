@@ -30,6 +30,7 @@ use super::write::{self, Incoming, Prepared, execute};
 use crate::limits::DOCUMENT_BYTES;
 use crate::sqlite::{Left, Settle, Tx, given_sql_error, sql_error};
 use crate::sync::lock;
+use crate::touched::{self, ByKey, Notes};
 use crate::{Error, ErrorKind, Result};
 
 const ANY_PENDING: &str = "select exists (select 1 from _tinystore_search_pending)";
@@ -37,7 +38,6 @@ const READ_PENDING: &str = "select rowid, name, key from _tinystore_search_pendi
 const DROP_PENDING: &str = "delete from _tinystore_search_pending where rowid <= ?1";
 const DROP_NAMED_PENDING: &str = "delete from _tinystore_search_pending where name = ?1";
 const READ_KEPT: &str = "select value from _tinystore_search_docs where index_id = ?1 and id = ?2";
-const READ_TRIGGER: &str = "select sql from sqlite_schema where type = 'trigger' and name = ?1";
 const READ_FILL: &str = "select filling, filled_through, documents from _tinystore_search_indexes where id = ?1";
 const WRITE_FILL: &str = "update _tinystore_search_indexes set filling = ?2, filled_through = ?3 where id = ?1";
 const BEGIN_FILL: &str = "update _tinystore_search_indexes set filling = ?2, filled_through = null where id = ?1";
@@ -61,95 +61,40 @@ const DIGEST: usize = 16;
 /// The largest a row is as the index reads it, as a document's JSON.
 const MOST_ROW: usize = DOCUMENT_BYTES.bound as usize;
 
-/// What the triggers a table's index puts on its table are named, each
-/// beside the statement that makes it as SQLite keeps it: `CREATE TRIGGER`
-/// in capitals, so that one already there compares equal.
+/// The triggers a table's index puts on its table, each its name beside the
+/// statement that makes it: a changed row's key is listed, and an update that
+/// moved a row lists the key it had and the one it has.
 fn triggers(name: &str, table: &Table) -> [(String, String); 3] {
-    let on = quoted(&table.name);
-    let (new, old) = (key_of(table, "new."), key_of(table, "old."));
+    let key = ByKey(&table.key);
+    let (new, old) = (key.read_of("new."), key.read_of("old."));
     let pending = "insert into _tinystore_search_pending (name, key)";
     let changed = format!("select '{name}', {new} where {new} is not {old};");
-    let made = |event: &str, body: String| {
-        let trigger = trigger_of(name, event);
-        let sql = format!("CREATE TRIGGER {} after {event} on {on} begin {body} end", quoted(&trigger));
-        (trigger, sql)
+    let notes = Notes {
+        insert: format!("{pending} values ('{name}', {new});"),
+        update: format!("{pending} values ('{name}', {old}); {pending} {changed}"),
+        delete: format!("{pending} values ('{name}', {old});"),
     };
-    [
-        made("insert", format!("{pending} values ('{name}', {new});")),
-        made("update", format!("{pending} values ('{name}', {old}); {pending} {changed}")),
-        made("delete", format!("{pending} values ('{name}', {old});")),
-    ]
+    touched::triggers(&follower(name), &table.name, notes)
 }
 
-/// A row's key as a statement over `table` reads it, of the row `of`,
-/// `new.`, `old.` or none: its one column, or its columns' values as a JSON
-/// array, `[1,6]` or `["NW",6]`, which is then the row's document's id. Two
-/// rows never give the same, and every SDK reads it back.
-fn key_of(table: &Table, of: &str) -> String {
-    match table.key.as_slice() {
-        [one] => format!("{of}{}", quoted(one)),
-        columns => {
-            let each: Vec<String> = columns.iter().map(|column| format!("{of}{}", quoted(column))).collect();
-            format!("json_array({})", each.join(", "))
-        }
-    }
-}
-
-/// That a row of `table` is the one whose key `?1` binds, as [`key_of`]
-/// writes it: each column of several equal to its place in the array, so
-/// that SQLite still finds the row by its primary key's index.
-fn keyed(table: &Table) -> String {
-    match table.key.as_slice() {
-        [one] => format!("{} = ?1", quoted(one)),
-        columns => {
-            let each = columns.iter().enumerate().map(|(at, column)| format!("{} = (?1 ->> {at})", quoted(column)));
-            each.collect::<Vec<_>>().join(" and ")
-        }
-    }
+/// What the triggers of the index `name` are named after.
+fn follower(name: &str) -> String {
+    format!("_tinystore_search_{name}")
 }
 
 use crate::sqlite::quote_ident as quoted;
 
-/// Puts the triggers of the index `name` on its table, made again where
-/// they read otherwise; says whether one was missing, as when a migration
-/// rebuilt the table by SQLite's twelve steps and they went with the old.
+/// Puts the triggers of the index `name` on its table; says whether one was
+/// missing, as when a migration rebuilt the table.
 pub(crate) fn follow(tx: &Tx<'_>, name: &str, table: &Table) -> Result<bool> {
-    let failed = |error| sql_error(format!("follow table {}", table.name), error);
-    let mut missing = false;
-    for (trigger, sql) in triggers(name, table) {
-        let kept: Option<String> = tx
-            .prepare_cached(READ_TRIGGER)
-            .and_then(|mut select| select.query_row([&trigger], |row| row.get(0)).optional())
-            .map_err(failed)?;
-        if kept.as_deref() == Some(sql.as_str()) {
-            continue;
-        }
-        missing |= kept.is_none();
-        let drop = format!("drop trigger if exists {}", quoted(&trigger));
-        tx.execute_batch(&drop).and_then(|()| tx.execute_batch(&sql)).map_err(failed)?;
-    }
-    Ok(missing)
-}
-
-/// The trigger of the index `name` that lists a row on `event`.
-fn trigger_of(name: &str, event: &str) -> String {
-    format!("_tinystore_search_{name}_{event}")
+    touched::follow(tx, &table.name, triggers(name, table))
 }
 
 /// Takes the triggers of the index `name` off its table, and its pending
 /// keys with them.
 pub(crate) fn unfollow(tx: &Tx<'_>, name: &str) -> Result<()> {
-    drop_triggers(tx, name)?;
+    touched::unfollow(tx, &follower(name))?;
     execute(tx, DROP_NAMED_PENDING, [name], "drop an index's pending keys").map(drop)
-}
-
-fn drop_triggers(tx: &Tx<'_>, name: &str) -> Result<()> {
-    let failed = |error| sql_error("stop following a table", error);
-    for event in ["insert", "update", "delete"] {
-        let drop = format!("drop trigger if exists {}", quoted(&trigger_of(name, event)));
-        tx.execute_batch(&drop).map_err(failed)?;
-    }
-    Ok(())
 }
 
 /// Moves the index `name` to the table its rows beside, `beside`, read, in
@@ -158,7 +103,7 @@ fn drop_triggers(tx: &Tx<'_>, name: &str) -> Result<()> {
 /// and the keys those noted named by the index, for this commit's settle.
 pub(crate) fn move_to(tx: &Tx<'_>, name: &str, (beside, beside_name): (i64, &str), table: &Table) -> Result<()> {
     unfollow(tx, name)?;
-    drop_triggers(tx, beside_name)?;
+    touched::unfollow(tx, &follower(beside_name))?;
     follow(tx, name, table)?;
     execute(tx, RENAME_PENDING, (beside_name, name), "name the keys the rows beside noted by their index")?;
     execute(tx, WRITE_FILL, (beside, FILLED, SqlValue::Null), "write a table read whole").map(drop)
@@ -424,7 +369,7 @@ fn read_pending(tx: &Tx<'_>) -> Result<Vec<(i64, String, SqlValue)>> {
 /// The keys after `through` in the table's order, a step of them.
 fn next_keys(tx: &Tx<'_>, table: &Table, through: &SqlValue) -> Result<Vec<SqlValue>> {
     let failed = |error| sql_error(format!("read table {}", table.name), error);
-    let (on, key) = (quoted(&table.name), key_of(table, ""));
+    let (on, key) = (quoted(&table.name), ByKey(&table.key).read_of(""));
     let columns: Vec<String> = table.key.iter().map(|column| quoted(column)).collect();
     let bound: Vec<String> = (0..columns.len()).map(|at| format!("?1 ->> {at}")).collect();
     let after = match columns.as_slice() {
@@ -536,7 +481,7 @@ pub(crate) fn prepared_again(
 /// The statement that reads a hit's row whole, by the key it binds.
 #[cfg(feature = "sql")]
 pub(crate) fn hit_select(table: &Table) -> String {
-    format!("select * from {} where {}", quoted(&table.name), keyed(table))
+    format!("select * from {} where {}", quoted(&table.name), ByKey(&table.key).is_bound())
 }
 
 /// The columns of the row keyed `key` the index reads, as its document holds
@@ -600,7 +545,7 @@ fn read(connection: &Connection, settings: &Settings, key: &SqlValue) -> Result<
     if table.key.len() > 1 && !whole(key) {
         return Err(Error::invalid("a row without a key, which a table's index finds rows by"));
     }
-    let sql = format!("select * from {} where {}", quoted(&table.name), keyed(table));
+    let sql = format!("select * from {} where {}", quoted(&table.name), ByKey(&table.key).is_bound());
     // A table or a key column gone is the program's schema, not the store's
     // failure: `invalid`, which leaves out a row a process beside the store
     // left, rather than failing every later write of the file.
@@ -687,6 +632,24 @@ mod tests {
         assert!(sql.starts_with(
             "CREATE TRIGGER \"_tinystore_search_articles_search_insert\" after insert on \"my \"\"table\"\"\""
         ));
+    }
+
+    /// Files hold these statements, and the ones an index writes are compared
+    /// with them: another spelling would make every trigger again.
+    // contract: STORE-11
+    #[test]
+    fn the_triggers_read_as_0_15_wrote_them() {
+        let table = Table { name: "seats".to_owned(), key: vec!["flight".to_owned(), "n".to_owned()], vector: None };
+        let pending = "insert into _tinystore_search_pending (name, key)";
+        let (new, old) = (r#"json_array(new."flight", new."n")"#, r#"json_array(old."flight", old."n")"#);
+        let made = |event: &str, body: String| {
+            format!(r#"CREATE TRIGGER "_tinystore_search_s_{event}" after {event} on "seats" begin {body} end"#)
+        };
+        let [insert, update, delete] = triggers("s", &table).map(|(_, sql)| sql);
+        assert_eq!(insert, made("insert", format!("{pending} values ('s', {new});")));
+        let moved = format!("{pending} values ('s', {old}); {pending} select 's', {new} where {new} is not {old};");
+        assert_eq!(update, made("update", moved));
+        assert_eq!(delete, made("delete", format!("{pending} values ('s', {old});")));
     }
 
     #[test]

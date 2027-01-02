@@ -95,10 +95,14 @@ above. A deleted document is marked gone. Merges leave it out, and once the
 gone documents pass half a percent of the index, they are purged from the
 rest.
 
-A misspelt word that matches nothing is read as the nearest word the index
-holds, by the rules of [Typos](../../guides/search/typos.md#the-rules). The
-words the index holds are kept in a finite-state dictionary, which finds the
-nearest ones without reading every word.
+A word that matches nothing is read in its [other English
+forms](../../guides/search/fields.md#english-word-forms), or else as the
+nearest word the index holds, by the rules of
+[Typos](../../guides/search/typos.md#the-rules). The words the index holds are
+kept in a finite-state dictionary, which finds the nearest ones without
+reading every word. A second one keeps the English words by their stem, so
+the forms of a word are next to each other and are found as quickly among a
+million words as among a hundred.
 
 ## Vectors, exactly
 

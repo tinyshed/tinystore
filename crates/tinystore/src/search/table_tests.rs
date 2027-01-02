@@ -116,6 +116,22 @@ fn every_way_a_row_changes_reaches_its_index_and_a_hit_is_the_row() {
     assert!(dairy.hits.iter().all(|hit| hit.value.category.as_deref() == Some("dairy")));
 }
 
+// contract: SRCH-32
+#[test]
+fn a_tables_index_reads_a_word_by_its_other_forms_in_a_transaction_too() {
+    let f = fixture();
+    let articles = f.articles();
+    f.insert(1, "green pears", "");
+    search::maintain(&f.store).unwrap();
+    let inside = f.db.tx(|tx| {
+        tx.exec(sql!("insert into articles (id, title, body) values (2, 'ripe pears', '')"))?;
+        tx.with(&articles).search("pear").run()
+    });
+    assert_eq!(ids(&inside.unwrap()).len(), 2);
+    let found = articles.search("pear").run().unwrap();
+    assert_eq!((ids(&found).len(), found.corrected), (2, None));
+}
+
 // contract: SRCH-12
 #[test]
 fn a_tables_index_reads_a_word_typed_with_the_other_layout_on_in_its_layouts() {

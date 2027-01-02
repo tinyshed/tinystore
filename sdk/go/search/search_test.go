@@ -107,6 +107,25 @@ func TestAWordTypedHalfwayFindsTheWordsItBeginsWithPrefixAndNothingWithout(t *te
 	})
 }
 
+// contract: SRCH-32
+func TestAnEnglishWordHeldInAnotherFormAloneIsFoundByItMarkedAndNotCorrected(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		shop := ways.Must(search.OpenIndex[course](store, "shop", search.Fields{"name": 1}))
+		ways.Must(0, shop.SetMany(ctx, []search.Doc[course]{{ID: "1", Value: course{"green pears"}}, {ID: "2", Value: course{"a box"}}}))
+		found := ways.Must(shop.Search(ctx, "pear", search.Matches()))
+		if !reflect.DeepEqual(ids(found), []string{"1"}) || found.Corrected != "" {
+			t.Fatalf("found %+v", found)
+		}
+		if got := found.Hits[0].Matches; len(got) != 1 || got[0].Start != 6 || got[0].End != 11 || got[0].Word != "pear" {
+			t.Fatalf("matches %+v", got)
+		}
+		if got := ids(ways.Must(shop.Search(ctx, "boxes"))); !reflect.DeepEqual(got, []string{"2"}) {
+			t.Fatalf("boxes: %v", got)
+		}
+	})
+}
+
 // contract: SRCH-12
 func TestAWordTypedWithTheOtherLayoutOnIsReadAsItsKeysTypeThereAndCorrectedSaysSo(t *testing.T) {
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {

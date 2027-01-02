@@ -136,11 +136,75 @@ An index as ``store.indexes()`` lists it.
 ## SearchIndex
 
 ```python
-class SearchIndex[T](_Searchable[T]):
-    ...
+class SearchIndex[T]:
+    name: str
 ```
 
 Documents of one type by id, found again by their words, vectors or both: ``store.index(name, Article)``.
+
+### SearchIndex.search
+
+```python
+async def search(
+    text: str = '',
+    *,
+    vector: Vector | None = None,
+    where: Where | None = None,
+    hybrid: Hybrid | None = None,
+    min_similarity: float | None = None,
+    prefix: bool | Literal['every'] = False,
+    matches: bool = False,
+    snippet: Mapping[str, Any] | None = None,
+    total: bool = False,
+    limit: int | None = None,
+    offset: int | None = None,
+) -> Result[T]: ...
+```
+
+The best ten, or limit, by text's words, by a vector, or by both, kept to what where passes.
+
+Both at once scale each half's best hundred and sum them at the
+index's vector weight. Of equal scores the one set first comes first.
+With prefix, the last word is read as the start of a word too, as a
+search box types: "crypt" finds "cryptography" as well, at half its
+field's weight; a word a space follows is whole, and so is one of a
+single letter. With prefix="every", every word of two letters or more
+is read so, the first eight, as people shorten each word of a name:
+"лин алг" finds "Линейная алгебра"; a document that holds a word for
+each word of the text comes first, its score raised above the rest.
+With matches, each hit says where the search's words matched it, as a
+search box shows them in bold: ranges of code points of each field's
+text, a word found as written, by its stem, in another form or once
+corrected whole, and a word a prefix began by the letters typed. With snippet,
+{"field": "plain", "around": 60}, each hit's snippet of that field:
+its own text from around characters before the field's first match to
+around after it, 1 to 1000 and 80 unless said, cut where a word
+starts and ends, … where text was cut; a hit that matched elsewhere,
+or by its vector alone, gets the field's first 2 × around characters.
+With min_similarity,
+the least cosine a document's vector has with the search's for the
+vector to find it: a search by its vector alone leaves out the hits
+under it, and one by words too adds nothing for them to the sum.
+With total, the result counts the documents it finds as well, under
+its where and whatever its limit and offset: exactly up to 10,000,
+and past it 10,000 with at_least; it reads every posting of its
+words, which a search alone skips most of; invalid beside a vector.
+
+### SearchIndex.status
+
+```python
+async def status() -> IndexStatus: ...
+```
+
+Where the index stands; a search never waits, and answers by the settings it serves.
+
+### SearchIndex.ready
+
+```python
+async def ready() -> None: ...
+```
+
+Waits until the index serves the settings it was opened with; a rebuild that failed raises why.
 
 ### SearchIndex.set
 
@@ -194,14 +258,78 @@ The document id, or None.
 ## TableIndex
 
 ```python
-class TableIndex[T](_Searchable[T]):
-    ...
+class TableIndex[T]:
+    name: str
 ```
 
 A table's rows found again by their words, vectors or both, each hit's value its row as ``db.all`` reads it.
 
 The table owns the rows, and every change of one reaches the index in the
 commit that makes it.
+
+### TableIndex.search
+
+```python
+async def search(
+    text: str = '',
+    *,
+    vector: Vector | None = None,
+    where: Where | None = None,
+    hybrid: Hybrid | None = None,
+    min_similarity: float | None = None,
+    prefix: bool | Literal['every'] = False,
+    matches: bool = False,
+    snippet: Mapping[str, Any] | None = None,
+    total: bool = False,
+    limit: int | None = None,
+    offset: int | None = None,
+) -> Result[T]: ...
+```
+
+The best ten, or limit, by text's words, by a vector, or by both, kept to what where passes.
+
+Both at once scale each half's best hundred and sum them at the
+index's vector weight. Of equal scores the one set first comes first.
+With prefix, the last word is read as the start of a word too, as a
+search box types: "crypt" finds "cryptography" as well, at half its
+field's weight; a word a space follows is whole, and so is one of a
+single letter. With prefix="every", every word of two letters or more
+is read so, the first eight, as people shorten each word of a name:
+"лин алг" finds "Линейная алгебра"; a document that holds a word for
+each word of the text comes first, its score raised above the rest.
+With matches, each hit says where the search's words matched it, as a
+search box shows them in bold: ranges of code points of each field's
+text, a word found as written, by its stem, in another form or once
+corrected whole, and a word a prefix began by the letters typed. With snippet,
+{"field": "plain", "around": 60}, each hit's snippet of that field:
+its own text from around characters before the field's first match to
+around after it, 1 to 1000 and 80 unless said, cut where a word
+starts and ends, … where text was cut; a hit that matched elsewhere,
+or by its vector alone, gets the field's first 2 × around characters.
+With min_similarity,
+the least cosine a document's vector has with the search's for the
+vector to find it: a search by its vector alone leaves out the hits
+under it, and one by words too adds nothing for them to the sum.
+With total, the result counts the documents it finds as well, under
+its where and whatever its limit and offset: exactly up to 10,000,
+and past it 10,000 with at_least; it reads every posting of its
+words, which a search alone skips most of; invalid beside a vector.
+
+### TableIndex.status
+
+```python
+async def status() -> IndexStatus: ...
+```
+
+Where the index stands; a search never waits, and answers by the settings it serves.
+
+### TableIndex.ready
+
+```python
+async def ready() -> None: ...
+```
+
+Waits until the index serves the settings it was opened with; a rebuild that failed raises why.
 
 ## Among
 

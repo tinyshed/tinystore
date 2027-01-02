@@ -198,7 +198,7 @@ impl Search {
         // each turn asks, since a file's home may move while it is open.
         let weak = Arc::downgrade(&search);
         let wake = store.every(&format!("{tasks}: maintenance"), MAINTENANCE, move || {
-            weak.upgrade().filter(|search| !search.file.is_copy()).map_or(Ok(()), |search| {
+            weak.upgrade().filter(|search| search.file.takes_upkeep()).map_or(Ok(()), |search| {
                 // a burst of reads otherwise keeps its readers open for good
                 search.file.sweep();
                 search.maintain(false).map(drop)
@@ -297,7 +297,7 @@ impl Search {
     /// The store search opened in, while it is open.
     #[cfg(any(feature = "replication", feature = "async"))]
     pub(crate) fn store(&self) -> Result<Store> {
-        self.store.upgrade().ok_or_else(|| Error::closed("the store"))
+        self.store.upgrade().ok_or_else(|| crate::reasons::STORE_CLOSED.error("the store"))
     }
 
     /// The index `name` as it is, made by no one: a read connection's, or

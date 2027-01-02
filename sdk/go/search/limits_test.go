@@ -39,7 +39,7 @@ func TestACallPastABoundNamesItWhatItWantedAndTheBound(t *testing.T) {
 			many[n] = search.Doc[named]{ID: fmt.Sprint(n), Value: named{fmt.Sprintf("course %d", n)}}
 		}
 		err := courses.SetMany(ctx, many)
-		if said := "index courses: a set_many of 1001 documents, past 1000: limit"; err == nil || err.Error() != said {
+		if said := "index courses: a set_many of 1001 documents, past 1000: limit"; err == nil || !strings.HasPrefix(err.Error(), said+": ") {
 			t.Fatalf("got %v, want %s", err, said)
 		}
 		if limit, wanted, bound := limitOf(t, err); limit != limits.SetManyDocuments.Name || wanted != 1001 || bound != 1000 {
@@ -108,7 +108,7 @@ func TestARequestPastTheMaxMessageFailsBeforeItIsSent(t *testing.T) {
 		if limit != limits.RequestBytes.Name || bound != limits.RequestBytes.Bound || wanted <= bound {
 			t.Fatalf("request %q %d %d", limit, wanted, bound)
 		}
-		if said := fmt.Sprintf("search.setMany: a request of %d bytes, past the %d a message holds", wanted, bound); err.Error() != said {
+		if said := fmt.Sprintf("search.setMany: a request of %d bytes, past the %d a message holds", wanted, bound); !strings.HasPrefix(err.Error(), said+": ") {
 			t.Fatalf("got %v, want %s", err, said)
 		}
 		if _, found := ways.Must2(catalogue.Get(ctx, "5000")); found {

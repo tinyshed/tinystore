@@ -54,6 +54,10 @@ let found = catalog.search("кмзи").run()?; // c-1 by its phrase, c-2 by the 
   field. The words are compared by their stems, the same way the index
   compares all words. So «Криптографических методов защиты информации» in
   another grammatical case matches too.
+- English words in a document's phrase must be written as you gave them:
+  `machines learning` isn't the phrase `machine learning`. A search for
+  `labs` still finds a short form `lab`, because a search reads a word's
+  [other forms](fields.md#english-word-forms).
 - A search for the phrase's words finds a document that contains the short
   form. For example, `защиты информации` finds «Экзамен по КМЗИ».
 - If the phrase's words are apart or out of order, they don't count as the

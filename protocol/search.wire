@@ -140,8 +140,8 @@ message search.Mark {
 # Where a search's word matched a hit: a range of a field's text, or of a
 # string of a field that holds a list, counted in the unit the query asked:
 # bytes of UTF-8, units of UTF-16 or code points. The whole word for a word
-# found as written, by its stem or once corrected; the letters typed for a
-# word a prefix began.
+# found as written, by its stem, in another form or once corrected; the
+# letters typed for a word a prefix began.
 message search.Match {
   1 field: str                       # the field's path or the table's column; empty for a document that is its own text
   2 item: uint?                      # the string's place in a field that holds a list
@@ -152,7 +152,7 @@ message search.Match {
 
 message search.Found {
   1 hits: [search.Hit]
-  2 corrected: str?                  # the text the search read in fact, when a word was read as another
+  2 corrected: str?                  # the text the search read in fact, when a word was misspelt
   3 columns: [str]?                  # the columns of a table's index's rows
   4 total: search.Total?             # how many it finds, when the query asked
 }

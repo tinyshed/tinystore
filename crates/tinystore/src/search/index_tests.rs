@@ -68,7 +68,9 @@ fn a_word_is_found_as_written_and_by_its_stem_in_any_script() {
     assert_eq!(found("кошкам"), ["1"]);
     assert_eq!(found("東京"), ["2"], "Japanese by its pairs of letters");
     assert_eq!(found("cafe running"), ["3"], "accents folded, case ignored");
-    assert!(found("run").is_empty(), "English is not stemmed: search-plan measured a loss");
+    assert_eq!(found("run"), ["3"], "English by another form, since none is written so");
+    notes.set(4, &"A run in the park".to_owned()).unwrap();
+    assert_eq!(found("run"), ["4"], "and as written alone once one is: search-plan measured a loss by stems");
 }
 
 // contract: SRCH-04
@@ -646,6 +648,53 @@ fn a_search_by_words_over_two_hundred_thousand_passages_takes() {
     maintain(&fixture.store).unwrap();
     space("a segment again");
     timed("a segment again");
+}
+
+/// How long a search takes over 100,000 passages of 50 words, a vocabulary of
+/// 50,000 drawn by Zipf's law: of 1 to 6 words the index holds, in one field
+/// and beside three more, and of one word it holds only in another form. Run
+/// by hand: `cargo test -p tinystore --release --lib where_words_match -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, run by hand"]
+fn a_search_where_words_match_and_where_one_has_another_form_alone_takes() {
+    let fixture = fixture();
+    let index = fixture.store.index::<String>("timing").open().unwrap();
+    let mut random = Random::new(3);
+    let zipf = Zipf::new(50_000);
+    for batch in 0..100 {
+        let passages: Vec<String> = (0..1000).map(|_| zipf.text(&mut random, 50)).collect();
+        let ids: Vec<String> = (0..1000).map(|n| format!("{batch}-{n}")).collect();
+        index.set_many(ids.iter().zip(&passages)).unwrap();
+    }
+    maintain(&fixture.store).unwrap();
+    let started = std::time::Instant::now();
+    index.search("zzzzzzzz").run().unwrap();
+    eprintln!("the first word that matches nothing, the dictionary built: {:?}", started.elapsed());
+    let mut asked = |ranks: std::ops::Range<usize>, words: usize, ending: &str| -> Vec<String> {
+        let word = |random: &mut Random| Zipf::word(ranks.start + random.below(ranks.len() as u64) as usize) + ending;
+        (0..400).map(|_| (0..words).map(|_| word(&mut random)).collect::<Vec<_>>().join(" ")).collect()
+    };
+    let questions = [
+        ("1 short word", asked(20..1000, 1, "")),
+        ("3 short words", asked(20..1000, 3, "")),
+        ("6 words", asked(20..20_000, 6, "")),
+        ("1 rare word", asked(20_000..40_000, 1, "")),
+        ("1 common word in another form", asked(20..1000, 1, "s")),
+        ("1 rare word in another form", asked(20_000..40_000, 1, "s")),
+    ];
+    for (said, questions) in &questions {
+        let mut passes: Vec<f64> = (0..15)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                for question in questions {
+                    std::hint::black_box(index.search(question).run().unwrap());
+                }
+                started.elapsed().as_secs_f64() * 1e6 / questions.len() as f64
+            })
+            .collect();
+        passes.sort_by(f64::total_cmp);
+        eprintln!("{said}: {:.1} us a search, from {:.1} to {:.1}", passes[7], passes[0], passes[14]);
+    }
 }
 
 /// What the tables that hold postings take, in bytes a posting: their

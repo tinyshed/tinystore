@@ -61,6 +61,9 @@ Search splits the text at spaces and looks at each piece on its own:
 - A piece is read in the other layout only when none of its words finds
   anything as typed. A word that finds something is never changed (contract
   SRCH-12), so a hit as typed ranks as it did.
+- A word that finds something in [another
+  form](fields.md#english-word-forms) counts as found, both as typed and in
+  the other layout.
 - The reading is kept only when every word it gives finds something: a word
   that the index holds, or, for the last word of a [`prefix`](prefix.md)
   search, the start of one. Otherwise the piece stays as typed.

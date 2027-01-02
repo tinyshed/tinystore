@@ -1,6 +1,7 @@
 //! An index's handle: documents set by id, found again by their words, their
 //! vectors or both.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -87,8 +88,10 @@ impl<'s, T: Serialize + DeserializeOwned> IndexBuilder<'s, T> {
         self
     }
 
-    /// Whether a misspelt word is read as the index's nearest: on unless
-    /// turned off.
+    /// Whether a word the index holds nowhere as written is read as one it
+    /// does: another English form of it, `pear` as `pears`, or the nearest
+    /// to a misspelt one. On unless turned off, as for codes and ids, whose
+    /// words are then read as written alone.
     pub fn typo_tolerance(mut self, on: bool) -> Self {
         self.wanted.typo_tolerance = on;
         self
@@ -763,10 +766,10 @@ impl<'i, T: DeserializeOwned> SearchCall<'i, T> {
 
     /// Says in each hit's [`matches`](Hit::matches) where the search's words
     /// matched it, as a search box shows them in bold: in each field, the
-    /// bytes of its text that a word matched as written, by its stem or once
-    /// corrected, and the letters typed of a word a prefix began, each with
-    /// the query's word that found it. `алгебре` matches `алгебра` of
-    /// `Линейная алгебра`, bytes 17..31.
+    /// bytes of its text that a word matched as written, by its stem, as
+    /// another form of it or once corrected, and the letters typed of a word
+    /// a prefix began, each with the query's word that found it. `алгебре`
+    /// matches `алгебра` of `Линейная алгебра`, bytes 17..31.
     pub fn matches(mut self) -> Self {
         self.matches = true;
         self
@@ -888,6 +891,7 @@ impl<'i, T: DeserializeOwned> SearchCall<'i, T> {
         Ok(Query {
             matches: self.asked_marks(&words),
             words,
+            inflected: HashMap::new(),
             normal,
             vector: self.question()?,
             vector_weight: self.vector_weight,

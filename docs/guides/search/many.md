@@ -72,9 +72,10 @@ found.merged[0].hit.id // the best of all three, by rank
 ```
 
 The call has one text. Each index reads it the same way a search of that
-index alone would, with its own fields, typos, synonyms and layouts. You can
-include the same index twice, for example with a different filter each time.
-A call searches 1 to 32 indexes.
+index alone would, with its own fields, typos, [word
+forms](fields.md#english-word-forms), synonyms and layouts. You can include the
+same index twice, for example with a different filter each time. A call searches
+1 to 32 indexes.
 
 ## What each group says
 

@@ -129,6 +129,11 @@ being read as `cards`. A last word that begins nothing the index holds is
 corrected as any word is, and [`corrected`](typos.md) says so:
 `cryptograhpy` reads as `cryptography`.
 
+An English word in [another form](fields.md#english-word-forms) works the
+same way. `pear` begins `pears`, so it is a prefix. `boxes` begins nothing in
+an index that contains `box`, so it is read as the whole word `box`, and
+doesn't find `boxer`.
+
 A typo inside a prefix is not forgiven as a prefix: a last word that begins
 nothing is read only as the whole word nearest it, under the [rules of
 typos](typos.md#the-rules), and its prefix is then that word.

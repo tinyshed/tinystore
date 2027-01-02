@@ -422,7 +422,7 @@ Table makes the index a database's table's, opened from the database: its rows f
 func TypoTolerance(on bool) Option
 ```
 
-TypoTolerance reads a misspelt word as the nearest the index holds, on unless turned off.
+TypoTolerance reads a word the index holds nowhere as written as one it does: another English form of it, pear as pears, or the nearest to a misspelt one. On unless turned off, as for codes and ids.
 
 ## QueryOption
 
@@ -516,7 +516,7 @@ Limit is how many hits a search gives, 10 unless given; Offset and Limit togethe
 func Matches() SearchOption
 ```
 
-Matches has each hit say where the search's words matched it, in Hit.Matches, as a search box shows them in bold: a word found as written, by its stem or once corrected whole, and a word a prefix began by the letters typed.
+Matches has each hit say where the search's words matched it, in Hit.Matches, as a search box shows them in bold: a word found as written, by its stem, in another form or once corrected whole, and a word a prefix began by the letters typed.
 
 ### Offset
 

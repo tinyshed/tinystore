@@ -10,7 +10,11 @@ interface IndexOptions {
     fields?: Record<string, number> | readonly string[] | undefined
     /** the fields a search may keep its hits to */
     filters?: readonly string[] | undefined
-    /** a misspelt word read as the index's nearest; on unless false */
+    /**
+     * a word the index holds nowhere as written is read as one it does:
+     * another English form of it, `pear` as `pears`, or the nearest to a
+     * misspelt one; on unless false, as for codes and ids
+     */
     typoTolerance?: boolean | undefined
     /**
      * the keyboard layouts the index's readers type with, `['ru', 'en']`: a
@@ -63,7 +67,7 @@ A vector the program's own model gave, of the index's dimensions.
 ## WhereValue
 
 ```ts
-type WhereValue = Sql | string | number | bigint | boolean | null | readonly (string | number | bigint | boolean)[] | {
+type WhereValue = Sql | TableQuery<unknown> | string | number | bigint | boolean | null | readonly (string | number | bigint | boolean)[] | {
     gt?: number | bigint
     gte?: number | bigint
     lt?: number | bigint
@@ -73,7 +77,9 @@ type WhereValue = Sql | string | number | bigint | boolean | null | readonly (st
 
 A value a `where` matches: text, a number, a boolean, one of a list, a
 range, `null` for none, or, for a table's index, one of the values a
-statement of its database gives: ``sql`select user_id from members where course_id = ${id}` ``.
+statement of its database gives: ``sql`select user_id from members where course_id = ${id}` ``,
+or a table's query, `pages.for(viewer).select('id')`, whose rule of who sees
+its rows the search then keeps to.
 
 ## Where
 
@@ -120,8 +126,9 @@ interface Query {
     prefix?: boolean | 'every' | undefined
     /**
      * each hit says where the search's words matched it, in `matches`, as a
-     * search box shows them in bold: a word found as written, by its stem or
-     * once corrected whole, and a word a prefix began by the letters typed
+     * search box shows them in bold: a word found as written, by its stem, in
+     * another form or once corrected whole, and a word a prefix began by the
+     * letters typed
      */
     matches?: boolean | undefined
     /**
@@ -332,10 +339,39 @@ A document `setMany` sets: its id, its value, its vector, or `null` for none, an
 ## SearchIndex
 
 ```ts
-class SearchIndex<T> extends Searchable<T> {}
+class SearchIndex<T> {
+    readonly name: string
+}
 ```
 
 Documents of one type by id, found again by their words, vectors or both: `store.index(name, options)`.
+
+### SearchIndex.search
+
+```ts
+search(query: string | Query): Promise<Found<T>>
+```
+
+The best ten, or `limit`, by `text`'s words, a string being a search
+by its words; by a vector; or by both, each half's best hundred scaled
+and summed at the index's `vectorWeight`; kept to what `where` passes.
+Of equal scores the one set first comes first.
+
+### SearchIndex.status
+
+```ts
+status(): Promise<IndexStatus>
+```
+
+Where the index stands; a search never waits, and answers by the settings it serves.
+
+### SearchIndex.ready
+
+```ts
+ready(): Promise<void>
+```
+
+Waits until the index serves the settings it was opened with; a rebuild that failed throws why.
 
 ### SearchIndex.set
 
@@ -377,13 +413,42 @@ The document `id`, or undefined.
 ## TableIndex
 
 ```ts
-class TableIndex<T> extends Searchable<T> {}
+class TableIndex<T> {
+    readonly name: string
+}
 ```
 
 A table's rows found again by their words, vectors or both, each hit's
 value its row as `db.all` reads it: `db.searchIndex(name, options)`. The
 table owns the rows, and every change of one reaches the index in the
 commit that makes it.
+
+### TableIndex.search
+
+```ts
+search(query: string | Query): Promise<Found<T>>
+```
+
+The best ten, or `limit`, by `text`'s words, a string being a search
+by its words; by a vector; or by both, each half's best hundred scaled
+and summed at the index's `vectorWeight`; kept to what `where` passes.
+Of equal scores the one set first comes first.
+
+### TableIndex.status
+
+```ts
+status(): Promise<IndexStatus>
+```
+
+Where the index stands; a search never waits, and answers by the settings it serves.
+
+### TableIndex.ready
+
+```ts
+ready(): Promise<void>
+```
+
+Waits until the index serves the settings it was opened with; a rebuild that failed throws why.
 
 ## Among
 

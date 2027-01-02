@@ -9,7 +9,7 @@
 //! ```
 //!
 //! A piece of the text between spaces is read so when none of its words
-//! finds anything as typed, and the reading is kept only when every word it
+//! finds anything as typed, nor another form of it, and the reading is kept only when every word it
 //! gives finds something, so a hit as typed always ranks as it did.
 
 use std::ops::Range;
@@ -17,7 +17,7 @@ use std::ops::Range;
 use rusqlite::Connection;
 
 use super::analyzer;
-use super::read::{Asked, Prefix, begins_a_word, halfway, held, long_enough, prefixes};
+use super::read::{Asked, Prefix, WordsAt, begins_a_word, finds, halfway, long_enough, other_forms, prefixes};
 use crate::{Error, Result};
 
 /// A layout an index may name.
@@ -130,7 +130,7 @@ fn pieces(text: &str) -> Vec<Range<usize>> {
 /// A word read so finds something, so the typo correction after it leaves
 /// the word as it is; and since only what found nothing is read so, a hit
 /// as typed ranks as it did.
-pub(super) fn swap(connection: &Connection, asked: &mut Asked<'_>) -> Result<bool> {
+pub(super) fn swap(connection: &Connection, asked: &mut Asked<'_>, words_at: &mut WordsAt) -> Result<bool> {
     if asked.settings.layouts.is_empty() {
         return Ok(false);
     }
@@ -139,13 +139,13 @@ pub(super) fn swap(connection: &Connection, asked: &mut Asked<'_>) -> Result<boo
     for piece in pieces(&query.normal) {
         let inside = |at: &usize| piece.start <= query.words[*at].at.start && query.words[*at].at.end <= piece.end;
         let typed: Vec<usize> = (0..query.words.len()).filter(inside).collect();
-        if typed.is_empty() || finds_typed(connection, asked, &typed)? {
+        if typed.is_empty() || finds_typed(connection, asked, words_at, &typed)? {
             continue;
         }
         let last = piece.end == query.normal.len();
         for reading in readings(&query.normal[piece.clone()], &asked.settings.layouts) {
             let reading = analyzer::normalize(&reading);
-            if finds_read(connection, asked, &reading, last)? {
+            if finds_read(connection, asked, words_at, (&reading, last))? {
                 swaps.push((piece.clone(), reading));
                 break;
             }
@@ -161,15 +161,18 @@ pub(super) fn swap(connection: &Connection, asked: &mut Asked<'_>) -> Result<boo
 }
 
 /// Whether any of a piece's words, by their places among the search's,
-/// finds something as typed.
-fn finds_typed(connection: &Connection, asked: &Asked<'_>, typed: &[usize]) -> Result<bool> {
+/// finds something as typed, or in another form.
+fn finds_typed(connection: &Connection, asked: &Asked<'_>, words_at: &mut WordsAt, typed: &[usize]) -> Result<bool> {
     let prefixes = prefixes(&asked.query);
     for &at in typed {
         let word = &asked.query.words[at];
-        if held(connection, asked, word)? > 0 {
+        if finds(connection, asked, word)? {
             return Ok(true);
         }
         if prefixes.contains(&at) && begins_a_word(connection, asked, &word.text)? {
+            return Ok(true);
+        }
+        if !other_forms(connection, asked, words_at, word)?.is_empty() {
             return Ok(true);
         }
     }
@@ -179,13 +182,18 @@ fn finds_typed(connection: &Connection, asked: &Asked<'_>, typed: &[usize]) -> R
 /// Whether every word of a piece's reading finds something, a word read as
 /// a prefix as the search reads typed words: each of them, or its last
 /// where it ends the search's text, `last`.
-fn finds_read(connection: &Connection, asked: &Asked<'_>, reading: &str, last: bool) -> Result<bool> {
+fn finds_read(
+    connection: &Connection,
+    asked: &Asked<'_>,
+    words_at: &mut WordsAt,
+    (reading, last): (&str, bool),
+) -> Result<bool> {
     let words = analyzer::words_of(reading);
     if words.is_empty() {
         return Ok(false);
     }
     for (at, word) in words.iter().enumerate() {
-        if held(connection, asked, word)? > 0 {
+        if finds(connection, asked, word)? {
             continue;
         }
         let prefix = match asked.query.prefix {
@@ -193,7 +201,10 @@ fn finds_read(connection: &Connection, asked: &Asked<'_>, reading: &str, last: b
             Prefix::Last => last && at == words.len() - 1 && halfway(word, reading),
             Prefix::Every => long_enough(word),
         };
-        if !(prefix && begins_a_word(connection, asked, &word.text)?) {
+        if prefix && begins_a_word(connection, asked, &word.text)? {
+            continue;
+        }
+        if other_forms(connection, asked, words_at, word)?.is_empty() {
             return Ok(false);
         }
     }

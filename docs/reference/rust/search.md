@@ -494,8 +494,10 @@ the index keeps their values and no other field's.
 pub fn typo_tolerance(self, on: bool) -> Self
 ```
 
-Whether a misspelt word is read as the index's nearest: on unless
-turned off.
+Whether a word the index holds nowhere as written is read as one it
+does: another English form of it, `pear` as `pears`, or the nearest
+to a misspelt one. On unless turned off, as for codes and ids, whose
+words are then read as written alone.
 
 ### IndexBuilder.layouts
 
@@ -705,10 +707,10 @@ pub fn matches(self) -> Self
 
 Says in each hit's `matches` where the search's words
 matched it, as a search box shows them in bold: in each field, the
-bytes of its text that a word matched as written, by its stem or once
-corrected, and the letters typed of a word a prefix began, each with
-the query's word that found it. `алгебре` matches `алгебра` of
-`Линейная алгебра`, bytes 17..31.
+bytes of its text that a word matched as written, by its stem, as
+another form of it or once corrected, and the letters typed of a word
+a prefix began, each with the query's word that found it. `алгебре`
+matches `алгебра` of `Линейная алгебра`, bytes 17..31.
 
 ### SearchCall.snippet
 
@@ -953,8 +955,9 @@ pub struct Match {
 
 Where a search's word matched a hit: a range of a field's text, and the
 query's word that found it. `&text[at.clone()]` is the whole word for a
-word found as written, by its stem or once corrected, and the letters
-typed for a word a `prefix` began.
+word found as written, by its stem, as another form of it or once
+corrected, and the letters typed for a word a
+`prefix` began.
 
 ## Status
 

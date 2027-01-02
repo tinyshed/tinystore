@@ -62,7 +62,9 @@ func Filters(paths ...string) Option {
 	return optionFunc(func(o *wire.SearchOpen) { o.Filters = append(o.Filters, paths...) })
 }
 
-// TypoTolerance reads a misspelt word as the nearest the index holds, on unless turned off.
+// TypoTolerance reads a word the index holds nowhere as written as one it
+// does: another English form of it, pear as pears, or the nearest to a
+// misspelt one. On unless turned off, as for codes and ids.
 func TypoTolerance(on bool) Option {
 	return optionFunc(func(o *wire.SearchOpen) { o.TypoTolerance = &on })
 }
@@ -188,7 +190,7 @@ func OpenIndex[T any](home tinystore.Home, name string, opts ...Option) (*Index[
 	if err != nil {
 		return nil, err
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	switch {
 	case of.Database == nil && message.Table != nil:
 		return nil, core.Errorf(core.Invalid, "index %s: a table's index opens from its database", name)
@@ -474,8 +476,8 @@ type matches struct{}
 
 // Matches has each hit say where the search's words matched it, in
 // Hit.Matches, as a search box shows them in bold: a word found as written,
-// by its stem or once corrected whole, and a word a prefix began by the
-// letters typed.
+// by its stem, in another form or once corrected whole, and a word a prefix
+// began by the letters typed.
 func Matches() SearchOption { return matches{} }
 
 // Go slices a string by its bytes.
@@ -703,7 +705,7 @@ func Reindex(ctx context.Context, store *tinystore.Store, name string, opts ...O
 		return err
 	}
 	message.Manual, message.Reindex = true, true
-	link := store.CoreHome().Store.Link
+	link := core.HomeIn(store).Store.Link
 	reindexed := &Index[any]{name: name, opener: &core.Opener{Method: wire.MethodSearchOpen, Body: wire.Encode(&message)}, via: core.ViaLink{Link: link}}
 	return reindexed.Ready(ctx)
 }
@@ -715,7 +717,7 @@ func Drop(ctx context.Context, home tinystore.Home, name string) (bool, error) {
 	if err := core.CheckName(name, "index"); err != nil {
 		return false, err
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	var dropped wire.SearchDropped
 	err := of.Store.Link.Run(ctx, core.Writing, func(c *core.Connection) error {
 		message := wire.SearchName{Name: name}
@@ -746,7 +748,7 @@ type Listed struct {
 
 // List is every index the store holds, by name.
 func List(ctx context.Context, store *tinystore.Store) ([]Listed, error) {
-	answer, err := store.CoreHome().Store.Link.Call(ctx, core.Reading, wire.MethodSearchList, wire.Encode(&wire.Empty{}))
+	answer, err := core.HomeIn(store).Store.Link.Call(ctx, core.Reading, wire.MethodSearchList, wire.Encode(&wire.Empty{}))
 	if err != nil {
 		return nil, err
 	}

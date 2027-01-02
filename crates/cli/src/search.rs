@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use tinystore::search::{Listed, Status};
 use tinystore::{ErrorKind, Options, Store};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, failed, wrong};
 use crate::help;
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -42,7 +42,7 @@ fn search(asked: Asked) -> Done {
 }
 
 fn list(dir: &Path) -> Done {
-    let store = Store::open_beside(dir).map_err(failed)?;
+    let store = Store::open_beside(dir).map_err(Refused::from)?;
     let listed = match tinystore::search::list(&store) {
         Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         listed => listed?,

@@ -110,7 +110,7 @@ type ManyResult struct {
 // snapshot, a table's index in its database's, and groups of different
 // files are not one moment. An index of another store is refused.
 func Many(ctx context.Context, home tinystore.Home, text string, among ...Asked) (ManyResult, error) {
-	store := home.CoreHome().Store
+	store := core.HomeIn(home).Store
 	for _, asked := range among {
 		if asked.store != store {
 			return ManyResult{}, core.Errorf(core.Invalid, "index %s: an index of another store, in a search among this one's", asked.name)

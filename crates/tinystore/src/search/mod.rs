@@ -49,6 +49,7 @@ pub(crate) mod forward;
 mod held;
 mod hybrid;
 mod index;
+mod inflected;
 mod kept;
 mod layouts;
 mod legacy;

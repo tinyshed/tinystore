@@ -1,8 +1,10 @@
-//! A misspelt word read as the index's nearest: the index keeps one
+//! A word the index holds nowhere as written, read as one it does: another
+//! form of it, or the nearest to a misspelt one. The index keeps one
 //! dictionary of its words for each script they are written in, Latin,
 //! Cyrillic and every other, since a word is near only words of its own
 //! script, and one dictionary of every script made each search walk all of
-//! them.
+//! them. Its Latin words are kept by their English stem too, for their
+//! forms.
 //!
 //! A dictionary is built from one snapshot of the index and knows how far
 //! its words had changed then. A search uses the one kept even when the
@@ -14,6 +16,7 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
+use super::inflected::ByStem;
 use super::score::Part;
 use crate::Result;
 use crate::sqlite::sql_error;
@@ -33,6 +36,7 @@ pub(crate) struct Corrector {
     pub(crate) version: i64,
     pub(crate) built: Instant,
     scripts: [Dictionary; 3],
+    by_stem: ByStem,
 }
 
 impl std::fmt::Debug for Corrector {
@@ -47,14 +51,26 @@ impl Corrector {
         let failed = |error| sql_error("read an index's words", error);
         let mut select = connection.prepare_cached(READ_WORDS).map_err(failed)?;
         let mut rows = select.query([index]).map_err(failed)?;
-        let mut words: [Vec<String>; 3] = Default::default();
+        let mut words = Vec::new();
         while let Some(row) = rows.next().map_err(failed)? {
             let (part, term): (u32, String) = (row.get(0).map_err(failed)?, row.get(1).map_err(failed)?);
             if parts.contains(&Part(part)) {
-                words[script(&term)].push(term);
+                words.push(term);
             }
         }
-        Ok(Corrector { version, built: Instant::now(), scripts: words.map(Dictionary::new) })
+        Ok(Corrector::of(version, words))
+    }
+
+    fn of(version: i64, words: Vec<String>) -> Corrector {
+        let mut scripts: [Vec<String>; 3] = Default::default();
+        words.into_iter().for_each(|word| scripts[script(&word)].push(word));
+        let by_stem = ByStem::new(&scripts[script("a")]);
+        Corrector { version, built: Instant::now(), scripts: scripts.map(Dictionary::new), by_stem }
+    }
+
+    /// The index's other words of `word`'s English stem.
+    pub(crate) fn forms(&self, word: &str) -> Vec<String> {
+        self.by_stem.forms(word)
     }
 
     /// The index's words nearest `word` that a search may read it as: none
@@ -86,9 +102,7 @@ mod tests {
     use super::*;
 
     fn corrector(words: &[&str]) -> Corrector {
-        let mut scripts: [Vec<&str>; 3] = Default::default();
-        words.iter().for_each(|word| scripts[script(word)].push(word));
-        Corrector { version: 0, built: Instant::now(), scripts: scripts.map(Dictionary::new) }
+        Corrector::of(0, words.iter().map(|word| (*word).to_owned()).collect())
     }
 
     #[test]

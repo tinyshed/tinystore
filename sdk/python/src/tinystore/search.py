@@ -23,9 +23,10 @@ from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._connection import check_name
+from ._fields import refuse_unknown
 from ._handles import handle_on, key_text, via_link
 from ._rows import reader, row_of
 from ._values import from_json, to_json
@@ -204,7 +205,9 @@ a table's index, a value may be a statement of its database, ``sql("select
 user_id from members where course_id = ?", course)``: one of the values its
 rows give, read in the search's snapshot, any number of them, held of the
 store's memory, which alone refuses them with LimitError, counting toward no
-bound on values; on the table's key no filter is needed.
+bound on values; on the table's key no filter is needed. So may a table's
+query be, ``pages.for_(viewer).select("id")``, whose rule of who sees its rows
+the search then keeps to.
 """
 
 
@@ -239,7 +242,7 @@ class Doc[T]:
     aliases: Aliases | None = None
 
 
-class _Searchable[T]:
+class Searchable[T]:
     """What every index answers: its searches, and where it stands."""
 
     def __init__(self, link: Link, via: Via, name: str, opener: Opener, read: Callable[[dict[str, Any]], T]) -> None:
@@ -277,8 +280,8 @@ class _Searchable[T]:
         each word of the text comes first, its score raised above the rest.
         With matches, each hit says where the search's words matched it, as a
         search box shows them in bold: ranges of code points of each field's
-        text, a word found as written, by its stem or once corrected whole,
-        and a word a prefix began by the letters typed. With snippet,
+        text, a word found as written, by its stem, in another form or once
+        corrected whole, and a word a prefix began by the letters typed. With snippet,
         {"field": "plain", "around": 60}, each hit's snippet of that field:
         its own text from around characters before the field's first match to
         around after it, 1 to 1000 and 80 unless said, cut where a word
@@ -350,7 +353,7 @@ class _Searchable[T]:
         return await self._via.call(methods["search.open"], self._opener, methods[method], body, idempotence)
 
 
-class SearchIndex[T](_Searchable[T]):
+class SearchIndex[T](Searchable[T]):
     """Documents of one type by id, found again by their words, vectors or both: ``store.index(name, Article)``."""
 
     def __init__(self, link: Link, name: str, opener: bytes, of: Any) -> None:
@@ -412,7 +415,7 @@ class SearchIndex[T](_Searchable[T]):
         return from_json(got["value"], self._of)
 
 
-class TableIndex[T](_Searchable[T]):
+class TableIndex[T](Searchable[T]):
     """A table's rows found again by their words, vectors or both, each hit's value its row as ``db.all`` reads it.
 
     The table owns the rows, and every change of one reaches the index in the
@@ -513,7 +516,7 @@ def _merged_of(groups: list[ManyGroup], named_all: list[dict[str, Any]]) -> list
     return merged
 
 
-def _refuse_around(index: _Searchable[Any]) -> None:
+def _refuse_around(index: Searchable[Any]) -> None:
     """Refuses a table's index asked from inside its database's transaction, as a search of it alone is.
 
     The search would wait for the writer the transaction holds until the
@@ -554,7 +557,7 @@ def _among_of(link: Link, among: Among) -> Callable[[int], dict[str, Any]]:
     return body
 
 
-def _group_of(index: _Searchable[Any], group: dict[str, Any]) -> ManyGroup:
+def _group_of(index: Searchable[Any], group: dict[str, Any]) -> ManyGroup:
     name = group.get("index", "")
     failure = group.get("failure")
     if failure is not None:
@@ -708,9 +711,9 @@ def _cut(snippet: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The snippet a search asks for, its marks counted in code points as Python slices a str."""
     if snippet is None:
         return None
-    unknown = set(snippet) - {"field", "around"}
+    refuse_unknown("a search's snippet", snippet, ("field", "around"))
     field, around = snippet.get("field"), snippet.get("around")
-    if unknown or not isinstance(field, str):
+    if not isinstance(field, str):
         raise InvalidError(f'a snippet of {dict(snippet)!r}: {{"field": str, "around": int}}')
     if around is not None and (isinstance(around, bool) or not isinstance(around, int)):
         raise InvalidError(f"a snippet's around of {around!r}: the characters on each side of its match, an int")
@@ -783,6 +786,9 @@ def _conditions(where: Where, statements: list[dict[str, Any]]) -> list[Any]:
 def _condition(path: str, value: Any, statements: list[dict[str, Any]]) -> dict[str, Any]:
     from .sql import Sql  # sql imports this module as it loads
 
+    if callable(getattr(value, "to_sql", None)):  # a table's query, in tinystore.sync too
+        text, values = value.to_sql()
+        return _condition(path, Sql(text, tuple(values)), statements)
     if isinstance(value, Sql):
         statements.append({"text": value.text, "values": list(value.values)})
         return {"in": [path, {"statement": len(statements) - 1}]}
@@ -792,9 +798,9 @@ def _condition(path: str, value: Any, statements: list[dict[str, Any]]) -> dict[
         return {"in": [path, [_scalar(path, each) for each in value]]}  # pyright: ignore[reportUnknownVariableType]
     if isinstance(value, Mapping):
         bounds: dict[str, Any] = {}
-        for bound, n in value.items():  # pyright: ignore[reportUnknownVariableType]
-            if bound not in ("gt", "gte", "lt", "lte"):
-                raise InvalidError(f"a where of {path}: {bound}, not gt, gte, lt or lte")
+        given = cast("Mapping[str, Any]", value)
+        refuse_unknown(f"a where of {path}", given, ("gt", "gte", "lt", "lte"))
+        for bound, n in given.items():
             bounds[bound] = _scalar(path, n)
         return {"range": [path, bounds]}
     return {"eq": [path, _scalar(path, value)]}

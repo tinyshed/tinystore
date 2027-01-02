@@ -101,15 +101,26 @@ func (w Where) conditions(statements *[]wire.SearchStatement) ([]any, error) {
 	return out, nil
 }
 
+// statementIn keeps path to the values a statement's rows give.
+func statementIn(path, text string, values []any, statements *[]wire.SearchStatement) any {
+	*statements = append(*statements, wire.SearchStatement{Text: text, Values: values})
+	return map[string]any{"in": []any{path, map[string]any{"statement": len(*statements) - 1}}}
+}
+
 func conditionOf(path string, value any, statements *[]wire.SearchStatement) (any, error) {
 	switch v := value.(type) {
 	case sqldb.Piece:
-		text, values, err := sqldb.CoreStatement(v)
+		text, values, err := core.Statements.Piece(v)
 		if err != nil {
 			return nil, err
 		}
-		*statements = append(*statements, wire.SearchStatement{Text: text, Values: values})
-		return map[string]any{"in": []any{path, map[string]any{"statement": len(*statements) - 1}}}, nil
+		return statementIn(path, text, values, statements), nil
+	case interface{ SQL() (string, []any, error) }: // a table's query, its rule of who sees its rows in it
+		text, values, err := v.SQL()
+		if err != nil {
+			return nil, err
+		}
+		return statementIn(path, text, values, statements), nil
 	case nil:
 		return map[string]any{"missing": path}, nil
 	case Range:

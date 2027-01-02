@@ -74,6 +74,18 @@ async def test_a_word_typed_halfway_finds_the_words_it_begins_with_prefix_and_no
     assert ids(await courses.search("crypt ", prefix=True)) == []
 
 
+# contract: SRCH-32
+async def test_an_english_word_held_in_another_form_alone_is_found_by_it_marked_and_not_corrected(
+    store: tinystore.Store,
+) -> None:
+    shop = store.index("shop", Course, fields={"name": 1})
+    await shop.set_many([("1", Course("green pears")), ("2", Course("a box"))])
+    found = await shop.search("pear", matches=True)
+    assert (ids(found), found.corrected) == (["1"], None)
+    assert [(match.start, match.end, match.word) for match in found.hits[0].matches or []] == [(6, 11, "pear")]
+    assert ids(await shop.search("boxes")) == ["2"]
+
+
 # contract: SRCH-12
 async def test_a_word_typed_with_the_other_layout_on_is_read_as_its_keys_type_there_and_corrected_says_so(
     store: tinystore.Store,
@@ -337,7 +349,7 @@ async def test_a_vector_finds_the_nearest_by_its_cosine_and_with_words_both_are_
     assert ids(either) == ["a", "b"]
     with pytest.raises(tinystore.InvalidError):
         await shoes.set("d", Product("no vector said"))
-    with pytest.raises(tinystore.InvalidError, match="not gt, gte, lt or lte"):
+    with pytest.raises(tinystore.InvalidError, match="a where of price: no option `above`; it takes gt, gte, lt, lte"):
         await shoes.search("red", where={"price": {"above": 1}})
 
 
@@ -518,9 +530,9 @@ async def test_a_search_among_indexes_of_a_table_is_refused_from_inside_its_data
     await notes.ready()
 
     async def inside(tx: tinystore.SqlTx) -> None:
-        with pytest.raises(tinystore.InvalidError, match="make it through the transaction"):
+        with pytest.raises(tinystore.InvalidError, match="made around the database's transaction"):
             await notes.search("algebra")
-        with pytest.raises(tinystore.InvalidError, match="make it through the transaction"):
+        with pytest.raises(tinystore.InvalidError, match="made around the database's transaction"):
             await store.search("algebra", among=[search.Among(notes)])
 
     await db.tx(inside)

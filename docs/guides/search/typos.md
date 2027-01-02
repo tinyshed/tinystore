@@ -39,6 +39,10 @@ An edit is a letter added, dropped or changed, or two neighbours swapped:
 
 - A word that matches something is never changed (contract SRCH-09). `bots`
   finds documents with `bots`, even when `boots` is far more common.
+- An English word is read in its [other
+  forms](fields.md#english-word-forms) before it is corrected. `pears` finds
+  `pear`, even when `years` is as near and far more common, and `corrected`
+  stays absent (contract SRCH-32).
 - With [`prefix`](prefix.md#typos-and-a-prefix), a last word that begins a
   word the index holds is not a typo.
 - An index with [`layouts`](layouts.md#typos-and-layouts) reads a word in the
@@ -75,6 +79,10 @@ parts, err := search.OpenIndex[Part](store, "parts", search.FieldNames("sku", "n
 let parts = store.index::<Part>("parts").fields(["sku", "name"]).typo_tolerance(false).open()?;
 ```
 
+Such an index reads every word only as written. It corrects no typos, and
+`pear` doesn't find `pears`, because it looks for no [other
+forms](fields.md#english-word-forms) of a word either.
+
 Turning it on or off applies at once, as
 [What each change costs](rebuilds.md#what-each-change-costs) lists.
 
@@ -84,7 +92,8 @@ The index keeps a dictionary of its own words, one per script, built the
 first time a search needs it. After writes, searches go on with the
 dictionary they have, reading no word their snapshot no longer holds, and
 background work builds it again within a minute. A word added a few seconds
-ago is found exactly at once, and as a correction a minute later.
+ago is found exactly at once, and as a correction or by another form a minute
+later.
 
 ## Why this design?
 

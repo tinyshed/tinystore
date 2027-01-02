@@ -10,6 +10,7 @@
 //! by a vector reads every code of the index in it, a scan whose work is the
 //! fetch itself.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::ops::Range;
@@ -26,6 +27,7 @@ use super::execute::{Fetch, List, best, best_of, count, held_by_all};
 use super::filter::{self, Docs, Reader};
 use super::hybrid::{self, HALF};
 use super::index::Total;
+use super::inflected::has_forms;
 use super::kept::{Chunk, Gone, Kept, KeptPiece, Listed, Moment, NORMS};
 use super::layouts;
 use super::legacy;
@@ -72,6 +74,9 @@ const LEAST_PREFIX: usize = 2;
 /// The words a search that reads every word as a prefix reads so at most:
 /// each one reads the postings of up to 64 words in each field.
 const MOST_PREFIXES: usize = 8;
+/// The forms a word held nowhere as written is read as at most, those most
+/// documents hold: each is a key more in every field.
+const MOST_FORMS: usize = 8;
 /// A filter that passes no more than one document in this many of an
 /// index's has them scored alone, rather than crossed out of a search of
 /// every one; a search by a vector reads their codes by their numbers
@@ -90,6 +95,10 @@ const MOST_COUNTED: usize = 10_000;
 pub(crate) struct Query {
     pub(crate) normal: String,
     pub(crate) words: Vec<Word>,
+    /// Those of its words the index holds nowhere as written, by their
+    /// places, each with the forms of it the index holds, which the search
+    /// reads in its place. Its own text stays the query's.
+    pub(crate) inflected: HashMap<usize, Vec<Word>>,
     pub(crate) vector: Option<Question>,
     pub(crate) vector_weight: Option<f64>,
     pub(crate) rerank: bool,
@@ -107,6 +116,14 @@ pub(crate) struct Query {
     pub(crate) total: bool,
     pub(crate) offset: usize,
     pub(crate) limit: usize,
+}
+
+impl Query {
+    /// What the word at `at` is read as: itself, or the forms of it the
+    /// index holds where it holds none as written.
+    fn read_as(&self, at: usize) -> &[Word] {
+        self.inflected.get(&at).map_or(std::slice::from_ref(&self.words[at]), Vec::as_slice)
+    }
 }
 
 /// Which of a search's words it reads as the start of others too.
@@ -208,9 +225,9 @@ pub(crate) fn search(connection: &Connection, mut asked: Asked<'_>) -> Result<An
     check_snippet(&asked)?;
     let (moment, documents, words_version) = moment(connection, asked.index)?;
     let mode = mode(&asked)?;
-    let mut behind = false;
-    let swapped = layouts::swap(connection, &mut asked)?;
-    let corrected = correct(connection, &mut asked, (words_version, &mut behind), swapped)?;
+    let mut words_at = WordsAt { version: words_version, behind: false };
+    let swapped = layouts::swap(connection, &mut asked, &mut words_at)?;
+    let corrected = correct(connection, &mut asked, &mut words_at, swapped)?;
     let k = asked.query.offset + asked.query.limit;
     let both = k.max(HALF);
     let passing = passing(connection, &asked, moment)?;
@@ -251,7 +268,7 @@ pub(crate) fn search(connection: &Connection, mut asked: Asked<'_>) -> Result<An
         _ => None,
     };
     let total = asked.query.total.then(|| total(connection, &asked, held)).transpose()?;
-    Ok(Answer { hits, corrected, behind, sought, total })
+    Ok(Answer { hits, corrected, behind: words_at.behind, sought, total })
 }
 
 /// Refuses a snippet of a field the index does not read.
@@ -269,8 +286,8 @@ fn check_snippet(asked: &Asked<'_>) -> Result<()> {
 /// each field the words each prefix chose, as [`prefixed`] chooses them.
 fn sought(connection: &Connection, asked: &Asked<'_>, ask: &Ask) -> Result<Sought> {
     let mut sought = Sought::new(ask.clone(), &asked.settings.fields, &asked.settings.synonyms);
-    for (at, word) in asked.query.words.iter().enumerate() {
-        for form in forms(std::slice::from_ref(word), asked.settings) {
+    for at in 0..asked.query.words.len() {
+        for form in forms(asked.query.read_as(at), asked.settings) {
             sought.key(form, at);
         }
     }
@@ -559,16 +576,18 @@ fn keyed_lists(
 ) -> Result<Lists> {
     let mut lists = Vec::new();
     let mut placed: HashMap<(Part, String), usize> = HashMap::new();
-    for form in forms(&asked.query.words, asked.settings) {
+    let places = 0..asked.query.words.len();
+    for form in forms(places.clone().flat_map(|at| asked.query.read_as(at)), asked.settings) {
         if let Some(list) = list(connection, asked, (stats, &mut *source), &form)? {
             placed.insert(form, lists.len());
             lists.push(list);
         }
     }
-    let finding = |word: &Word| {
-        forms(std::slice::from_ref(word), asked.settings).iter().filter_map(|form| placed.get(form).copied()).collect()
+    let finding = |at: usize| {
+        let forms = forms(asked.query.read_as(at), asked.settings);
+        forms.iter().filter_map(|form| placed.get(form).copied()).collect()
     };
-    Ok(Lists { lists, words: asked.query.words.iter().map(finding).collect() })
+    Ok(Lists { lists, words: places.map(finding).collect() })
 }
 
 /// The words a search reads as the start of others too, by their places
@@ -677,7 +696,7 @@ fn tokens(connection: &Connection, index: i64) -> Result<HashMap<Part, u64>> {
 
 /// The keys a search's words are found by, each once: a word as written
 /// in every field, its stem among the stems, and its stem as written too.
-pub(super) fn forms(words: &[Word], settings: &Settings) -> Vec<(Part, String)> {
+pub(super) fn forms<'w>(words: impl IntoIterator<Item = &'w Word>, settings: &Settings) -> Vec<(Part, String)> {
     let mut forms: Vec<(Part, String)> = Vec::new();
     for word in words {
         let stem = word.stem.as_deref().unwrap_or(&word.text);
@@ -703,11 +722,35 @@ fn find(connection: &Connection, index: i64, part: Part, term: &str) -> Result<O
     found.map_err(|error| sql_error("find a key", error))
 }
 
+/// Whether any document holds `word`, told as most words are by the first
+/// key whose row counts one: only keys whose postings all wait in segments
+/// not folded yet are counted there.
+pub(super) fn finds(connection: &Connection, asked: &Asked<'_>, word: &Word) -> Result<bool> {
+    let mut waiting = Vec::new();
+    for (part, term) in forms([word], asked.settings) {
+        match find(connection, asked.index, part, &term)? {
+            Some((_, documents)) if documents > 0 => return Ok(true),
+            Some(found) => waiting.push(found),
+            None => {}
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(false);
+    }
+    let segments = segments::of_index(connection, asked.index)?;
+    for (key, documents) in waiting {
+        if segments::holding(connection, &segments, key, documents)? > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How many documents hold `word`, a document counted once for each of its keys.
-pub(super) fn held(connection: &Connection, asked: &Asked<'_>, word: &Word) -> Result<u64> {
+fn held(connection: &Connection, asked: &Asked<'_>, word: &Word) -> Result<u64> {
     let segments = segments::of_index(connection, asked.index)?;
     let mut documents = 0;
-    for (part, term) in forms(std::slice::from_ref(word), asked.settings) {
+    for (part, term) in forms([word], asked.settings) {
         if let Some((key, counted)) = find(connection, asked.index, part, &term)? {
             documents += segments::holding(connection, &segments, key, counted)?;
         }
@@ -715,13 +758,21 @@ pub(super) fn held(connection: &Connection, asked: &Asked<'_>, word: &Word) -> R
     Ok(documents)
 }
 
-/// Reads each word that matches nothing as its nearest the index holds,
-/// and says the search's text as it was read when any was, or when a piece
-/// of it was read in another layout, `swapped`.
+/// How far the words of a search's snapshot had changed, and whether the
+/// dictionary it read knows them only as they were before.
+pub(super) struct WordsAt {
+    version: i64,
+    behind: bool,
+}
+
+/// Reads each word that matches nothing as the forms of it the index holds,
+/// or else as its nearest, and says the search's text as it was read when a
+/// word was read as its nearest, or when a piece of it was read in another
+/// layout, `swapped`. A form changes no text: its reader misspelt nothing.
 fn correct(
     connection: &Connection,
     asked: &mut Asked<'_>,
-    (version, behind): (i64, &mut bool),
+    words_at: &mut WordsAt,
     swapped: bool,
 ) -> Result<Option<String>> {
     if !asked.settings.typo_tolerance {
@@ -731,23 +782,18 @@ fn correct(
     let prefixes = prefixes(&asked.query);
     for at in 0..asked.query.words.len() {
         let word = &asked.query.words[at];
-        if word.text.chars().count() < 5 || held(connection, asked, word)? > 0 {
+        let misspelt = word.text.chars().count() >= 5;
+        if !(misspelt || has_forms(&word.text)) || finds(connection, asked, word)? {
             continue;
         }
         // a word typed halfway is no typo while it begins one the index holds
         if prefixes.contains(&at) && begins_a_word(connection, asked, &word.text)? {
             continue;
         }
-        let corrector = corrector(connection, asked, version, behind)?;
-        let mut chosen: Option<(u64, Word)> = None;
-        for candidate in corrector.candidates(&word.text) {
-            let read = Word { stem: analyzer::stem(&candidate), text: candidate, at: word.at.clone() };
-            let documents = held(connection, asked, &read)?;
-            if documents > chosen.as_ref().map_or(0, |(most, _)| *most) {
-                chosen = Some((documents, read));
-            }
-        }
-        if let Some((_, read)) = chosen {
+        let forms = other_forms(connection, asked, words_at, word)?;
+        if !forms.is_empty() {
+            asked.query.inflected.insert(at, forms);
+        } else if misspelt && let Some(read) = nearest(connection, asked, words_at, word)? {
             replaced.push((read.at.clone(), read.text.clone()));
             asked.query.words[at] = read;
         }
@@ -756,6 +802,51 @@ fn correct(
         return Ok(None);
     }
     Ok(Some(written(&asked.query.normal, replaced)))
+}
+
+/// The words of `word`'s English stem that the snapshot holds, the most
+/// held first, where `word` itself is held nowhere; none on an index that
+/// reads words as written alone.
+pub(super) fn other_forms(
+    connection: &Connection,
+    asked: &Asked<'_>,
+    words_at: &mut WordsAt,
+    word: &Word,
+) -> Result<Vec<Word>> {
+    if !asked.settings.typo_tolerance || !has_forms(&word.text) {
+        return Ok(Vec::new());
+    }
+    let forms = corrector(connection, asked, words_at)?.forms(&word.text);
+    let mut forms = still_held(connection, asked, word, forms)?;
+    forms.truncate(MOST_FORMS);
+    Ok(forms.into_iter().map(|(_, form)| form).collect())
+}
+
+/// The word nearest a misspelt `word` that the most documents hold.
+fn nearest(connection: &Connection, asked: &Asked<'_>, words_at: &mut WordsAt, word: &Word) -> Result<Option<Word>> {
+    let candidates = corrector(connection, asked, words_at)?.candidates(&word.text);
+    Ok(still_held(connection, asked, word, candidates)?.into_iter().next().map(|(_, read)| read))
+}
+
+/// Those of `readings`, words the dictionary gave for `word`, that the
+/// snapshot holds, each at the word's place with how many documents hold
+/// it, the most held first and as many in the order given.
+fn still_held(
+    connection: &Connection,
+    asked: &Asked<'_>,
+    word: &Word,
+    readings: Vec<String>,
+) -> Result<Vec<(u64, Word)>> {
+    let mut found = Vec::with_capacity(readings.len());
+    for text in readings {
+        let read = Word { stem: analyzer::stem(&text), text, at: word.at.clone() };
+        let documents = held(connection, asked, &read)?;
+        if documents > 0 {
+            found.push((documents, read));
+        }
+    }
+    found.sort_by_key(|(documents, _)| Reverse(*documents));
+    Ok(found)
 }
 
 /// The search's text with the words read otherwise written in, each over
@@ -777,14 +868,14 @@ fn written(normal: &str, replaced: Vec<(Range<usize>, String)>) -> String {
 }
 
 /// The dictionary of the index's words kept, built from this snapshot when
-/// none is; `behind` says when the kept one is older than the snapshot.
-fn corrector(connection: &Connection, asked: &Asked<'_>, version: i64, behind: &mut bool) -> Result<Arc<Corrector>> {
+/// none is; `words_at` learns when the kept one is older than the snapshot.
+fn corrector(connection: &Connection, asked: &Asked<'_>, words_at: &mut WordsAt) -> Result<Arc<Corrector>> {
     if let Some(kept) = lock(&asked.kept.corrector).as_ref() {
-        *behind = kept.version != version;
+        words_at.behind = kept.version != words_at.version;
         return Ok(Arc::clone(kept));
     }
     let parts: Vec<Part> = asked.settings.fields.iter().map(|field| Part::written(field.number)).collect();
-    let built = Arc::new(Corrector::build(connection, asked.index, version, &parts)?);
+    let built = Arc::new(Corrector::build(connection, asked.index, words_at.version, &parts)?);
     *lock(&asked.kept.corrector) = Some(Arc::clone(&built));
     Ok(built)
 }

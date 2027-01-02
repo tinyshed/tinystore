@@ -246,6 +246,16 @@ fn a_misspelt_word_is_corrected_in_each_group_as_its_index_reads_it() {
     assert_eq!(found.groups[0].corrected.as_deref(), Some("algebra"));
 }
 
+// contract: SRCH-32
+#[test]
+fn a_word_is_read_in_each_group_by_the_forms_its_own_index_holds() {
+    let f = fixture();
+    let (one, other) = (f.holding("one", &["pear", "pears"]), f.holding("other", &["pears", "plums"]));
+    let found = f.store.search("pear").among(&one, |a| a).among(&other, |a| a).run().unwrap();
+    assert_eq!((ids(&found.groups[0]), ids(&found.groups[1])), (vec!["one-0"], vec!["other-0"]));
+    assert!(found.groups.iter().all(|group| group.corrected.is_none()));
+}
+
 #[cfg(feature = "sql")]
 #[test]
 fn a_tables_index_answers_beside_the_stores_indexes_its_rows_as_json() {

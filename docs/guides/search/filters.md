@@ -136,6 +136,8 @@ as a list answers (contract SRCH-17), with no list to send:
   shorter set. Its rows don't count toward the 1000 values of a `where`.
 - An index of documents has no tables, so it refuses a statement as
   `invalid`.
+- A table's query goes there too, `{ id: pages.for(viewer).select('id') }`,
+  and the search then keeps to [what this viewer may see](../sql/visible.md#search).
 
 ## What matches
 

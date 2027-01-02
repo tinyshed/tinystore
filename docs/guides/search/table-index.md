@@ -85,6 +85,8 @@ A hit's `value` is its row as `db.all` reads it, every column. The index
 lives in the database's file, `sql/blog.db`, beside the table. A `where` can
 also hold a statement of the database in a list's place, to keep a search
 to the rows it gives: [The rows of a statement](filters.md#the-rows-of-a-statement).
+A table whose [rows only some may see](../sql/visible.md#search) needs one in
+every search, because the index doesn't know who asks.
 
 The rows of one search count together, as the rows of one `db.all` do. If
 they pass what the store's memory has free, the search fails

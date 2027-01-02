@@ -123,6 +123,19 @@ for (const way of ways) {
 			expect(await found('crypt ', true)).toEqual([])
 		})
 
+		// contract: SRCH-32
+		test('an English word held in another form alone is found by it, marked and not corrected', async () => {
+			const shop = store.index<{ name: string }>('shop', { fields: { name: 1 } })
+			await shop.setMany([
+				{ id: 1, value: { name: 'green pears' } },
+				{ id: 2, value: { name: 'a box' } },
+			])
+			const found = await shop.search({ text: 'pear', matches: true })
+			expect([ids(found), found.corrected]).toEqual([['1'], undefined])
+			expect(found.hits[0]?.matches).toEqual([{ field: 'name', start: 6, end: 11, word: 'pear' }])
+			expect(ids(await shop.search('boxes'))).toEqual(['2'])
+		})
+
 		// contract: SRCH-12
 		test('a word typed with the other layout on is read as its keys type there, and corrected says so', async () => {
 			const courses = store.index<{ name: string }>('catalogue', {

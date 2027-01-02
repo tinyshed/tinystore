@@ -7,10 +7,11 @@
 
 import type { Link } from './connection.ts'
 import { errorOf, InvalidError, ProtocolError, type TinystoreError } from './errors.ts'
-import { refuseUnknown } from './fields.ts'
 import { checkName, handleOn, type Open, type Via, viaLink } from './handles.ts'
 import { parseJson } from './json.ts'
 import { keyText } from './kv.ts'
+import { checkOptions, named } from './options.ts'
+import { Query as TableQuery } from './query.ts'
 import { rowsOf, Sql } from './sql.ts'
 import type { Key, SqlArg, SqlValue } from './wire/codec.ts'
 import {
@@ -39,7 +40,11 @@ export interface IndexOptions {
 	fields?: Record<string, number> | readonly string[] | undefined
 	/** the fields a search may keep its hits to */
 	filters?: readonly string[] | undefined
-	/** a misspelt word read as the index's nearest; on unless false */
+	/**
+	 * a word the index holds nowhere as written is read as one it does:
+	 * another English form of it, `pear` as `pears`, or the nearest to a
+	 * misspelt one; on unless false, as for codes and ids
+	 */
 	typoTolerance?: boolean | undefined
 	/**
 	 * the keyboard layouts the index's readers type with, `['ru', 'en']`: a
@@ -64,6 +69,19 @@ export interface IndexOptions {
 	rebuild?: 'automatic' | 'manual' | undefined
 }
 
+const vectorsNames = named<NonNullable<IndexOptions['vectors']>>({ dimensions: true, recall: true })
+const hybridNames = named<NonNullable<IndexOptions['hybrid']>>({ vectorWeight: true, rerank: true })
+const indexNames = named<IndexOptions>({
+	fields: true,
+	filters: true,
+	typoTolerance: true,
+	layouts: true,
+	synonyms: true,
+	rebuild: true,
+	vectors: vectorsNames,
+	hybrid: hybridNames,
+})
+
 /** A keyboard layout an index's readers type with: ЙЦУКЕН, or QWERTY. */
 export type KeyboardLayout = 'ru' | 'en'
 
@@ -73,10 +91,13 @@ export type Vector = readonly number[] | Float32Array
 /**
  * A value a `where` matches: text, a number, a boolean, one of a list, a
  * range, `null` for none, or, for a table's index, one of the values a
- * statement of its database gives: ``sql`select user_id from members where course_id = ${id}` ``.
+ * statement of its database gives: ``sql`select user_id from members where course_id = ${id}` ``,
+ * or a table's query, `pages.for(viewer).select('id')`, whose rule of who sees
+ * its rows the search then keeps to.
  */
 export type WhereValue =
 	| Sql
+	| TableQuery<unknown>
 	| string
 	| number
 	| bigint
@@ -134,8 +155,9 @@ export interface Query {
 	prefix?: boolean | 'every' | undefined
 	/**
 	 * each hit says where the search's words matched it, in `matches`, as a
-	 * search box shows them in bold: a word found as written, by its stem or
-	 * once corrected whole, and a word a prefix began by the letters typed
+	 * search box shows them in bold: a word found as written, by its stem, in
+	 * another form or once corrected whole, and a word a prefix began by the
+	 * letters typed
 	 */
 	matches?: boolean | undefined
 	/**
@@ -157,6 +179,21 @@ export interface Query {
 	limit?: number | undefined
 	offset?: number | undefined
 }
+
+const snippetNames = named<NonNullable<Query['snippet']>>({ field: true, around: true })
+const queryFields = named<Query>({
+	text: true,
+	vector: true,
+	where: true,
+	minSimilarity: true,
+	prefix: true,
+	matches: true,
+	total: true,
+	limit: true,
+	offset: true,
+	hybrid: hybridNames,
+	snippet: snippetNames,
+})
 
 /**
  * Where a search's word matched a hit: `start` to `end` of a field's text in
@@ -261,6 +298,23 @@ export interface TableIndexOptions {
 	rebuild?: 'automatic' | 'manual' | undefined
 }
 
+const tableIndexNames = named<TableIndexOptions>({
+	table: true,
+	key: true,
+	fields: true,
+	filters: true,
+	typoTolerance: true,
+	layouts: true,
+	synonyms: true,
+	rebuild: true,
+	vectors: named<NonNullable<TableIndexOptions['vectors']>>({
+		column: true,
+		dimensions: true,
+		recall: true,
+	}),
+	hybrid: hybridNames,
+})
+
 /** What a set says of its document besides its value: its vector, or `null` for none, and its aliases. */
 export interface IndexSetOptions {
 	vector?: Vector | null | undefined
@@ -272,11 +326,20 @@ export interface IndexSetOptions {
 	aliases?: Readonly<Record<string, string>> | undefined
 }
 
+const setNames = named<IndexSetOptions>({ vector: true, aliases: true })
+
 /** A document `setMany` sets: its id, its value, its vector, or `null` for none, and its aliases. */
 export interface IndexDocument<T> extends IndexSetOptions {
 	id: Key
 	value: T
 }
+
+const documentNames = named<IndexDocument<unknown>>({
+	id: true,
+	value: true,
+	vector: true,
+	aliases: true,
+})
 
 /** How often `ready` asks whether a rebuild switched in. */
 const readyEvery = 100
@@ -311,6 +374,7 @@ abstract class Searchable<T> {
 	 */
 	async search(query: string | Query): Promise<Found<T>> {
 		const asked = typeof query === 'string' ? { text: query } : query
+		checkOptions(`index ${this.name}: search`, asked, queryFields, 'field')
 		const vector = asked.vector === undefined ? undefined : vectorBytes(asked.vector)
 		const statements: SearchStatementOf[] = []
 		const where = asked.where === undefined ? undefined : whereJson(asked.where, statements)
@@ -390,6 +454,7 @@ export class SearchIndex<T> extends Searchable<T> {
 	 * field each stands for, and mark that field's text.
 	 */
 	async set(id: Key, value: T, options?: IndexSetOptions): Promise<void> {
+		checkOptions(`index ${this.name}: set`, options, setNames)
 		const said = { ...vectorSaid(options?.vector), ...aliasesSaid(options?.aliases) }
 		const json = documentJson(this.name, value)
 		await this.call(
@@ -405,12 +470,15 @@ export class SearchIndex<T> extends Searchable<T> {
 	 * Past either it fails with a LimitError that names the bound.
 	 */
 	async setMany(documents: readonly IndexDocument<T>[]): Promise<void> {
-		const encoded = documents.map(document => ({
-			id: keyText(document.id),
-			value: documentJson(this.name, document.value),
-			...vectorSaid(document.vector),
-			...aliasesSaid(document.aliases),
-		}))
+		const encoded = documents.map(document => {
+			checkOptions(`index ${this.name}: a document of setMany`, document, documentNames, 'field')
+			return {
+				id: keyText(document.id),
+				value: documentJson(this.name, document.value),
+				...vectorSaid(document.vector),
+				...aliasesSaid(document.aliases),
+			}
+		})
 		await this.call(
 			'search.setMany',
 			handle => SearchSetMany.encode({ handle, documents: encoded }),
@@ -467,13 +535,24 @@ export interface Among {
 }
 
 /** The fields an `Among` takes, so that one it does not, as a typo, is refused rather than dropped. */
-const amongFields = ['index', 'boost', 'where', 'limit', 'offset', 'prefix', 'matches', 'snippet']
+const amongFields = named<Among>({
+	index: true,
+	boost: true,
+	where: true,
+	limit: true,
+	offset: true,
+	prefix: true,
+	matches: true,
+	snippet: snippetNames,
+})
 
 /** One question of several indexes: the text every one reads, and 1 to 32 indexes in order. */
 export interface ManyQuery {
 	text: string
 	in: readonly Among[]
 }
+
+const manyFields = named<ManyQuery>({ text: true, in: true })
 
 /** An index's hits, the best by its own scores first and whether it has more, or why its search failed. */
 export type ManyGroup =
@@ -504,7 +583,7 @@ export interface ManyFound {
  * refused.
  */
 export async function searchMany(link: Link, query: ManyQuery): Promise<ManyFound> {
-	refuseUnknown('a search among indexes', query, ['text', 'in'])
+	checkOptions('a search among indexes', query, manyFields, 'field')
 	const asked = query.in.map(among => amongOf(link, among))
 	const answer = await link.run('read', async connection => {
 		const handles = await Promise.all(
@@ -549,7 +628,7 @@ export function mergedOf(
 
 /** An index a search among several asks: its open, and its part of the request once its handle is known. */
 function amongOf(link: Link, among: Among) {
-	refuseUnknown('a search among indexes', among, amongFields)
+	checkOptions('a search among indexes', among, amongFields, 'field')
 	const reach = reached.get(among.index)
 	if (reach === undefined) {
 		throw new InvalidError(
@@ -653,6 +732,7 @@ export function tableIndexOpen(
 	reindex = false,
 ): Uint8Array {
 	checkName(name, 'index')
+	checkOptions(`index ${name}`, options, tableIndexNames)
 	return SearchOpen.encode({
 		name,
 		fields: fieldsOf(options.fields),
@@ -698,6 +778,7 @@ function layoutsOf(layouts: readonly KeyboardLayout[] | undefined): KeyboardLayo
 /** The open of an index: its name, settings, and whether it reads the index again. */
 export function indexOpen(name: string, options: IndexOptions = {}, reindex = false): Uint8Array {
 	checkName(name, 'index')
+	checkOptions(`index ${name}`, options, indexNames)
 	return SearchOpen.encode({
 		name,
 		fields: fieldsOf(options.fields),
@@ -860,6 +941,10 @@ function condition(
 	if (value instanceof Sql) {
 		statements.push({ text: value.text, values: [...value.values] })
 		return `{"in":[${at},{"statement":${statements.length - 1}}]}`
+	}
+	if (value instanceof TableQuery) {
+		const { text, values } = value.toSQL()
+		return condition(path, new Sql(text, values), statements)
 	}
 	if (value === undefined) {
 		throw new InvalidError(

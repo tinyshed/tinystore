@@ -253,6 +253,7 @@ count the text exactly as the store returned it.
 |----------------------------|----------------------------|------------------------------------------------------|
 | `алгебре`                  | `Линейная алгебра`         | `алгебра`, the whole word, found by its stem         |
 | `крипто` with `prefix`     | `Криптографические методы` | `Крипто`, the letters typed                          |
+| `pear`                     | `Green pears`              | `pears`, the whole word, found in another form       |
 | `криптографичесике методы` | `Криптографические методы` | `Криптографические` and `методы`, after the typo fix |
 | `cafe`                     | `CAFÉ in Paris`            | `CAFÉ`, whatever its case and accents                |
 

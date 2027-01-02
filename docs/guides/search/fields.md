@@ -116,10 +116,45 @@ The index needs no language setting. Every field's text is read the same way:
 | normalised              | NFKC, lower case, Latin accents off, `ё` as `е`, full-width letters as narrow ones: `Café` is `cafe` |
 | cut into words          | by Unicode's word rules, for every script                                                            |
 | Cyrillic                | each Russian word also by its stem: `хлеба` finds `хлеб`                                             |
+| English                 | each word as written, and by its other forms only when it finds nothing: `pear` finds `pears`        |
 | Chinese, Japanese, Thai | as overlapping pairs of characters, which need no dictionary                                         |
 
 A search's text is read the same way, so `CAFÉ`, `cafe` and `café` find the
 same documents.
+
+### English word forms
+
+If no document contains an English word as you typed it, Search looks for
+other forms of the same word. This applies to short words too:
+
+| Search    | The index contains | Finds        |
+|-----------|--------------------|--------------|
+| `pear`    | `pears`            | `pears`      |
+| `running` | `run`              | `run`        |
+| `city`    | `cities`           | `cities`     |
+| `pear`    | `pear` and `pears` | `pear` alone |
+| `cat`     | `car`              | nothing      |
+
+- A word that the index contains as written finds only that word. The same
+  search by stems ranked English text worse: nDCG@10 was 0.5588 by stems and
+  0.5892 as written, in the
+  [search-plan](https://github.com/tinyshed/research/blob/main/tinystore/reports/search-plan-2026-10-16.md)
+  research round.
+- `corrected` stays absent, because nothing was misspelled.
+  [`matches`](matches.md) marks the form that was found.
+- If the index contains several forms of the word, Search reads the 8 that
+  most documents contain.
+- The index doesn't guess a language, so these rules apply to every word
+  written only in the letters a to z. They follow English endings. A French
+  `maisons` finds `maison`, because both languages add an `s`. A German
+  `Katzen` is no English form of `Katze`, so it is read as a
+  [typo](typos.md) instead.
+- A word with a digit, such as `x1s`, has no other forms.
+- The forms come from the dictionary that also corrects
+  [typos](typos.md#where-the-words-come-from), so a word added a few seconds
+  ago is found as written at once, and by its other forms within a minute.
+- To read words only as written, for codes and ids, turn off
+  [`typoTolerance`](typos.md#turn-it-off).
 
 ## Pages
 

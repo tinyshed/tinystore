@@ -31,8 +31,9 @@ use super::synonyms::{Standing, Synonyms, one_word};
 
 /// Where a search's word matched a hit: a range of a field's text, and the
 /// query's word that found it. `&text[at.clone()]` is the whole word for a
-/// word found as written, by its stem or once corrected, and the letters
-/// typed for a word a [`prefix`](super::SearchCall::prefix) began.
+/// word found as written, by its stem, as another form of it or once
+/// corrected, and the letters typed for a word a
+/// [`prefix`](super::SearchCall::prefix) began.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Match {

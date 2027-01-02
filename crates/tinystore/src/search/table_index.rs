@@ -20,6 +20,7 @@ use super::table;
 use crate::engine::{Host, SharedFile};
 use crate::sqlite::{Settle, sql_error};
 use crate::sync::lock;
+use crate::touched::{TableColumns, columns_of, has_table};
 use crate::transaction::sealed::Sealed;
 use crate::{Error, Memory, Result, Transaction, TxHandle};
 
@@ -31,8 +32,6 @@ const PENDING: Duration = Duration::from_secs(1);
 /// the store, and noting one walks those held, so they are held in bounds.
 const GONE_ROWS: usize = 1024;
 
-const HAS_TABLE: &str = "select exists (select 1 from sqlite_schema where type = 'table' and name = ?1)";
-const READ_COLUMNS: &str = "select name, pk from pragma_table_info(?1)";
 /// The columns of each unique index of a table that is not partial, an
 /// index's together.
 const UNIQUE_INDEXES: &str = "select list.name, info.name from pragma_index_list(?1) as list
@@ -67,7 +66,7 @@ impl Search {
     /// A copy's, a database's file a connection that only reads opened among
     /// them, are its home's to settle.
     fn settle_beside(&self) -> Result<()> {
-        if !self.file.is_copy() && self.file.read(table::any_pending)? {
+        if self.file.takes_upkeep() && self.file.read(table::any_pending)? {
             self.file.transaction(|_| Ok::<(), Error>(()))?;
         }
         Ok(())
@@ -127,27 +126,14 @@ impl Search {
     }
 }
 
-fn has_table(connection: &Connection, table: &str) -> Result<bool> {
-    let failed = |error| sql_error(format!("look for table {table}"), error);
-    let mut select = connection.prepare_cached(HAS_TABLE).map_err(failed)?;
-    select.query_row([table], |row| row.get(0)).map_err(failed)
-}
-
 /// The table `wanted` names as the database holds it: its key the column
 /// asked for or the primary key, every column read there, and the key's
 /// values unique.
 pub(crate) fn resolve(connection: &Connection, table: &Table, read: &[&str]) -> Result<Table> {
-    let failed = |error| sql_error(format!("read table {}", table.name), error);
-    let mut select = connection.prepare_cached(READ_COLUMNS).map_err(failed)?;
-    let rows = select.query_map([&table.name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)));
-    let columns: Vec<(String, i64)> = rows.and_then(Iterator::collect).map_err(failed)?;
+    let TableColumns { all: columns, primary } = columns_of(connection, &table.name)?;
     if columns.is_empty() {
         return Err(Error::invalid(format!("the database has no table {}", table.name)));
     }
-    let mut primary: Vec<(i64, String)> =
-        columns.iter().filter(|(_, pk)| *pk > 0).map(|(name, pk)| (*pk, name.clone())).collect();
-    primary.sort_unstable();
-    let primary: Vec<String> = primary.into_iter().map(|(_, name)| name).collect();
     let key = match table.key.as_slice() {
         [] if primary.is_empty() => {
             return Err(Error::invalid(format!(
@@ -161,7 +147,7 @@ pub(crate) fn resolve(connection: &Connection, table: &Table, read: &[&str]) -> 
     if let Some(twice) = key.iter().enumerate().find(|(at, column)| key[..*at].contains(column)) {
         return Err(Error::invalid(format!("a key names column {} twice", twice.1)));
     }
-    let has = |column: &str| columns.iter().any(|(name, _)| name == column);
+    let has = |column: &str| columns.iter().any(|name| name == column);
     let vector = table.vector.as_deref();
     let named = key.iter().map(String::as_str).chain(read.iter().copied()).chain(vector);
     if let Some(missing) = named.into_iter().find(|column| !has(column)) {
