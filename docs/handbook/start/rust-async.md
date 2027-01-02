@@ -8,7 +8,8 @@ waits returns a future, and you run a transaction and close the store with
 `.await` too.
 
 This page is about Rust only. In Bun, Node and Python every call is already
-awaited, and in Go a call blocks its goroutine, which costs little. The
+awaited, and in Go a call blocks its goroutine, which costs little. [Python
+without asyncio](python-sync.md) has the blocking calls of Python. The
 examples on this page show only Rust for that reason.
 
 ## Turn it on
