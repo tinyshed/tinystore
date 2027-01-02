@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import pytest
 
 import tinystore
+from tinystore import _race
 from ways import removed
 
 if TYPE_CHECKING:
@@ -111,8 +112,9 @@ async def test_an_update_whose_change_gives_back_what_it_got_or_none_writes_noth
 
 # contract: KV-14
 async def test_an_update_another_write_comes_before_each_try_gives_up_with_a_conflict_error(
-    store: tinystore.Store,
+    store: tinystore.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(_race, "PATIENCE", 0)
     visits = store.bucket("visits", int)
     read = visits.entry
     runs = 0
@@ -125,7 +127,7 @@ async def test_an_update_another_write_comes_before_each_try_gives_up_with_a_con
         return found
 
     visits.entry = read_then_another_write  # type: ignore[method-assign]
-    gave_up = r'^kv bucket visits: key "ann": other writes came first each time it was tried$'
+    gave_up = r'^kv bucket visits: key "ann": other writes came first each time it was tried, for 30 seconds$'
     with pytest.raises(tinystore.ConflictError, match=gave_up):
         await visits.update("ann", lambda count: (count or 0) + 1)
     assert runs == 8
@@ -198,10 +200,10 @@ async def test_list_reads_a_page_in_the_order_of_the_keys_and_all_walks_every_pa
     for i in range(25):
         await pages.set(f"k{i:02}", i)
     first = await pages.list(limit=10)
-    assert [e.key for e in first.entries] == [f"k0{i}" for i in range(10)]
+    assert [e.key for e in first.items] == [f"k0{i}" for i in range(10)]
     assert first.next == "k09"
     second = await pages.list(limit=10, after=first.next)
-    assert second.entries[0].key == "k10"
+    assert second.items[0].key == "k10"
     assert [e.value async for e in pages.all(limit=7)] == list(range(25))
 
 
@@ -335,6 +337,49 @@ async def test_a_quota_counts_in_every_window_or_in_none_and_gives_uses_back(sto
     assert (await ai.allow("user-1")).ok
     await ai.reset("user-1")
     assert (await ai.peek("user-1")).windows["daily"].used == 0
+
+
+# contract: KV-22
+async def test_a_paused_key_passes_nothing_until_its_pause_ends_which_only_grows_and_a_reset_ends(
+    store: tinystore.Store,
+) -> None:
+    api = store.rate_limit("remote", rate="20/s", burst=20)
+    until = datetime.now(UTC).replace(microsecond=1500) + timedelta(hours=1)
+    await api.pause("account-1", until=until)
+    await api.pause("account-1", until="1m")
+    answer = await api.allow("account-1")
+    assert answer == tinystore.Allowance(ok=False, left=0, retry_at=until.replace(microsecond=2000), windows={})
+    assert await api.peek("account-1") == answer
+    assert (await api.allow("account-2")).ok
+    await api.under("eu").pause("account-2", until=timedelta(hours=1))
+    span = (await api.under("eu").peek("account-2")).retry_at
+    assert span is not None and span > soon(seconds=3500)
+    await api.reset("account-1")
+    assert (await api.allow("account-1")).left == 19
+    with pytest.raises(tinystore.InvalidError):
+        await api.pause("account-1", until=datetime(2027, 1, 1))
+
+
+# contract: KV-23, KV-24
+async def test_a_charge_counts_past_the_limit_of_a_window_that_resets_at_a_local_midnight(
+    store: tinystore.Store,
+) -> None:
+    daily = tinystore.CalendarWindow(1000, calendar="day", time_zone="Europe/Moscow")
+    tokens = store.quota("tokens", daily=daily, ever="20000/365d")
+    assert (await tokens.charge("team-1", 900)).ok
+    over = await tokens.charge("team-1", 250)
+    assert (over.ok, over.left) == (False, 0)
+    assert (over.windows["daily"].used, over.windows["daily"].left) == (1150, 0)
+    assert (over.windows["ever"].used, over.windows["ever"].left) == (1150, 18_850)
+    midnight = over.windows["daily"].resets_at
+    assert midnight is not None and over.retry_at == midnight
+    assert (midnight.hour, midnight.minute, midnight.second) == (21, 0, 0)  # Moscow is three hours ahead all year
+    assert await tokens.allow("team-1") == over
+    assert await tokens.charge("team-1", 0) == over
+    with pytest.raises(tinystore.InvalidError):
+        store.quota("bad", daily=tinystore.CalendarWindow(0, calendar="day", time_zone="UTC"))
+    with pytest.raises(tinystore.InvalidError):
+        await store.quota("bad", daily=tinystore.CalendarWindow(1, "day", "Mars/Olympus")).peek("k")
 
 
 async def test_a_run_keeps_its_answer_and_the_next_run_of_the_key_gets_it_without_running(

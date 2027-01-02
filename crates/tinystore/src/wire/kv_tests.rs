@@ -6,8 +6,12 @@ use crate::pipe::fixture::Client;
 use crate::wire::codec::{Message, Row};
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
-    Empty, Handle, KvAnswer, KvBranch, KvBucketOpen, KvCall, KvCount, KvOnceOpen, KvResealed, KvWritten, method,
+    Empty, Handle, KvAllowance, KvAnswer, KvBranch, KvBucketOpen, KvCall, KvCount, KvOnceOpen, KvQuotaOpen,
+    KvRateLimitOpen, KvResealed, KvWindow, KvWritten, method,
 };
+
+#[cfg(feature = "sql")]
+use crate::wire::protocol::{Failure, KvKept, SqlOpen, SqlTxAnswer, SqlTxCall, SqlTxOpen};
 
 // contract: KV-15
 #[test]
@@ -147,4 +151,135 @@ fn once_opened_encrypted_over_the_wire_keeps_its_answers_sealed_and_a_read_conne
     let mut reader = Client::admitted(&f.store, Capability::Read);
     let refused = reader.call::<Handle>(method::KV_ONCE_OPEN, &open).unwrap_err();
     assert_eq!(refused.code, "permission", "{refused:?}");
+}
+
+// contract: KV-22
+#[test]
+fn a_pause_over_the_wire_is_a_time_or_a_span_and_a_rate_limits_alone() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let open = KvRateLimitOpen { name: "remote".to_owned(), rate: 20, per: 1000, burst: None };
+    let handle = client.call::<Handle>(method::KV_RATE_LIMIT_OPEN, &open).unwrap().handle;
+    let on = |key: &str| KvCall { handle, key: key.to_owned(), ..KvCall::default() };
+    let now = crate::unix_millis(f.store.now());
+    let at = KvCall { expires_at: Some(now + 60_000), ..on("account-1") };
+    let after = KvCall { ttl: Some(30_000), ..on("account-2") };
+    for (pause, until) in [(at, now + 60_000), (after, now + 30_000)] {
+        client.call::<Empty>(method::KV_PAUSE, &pause).unwrap();
+        let answer = client.call::<KvAllowance>(method::KV_ALLOW, &on(&pause.key)).unwrap();
+        assert_eq!((answer.ok, answer.retry_at), (false, Some(until)));
+    }
+    let neither = client.call::<Empty>(method::KV_PAUSE, &on("account-3")).unwrap_err();
+    assert!(neither.message.contains("one of them"), "{neither:?}");
+    let charged = client.call::<KvAllowance>(method::KV_CHARGE, &on("account-3")).unwrap_err();
+    assert!(charged.message.contains("takes no charge"), "{charged:?}");
+
+    let bucket = KvBucketOpen { name: "sessions".to_owned(), ..KvBucketOpen::default() };
+    let bucket = client.call::<Handle>(method::KV_BUCKET_OPEN, &bucket).unwrap().handle;
+    let wrong = KvCall { handle: bucket, ttl: Some(1000), ..on("k") };
+    let wrong = client.call::<Empty>(method::KV_PAUSE, &wrong).unwrap_err();
+    assert!(wrong.message.contains("is a bucket, not a rate limit"), "{wrong:?}");
+}
+
+// contract: KV-23, KV-24
+#[test]
+fn a_calendars_window_and_a_charge_over_the_wire() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let window = |calendar: Option<&str>, zone: Option<&str>, per| KvWindow {
+        name: "daily".to_owned(),
+        limit: 1000,
+        per,
+        calendar: calendar.map(str::to_owned),
+        time_zone: zone.map(str::to_owned),
+    };
+    let open = |window| KvQuotaOpen { name: "tokens".to_owned(), windows: vec![window] };
+    let daily = open(window(Some("day"), Some("Europe/Moscow"), 0));
+    let handle = client.call::<Handle>(method::KV_QUOTA_OPEN, &daily).unwrap().handle;
+    let charge = KvCall { handle, key: "team-1".to_owned(), n: Some(1200), ..KvCall::default() };
+    let charged = client.call::<KvAllowance>(method::KV_CHARGE, &charge).unwrap();
+    assert!(!charged.ok);
+    assert_eq!((charged.windows[0].used, charged.windows[0].left), (1200, 0));
+    // the fixture's clock stands at 11:00 in Moscow on 15 January 2027
+    assert_eq!(charged.retry_at, Some(crate::unix_millis(f.store.now()) + 13 * 3_600_000));
+
+    for (wrong, says) in [
+        (window(Some("day"), None, 0), "a calendar takes its time zone"),
+        (window(Some("year"), Some("UTC"), 0), "day, week or month"),
+        (window(Some("day"), Some("UTC"), 1000), "a span or a calendar, not both"),
+        (window(Some("day"), Some("Mars/Olympus"), 0), "no such zone"),
+    ] {
+        let refused = client.call::<Handle>(method::KV_QUOTA_OPEN, &open(wrong)).unwrap_err();
+        assert!(refused.message.contains(says), "{refused:?}");
+    }
+}
+
+// contract: KV-30
+#[test]
+fn a_key_run_with_another_input_is_a_conflict_whatever_the_order_of_its_json() {
+    let f = fixture();
+    let (mut client, handle) = books(&f, None);
+    let call = |input: &str| KvCall {
+        handle,
+        key: "user-7".to_owned(),
+        input: Some(input.as_bytes().to_vec()),
+        ..KvCall::default()
+    };
+    let first = client.run(&call(r#"{"a":1,"b":2}"#));
+    assert_eq!(client.next_on(first).flags, 0, "handed over");
+    let running = client.run(&call("3"));
+    let refused = crate::pipe::fixture::answered::<KvAnswer>(&client.next_on(running)).unwrap_err();
+    assert_eq!(refused.code, "conflict", "while the first still runs: {refused:?}");
+    client.write(Frame::new(Kind::Data, first, book(1).encode()).ending());
+    assert_eq!(client.next_on(first).flags, frame::END);
+    let again = client.run(&call(r#"{"b":2,"a":1}"#));
+    assert_eq!(KvAnswer::decode(&client.next_on(again).body).unwrap().value, Some(Row::Int(1)));
+    let other = client.run(&call("3"));
+    assert_eq!(crate::pipe::fixture::answered::<KvAnswer>(&client.next_on(other)).unwrap_err().code, "conflict");
+}
+
+/// A call of once inside the transaction open on `stream`.
+#[cfg(feature = "sql")]
+fn in_tx(client: &mut Client, stream: u32, called: u16, request: &impl Message) -> Result<Vec<u8>, Failure> {
+    let body = Some(request.encode());
+    let call = SqlTxCall { want: "call".to_owned(), method: Some(u64::from(called)), body, ..SqlTxCall::default() };
+    client.write(Frame::new(Kind::Data, stream, call.encode()));
+    let answer = SqlTxAnswer::decode(&client.next_on(stream).body).unwrap();
+    answer.failure.map_or_else(|| Ok(answer.body.unwrap_or_default()), Err)
+}
+
+// contract: KV-32
+#[cfg(feature = "sql")]
+#[test]
+fn a_once_opened_from_a_database_keeps_its_answer_in_the_transaction_s_commit_or_nowhere() {
+    let f = fixture();
+    let mut client = Client::admitted(&f.store, Capability::Data);
+    let database = SqlOpen { name: "app".to_owned(), ..SqlOpen::default() };
+    let database = client.call::<Handle>(method::SQL_OPEN, &database).unwrap().handle;
+    let open = KvOnceOpen { name: "orders".to_owned(), database: Some(database), ..KvOnceOpen::default() };
+    let handle = client.call::<Handle>(method::KV_ONCE_OPEN, &open).unwrap().handle;
+    let call = |input: &str| KvCall {
+        handle,
+        key: "key-1".to_owned(),
+        input: Some(input.as_bytes().to_vec()),
+        ..KvCall::default()
+    };
+    let keep = KvKept { handle, under: vec![], key: "key-1".to_owned(), found: true, value: Some(Row::Int(7)) };
+    let claimed = |client: &mut Client, tx: u32, input: &str| {
+        in_tx(client, tx, method::KV_ONCE_CLAIM, &call(input)).map(|body| KvAnswer::decode(&body).unwrap())
+    };
+    for commit in [false, true] {
+        let tx = client.open_stream(method::SQL_TX, &SqlTxOpen { handle: database, preview: false });
+        client.next_on(tx);
+        assert!(!claimed(&mut client, tx, "1").unwrap().found, "the run is the client's");
+        assert_eq!(claimed(&mut client, tx, "1").unwrap_err().code, "invalid", "inside its own run");
+        in_tx(&mut client, tx, method::KV_ONCE_KEEP, &keep).unwrap();
+        assert_eq!(claimed(&mut client, tx, "1").unwrap().value, Some(Row::Int(7)), "as the transaction sees it");
+        assert_eq!(claimed(&mut client, tx, "2").unwrap_err().code, "conflict");
+        let last = SqlTxCall { commit, ..SqlTxCall::default() };
+        client.write(Frame::new(Kind::Data, tx, last.encode()).ending());
+        client.next_on(tx);
+        let kept: KvAnswer = client.call(method::KV_ONCE_GET, &call("1")).unwrap();
+        assert_eq!(kept.found, commit);
+    }
 }

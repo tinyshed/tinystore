@@ -33,12 +33,6 @@ type Entry[T any] struct {
 	ExpiresAt time.Time
 }
 
-// Page is a page of a branch's keys, and where the next starts: "" on the last.
-type Page[T any] struct {
-	Entries []Entry[T]
-	Next    string
-}
-
 // parts is what every handle of kv is: its store, its open, its branch, and
 // how its calls reach the store.
 type parts struct {
@@ -74,7 +68,7 @@ func (p parts) part() core.KvPart {
 // in is the handle taken into a transaction: the store's, whose writes wait
 // for its commit, or a database's, whose calls go on its stream.
 func (p parts) in(tx tinystore.InTx, what string) parts {
-	of := tx.CoreTx()
+	of := core.TxIn(tx)
 	switch {
 	case of.Store != nil:
 		file := "kv.db"
@@ -85,7 +79,7 @@ func (p parts) in(tx tinystore.InTx, what string) parts {
 	case of.Database != nil:
 		if p.home == nil || p.home != of.Database.Database() {
 			if p.err == nil {
-				p.err = core.Errorf(core.Invalid, "%s: kept outside the database, in a transaction of %s: open it from the database",
+				p.err = core.Mistake(core.ReasonTxOtherFile, "%s: kept outside the database, in a transaction of %s",
 					what, of.Database.Database().Describe())
 			}
 		}
@@ -94,12 +88,16 @@ func (p parts) in(tx tinystore.InTx, what string) parts {
 	return p
 }
 
-// Bucket is a bucket's values under one branch of owners, the bucket's own
-// when there are none. Inside a transaction, from In, its calls go through it.
-type Bucket[T any] struct {
+// TxBucket is what a bucket can do inside a transaction too, from In, where
+// its calls go through the transaction. Every Bucket has them.
+type TxBucket[T any] struct {
 	parts
 	values core.Values[T]
 }
+
+// Bucket is a bucket's values under one branch of owners, the bucket's own
+// when there are none. It reads and writes by TxBucket's calls.
+type Bucket[T any] struct{ TxBucket[T] }
 
 // OpenBucket opens a bucket of values of type T by key, on a store or on a
 // database whose file then keeps it. It opens at its first call; its error
@@ -130,39 +128,44 @@ func OpenBucket[T any](home tinystore.Home, name string, opts ...BucketOption) (
 	if err != nil {
 		return nil, err
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	opener := of.Opener(wire.MethodKvBucketOpen, func(database *uint64) []byte {
 		return wire.Encode(&wire.KvBucketOpen{Name: name, Ttl: ttl, Idle: idleMs, Database: database, Encrypted: o.encrypted})
 	})
-	return &Bucket[T]{
+	return &Bucket[T]{TxBucket[T]{
 		parts:  parts{store: of.Store, name: name, opener: opener, home: of.Database, via: of.Via()},
 		values: core.ValuesOf[T](),
-	}, nil
+	}}, nil
 }
 
 // Name is the bucket's name.
-func (b *Bucket[T]) Name() string { return b.name }
+func (b *TxBucket[T]) Name() string { return b.name }
+
+// Under is the branch the owners name below this one: whose keys these are.
+func (b *TxBucket[T]) Under(owners ...any) *TxBucket[T] {
+	return &TxBucket[T]{parts: b.below(owners), values: b.values}
+}
 
 // Under is the branch the owners name below this one: whose keys these are.
 func (b *Bucket[T]) Under(owners ...any) *Bucket[T] {
-	return &Bucket[T]{parts: b.below(owners), values: b.values}
+	return &Bucket[T]{*b.TxBucket.Under(owners...)}
 }
 
 // In is the bucket inside a transaction: the store's, whose writes commit
 // together when its function returns, or a database's, whose writes commit
 // with its rows.
-func (b *Bucket[T]) In(tx tinystore.InTx) *Bucket[T] {
-	return &Bucket[T]{parts: b.in(tx, "kv bucket "+b.name), values: b.values}
+func (b *Bucket[T]) In(tx tinystore.InTx) *TxBucket[T] {
+	return &TxBucket[T]{parts: b.in(tx, "kv bucket "+b.name), values: b.values}
 }
 
 // Get is the key's value, and whether it holds one.
-func (b *Bucket[T]) Get(ctx context.Context, key string) (T, bool, error) {
+func (b *TxBucket[T]) Get(ctx context.Context, key string) (T, bool, error) {
 	entry, found, err := b.Entry(ctx, key)
 	return entry.Value, found, err
 }
 
 // Entry is the key's value with its version and expiry, and whether it holds one.
-func (b *Bucket[T]) Entry(ctx context.Context, key string) (Entry[T], bool, error) {
+func (b *TxBucket[T]) Entry(ctx context.Context, key string) (Entry[T], bool, error) {
 	found, err := b.read(ctx, key)
 	if err != nil || !found.Found {
 		return Entry[T]{Key: key}, false, err
@@ -187,7 +190,7 @@ func entryOf[T any](key string, found wire.KvEntry, values core.Values[T]) (Entr
 }
 
 // Has says whether the key holds a value.
-func (b *Bucket[T]) Has(ctx context.Context, key string) (bool, error) {
+func (b *TxBucket[T]) Has(ctx context.Context, key string) (bool, error) {
 	if b.tx != nil || b.err != nil {
 		found, err := b.read(ctx, key)
 		return found.Found, err
@@ -196,7 +199,7 @@ func (b *Bucket[T]) Has(ctx context.Context, key string) (bool, error) {
 	return foundOf(answer, err)
 }
 
-func (b *Bucket[T]) read(ctx context.Context, key string) (wire.KvEntry, error) {
+func (b *TxBucket[T]) read(ctx context.Context, key string) (wire.KvEntry, error) {
 	if b.err != nil {
 		return wire.KvEntry{}, b.err
 	}
@@ -212,7 +215,7 @@ func (b *Bucket[T]) read(ctx context.Context, key string) (wire.KvEntry, error) 
 }
 
 // Set writes the value; a key that exists keeps its expiry unless the call gives one.
-func (b *Bucket[T]) Set(ctx context.Context, key string, value T, opts ...SetOption) error {
+func (b *TxBucket[T]) Set(ctx context.Context, key string, value T, opts ...SetOption) error {
 	var o writeOptions
 	for _, opt := range opts {
 		opt.set(&o)
@@ -234,7 +237,7 @@ func (b *Bucket[T]) Set(ctx context.Context, key string, value T, opts ...SetOpt
 }
 
 // Create writes the value only where no live key is, and says whether it did.
-func (b *Bucket[T]) Create(ctx context.Context, key string, value T, opts ...CreateOption) (bool, error) {
+func (b *TxBucket[T]) Create(ctx context.Context, key string, value T, opts ...CreateOption) (bool, error) {
 	raw, err := b.values.Encode(value)
 	if err != nil {
 		return false, err
@@ -245,10 +248,10 @@ func (b *Bucket[T]) Create(ctx context.Context, key string, value T, opts ...Cre
 // Update writes what change makes of the key's value without losing a write
 // made meanwhile: it reads the key, calls change with its value and whether it
 // holds one, and writes what change returns at the version it read, or creates
-// the key. When another write came first it reads again and calls change
-// again, eight times at most, then fails with a Conflict: change may run more
-// than once, so it must do nothing else. A change that returns false writes
-// nothing. Update returns the value written, or the one there when nothing
+// the key. When another write came first it waits a moment, reads again and
+// calls change again: change may run more than once, so it must do nothing
+// else. It fails with a Conflict only once other writes came first for 30
+// seconds, and ctx ends its wait. A change that returns false writes nothing. Update returns the value written, or the one there when nothing
 // was, and whether there is one. A key that is there keeps its expiry, and
 // one it creates takes the bucket's, as Set and Create do.
 //
@@ -258,7 +261,7 @@ func (b *Bucket[T]) Create(ctx context.Context, key string, value T, opts ...Cre
 //
 // A store's transaction refuses it, since the transaction runs its function
 // again when a key it read changed: read with Get and write with Set there.
-func (b *Bucket[T]) Update(ctx context.Context, key string, change func(current T, found bool) (T, bool)) (T, bool, error) {
+func (b *TxBucket[T]) Update(ctx context.Context, key string, change func(current T, found bool) (T, bool)) (T, bool, error) {
 	var zero T
 	if b.err != nil {
 		return zero, false, b.err
@@ -267,7 +270,8 @@ func (b *Bucket[T]) Update(ctx context.Context, key string, change func(current 
 		return zero, false, core.Errorf(core.Invalid, "%s: an update inside a transaction of the store, "+
 			"which runs again when a key it read changed: read with Get and write with Set", b.shown(key))
 	}
-	for range updateAttempts {
+	var race core.Race
+	for {
 		entry, found, err := b.Entry(ctx, key)
 		if err != nil {
 			return zero, false, err
@@ -283,17 +287,20 @@ func (b *Bucket[T]) Update(ctx context.Context, key string, change func(current 
 		if kept {
 			return next, true, nil
 		}
+		again, ended := race.NextTry(ctx)
+		if ended != nil {
+			return zero, false, ended
+		}
+		if !again {
+			return zero, false, core.Errorf(core.Conflict,
+				"%s: other writes came first each time it was tried, for 30 seconds", b.shown(key))
+		}
 	}
-	return zero, false, core.Errorf(core.Conflict, "%s: other writes came first each time it was tried", b.shown(key))
 }
-
-// updateAttempts is how many times Update tries while other writes come
-// first, as many as a config's change makes.
-const updateAttempts = 8
 
 // written is one try of an update: false when another write came first, at
 // the key or creating it.
-func (b *Bucket[T]) written(ctx context.Context, key string, value T, version Version, found bool) (bool, error) {
+func (b *TxBucket[T]) written(ctx context.Context, key string, value T, version Version, found bool) (bool, error) {
 	if !found {
 		return b.Create(ctx, key, value)
 	}
@@ -306,7 +313,7 @@ func (b *Bucket[T]) written(ctx context.Context, key string, value T, version Ve
 
 // shown is the bucket and the key as the core's errors show them, the key
 // after its branch's owners.
-func (b *Bucket[T]) shown(key string) string {
+func (b *TxBucket[T]) shown(key string) string {
 	path := strings.Join(append(append([]string{}, b.under...), key), "/")
 	shown := fmt.Sprintf("kv bucket %s: key %q", b.name, path)
 	if b.home != nil {
@@ -317,11 +324,11 @@ func (b *Bucket[T]) shown(key string) string {
 
 // Add puts the key in a bucket used as a set, a bucket of struct{}; false
 // when it was there.
-func (b *Bucket[T]) Add(ctx context.Context, key string, opts ...CreateOption) (bool, error) {
+func (b *TxBucket[T]) Add(ctx context.Context, key string, opts ...CreateOption) (bool, error) {
 	return b.create(ctx, key, nil, opts)
 }
 
-func (b *Bucket[T]) create(ctx context.Context, key string, value *wire.Raw, opts []CreateOption) (bool, error) {
+func (b *TxBucket[T]) create(ctx context.Context, key string, value *wire.Raw, opts []CreateOption) (bool, error) {
 	var o writeOptions
 	for _, opt := range opts {
 		opt.create(&o)
@@ -349,7 +356,7 @@ func (b *Bucket[T]) create(ctx context.Context, key string, value *wire.Raw, opt
 
 // Take reads the value and removes the key in one commit: of two callers
 // taking a code at once, one gets it.
-func (b *Bucket[T]) Take(ctx context.Context, key string, opts ...CheckOption) (T, bool, error) {
+func (b *TxBucket[T]) Take(ctx context.Context, key string, opts ...CheckOption) (T, bool, error) {
 	found, err := b.remove(ctx, wire.MethodKvTake, key, opts)
 	if err != nil || !found.Found {
 		var zero T
@@ -360,12 +367,12 @@ func (b *Bucket[T]) Take(ctx context.Context, key string, opts ...CheckOption) (
 }
 
 // Delete removes the key, and says whether it was there.
-func (b *Bucket[T]) Delete(ctx context.Context, key string, opts ...CheckOption) (bool, error) {
+func (b *TxBucket[T]) Delete(ctx context.Context, key string, opts ...CheckOption) (bool, error) {
 	found, err := b.remove(ctx, wire.MethodKvDelete, key, opts)
 	return found.Found, err
 }
 
-func (b *Bucket[T]) remove(ctx context.Context, method uint16, key string, opts []CheckOption) (wire.KvEntry, error) {
+func (b *TxBucket[T]) remove(ctx context.Context, method uint16, key string, opts []CheckOption) (wire.KvEntry, error) {
 	var o writeOptions
 	for _, opt := range opts {
 		opt.check(&o)
@@ -398,16 +405,16 @@ func (b *Bucket[T]) remove(ctx context.Context, method uint16, key string, opts 
 }
 
 // Expire gives a live key a new expiry, d from now, keeping its value.
-func (b *Bucket[T]) Expire(ctx context.Context, key string, d time.Duration, opts ...CheckOption) error {
+func (b *TxBucket[T]) Expire(ctx context.Context, key string, d time.Duration, opts ...CheckOption) error {
 	return b.expire(ctx, key, &d, nil, opts)
 }
 
 // ExpireAt gives a live key a new expiry at a time, keeping its value.
-func (b *Bucket[T]) ExpireAt(ctx context.Context, key string, at time.Time, opts ...CheckOption) error {
+func (b *TxBucket[T]) ExpireAt(ctx context.Context, key string, at time.Time, opts ...CheckOption) error {
 	return b.expire(ctx, key, nil, &at, opts)
 }
 
-func (b *Bucket[T]) expire(ctx context.Context, key string, d *time.Duration, at *time.Time, opts []CheckOption) error {
+func (b *TxBucket[T]) expire(ctx context.Context, key string, d *time.Duration, at *time.Time, opts []CheckOption) error {
 	o := writeOptions{ttl: d, expiresAt: at}
 	for _, opt := range opts {
 		opt.check(&o)
@@ -439,7 +446,7 @@ func (b *Bucket[T]) expire(ctx context.Context, key string, d *time.Duration, at
 }
 
 // Clear removes this branch's keys and every branch under it, at once however many.
-func (b *Bucket[T]) Clear(ctx context.Context) error {
+func (b *TxBucket[T]) Clear(ctx context.Context) error {
 	if b.err != nil {
 		return b.err
 	}
@@ -462,9 +469,6 @@ func (b *Bucket[T]) Reseal(ctx context.Context) (uint64, error) {
 	if b.err != nil {
 		return 0, b.err
 	}
-	if b.tx != nil {
-		return 0, core.Errorf(core.Invalid, "a reseal commits a batch at a time, never inside a transaction")
-	}
 	answer, err := b.via.Call(ctx, b.opener, wire.MethodKvReseal, func(handle uint64) []byte {
 		return wire.Encode(&wire.KvBranch{Handle: handle, Under: b.under})
 	}, core.Writing)
@@ -482,13 +486,10 @@ func (b *Bucket[T]) Reseal(ctx context.Context) (uint64, error) {
 // the branches under it. An expired key not yet swept and a cleared one are
 // not counted, and an idle key is counted without being renewed. A large
 // branch is counted in several reads, so a key written meanwhile may or may
-// not be. Inside a transaction it is refused as Invalid.
+// not be.
 func (b *Bucket[T]) Count(ctx context.Context) (int64, error) {
 	if b.err != nil {
 		return 0, b.err
-	}
-	if b.tx != nil {
-		return 0, core.Errorf(core.Invalid, "a count reads a snapshot at a time, never inside a transaction")
 	}
 	answer, err := b.via.Call(ctx, b.opener, wire.MethodKvCount, func(handle uint64) []byte {
 		return wire.Encode(&wire.KvBranch{Handle: handle, Under: b.under})
@@ -504,26 +505,27 @@ func (b *Bucket[T]) Count(ctx context.Context) (int64, error) {
 }
 
 // List is one page of this branch's own keys, in the byte order of their
-// text: "10" before "9".
-func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error) {
+// text: "10" before "9". Inside a database's transaction it sees what the
+// transaction wrote, and inside the store's it does not.
+func (b *TxBucket[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[Entry[T]], error) {
 	var o listOptions
 	for _, opt := range opts {
 		opt.list(&o)
 	}
 	if b.err != nil {
-		return Page[T]{}, b.err
+		return tinystore.Page[Entry[T]]{}, b.err
 	}
 	answer, err := b.via.Call(ctx, b.opener, wire.MethodKvList, func(handle uint64) []byte {
 		return wire.Encode(&wire.KvList{Handle: handle, Under: b.under, After: o.after, Limit: o.limit})
 	}, core.Reading)
 	if err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[Entry[T]]{}, err
 	}
 	var page wire.KvPage
 	if err := core.Decode(answer, &page); err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[Entry[T]]{}, err
 	}
-	out := Page[T]{}
+	out := tinystore.Page[Entry[T]]{}
 	for _, found := range page.Entries {
 		key := ""
 		if found.Key != nil {
@@ -531,9 +533,9 @@ func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (Page[T], erro
 		}
 		entry, _, err := entryOf(key, found, b.values)
 		if err != nil {
-			return Page[T]{}, err
+			return tinystore.Page[Entry[T]]{}, err
 		}
-		out.Entries = append(out.Entries, entry)
+		out.Items = append(out.Items, entry)
 	}
 	if page.Next != nil {
 		out.Next = *page.Next
@@ -543,7 +545,7 @@ func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (Page[T], erro
 
 // All walks this branch's own keys a page at a time, holding nothing between
 // pages. A key written during the walk may or may not be met; it renews no idle key.
-func (b *Bucket[T]) All(ctx context.Context, opts ...ListOption) iter.Seq2[Entry[T], error] {
+func (b *TxBucket[T]) All(ctx context.Context, opts ...ListOption) iter.Seq2[Entry[T], error] {
 	return func(yield func(Entry[T], error) bool) {
 		after := ""
 		for {
@@ -552,7 +554,7 @@ func (b *Bucket[T]) All(ctx context.Context, opts ...ListOption) iter.Seq2[Entry
 				yield(Entry[T]{}, err)
 				return
 			}
-			for _, entry := range page.Entries {
+			for _, entry := range page.Items {
 				if !yield(entry, nil) {
 					return
 				}
@@ -565,7 +567,7 @@ func (b *Bucket[T]) All(ctx context.Context, opts ...ListOption) iter.Seq2[Entry
 	}
 }
 
-func (b *Bucket[T]) call(ctx context.Context, method uint16, call wire.KvCall, idempotence core.Idempotence) ([]byte, error) {
+func (b *TxBucket[T]) call(ctx context.Context, method uint16, call wire.KvCall, idempotence core.Idempotence) ([]byte, error) {
 	if b.err != nil {
 		return nil, b.err
 	}
@@ -576,7 +578,7 @@ func (b *Bucket[T]) call(ctx context.Context, method uint16, call wire.KvCall, i
 }
 
 // keep keeps a write for the store's transaction's commit.
-func (b *Bucket[T]) keep(method uint16, call wire.KvCall, found *wire.KvEntry) error {
+func (b *TxBucket[T]) keep(method uint16, call wire.KvCall, found *wire.KvEntry) error {
 	if b.err != nil {
 		return b.err
 	}

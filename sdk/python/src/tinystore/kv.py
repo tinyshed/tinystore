@@ -11,14 +11,20 @@ opens with its first call on a connection::
 
 from __future__ import annotations
 
+import copy
+import inspect
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, Self, TypedDict, Unpack, cast
 
 from ._connection import check_name
-from ._handles import Home, Opener, Via, key_text, via_link
+from ._fields import keys_of, refuse_unknown
+from ._handles import Home, Opener, Place, TakenIn, Via, key_text, via_link
+from ._page import Page, page_of
+from ._race import Race
 from ._time import Duration, date_of, ms, unix_ms
+from ._unawaited import noted
 from ._wire.protocol import (
     KvBranch,
     KvBucketOpen,
@@ -36,17 +42,14 @@ from ._wire.protocol import (
 from .errors import ConflictError, InvalidError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from ._connection import Idempotence, Link
     from ._values import Values
-    from ._wire.codec import Key
+    from ._wire.codec import Key, Message
 
 Version = bytes
 """What a key was when it was read: compared only for equality, given back to ``if_version``."""
-
-_UPDATE_ATTEMPTS = 8
-"""The tries an update makes while other writes come first, as many as a config's change makes."""
 
 
 class IfVersion(TypedDict):
@@ -57,6 +60,10 @@ class IfVersion(TypedDict):
     """
 
     if_version: NotRequired[Version]
+
+
+_CHECKS = keys_of(IfVersion)
+_OF_A_SET = _CHECKS | {"ttl", "expires_at"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,16 +79,8 @@ class Entry[T]:
 
 
 @dataclass(frozen=True, slots=True)
-class Page[T]:
-    """A page of a branch's keys, and where the next starts when there is one."""
-
-    entries: list[Entry[T]]
-    next: str | None
-
-
-@dataclass(frozen=True, slots=True)
 class Parts:
-    """What a transaction needs of a handle it takes in."""
+    """What a handle's calls name: the handle as it opens, and the branch of it they are on."""
 
     link: Link
     name: str
@@ -95,7 +94,10 @@ class Parts:
 
 
 def write_fields(
-    ttl: Duration | None = None, expires_at: datetime | None = None, check: IfVersion | None = None
+    ttl: Duration | None = None,
+    expires_at: datetime | None = None,
+    check: IfVersion | None = None,
+    takes: frozenset[str] = _CHECKS,
 ) -> dict[str, Any]:
     """A write's expiry and condition as a call carries them."""
     fields: dict[str, Any] = {}
@@ -105,6 +107,8 @@ def write_fields(
         fields["ttl"] = ms(ttl, "a key's ttl")
     if expires_at is not None:
         fields["expires_at"] = unix_ms(expires_at, "a key's expiry")
+    if check is not None:
+        refuse_unknown("a write of a bucket", check, takes)
     if check is not None and "if_version" in check:
         version = check["if_version"]
         if not isinstance(version, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -141,42 +145,90 @@ def bucket_open(name: str, ttl: Duration | None, idle: Duration | None, encrypte
     )
 
 
-class Bucket[T]:
-    """A bucket's values under one branch of owners, the bucket's own when there are none.
+class Branch:
+    """What keeps its keys in branches of owners: a bucket, counters, kept answers, a rate limit, a quota."""
 
-    Buckets come from ``store.bucket``, ``db.bucket`` and their ``under``;
-    inside a transaction, from ``tx.with_(bucket)``, whose calls go through
-    the transaction.
-    """
-
-    def __init__(self, parts: Parts, via: Via | None = None) -> None:
+    def __init__(self, parts: Parts) -> None:
         self.name = parts.name
         self._parts = parts
-        self._via = via or via_link(parts.link)
+
+    def under(self, *owners: Key) -> Self:
+        """The branch the owners name below this one, whose keys are apart from the same keys elsewhere."""
+        branch = copy.copy(self)
+        branch._parts = below(self._parts, owners)
+        return branch
+
+
+def parts_of(handle: Branch) -> Parts:
+    return handle._parts  # pyright: ignore[reportPrivateUsage]
+
+
+class Calls(Protocol):
+    """How a bucket's calls are made: sent at once, or kept for the commit of the store's transaction."""
+
+    async def call(self, parts: Parts, method: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Makes a call on a branch and gives its answer's fields."""
+        ...
+
+
+_SENT: dict[str, tuple[Message, Message | None, Idempotence]] = {
+    "kv.get": (KvCall, KvEntry, "read"),
+    "kv.has": (KvCall, KvFound, "read"),
+    "kv.set": (KvCall, None, "write"),
+    "kv.create": (KvCall, KvWritten, "write"),
+    "kv.take": (KvCall, KvEntry, "write"),
+    "kv.delete": (KvCall, KvFound, "write"),
+    "kv.expire": (KvCall, KvFound, "write"),
+    "kv.clear": (KvBranch, None, "write"),
+}
+"""The calls a bucket has inside a transaction too: the message each sends, and the one that answers it."""
+
+
+class _Sent:
+    """Calls that go to the store at once."""
+
+    def __init__(self, via: Via) -> None:
+        self._via = via
+
+    async def call(self, parts: Parts, method: str, fields: dict[str, Any]) -> dict[str, Any]:
+        asked, answered, idempotence = _SENT[method]
+        under = under_field(parts.under)
+        body = await self._via.call(
+            methods[parts.open_method],
+            parts.opener,
+            methods[method],
+            lambda handle: asked.encode(fields, handle=handle, under=under),
+            idempotence,
+        )
+        return {} if answered is None else answered.decode(body)
+
+
+@noted
+class TxBucket[T](Branch):
+    """A bucket's calls that a transaction takes too, from ``tx.with_(bucket)`` in ``store.tx``.
+
+    There a read answers at once, the transaction's own writes over what the
+    store held, and a write waits for its commit.
+    """
+
+    def __init__(self, parts: Parts, calls: Calls) -> None:
+        super().__init__(parts)
+        self._calls = calls
         assert parts.values is not None
         self._values: Values[T] = parts.values
 
-    @property
-    def parts(self) -> Parts:
-        return self._parts
-
-    def under(self, *owners: Key) -> Bucket[T]:
-        """The branch the owners name below this one: whose keys these are."""
-        parts = below(self._parts, owners)
-        return Bucket(parts, self._via)
-
     async def get(self, key: Key) -> T | None:
         """The key's value, None when it holds none."""
-        found = KvEntry.decode(await self._call("kv.get", {"key": key}, "read"))
+        found = await self._ask("kv.get", {"key": key})
         return self._values.decode(found.get("value")) if found.get("found") else None
 
     async def entry(self, key: Key) -> Entry[T] | None:
         """The key's value with its version and expiry, None when it holds none."""
-        found = KvEntry.decode(await self._call("kv.get", {"key": key}, "read"))
+        found = await self._ask("kv.get", {"key": key})
         return entry_of(key, found, self._values) if found.get("found") else None
 
     async def has(self, key: Key) -> bool:
-        return KvFound.decode(await self._call("kv.has", {"key": key}, "read")).get("found", False)
+        return bool((await self._ask("kv.has", {"key": key})).get("found"))
 
     async def set(
         self,
@@ -188,72 +240,90 @@ class Bucket[T]:
         **check: Unpack[IfVersion],
     ) -> None:
         """Writes the value; a key that exists keeps its expiry unless the call gives one."""
-        fields = {"key": key, "value": self._values.encode(value), **write_fields(ttl, expires_at, check)}
-        await self._call("kv.set", fields, "write")
+        fields = {"key": key, "value": self._values.encode(value), **write_fields(ttl, expires_at, check, _OF_A_SET)}
+        await self._ask("kv.set", fields)
 
     async def create(
         self, key: Key, value: T, *, ttl: Duration | None = None, expires_at: datetime | None = None
     ) -> bool:
         """Writes the value only where no live key is, and says whether it did."""
         fields = {"key": key, "value": self._values.encode(value), **write_fields(ttl, expires_at)}
-        return KvWritten.decode(await self._call("kv.create", fields, "write")).get("written", False)
+        return bool((await self._ask("kv.create", fields)).get("written"))
 
-    async def update(self, key: Key, change: Callable[[T | None], T | None]) -> T | None:
+    async def add(self, key: Key, *, ttl: Duration | None = None, expires_at: datetime | None = None) -> bool:
+        """Puts the key in a bucket used as a set; False when it was there."""
+        return bool((await self._ask("kv.create", {"key": key, **write_fields(ttl, expires_at)})).get("written"))
+
+    async def take(self, key: Key, **check: Unpack[IfVersion]) -> T | None:
+        """Reads the value and removes the key in one commit: of two callers taking a code at once, one gets it."""
+        found = await self._ask("kv.take", {"key": key, **write_fields(check=check)})
+        return self._values.decode(found.get("value")) if found.get("found") else None
+
+    async def delete(self, key: Key, **check: Unpack[IfVersion]) -> bool:
+        """Removes the key, and says whether it was there."""
+        return bool((await self._ask("kv.delete", {"key": key, **write_fields(check=check)})).get("found"))
+
+    async def expire(self, key: Key, when: Duration | datetime, **check: Unpack[IfVersion]) -> bool:
+        """Gives a live key a new expiry, a span from now or a time, keeping its value; False when it holds none."""
+        expiry = write_fields(expires_at=when) if isinstance(when, datetime) else write_fields(ttl=when)
+        return bool((await self._ask("kv.expire", {"key": key, **expiry, **write_fields(check=check)})).get("found"))
+
+    async def clear(self) -> None:
+        """Removes this branch's keys and every branch under it, at once however many."""
+        await self._ask("kv.clear", {})
+
+    async def _ask(self, method: str, fields: dict[str, Any]) -> dict[str, Any]:
+        return await self._calls.call(self._parts, method, fields)
+
+
+@noted
+class Bucket[T](TxBucket[T], TakenIn):
+    """A bucket's values under one branch of owners, the bucket's own when there are none.
+
+    Buckets come from ``store.bucket``, ``db.bucket`` and their ``under``;
+    inside a database's transaction, from ``tx.with_(bucket)``, whose calls go
+    through the transaction.
+    """
+
+    def __init__(self, parts: Parts, via: Via | None = None) -> None:
+        self._via = via or via_link(parts.link)
+        super().__init__(parts, _Sent(self._via))
+
+    def _place(self) -> Place:
+        return Place(self._parts.link, self._parts.home, self._parts.opener, f"kv bucket {self.name}")
+
+    def _inside(self, via: Via) -> Bucket[T]:
+        return Bucket(self._parts, via)
+
+    async def update(self, key: Key, change: Callable[[T | None], Awaitable[T | None] | T | None]) -> T | None:
         """Writes what change makes of the key's value without losing a write made meanwhile.
 
         It reads the key, calls change with its value, or None where it holds
         none, and writes what change returns at the version it read, or
-        creates the key. When another write came first it reads again and
-        calls change again, eight times at most, then raises ConflictError:
-        change may run more than once, so it must do nothing else. A change
-        that returns None, or the very value it was given, writes nothing. It
+        creates the key. When another write came first it waits a moment,
+        reads again and calls change again: change may run more than once, so
+        it must do nothing else. It raises ConflictError only once other
+        writes came first for 30 seconds. It may be async. A change that
+        returns None, or the very value it was given, writes nothing. It
         returns the value written, or the one there when nothing was. A key
         that is there keeps its expiry, and one it creates takes the bucket's,
         as set and create do::
 
             await pinned.update(student_id, lambda courses: [*(courses or []), 2518])
         """
-        for _ in range(_UPDATE_ATTEMPTS):
+        race = Race()
+        while True:
             entry = await self.entry(key)
             current = None if entry is None else entry.value
-            changed = change(current)
+            answered = change(current)
+            changed = cast("T | None", await answered) if inspect.isawaitable(answered) else answered
             if changed is None or (entry is not None and changed is current):
                 return current
             if await self._written(key, changed, None if entry is None else entry.version):
                 return changed
-        raise ConflictError(f"{self._shown(key)}: other writes came first each time it was tried")
-
-    async def add(self, key: Key, *, ttl: Duration | None = None, expires_at: datetime | None = None) -> bool:
-        """Puts the key in a bucket used as a set; False when it was there."""
-        fields = {"key": key, **write_fields(ttl, expires_at)}
-        return KvWritten.decode(await self._call("kv.create", fields, "write")).get("written", False)
-
-    async def take(self, key: Key, **check: Unpack[IfVersion]) -> T | None:
-        """Reads the value and removes the key in one commit: of two callers taking a code at once, one gets it."""
-        found = KvEntry.decode(await self._call("kv.take", {"key": key, **write_fields(check=check)}, "write"))
-        return self._values.decode(found.get("value")) if found.get("found") else None
-
-    async def delete(self, key: Key, **check: Unpack[IfVersion]) -> bool:
-        """Removes the key, and says whether it was there."""
-        body = await self._call("kv.delete", {"key": key, **write_fields(check=check)}, "write")
-        return KvFound.decode(body).get("found", False)
-
-    async def expire(self, key: Key, when: Duration | datetime, **check: Unpack[IfVersion]) -> bool:
-        """Gives a live key a new expiry, a span from now or a time, keeping its value; False when it holds none."""
-        expiry = write_fields(expires_at=when) if isinstance(when, datetime) else write_fields(ttl=when)
-        body = await self._call("kv.expire", {"key": key, **expiry, **write_fields(check=check)}, "write")
-        return KvFound.decode(body).get("found", False)
-
-    async def clear(self) -> None:
-        """Removes this branch's keys and every branch under it, at once however many."""
-        under = under_field(self._parts.under)
-        await self._via.call(
-            methods["kv.bucket.open"],
-            self._parts.opener,
-            methods["kv.clear"],
-            lambda handle: KvBranch.encode(handle=handle, under=under),
-            "write",
-        )
+            if not await race.next_try():
+                shown = self._shown(key)
+                raise ConflictError(f"{shown}: other writes came first each time it was tried, for 30 seconds")
 
     async def reseal(self) -> int:
         """Seals again with the store's sealing key what an older key sealed, and says how many.
@@ -291,7 +361,7 @@ class Bucket[T]:
         )
         return KvCount.decode(answer).get("value", 0)
 
-    async def list(self, *, limit: int | None = None, after: Key | None = None) -> Page[T]:
+    async def list(self, *, limit: int | None = None, after: Key | None = None) -> Page[Entry[T]]:
         """One page of this branch's own keys, in the byte order of their text: "10" before "9"."""
         under = under_field(self._parts.under)
         body = await self._via.call(
@@ -304,7 +374,7 @@ class Bucket[T]:
         page = KvPage.decode(body)
         entries = [entry_of(found.get("key", ""), found, self._values) for found in page.get("entries", [])]
         following = page.get("next")
-        return Page(entries, None if following is None else key_text(following))
+        return page_of("Page", entries, None if following is None else key_text(following))
 
     async def all(self, *, limit: int | None = None) -> AsyncIterator[Entry[T]]:
         """Walks this branch's own keys a page at a time, holding nothing between pages.
@@ -314,7 +384,7 @@ class Bucket[T]:
         after: str | None = None
         while True:
             page = await self.list(limit=limit, after=after)
-            for entry in page.entries:
+            for entry in page.items:
                 yield entry
             if page.next is None:
                 return
@@ -335,16 +405,6 @@ class Bucket[T]:
         path = "/".join((*self._parts.under, key_text(key)))
         shown = f"kv bucket {self.name}: key {json.dumps(path, ensure_ascii=False)}"
         return shown if self._parts.home is None else f"{self._parts.home.label}: {shown}"
-
-    async def _call(self, method: str, fields: dict[str, Any], idempotence: Idempotence) -> bytes:
-        under = under_field(self._parts.under)
-        return await self._via.call(
-            methods["kv.bucket.open"],
-            self._parts.opener,
-            methods[method],
-            lambda handle: KvCall.encode(fields, handle=handle, under=under),
-            idempotence,
-        )
 
 
 def below(parts: Parts, owners: tuple[Key, ...]) -> Parts:
@@ -368,19 +428,8 @@ def counters_open(name: str, ttl: Duration | None, flush_every: Duration | None)
     )
 
 
-class Counters:
+class Counters(Branch):
     """Numbers by key that only add up: 0 for one never added to, or expired. They come from ``store.counters``."""
-
-    def __init__(self, parts: Parts) -> None:
-        self.name = parts.name
-        self._parts = parts
-
-    @property
-    def parts(self) -> Parts:
-        return self._parts
-
-    def under(self, *owners: Key) -> Counters:
-        return Counters(below(self._parts, owners))
 
     async def add(self, key: Key, n: int = 1) -> int:
         """Adds n, 1 unless given, and gives the new count."""

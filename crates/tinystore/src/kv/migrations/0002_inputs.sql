@@ -1,0 +1,5 @@
+-- From here on once keeps beside an answer the digest of what it is made
+-- from, when its run named that: a row of the kind 07, the digest and then the
+-- answer's own row. No table changes, and an answer without a digest reads as
+-- before. The step is here so that a program before it refuses the file,
+-- rather than read such a row as a value of no kind.

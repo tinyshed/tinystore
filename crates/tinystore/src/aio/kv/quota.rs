@@ -59,6 +59,15 @@ impl Quota {
         run::write(&self.pool, what, move |answer| quota.allow_n_then(&key, n, move |used| answer.send(used)))
     }
 
+    /// Counts `n` uses in each of `key`'s windows, past their limits too: a
+    /// cost known once the work is done. The answer's `ok` is whether one use
+    /// more would pass.
+    pub fn charge(&self, key: impl Key, n: u64) -> impl Future<Output = Result<Allowance>> + Send + 'static {
+        let (quota, key) = (self.quota.clone(), key.text().into_owned());
+        let what = named(quota.scope.shown_key(&key), "a charge");
+        run::write(&self.pool, what, move |answer| quota.charge_then(&key, n, move |used| answer.send(used)))
+    }
+
     /// `key`'s windows, using nothing: `ok` says whether one more use would
     /// pass now.
     pub fn peek(&self, key: impl Key) -> impl Future<Output = Result<Allowance>> + Send + 'static {
@@ -67,7 +76,8 @@ impl Quota {
         run::point(&self.pool, what, move || quota.peek(&*key))
     }
 
-    /// Gives one use back to each of `key`'s windows that has not reset since.
+    /// Gives one use back to each of `key`'s windows as they are now, a use
+    /// counted before a window reset taken from the new window's.
     pub fn refund(&self, key: impl Key) -> impl Future<Output = Result<()>> + Send + 'static {
         self.refund_n(key, 1)
     }

@@ -10,12 +10,13 @@ use crate::aio::oneshot::Answer;
 use crate::aio::{Store, run};
 use crate::cancel::{self, Captured};
 use crate::kv::{
-    Cell, CellPage, Core, Decode, Decoded, Entry, Key, PAGE_KEYS, Page, Proposed, Put, Raw, Stamp, TxBucket,
-    UPDATE_ATTEMPTS, Value, Version, WriteOptions, decoded, kept, typed,
+    Cell, CellPage, Core, Decode, Decoded, Entry, Key, PAGE_KEYS, Proposed, Put, Raw, Stamp, TxBucket, Value, Version,
+    WriteOptions, decoded, kept, typed,
 };
 use crate::pool::Pool;
+use crate::race::Race;
 use crate::transaction::sealed::Sealed;
-use crate::{Result, Transaction, TxHandle};
+use crate::{Page, Result, Transaction, TxHandle};
 
 /// A bucket being opened, as [`crate::kv::BucketBuilder`] is: its name, its
 /// type, how its keys expire, whether its values are encrypted.
@@ -85,9 +86,9 @@ impl<V: Value> Bucket<V> {
 
     /// Writes what `change` makes of the value under `key` without losing a
     /// write made meanwhile, as [`crate::kv::Bucket::update`] does: another
-    /// write that came first has it read again and call `change` again, eight
-    /// tries at most, so `change` must change nothing else. It answers the
-    /// value written, or the one there when `change` returns `None`.
+    /// write that came first has it wait a moment, on no thread, read again and
+    /// call `change` again, so `change` must change nothing else. It answers
+    /// the value written, or the one there when `change` returns `None`.
     ///
     /// Each read runs as `get`'s, `change` in the poll on the thread that
     /// polls the future, and each write is queued as `set`'s. Once polled,
@@ -159,7 +160,11 @@ impl<V: Value> Bucket<V> {
 
     /// One page of this branch's own keys, after `after` when it continues
     /// another, as [`crate::kv::Bucket::list`] reads it.
-    pub fn list(&self, limit: usize, after: Option<&str>) -> impl Future<Output = Result<Page<V>>> + Send + 'static {
+    pub fn list(
+        &self,
+        limit: usize,
+        after: Option<&str>,
+    ) -> impl Future<Output = Result<Page<Entry<V>>>> + Send + 'static {
         let bucket = self.bucket.clone();
         let cells = page(&self.bucket, &self.pool, limit, after.map(str::to_owned));
         async move { bucket.page_of(cells.await?) }
@@ -352,7 +357,8 @@ async fn updated<V: Value>(
     key: String,
     mut change: impl FnMut(Option<V>) -> Option<V> + Send,
 ) -> Result<Option<V>> {
-    for _ in 0..UPDATE_ATTEMPTS {
+    let mut race = Race::default();
+    loop {
         let found = tokens.run(None, || cell(&bucket, &pool, key.clone(), "an update")).await?;
         let (value, write) = match bucket.proposed(&key, found, &mut change)? {
             Proposed::Unchanged(current) => return Ok(current),
@@ -361,8 +367,11 @@ async fn updated<V: Value>(
         if kept(put(&bucket, &pool, key.clone(), write).await)? {
             return Ok(Some(value));
         }
+        let timer = Arc::clone(bucket.scope.kv.store()?.timer());
+        if !run::next_try(&mut race, timer, named(bucket.scope.shown_key(&key), "an update")).await? {
+            return Err(bucket.raced(&key));
+        }
     }
-    Err(bucket.raced(&key))
 }
 
 /// A take's value, of the type its bucket decoded it as.
@@ -485,7 +494,7 @@ pub struct All<V> {
     reading: Option<PageRead<V>>,
 }
 
-type PageRead<V> = Pin<Box<dyn Future<Output = Result<Page<V>>> + Send>>;
+type PageRead<V> = Pin<Box<dyn Future<Output = Result<Page<Entry<V>>>> + Send>>;
 
 // No field is pinned: the page under way is boxed.
 impl<V> Unpin for All<V> {}
@@ -513,7 +522,7 @@ impl<V: Value> futures_core::Stream for All<V> {
                 Ok(page) => {
                     all.done = page.next.is_none();
                     all.next = page.next;
-                    all.page = page.entries.into_iter();
+                    all.page = page.items.into_iter();
                 }
                 Err(error) => {
                     all.done = true;

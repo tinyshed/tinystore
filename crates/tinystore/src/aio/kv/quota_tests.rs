@@ -23,6 +23,7 @@ async fn each_call_answers_as_its_blocking_twin_on_the_same_clock() {
         assert_eq!(messages.allow(user).await.unwrap(), blocking.allow(user).unwrap(), "refused: nothing counted");
         assert_eq!(messages.peek(user).await.unwrap(), blocking.peek(user).unwrap());
     }
+    assert_eq!(messages.charge(43, 9).await.unwrap(), blocking.charge(43, 9).unwrap(), "past both limits");
     messages.refund(42).await.unwrap();
     blocking.refund(42).unwrap();
     messages.refund_n(43, 2).await.unwrap();

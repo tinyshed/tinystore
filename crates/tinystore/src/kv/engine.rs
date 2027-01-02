@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use super::asked::{Handed, OnceRuns, Pauses};
 use super::buffer::Buffer;
 use super::cells;
-use super::once::Runs;
 use super::renewals::Renewals;
 use super::scope::Kind;
 use crate::encryption::Keyring;
@@ -13,11 +13,13 @@ use crate::engine::{Claim, Copying, Engine, Home, Host, to_copy};
 use crate::sqlite::{Config, File, Left, Migration, Settle, Tx, own_work};
 use crate::store::WeakStore;
 use crate::sync::lock;
-use crate::{Clock, Error, Result, Store, unix_millis};
+use crate::{Clock, Error, Result, Store, reasons, unix_millis};
 
-/// kv.db's schema, a step a file; until `v0.1.0` the first step is edited
-/// rather than a second added.
-const MIGRATIONS: &[Migration] = &[Migration::of(1, "0001_schema.sql", include_str!("migrations/0001_schema.sql"))];
+/// kv.db's schema, a step a file.
+pub(super) const MIGRATIONS: &[Migration] = &[
+    Migration::of(1, "0001_schema.sql", include_str!("migrations/0001_schema.sql")),
+    Migration::of(2, "0002_inputs.sql", include_str!("migrations/0002_inputs.sql")),
+];
 
 /// kv's own file in the store's directory.
 pub(crate) const FILE: &str = "kv.db";
@@ -38,6 +40,7 @@ pub(crate) struct Kv {
     file: Arc<File>,
     /// The engine whose file kv is kept in, when it is not kv.db: `sql app`.
     lent_by: Option<String>,
+    sealed_as: std::sync::OnceLock<String>,
     clock: Arc<dyn Clock>,
     /// Weak, so that the application's last handle on the store closes it.
     store: WeakStore,
@@ -51,7 +54,11 @@ pub(crate) struct Kv {
     /// alike: in the file, or in one buffer.
     counting: Mutex<HashMap<i64, Option<Arc<Buffer>>>>,
     renewals: Renewals,
-    runs: Runs,
+    runs: Arc<OnceRuns>,
+    pauses: Pauses,
+    /// Once's runs inside the transaction that holds the file's writer now,
+    /// each by its key, until it ends.
+    in_tx: Mutex<Vec<(OnceKey, Handed)>>,
     /// Once's runs this home handed to other nodes, by token, and when.
     #[cfg(feature = "replication")]
     passed: Mutex<Passed>,
@@ -62,10 +69,13 @@ pub(crate) struct Kv {
     _claim: Option<Claim>,
 }
 
+/// A key of once: its answers' id and its path in them.
+type OnceKey = (i64, Vec<u8>);
+
 /// Once's runs a home handed to other nodes: the last token given, and each
 /// run held by its token with when it was handed.
 #[cfg(feature = "replication")]
-type Passed = (u64, HashMap<u64, (super::once::Handed, std::time::Instant)>);
+type Passed = (u64, HashMap<u64, (Handed, std::time::Instant)>);
 
 /// What one maintenance pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,7 +108,9 @@ impl Kv {
             Home::Store(store) => Kv::of(store),
             Home::Shared(shared) => shared.engine(|store| {
                 let lent_by = Some(shared.owner().to_owned());
-                Kv::start(store, Arc::clone(shared.file()), lent_by, None)
+                let kv = Kv::start(store, Arc::clone(shared.file()), lent_by, None)?;
+                let _ = kv.sealed_as.set(shared.sealed_as().to_owned());
+                Ok(kv)
             }),
         }
     }
@@ -125,6 +137,7 @@ impl Kv {
         let kv = Arc::new(Kv {
             file,
             lent_by,
+            sealed_as: std::sync::OnceLock::new(),
             clock: store.clock(),
             store: store.downgrade(),
             probe: Arc::clone(store.probe()),
@@ -133,7 +146,9 @@ impl Kv {
             names: Mutex::new(HashMap::new()),
             counting: Mutex::new(HashMap::new()),
             renewals: Renewals::new(store.clock()),
-            runs: Runs::default(),
+            runs: OnceRuns::new(crate::outcomes::unless_another),
+            pauses: Pauses::default(),
+            in_tx: Mutex::default(),
             #[cfg(feature = "replication")]
             passed: Mutex::default(),
             #[cfg(feature = "config")]
@@ -144,7 +159,7 @@ impl Kv {
         // A copy's expiry and renewals are its home's, and reach it as pages:
         // each turn asks, since a file's home may move while it is open.
         let weak = Arc::downgrade(&kv);
-        let maintain = move || with(&weak, |kv| if kv.file.is_copy() { Ok(()) } else { kv.maintain().map(drop) });
+        let maintain = move || with(&weak, |kv| if kv.file.takes_upkeep() { kv.maintain().map(drop) } else { Ok(()) });
         store.every(&format!("{tasks}: maintenance"), MAINTENANCE, maintain)?;
         let weak = Arc::downgrade(&kv);
         let renew = move || with(&weak, |kv| kv.flush_renewals().map(drop));
@@ -155,7 +170,7 @@ impl Kv {
     /// Keeps a run of once handed to another node, and gives its token; runs
     /// handed longer ago than a node may take are let go, their keys free.
     #[cfg(feature = "replication")]
-    pub(crate) fn keep_passed(&self, handed: super::once::Handed) -> u64 {
+    pub(crate) fn keep_passed(&self, handed: Handed) -> u64 {
         const TAKES_AT_MOST: std::time::Duration = std::time::Duration::from_secs(600);
         let mut passed = lock(&self.passed);
         passed.1.retain(|_, (_, since)| since.elapsed() < TAKES_AT_MOST);
@@ -167,13 +182,13 @@ impl Kv {
 
     /// The run handed over by `token`, if it is still held.
     #[cfg(feature = "replication")]
-    pub(crate) fn take_passed(&self, token: u64) -> Option<super::once::Handed> {
+    pub(crate) fn take_passed(&self, token: u64) -> Option<Handed> {
         lock(&self.passed).1.remove(&token).map(|(handed, _)| handed)
     }
 
     /// The store kv opened in, while it is open.
     pub(crate) fn store(&self) -> Result<Store> {
-        self.store.upgrade().ok_or_else(|| Error::closed("the store"))
+        self.store.upgrade().ok_or_else(|| reasons::STORE_CLOSED.error("the store"))
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -187,6 +202,12 @@ impl Kv {
     /// The file as an error names it: `kv.db`, or `sql app`.
     pub(crate) fn place(&self) -> &str {
         self.lent_by.as_deref().unwrap_or(FILE)
+    }
+
+    /// What each sealed value is bound to beside its bucket and its key: the
+    /// file as its errors name it, or, in a fork, the file it was copied from.
+    pub(crate) fn sealed_as(&self) -> &str {
+        self.sealed_as.get().map_or_else(|| self.place(), String::as_str)
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -207,7 +228,8 @@ impl Kv {
     /// that holds nothing sealed, while no bucket of its directory does, open
     /// or not, so that a key lost is never replaced unseen.
     pub(crate) fn encryption_key(&self, kept: Option<&str>) -> Result<Arc<Keyring>> {
-        let store = self.store.upgrade().ok_or_else(|| Error::closed(format!("{}: its store", self.place())))?;
+        let store =
+            self.store.upgrade().ok_or_else(|| reasons::STORE_CLOSED.error(format!("{}: its store", self.place())))?;
         match kept {
             None => store.encryption_key(super::encrypted::sealed_in),
             Some(kept) => store.encryption_key_there().map_err(|error| {
@@ -233,8 +255,37 @@ impl Kv {
         }
     }
 
-    pub(crate) fn runs(&self) -> &Runs {
+    pub(crate) fn runs(&self) -> &Arc<OnceRuns> {
         &self.runs
+    }
+
+    pub(super) fn pauses(&self) -> &Pauses {
+        &self.pauses
+    }
+
+    /// Keeps a run of the transaction under way until it ends; says whether it
+    /// is the only one kept, whose transaction is then to end it.
+    pub(super) fn run_in_tx(&self, handed: Handed) -> bool {
+        let Ok(key) = handed.key() else { return false };
+        let mut runs = lock(&self.in_tx);
+        runs.push((key, handed));
+        runs.len() == 1
+    }
+
+    pub(super) fn is_run_in_tx(&self, key: &OnceKey) -> bool {
+        lock(&self.in_tx).iter().any(|(held, _)| held == key)
+    }
+
+    pub(super) fn take_run_in_tx(&self, key: &OnceKey) -> Option<Handed> {
+        let mut runs = lock(&self.in_tx);
+        let at = runs.iter().position(|(held, _)| held == key)?;
+        Some(runs.swap_remove(at).1)
+    }
+
+    /// Lets go of the keys a transaction ran, once it ended.
+    pub(super) fn end_runs_in_tx(&self) {
+        let ended = std::mem::take(&mut *lock(&self.in_tx));
+        drop(ended);
     }
 
     pub(crate) fn probe(&self) -> &crate::probe::Probe {

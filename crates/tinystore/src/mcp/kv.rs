@@ -6,6 +6,7 @@
 //! text as its bytes, anything compound as JSON. The row says by its first
 //! byte which kind wrote it, so each reads back as that kind.
 
+use crate::reason::told;
 use std::fmt;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -108,7 +109,7 @@ pub fn entries(store: &Store, reading: &Reading, most: usize) -> Result<Vec<Entr
         Some(key) => opened.entry(key).map(|entry| entry.into_iter().map(Entry::of).collect()),
         None => under(&opened, reading.branch).all().take(most).map(|entry| entry.map(Entry::of)).collect(),
     };
-    found.map_err(|error| error.to_string())
+    found.map_err(|error| told(&error))
 }
 
 /// A page of the entries under the reading's branch, `limit` at most, after
@@ -121,8 +122,8 @@ fn page(
     after: Option<&str>,
 ) -> Result<(Vec<Entry>, Option<String>), String> {
     let opened = under(&bucket(store, reading)?, reading.branch);
-    let page = opened.list(limit, after).map_err(|error| error.to_string())?;
-    Ok((page.entries.into_iter().map(Entry::of).collect(), page.next))
+    let page = opened.list(limit, after).map_err(|error| told(&error))?;
+    Ok((page.items.into_iter().map(Entry::of).collect(), page.next))
 }
 
 /// The bucket a reading names, opened with the store's key where its values
@@ -131,12 +132,12 @@ fn bucket(store: &Store, reading: &Reading) -> Result<Bucket<Stored>, String> {
     let at = Kept::at(store, reading.database)?;
     let encrypted = match at.bucket(reading.bucket).open() {
         Err(error) if error.to_string().contains("encrypted") => true,
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(told(&error)),
         Ok(_) => false,
     };
     let builder = at.bucket(reading.bucket);
     let opened = if encrypted { builder.encrypted().open() } else { builder.open() };
-    opened.map_err(|error| error.to_string())
+    opened.map_err(|error| told(&error))
 }
 
 /// Where a bucket is kept: kv.db, or the database a program opened it from.

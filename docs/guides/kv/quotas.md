@@ -1,9 +1,10 @@
 # Quotas
 
 A quota counts uses against a plan, in named windows that reset on their
-own: 100 messages per 5 hours and 300 per week. `allow` counts a use in every
-window or in none, answers when each window resets, and `refund` gives a use
-back when the work failed.
+own: 100 messages per 5 hours and 300 per week, or 1,000 tokens per day in
+your time zone. `allow` counts a use in every window or in none and answers
+when each window resets. `charge` counts a cost that you learn after the work,
+and `refund` gives a use back when the work failed.
 
 ```ts
 const messages = store.quota('messages', { session: '100/5h', weekly: '300/7d' })
@@ -47,6 +48,98 @@ if !used.ok {
 messages.refund(user_id)?; // the model failed: give the use back
 ```
 
+## Reset at midnight in a time zone
+
+A window such as `'1000/1d'` starts at each key's first use, so every key has
+its own midnight. Give the window a calendar, and it resets for every key when
+the local day, week or month ends:
+
+```ts
+const tokens = store.quota('tokens', {
+	daily: { limit: 1000, calendar: 'day', timeZone: 'Europe/Moscow' },
+	monthly: { limit: 20_000, calendar: 'month', timeZone: 'Europe/Moscow' },
+})
+```
+
+```python
+tokens = store.quota(
+    "tokens",
+    daily=tinystore.CalendarWindow(1000, calendar="day", time_zone="Europe/Moscow"),
+    monthly=tinystore.CalendarWindow(20_000, calendar="month", time_zone="Europe/Moscow"),
+)
+```
+
+```go
+tokens, err := kv.OpenQuota(store, "tokens",
+	kv.WindowCalendar("daily", 1000, tinystore.Day, "Europe/Moscow"),
+	kv.WindowCalendar("monthly", 20_000, tinystore.Month, "Europe/Moscow"))
+```
+
+```rust
+let tokens = store
+    .quota("tokens")
+    .calendar("daily", 1000, Calendar::Day, "Europe/Moscow")
+    .calendar("monthly", 20_000, Calendar::Month, "Europe/Moscow")
+    .open()?;
+```
+
+- A day is 23 or 25 hours long on the days the clock moves, and a week starts
+  on Monday (contract KV-23).
+- A quota can mix windows of both kinds.
+- `resetsAt` is known before the key's first use. For a window of a span it is
+  empty until then.
+- If you change a window from a span to a calendar under the same name, a key
+  can start from zero once. An old use that would reset after the new window
+  ends is forgotten.
+- A zone that doesn't exist is `invalid`.
+
+## Count a cost you learn afterwards: charge
+
+You don't know what a call to a model costs until it has answered. Check that
+something is left, make the call, and charge what it came to:
+
+```ts
+if (!(await tokens.peek('team-1')).ok) return tooMany()
+const answer = await model.reply(messages) // 250 tokens, and only 100 were left
+const standing = await tokens.charge('team-1', answer.tokens) // counted all the same
+standing.ok // false: the next allow is refused until the window resets
+```
+
+```python
+if not (await tokens.peek("team-1")).ok:
+    return too_many()
+answer = await model.reply(messages)  # 250 tokens, and only 100 were left
+standing = await tokens.charge("team-1", answer.tokens)  # counted all the same
+standing.ok  # False: the next allow is refused until the window resets
+```
+
+```go
+before, err := tokens.Peek(ctx, "team-1")
+if err == nil && !before.OK {
+	return tooMany(before.RetryAt)
+}
+answer, err := model.Reply(ctx, messages)                       // 250 tokens, and only 100 were left
+standing, err := tokens.Charge(ctx, "team-1", answer.Tokens) // counted all the same
+// standing.OK is false: the next Allow is refused until the window resets
+```
+
+```rust
+if !tokens.peek("team-1")?.ok {
+    return Ok(too_many());
+}
+let answer = model.reply(&messages)?; // 250 tokens, and only 100 were left
+let standing = tokens.charge("team-1", answer.tokens)?; // counted all the same
+assert!(!standing.ok); // the next allow is refused until the window resets
+```
+
+- `charge` counts in every window, past the limit too, and accepts more than a
+  whole window's limit at once (contract KV-24).
+- It answers how the key stands after it: `ok` says whether one more use would
+  pass. `used` can then be larger than `limit`, and `left` is 0.
+- A charge of 0 counts nothing.
+- `peek` holds nothing back. If ten calls check at the same moment, all ten
+  pass, and the key can go over its limit by what they cost together.
+
 ## What an answer holds
 
 ```text
@@ -60,20 +153,26 @@ Each window's `used`, `limit`, `left` and
 
 ## How it behaves
 
-- A window starts at the key's first use and resets on its own, a span
-  later.
+- A window of a span starts at the key's first use and resets on its own, a
+  span later. A window of a calendar is the local day, week or month.
 - `allow` counts in every window, or in none: a use refused because the
   weekly window is full does not use up the 5-hour window.
 - `allow(key, n)` counts `n` uses at once; more than a window's limit at once
-  never passes and is `invalid`.
+  never passes and is `invalid`. Use [`charge`](#count-a-cost-you-learn-afterwards-charge)
+  for a cost that was already spent.
+- `refund(key, n)` takes `n` uses off every window as it is now, and never
+  goes below zero. It doesn't know which use it gives back. If a use was
+  counted before a window reset and you refund it afterwards, the refund lowers
+  the count of the new window.
 - `peek(key)` gives the answer without counting; `reset(key)` forgets the key.
-- A quota is written on every `allow`, unlike a rate limit: a plan's limit is
+- A quota is written on every `allow` and `charge`, unlike a rate limit: a plan's limit is
   a promise to a customer, and a crash must not hand out free uses.
 
-| What              | Limit                     |
-|-------------------|---------------------------|
-| windows per quota | one to eight              |
-| a window's rate   | as `'100/5h'`, `'300/7d'` |
+| What              | Limit                                                              |
+|-------------------|--------------------------------------------------------------------|
+| windows per quota | one to eight                                                       |
+| a window's rate   | as `'100/5h'`, `'300/7d'`, or a limit per local day, week or month |
+| uses of a charge  | none: past every limit                                             |
 
 ## Async Rust
 
@@ -99,8 +198,8 @@ if !used.ok {
 messages.refund(user_id).await?;
 ```
 
-`allow`, `allow_n`, `refund`, `refund_n` and `reset` are writes, and `peek`
-is a point read.
+`allow`, `allow_n`, `charge`, `refund`, `refund_n` and `reset` are writes, and
+`peek` is a point read.
 
 ## See also
 

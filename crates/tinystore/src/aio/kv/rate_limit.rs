@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::named;
-use crate::Result;
 use crate::aio::{Store, run};
 use crate::cancel;
 use crate::kv::{Allowance, Key};
 use crate::pool::Pool;
+use crate::{Result, When};
 
 /// A rate limit being opened, as [`crate::kv::RateLimitBuilder`] is: its
 /// name, its rate and its burst.
@@ -52,7 +52,11 @@ impl RateLimitBuilder {
 /// the store's pool when the read would wait in the poll, and an `allow` or
 /// a `reset` polled once applies whether or not its future is still awaited.
 ///
-/// On a node that copies kv.db, `allow` and `reset` pass on to the file's
+/// A `pause` is on disk as its future answers, and so is the `reset` of a
+/// paused key: both commit on the store's pool, whether or not their futures
+/// are still awaited.
+///
+/// On a node that copies kv.db, `allow`, `pause` and `reset` pass on to the file's
 /// home and wait for its answer on a thread of its own, and `peek` reads the
 /// node's copy.
 pub struct RateLimit {
@@ -81,7 +85,17 @@ impl RateLimit {
         run::point(&self.pool, what, move || limit.peek(&*key))
     }
 
-    /// Forgets `key`'s requests, so that its next one has the whole burst.
+    /// Lets no request of `key` through before `until`, a time or a span from
+    /// now: what a service that answered `429` asked for. A shorter pause than
+    /// the key's changes nothing, and `reset` ends it.
+    pub fn pause(&self, key: impl Key, until: impl Into<When>) -> impl Future<Output = Result<()>> + Send + 'static {
+        let (key, until) = (key.text().into_owned(), until.into());
+        let what = named(self.limit.scope.shown_key(&key), "a pause");
+        self.step(what, move |limit| limit.pause(&*key, until))
+    }
+
+    /// Forgets `key`'s requests and ends its pause, so that its next one has
+    /// the whole burst.
     pub fn reset(&self, key: impl Key) -> impl Future<Output = Result<()>> + Send + 'static {
         let key = key.text().into_owned();
         let what = named(self.limit.scope.shown_key(&key), "a reset");

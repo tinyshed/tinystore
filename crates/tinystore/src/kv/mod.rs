@@ -15,11 +15,11 @@
 //! ```
 
 mod allowance;
+mod asked;
 #[cfg(feature = "wire")]
 mod batch;
 mod bucket;
 mod buffer;
-mod builds;
 mod cells;
 mod counters;
 mod encrypted;
@@ -33,6 +33,7 @@ mod key_call;
 #[cfg(feature = "locks")]
 pub mod locks;
 mod once;
+mod once_tx;
 mod path;
 mod quota;
 mod rate_limit;
@@ -42,12 +43,13 @@ mod tx;
 mod value;
 
 pub use allowance::{Allowance, Window};
-pub use bucket::{All, Bucket, BucketBuilder, Entry, PAGE_KEYS, Page, Version};
+pub use bucket::{All, Bucket, BucketBuilder, Entry, PAGE_KEYS, Version};
 pub use counters::{Counters, CountersBuilder};
 pub use engine::Maintenance;
-pub use fresh::{Fresh, FreshBuilder};
+pub use fresh::{Fresh, FreshBuilder, FreshCall};
 pub use key_call::KeyCall;
-pub use once::{Fetched, Once, OnceBuilder};
+pub use once::{Fetched, Once, OnceBuilder, OnceCall};
+pub use once_tx::TxOnce;
 pub use path::Key;
 pub use quota::{Quota, QuotaBuilder};
 pub use rate_limit::{RateLimit, RateLimitBuilder};
@@ -57,8 +59,9 @@ pub use value::{Bytes, Value};
 // What the wire takes of kv, and its calls of a bucket inside a database's transaction.
 #[cfg(feature = "wire")]
 pub(crate) use {
+    asked::{Hand, Kept, OnceEnd, OnceWaiter},
     batch::{Batch, Outcome, Place},
-    once::{Hand, Kept, Waiter, hand, rows as once_rows},
+    once::rows as once_rows,
     path::MAX_PATH as MAX_KEY,
     scope::{Kind, Scope},
 };
@@ -74,7 +77,7 @@ pub(crate) use bucket::Core;
 #[cfg(feature = "async")]
 pub(crate) use bucket::{Decode, Decoded, decoded, typed};
 #[cfg(feature = "async")]
-pub(crate) use bucket::{Proposed, UPDATE_ATTEMPTS, kept};
+pub(crate) use bucket::{Proposed, kept};
 #[cfg(any(feature = "wire", feature = "async"))]
 pub(crate) use cells::{Cell, CellPage};
 // A row's value, which the wire's calls and the async API's take and give.
@@ -83,14 +86,18 @@ pub(crate) use value::Raw;
 // What the wire and the async API take of a write, and of a run of once.
 #[cfg(any(feature = "wire", feature = "async"))]
 pub(crate) use {
+    asked::{Asked, Handed},
     bucket::{Put, Stamp, WriteOptions},
-    once::Handed,
 };
 // What a run of once on a copy found at its home, which the async API awaits.
 #[cfg(all(feature = "async", feature = "replication"))]
 pub(crate) use once::AtHome;
 #[cfg(all(feature = "sql", feature = "wire"))]
-pub(crate) use {bucket::clear_work, tx::call_on_branch, tx::call_on_key};
+pub(crate) use {
+    bucket::clear_work,
+    once_tx::{claim_in, delete_in, keep_in, kept_in},
+    tx::{call_on_branch, call_on_key},
+};
 // What a backup reads of its snapshot, to say a key it leaves out.
 #[cfg(feature = "backup")]
 #[cfg(feature = "backup")]

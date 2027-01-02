@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::codec::{Message, Row};
 use super::protocol::{
     Empty, Failure, Handle, KvAllowance, KvAnswer, KvBranch, KvBucketOpen, KvCall, KvCheck, KvCount, KvCountersOpen,
-    KvEntry, KvFound, KvList, KvOnceOpen, KvOutcome, KvPage, KvQuotaOpen, KvRateLimitOpen, KvResealed, KvTx,
+    KvEntry, KvFound, KvKept, KvList, KvOnceOpen, KvOutcome, KvPage, KvQuotaOpen, KvRateLimitOpen, KvResealed, KvTx,
     KvTxResults, KvWindowUse, KvWritten, method,
 };
 use super::{Lent, Route};
@@ -16,13 +16,14 @@ use crate::Transaction;
 use crate::clock::from_unix_millis;
 use crate::engine::Home;
 use crate::kv::{
-    Allowance, Batch, Bucket, BucketBuilder, Cell, CellPage, Core, Counters, Hand, Handed, Kept, Kind, MAX_KEY,
-    Outcome, Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Version, Waiter, WriteOptions, hand, once_rows,
+    Allowance, Asked, Batch, Bucket, BucketBuilder, Cell, CellPage, Core, Counters, Hand, Handed, Kept, Kind, MAX_KEY,
+    OnceEnd, OnceWaiter, Outcome, Place, Put, Quota, RateLimit, Raw, Scope, Stamp, Version, WriteOptions, once_rows,
 };
 #[cfg(feature = "sql")]
-use crate::kv::{call_on_branch, call_on_key, clear_work};
+use crate::kv::{call_on_branch, call_on_key, claim_in, clear_work, delete_in, keep_in, kept_in};
 use crate::limits::ANSWER_BYTES;
-use crate::{Error, Store, unix_millis};
+use crate::outcomes::Input;
+use crate::{Calendar, Error, Store, When, unix_millis};
 
 /// What a connection opened, by handle.
 #[derive(Debug, Default)]
@@ -57,7 +58,7 @@ pub(crate) fn route(called: u16) -> Route {
         method::KV_SET | method::KV_CREATE | method::KV_TAKE | method::KV_DELETE | method::KV_EXPIRE => Route::Submit,
         method::KV_CLEAR | method::KV_TX | method::KV_ONCE_DELETE => Route::Submit,
         method::KV_COUNTERS_ADD | method::KV_COUNTERS_DELETE => Route::Submit,
-        method::KV_ALLOW | method::KV_REFUND | method::KV_RESET => Route::Submit,
+        method::KV_ALLOW | method::KV_CHARGE | method::KV_REFUND | method::KV_RESET => Route::Submit,
         method::KV_ONCE_RUN => Route::Handover,
         _ => Route::Worker,
     }
@@ -77,18 +78,7 @@ pub(crate) fn call(
         method::KV_COUNTERS_OPEN => handles.open(open_counters(store, KvCountersOpen::decode(body)?, read_only)?),
         method::KV_RATE_LIMIT_OPEN => handles.open(open_rate_limit(store, KvRateLimitOpen::decode(body)?, read_only)?),
         method::KV_QUOTA_OPEN => handles.open(open_quota(store, KvQuotaOpen::decode(body)?, read_only)?),
-        method::KV_ONCE_OPEN => {
-            let open = KvOnceOpen::decode(body)?;
-            // what a read connection may read is what the file shows without the key, as of a bucket
-            if open.encrypted && read_only {
-                return Err(Failure::permission("a read connection opens no encrypted once"));
-            }
-            let kind = if open.encrypted { Kind::EncryptedOnce } else { Kind::Once };
-            held(&Home::Store(store.clone()), &open.name, kind, read_only)?;
-            let (keep, fresh) = (open.keep.map(Duration::from_millis), open.fresh.map(Duration::from_millis));
-            let answers = once_rows(store, &open.name, (keep, fresh), open.encrypted)?;
-            handles.open(Opened::Once(answers, Terms { fresh, aged: open.aged }))
-        }
+        method::KV_ONCE_OPEN => handles.open(open_once(store, lent, KvOnceOpen::decode(body)?, read_only)?),
         method::KV_GET => get(handles, KvCall::decode(body)?),
         method::KV_HAS => has(handles, KvCall::decode(body)?),
         method::KV_LIST => list(handles, KvList::decode(body)?, max_body),
@@ -111,13 +101,26 @@ pub(crate) fn call(
             Ok(KvCount { value: i64::try_from(keys).unwrap_or(i64::MAX) }.encode())
         }
         method::KV_PEEK => limit(handles, called, KvCall::decode(body)?),
+        method::KV_PAUSE => pause(handles, KvCall::decode(body)?),
         method::KV_ONCE_GET => {
-            let call = KvCall::decode(body)?;
-            let cell = handles.once(call.handle, &call.under)?.read_cell(&call.key)?;
-            Ok(answer(cell.map(|cell| cell.raw)).encode())
+            let (asked, _) = handles.asked(&KvCall::decode(body)?)?;
+            Ok(answer(asked.kept()?.map(|kept| kept.raw)).encode())
         }
+        method::KV_ONCE_CLAIM | method::KV_ONCE_KEEP => Err(outside_a_transaction(called, body)?),
         other => Err(Failure::unimplemented(format!("method {other:#06x}"))),
     }
+}
+
+/// Why a transaction's own calls of once are refused outside one, where a run
+/// is handed over on a stream of its own.
+fn outside_a_transaction(called: u16, body: &[u8]) -> Result<Failure, Failure> {
+    let key = match called {
+        method::KV_ONCE_KEEP => KvKept::decode(body)?.key,
+        _ => KvCall::decode(body)?.key,
+    };
+    Ok(Failure::invalid(format!(
+        "kv once: key {key:?}: a transaction's claim or keep outside a database's transaction"
+    )))
 }
 
 /// Answers a call made inside a database's transaction, on its stream: a
@@ -140,7 +143,30 @@ pub(crate) fn call_in(handles: &Handles, tx: &Transaction<'_>, called: u16, body
             page(&bucket, cells, &list, max_body)
         }
         method::KV_COUNT => Err(Failure::invalid("a count reads a snapshot at a time, never inside a transaction")),
+        method::KV_ONCE_CLAIM | method::KV_ONCE_KEEP | method::KV_ONCE_GET | method::KV_ONCE_DELETE => {
+            once_in(handles, tx, called, body)
+        }
         _ => key_call_in(handles, tx, called, &KvCall::decode(body)?),
+    }
+}
+
+/// A call of once inside a database's transaction: a run's claim, which the
+/// client answers with its keep, and a kept answer's read and delete.
+#[cfg(feature = "sql")]
+fn once_in(handles: &Handles, tx: &Transaction<'_>, called: u16, body: &[u8]) -> Answered {
+    if called == method::KV_ONCE_KEEP {
+        let KvKept { handle, under, key, found, value } = KvKept::decode(body)?;
+        let (asked, _) = handles.asked(&KvCall { handle, under, key, ..KvCall::default() })?;
+        keep_in(tx, &asked, found.then(|| raw_of(value.unwrap_or_default())))?;
+        return Ok(Empty {}.encode());
+    }
+    let (asked, terms) = handles.asked(&KvCall::decode(body)?)?;
+    match called {
+        method::KV_ONCE_CLAIM => {
+            Ok(claim_in(tx, &asked)?.map_or_else(|| answer(None), |kept| terms.answer(kept)).encode())
+        }
+        method::KV_ONCE_GET => Ok(answer(kept_in(tx, &asked)?.map(|kept| kept.raw)).encode()),
+        _ => Ok(KvFound { found: delete_in(tx, &asked.answers, &asked.key)? }.encode()),
     }
 }
 
@@ -186,7 +212,9 @@ pub(crate) fn submit(handles: &Handles, called: u16, body: &[u8], done: impl FnO
         method::KV_TX => tx(handles, body, done),
         method::KV_ONCE_DELETE => forget(handles, body, done),
         method::KV_COUNTERS_ADD | method::KV_COUNTERS_DELETE => counting(handles, called, body, done),
-        method::KV_ALLOW | method::KV_REFUND | method::KV_RESET => using(handles, called, body, done),
+        method::KV_ALLOW | method::KV_CHARGE | method::KV_REFUND | method::KV_RESET => {
+            using(handles, called, body, done)
+        }
         _ => write(handles, called, body, done),
     }
 }
@@ -243,18 +271,18 @@ fn refuse_expiry(called: u16, bucket: &Bucket<()>, call: &KvCall) -> Result<(), 
 
 /// How a client's run of a once key starts: the answer kept, which ends the
 /// stream; the run handed over, kept until the client's answer; or a wait for
-/// the run that holds the key, `again` asked once it ends with the answer it
-/// could not keep, if any.
+/// the run that holds the key, `again` called once the client is to go on.
 pub(crate) enum Run {
     Answered(Vec<u8>),
     Handed(Box<Handed>, Vec<u8>),
     Waiting,
 }
 
-pub(crate) fn run(handles: &Handles, body: &[u8], again: Waiter) -> Result<Run, Failure> {
-    let call = KvCall::decode(body)?;
-    let (answers, terms) = handles.once_terms(call.handle, &call.under)?;
-    Ok(match hand(&answers, terms.fresh, &call.key, again)? {
+/// Starts a client's run of a once key, or goes on with it once its wait
+/// `ended`.
+pub(crate) fn run(handles: &Handles, body: &[u8], ended: Option<OnceEnd>, again: OnceWaiter) -> Result<Run, Failure> {
+    let (asked, terms) = handles.asked(&KvCall::decode(body)?)?;
+    Ok(match asked.hand(ended, again)? {
         Hand::Kept(kept) => Run::Answered(terms.answer(kept).encode()),
         Hand::Refresh(kept, handed) => {
             Run::Handed(Box::new(handed), KvAnswer { refresh: true, ..terms.answer(kept) }.encode())
@@ -270,11 +298,6 @@ pub(crate) fn kept(handed: Handed, body: &[u8]) -> Answered {
     let raw = answered.found.then(|| raw_of(answered.value.unwrap_or_default()));
     handed.keep(raw);
     Ok(Empty {}.encode())
-}
-
-/// The answer of the run a client waited for, which that run could not keep.
-pub(crate) fn unkept(raw: &Raw) -> Run {
-    Run::Answered(answer(Some(raw.clone())).encode())
 }
 
 impl Handles {
@@ -313,6 +336,15 @@ impl Handles {
         }
     }
 
+    /// A call of once as its handle's answers ask it, and the terms they
+    /// opened with.
+    fn asked(&self, call: &KvCall) -> Result<(Asked, Terms), Failure> {
+        let (answers, terms) = self.once_terms(call.handle, &call.under)?;
+        let input = call.input.as_deref().map(Input::of_json).transpose();
+        let input = input.map_err(|error| error.within(answers.scope.shown_key(&call.key)))?;
+        Ok((Asked { answers, key: call.key.clone(), fresh: terms.fresh, input }, terms))
+    }
+
     /// The branch a clear removes or a reseal seals again: a bucket's, or
     /// once's answers'.
     fn cleared(&self, handle: u64, under: &[String]) -> Result<Bucket<()>, Failure> {
@@ -340,12 +372,10 @@ fn held(home: &Home, name: &str, kind: Kind, read_only: bool) -> Result<(), Fail
 /// only a bucket the store holds.
 fn open_bucket(store: &Store, lent: Lent<'_>, open: KvBucketOpen, read_only: bool) -> Result<Opened, Failure> {
     if open.encrypted && read_only {
-        return Err(Failure::permission("a read connection opens no encrypted bucket"));
+        return Err(Failure::read_only("a read connection opens no encrypted bucket"));
     }
     if open.idle.is_some() && read_only {
-        return Err(Failure::permission(
-            "a read connection gives a bucket no idle: a read that renews a key writes it",
-        ));
+        return Err(Failure::read_only("a read connection gives a bucket no idle: a read that renews a key writes it"));
     }
     let home = match open.database {
         Some(database) => Home::Shared(lent(database)?),
@@ -368,13 +398,30 @@ fn open_bucket(store: &Store, lent: Lent<'_>, open: KvBucketOpen, read_only: boo
     Ok(Opened::Bucket(builder.open()?))
 }
 
+/// Opens once's answers as the call says; what a read connection may read is
+/// what the file shows without the key, as of a bucket.
+fn open_once(store: &Store, lent: Lent<'_>, open: KvOnceOpen, read_only: bool) -> Result<Opened, Failure> {
+    if open.encrypted && read_only {
+        return Err(Failure::read_only("a read connection opens no encrypted once"));
+    }
+    let home = match open.database {
+        Some(database) => Home::Shared(lent(database)?),
+        None => Home::Store(store.clone()),
+    };
+    let kind = if open.encrypted { Kind::EncryptedOnce } else { Kind::Once };
+    held(&home, &open.name, kind, read_only)?;
+    let (keep, fresh) = (open.keep.map(Duration::from_millis), open.fresh.map(Duration::from_millis));
+    let answers = once_rows(&home, &open.name, (keep, fresh), open.encrypted)?;
+    Ok(Opened::Once(answers, Terms { fresh, aged: open.aged }))
+}
+
 /// Opens counters as the call says. How a name's counters count, each change
 /// written or kept in memory, is the process's from its first open, so a
 /// connection that only reads leaves it to the writers, and opens only
 /// counters the store holds.
 fn open_counters(store: &Store, open: KvCountersOpen, read_only: bool) -> Result<Opened, Failure> {
     if open.flush_every.is_some() && read_only {
-        return Err(Failure::permission(
+        return Err(Failure::read_only(
             "a read connection gives counters no flush_every: how they count is the writers'",
         ));
     }
@@ -402,9 +449,17 @@ fn open_rate_limit(store: &Store, open: KvRateLimitOpen, read_only: bool) -> Res
 
 fn open_quota(store: &Store, open: KvQuotaOpen, read_only: bool) -> Result<Opened, Failure> {
     held(&Home::Store(store.clone()), &open.name, Kind::Quota, read_only)?;
-    let builder = open.windows.iter().fold(store.quota(&open.name), |quota, window| {
-        quota.window(&window.name, window.limit, Duration::from_millis(window.per))
-    });
+    let mut builder = store.quota(&open.name);
+    for window in &open.windows {
+        let refused = |failure: Error| failure.within(format!("kv quota {}: window {:?}", open.name, window.name));
+        builder = match Calendar::asked(window.calendar.as_deref(), window.time_zone.as_deref()).map_err(refused)? {
+            Some(_) if window.per != 0 => {
+                return Err(refused(Error::invalid("a span or a calendar, not both")).into());
+            }
+            Some((unit, zone)) => builder.calendar(&window.name, window.limit, unit, zone),
+            None => builder.window(&window.name, window.limit, Duration::from_millis(window.per)),
+        };
+    }
     Ok(Opened::Quota(builder.open()?))
 }
 
@@ -510,10 +565,12 @@ fn using(handles: &Handles, called: u16, body: &[u8], done: impl FnOnce(Answered
     };
     let quota = call.under.iter().fold(quota, |quota, owner| quota.under(owner));
     let nothing = |written: Result<(), Error>| written.map(|()| Empty {}.encode()).map_err(Failure::from);
+    let stands = |answer: Result<Allowance, Error>| {
+        answer.map(|allowance| allowance_of(&allowance).encode()).map_err(Failure::from)
+    };
     match called {
-        method::KV_ALLOW => quota.allow_n_then(&call.key, n, move |allowance| {
-            done(allowance.map(|allowance| allowance_of(&allowance).encode()).map_err(Failure::from));
-        }),
+        method::KV_ALLOW => quota.allow_n_then(&call.key, n, move |allowance| done(stands(allowance))),
+        method::KV_CHARGE => quota.charge_then(&call.key, n, move |allowance| done(stands(allowance))),
         method::KV_RESET => quota.reset_then(&call.key, move |reset| done(nothing(reset))),
         _ => quota.refund_n_then(&call.key, n, move |refunded| done(nothing(refunded))),
     }
@@ -531,6 +588,9 @@ fn limit(handles: &Handles, called: u16, call: KvCall) -> Answered {
                 method::KV_ALLOW => Some(limit.allow_n(key, n)?),
                 method::KV_PEEK => Some(limit.peek(key)?),
                 method::KV_RESET => limit.reset(key).map(|()| None)?,
+                method::KV_CHARGE => {
+                    return Err(Failure::invalid("a rate limit takes no charge: a cost past it is a quota's"));
+                }
                 _ => return Err(Failure::invalid("a rate limit gives no refund: its requests are spent")),
             }
         }
@@ -538,6 +598,7 @@ fn limit(handles: &Handles, called: u16, call: KvCall) -> Answered {
             let quota = call.under.iter().fold(quota, |quota, owner| quota.under(owner));
             match called {
                 method::KV_ALLOW => Some(quota.allow_n(key, n)?),
+                method::KV_CHARGE => Some(quota.charge(key, n)?),
                 method::KV_PEEK => Some(quota.peek(key)?),
                 method::KV_RESET => quota.reset(key).map(|()| None)?,
                 _ => quota.refund_n(key, n).map(|()| None)?,
@@ -546,6 +607,23 @@ fn limit(handles: &Handles, called: u16, call: KvCall) -> Answered {
         other => return Err(wrong(call.handle, &other, "a rate limit or a quota")),
     };
     Ok(answered.map_or_else(|| Empty {}.encode(), |allowance| allowance_of(&allowance).encode()))
+}
+
+/// Pauses a rate limit's key, a commit this worker waits for: until
+/// `expiresAt`, or for `ttl` from now on the store's clock.
+fn pause(handles: &Handles, call: KvCall) -> Answered {
+    let limit = match handles.opened(call.handle)? {
+        Opened::RateLimit(limit) => limit,
+        other => return Err(wrong(call.handle, &other, "a rate limit")),
+    };
+    let until = match (call.expires_at, call.ttl) {
+        (Some(at), None) => When::At(from_unix_millis(at)),
+        (None, Some(span)) => When::After(Duration::from_millis(span)),
+        _ => return Err(Failure::invalid("a pause ends at a time or after a span, one of them")),
+    };
+    let limit = call.under.iter().fold(limit, |limit, owner| limit.under(owner));
+    limit.pause(&*call.key, until)?;
+    Ok(Empty {}.encode())
 }
 
 /// A transaction's checks and writes in one batch, all or none; a failed one

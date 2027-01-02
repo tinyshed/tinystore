@@ -23,8 +23,11 @@ use crate::engine::Home;
 #[cfg(any(feature = "sql", feature = "wire"))]
 use crate::engine::SharedFile;
 use crate::limits::VALUE_BYTES;
+#[cfg(feature = "replication")]
+use crate::outcomes::Input;
+use crate::race::Race;
 use crate::sqlite::Tx;
-use crate::{Error, ErrorKind, Result, Store, unix_millis};
+use crate::{Error, ErrorKind, Page, Result, Store, unix_millis};
 
 /// Keys a clear deletes in one transaction; a larger branch is marked cleared
 /// and maintenance deletes it a batch at a time.
@@ -41,10 +44,6 @@ const COUNT_KEYS: usize = 1 << 16;
 /// last was, and before its read returns when it has less than a minute left.
 const REFRESHES: i64 = 30;
 const RENEW_AT_ONCE: i64 = 60_000;
-
-/// The tries an update makes while other writes race it before it gives up,
-/// as many as a config's change makes.
-pub(crate) const UPDATE_ATTEMPTS: usize = 8;
 
 /// A bucket being opened: its name, its type, how its keys expire, whether
 /// its values are encrypted.
@@ -201,14 +200,6 @@ impl std::str::FromStr for Version {
     }
 }
 
-/// One page of a branch's keys, in the byte order of their text.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page<V> {
-    pub entries: Vec<Entry<V>>,
-    /// The key the next page starts after, when there is more.
-    pub next: Option<String>,
-}
-
 /// What a call on one key asks beside its key and value: a new expiry, and a
 /// version the key must still be at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,10 +307,11 @@ impl<V: Value> Bucket<V> {
     /// write made meanwhile: it reads the key, calls `change` with its value,
     /// or `None` where there is none, and writes what `change` returns at the
     /// version it read, or creates the key. When another write came first it
-    /// reads again and calls `change` again, eight tries at most, then fails
-    /// `Conflict`; so `change` may run more than once, and must change
-    /// nothing else. A `change` that returns `None` writes nothing. It answers
-    /// the value written, or the one there when nothing was.
+    /// waits a moment, reads again and calls `change` again, so `change` may
+    /// run more than once, and must change nothing else. It fails `Conflict`
+    /// only once other writes came first for 30 seconds. A `change` that
+    /// returns `None` writes nothing. It answers the value written, or the one
+    /// there when nothing was.
     ///
     /// A key that is there keeps its expiry, and one it creates takes the
     /// bucket's, as `set` and `create` do.
@@ -338,8 +330,8 @@ impl<V: Value> Bucket<V> {
     /// # }
     /// ```
     pub fn update(&self, key: impl Key, mut change: impl FnMut(Option<V>) -> Option<V>) -> Result<Option<V>> {
-        let key = key.text();
-        for _ in 0..UPDATE_ATTEMPTS {
+        let (key, mut race) = (key.text(), Race::default());
+        loop {
             let found = self.read_cell(&key)?;
             let (value, (raw, options, put)) = match self.proposed(&key, found, &mut change)? {
                 Proposed::Unchanged(current) => return Ok(current),
@@ -348,8 +340,10 @@ impl<V: Value> Bucket<V> {
             if kept(self.put_raw(&key, raw, options, put))? {
                 return Ok(Some(value));
             }
+            if !race.wait(|| format!("{}: an update", self.scope.shown_key(&key)))? {
+                return Err(self.raced(&key));
+            }
         }
-        Err(self.raced(&key))
     }
 
     /// One try of an update, on what it read of `key`: the value there when
@@ -374,9 +368,9 @@ impl<V: Value> Bucket<V> {
         Ok(Proposed::Write(next, write))
     }
 
-    /// What an update answers once other writes came first each of its tries.
+    /// What an update answers once it gives up on a [`Race`].
     pub(crate) fn raced(&self, key: &str) -> Error {
-        let raced = Error::new(ErrorKind::Conflict, "other writes came first each time it was tried");
+        let raced = Error::new(ErrorKind::Conflict, "other writes came first each time it was tried, for 30 seconds");
         raced.within(self.scope.shown_key(key))
     }
 
@@ -405,11 +399,11 @@ impl<V: Value> Bucket<V> {
         self.core.take(&key.text(), WriteOptions::default(), decoded::<V>)?.map(typed).transpose()
     }
 
-    /// One page of this branch's own keys, after `after` when it continues
+    /// One page of this branch's own keys, in the byte order of their text, after `after` when it continues
     /// another; `limit` keys at most, one at least, and never more than
     /// [`PAGE_KEYS`]. A page ends early, with a `next`, before the value that
     /// would take it past 4 MiB of values.
-    pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
+    pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<Entry<V>>> {
         self.page_of(self.core.page(limit, after)?)
     }
 
@@ -440,15 +434,15 @@ impl<V: Value> Bucket<V> {
     }
 
     /// Entries of the cells a page read, refused when one is not this branch's.
-    pub(crate) fn page_of(&self, page: CellPage) -> Result<Page<V>> {
+    pub(crate) fn page_of(&self, page: CellPage) -> Result<Page<Entry<V>>> {
         let branch = self.scope.branch()?;
-        let mut entries = Vec::with_capacity(page.cells.len());
+        let mut items: Vec<Entry<V>> = Vec::with_capacity(page.cells.len());
         for (path, cell) in page.cells {
             let key = branch.key_of(&path)?;
-            entries.push(self.entry_of(&key, cell)?);
+            items.push(self.entry_of(&key, cell)?);
         }
-        let next = if page.more { entries.last().map(|entry| entry.key.clone()) } else { None };
-        Ok(Page { entries, next })
+        let next = if page.more { items.last().map(|entry| entry.key.clone()) } else { None };
+        Ok(Page { items, next })
     }
 }
 
@@ -704,9 +698,9 @@ impl Core {
         put: Put,
         seal: bool,
     ) -> Result<(usize, impl Work<Stamp> + use<>)> {
-        if raw.len() > MAX_VALUE {
-            let too_large =
-                VALUE_BYTES.refuse(raw.len() as u64, format!("a value of {} bytes, over {MAX_VALUE}", raw.len()));
+        let size = raw.value_len();
+        if size > MAX_VALUE {
+            let too_large = VALUE_BYTES.refuse(size as u64, format!("a value of {size} bytes, over {MAX_VALUE}"));
             return Err(too_large.within(self.scope.shown_key(key)));
         }
         let now = self.scope.now();
@@ -977,10 +971,11 @@ impl Core {
     /// answers open there as once's, since their name refuses a bucket.
     fn handle(&self) -> forward::Handle {
         let name = self.scope.name().to_owned();
-        if let (Kind::Once | Kind::EncryptedOnce, Expiry::Ttl(keep)) = (self.scope.kind(), self.expiry) {
-            return forward::Handle::Once { name, keep: millis(keep) as u64, encrypted: self.encrypted.is_some() };
-        }
         let database = self.scope.kv.lent_by().and_then(crate::replication::database_of).map(str::to_owned);
+        if let (Kind::Once | Kind::EncryptedOnce, Expiry::Ttl(keep)) = (self.scope.kind(), self.expiry) {
+            let (keep, encrypted) = (millis(keep) as u64, self.encrypted.is_some());
+            return forward::Handle::Once { name, keep, encrypted, database };
+        }
         forward::Handle::Bucket { name, expiry: self.expiry, encrypted: self.encrypted.is_some(), database }
     }
 
@@ -1108,11 +1103,11 @@ impl Core {
 
     /// Claims a once's key at the home of the copy these answers are kept in.
     /// An encrypted once's answer crosses the link sealed, both ways.
-    pub(crate) fn once_claim(&self, key: &str) -> Result<forward::Claimed> {
+    pub(crate) fn once_claim(&self, key: &str, input: Option<Input>) -> Result<forward::Claimed> {
         let Some(encrypted) = &self.encrypted else {
-            return forward::claimed(&self.pass_on_once(key, &forward::Call::OnceClaim)?);
+            return forward::claimed(&self.pass_on_once(key, &forward::Call::OnceClaim { input })?);
         };
-        let call = forward::Call::OnceClaimSealed { key_id: encrypted.key_id() };
+        let call = forward::Call::OnceClaimSealed { key_id: encrypted.key_id(), input };
         match forward::claimed(&self.pass_on_once(key, &call)?)? {
             forward::Claimed::Kept(sealed) => {
                 let opened = encrypted.open(&self.scope.path(key)?, &sealed);
@@ -1176,7 +1171,6 @@ impl Core {
 
 impl<V> Bucket<V> {
     /// The same bucket as rows, whose calls make no value of `V`.
-    #[cfg(feature = "async")]
     pub(crate) fn untyped(&self) -> Bucket<()> {
         Bucket { core: self.core.clone(), _value: PhantomData }
     }
@@ -1229,7 +1223,7 @@ impl<V: Value> Iterator for All<V> {
                 Ok(page) => {
                     self.done = page.next.is_none();
                     self.next = page.next;
-                    self.page = page.entries.into_iter();
+                    self.page = page.items.into_iter();
                 }
                 Err(error) => {
                     self.done = true;

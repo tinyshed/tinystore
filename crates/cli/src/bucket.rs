@@ -14,7 +14,7 @@
 use std::path::Path;
 
 use serde::Deserialize;
-use tinystore::blobs::S3;
+use tinystore::blobs::{Addressing, S3};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,12 +23,21 @@ struct Written {
     bucket: String,
     region: Option<String>,
     prefix: Option<String>,
+    addressing: Option<Style>,
     access_key: String,
     secret_key: String,
     /// How long an object stays once no file names it, `7d`.
     keep: Option<String>,
     #[serde(default)]
     adopt: bool,
+}
+
+/// Where requests name the bucket, `path` or `virtual`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Style {
+    Path,
+    Virtual,
 }
 
 /// The bucket the file at `path` describes; an error never quotes the file,
@@ -43,6 +52,12 @@ pub(crate) fn read(path: &Path) -> Result<S3, String> {
     }
     if let Some(prefix) = written.prefix {
         bucket = bucket.prefix(prefix);
+    }
+    if let Some(style) = written.addressing {
+        bucket = bucket.addressing(match style {
+            Style::Path => Addressing::Path,
+            Style::Virtual => Addressing::Virtual,
+        });
     }
     if let Some(keep) = written.keep {
         bucket = bucket.keep(crate::asked::span(&keep).map_err(|why| format!("--s3 {shown}: keep: {why}"))?);
@@ -69,12 +84,17 @@ mod tests {
     fn a_buckets_file_is_read_whole_and_an_error_never_quotes_it() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("s3.toml");
-        let good =
-            "endpoint = \"https://s3\"\nbucket = \"app\"\naccess_key = \"AK\"\nsecret_key = \"hush\"\nkeep = \"1d\"\n";
+        let good = "endpoint = \"https://s3\"\nbucket = \"app\"\naccess_key = \"AK\"\nsecret_key = \"hush\"\nkeep = \"1d\"\naddressing = \"virtual\"\n";
         std::fs::write(&file, good).unwrap();
         let shown = format!("{:?}", read(&file).unwrap());
-        assert!(shown.contains("86400s") && !shown.contains("hush"), "{shown}");
-        for bad in ["secret_key = hush", "secret_key = \"hush\"", "secret_key = [\"hush\"]", "secret = \"hush\""] {
+        assert!(shown.contains("86400s") && shown.contains("Virtual") && !shown.contains("hush"), "{shown}");
+        for bad in [
+            "secret_key = hush",
+            "secret_key = \"hush\"",
+            "secret_key = [\"hush\"]",
+            "secret = \"hush\"",
+            "addressing = \"hush\"",
+        ] {
             std::fs::write(&file, bad).unwrap();
             let error = read(&file).unwrap_err();
             assert!(error.contains("s3.toml") && !error.contains("hush"), "{error}");

@@ -1,6 +1,7 @@
 //! Buckets on the calendar of a time zone, which an aggregate of metrics or
 //! of records asks for by a unit and a zone: a shop's "orders a day" counted
-//! in the shop's own days; and the local day a done job holds its id for.
+//! in the shop's own days; the local day a done job holds its id for; and the
+//! day, week or month a quota's window counts.
 //!
 //! A bucket begins at the start of a local day, of a week from its Monday or
 //! of a month, as an instant, and ends where the next begins. A day is 23
@@ -40,13 +41,17 @@ impl Calendar {
         }
     }
 
-    /// The unit and the zone an aggregate's message names, both or neither.
+    /// The unit spelled `word`, as [`Calendar::as_str`] spells it.
+    #[cfg(any(feature = "wire", feature = "jobs", all(feature = "kv", feature = "replication")))]
+    fn named(word: &str) -> Option<Calendar> {
+        [Calendar::Day, Calendar::Week, Calendar::Month].into_iter().find(|unit| unit.as_str() == word)
+    }
+
+    /// The unit and the zone a message names, both or neither.
     #[cfg(feature = "wire")]
     pub(crate) fn asked<'z>(unit: Option<&str>, zone: Option<&'z str>) -> Result<Option<(Calendar, &'z str)>> {
         let of = |word: &str| {
-            let units = [Calendar::Day, Calendar::Week, Calendar::Month];
-            let unit = units.into_iter().find(|unit| unit.as_str() == word);
-            unit.ok_or_else(|| Error::invalid(format!("a calendar {word:?}: day, week or month")))
+            Calendar::named(word).ok_or_else(|| Error::invalid(format!("a calendar {word:?}: day, week or month")))
         };
         match (unit, zone) {
             (Some(unit), Some(zone)) => Ok(Some((of(unit)?, zone))),
@@ -101,6 +106,48 @@ impl PartialEq<&str> for LocalDate {
     }
 }
 
+/// A local day, week or month in a zone, as a program asks for one: what a
+/// done job's id is held until the end of, and what a quota's window counts.
+/// Its end is an instant, found anew each time, since a day is 23 or 25 hours
+/// on the days the clock moves.
+#[cfg(any(feature = "jobs", feature = "kv"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalUnit {
+    unit: Calendar,
+    zone: String,
+}
+
+#[cfg(any(feature = "jobs", feature = "kv"))]
+impl LocalUnit {
+    pub(crate) fn new(unit: Calendar, zone: &str) -> LocalUnit {
+        LocalUnit { unit, zone: zone.to_owned() }
+    }
+
+    /// Refuses a zone no one has.
+    pub(crate) fn check(&self) -> Result<()> {
+        Zoned::of(self.unit, &self.zone).map(drop)
+    }
+
+    /// When the local unit that holds `at` ends, both in unix milliseconds.
+    pub(crate) fn end_of(&self, at: i64) -> Result<i64> {
+        let zoned = Zoned::of(self.unit, &self.zone)?;
+        Ok(zoned.end_millis(zoned.start_millis(at)))
+    }
+
+    /// The unit and its zone as one text, which [`LocalUnit::parse`] reads:
+    /// `day Europe/Moscow`.
+    #[cfg(any(feature = "jobs", feature = "replication"))]
+    pub(crate) fn text(&self) -> String {
+        format!("{} {}", self.unit.as_str(), self.zone)
+    }
+
+    #[cfg(any(feature = "jobs", feature = "replication"))]
+    pub(crate) fn parse(text: &str) -> Option<LocalUnit> {
+        let (unit, zone) = text.split_once(' ')?;
+        Some(LocalUnit::new(Calendar::named(unit)?, zone))
+    }
+}
+
 /// Buckets of one unit in one zone.
 #[derive(Clone, Debug)]
 pub(crate) struct Zoned {
@@ -140,7 +187,7 @@ impl Zoned {
 
     /// Where the bucket that holds `at` begins, both in milliseconds since
     /// 1970; `at` itself for a time the calendar cannot reach.
-    #[cfg(any(feature = "metrics", feature = "jobs"))]
+    #[cfg(any(feature = "metrics", feature = "jobs", feature = "kv"))]
     pub(crate) fn start_millis(&self, at: i64) -> i64 {
         let start = Timestamp::from_millisecond(at).ok().and_then(|at| self.start(at));
         start.map_or(at, |start| start.as_millisecond())
@@ -148,7 +195,7 @@ impl Zoned {
 
     /// Where the bucket that begins at `start` ends, the next one's start,
     /// in milliseconds since 1970; the end of time past what it can reach.
-    #[cfg(any(feature = "metrics", feature = "jobs"))]
+    #[cfg(any(feature = "metrics", feature = "jobs", feature = "kv"))]
     pub(crate) fn end_millis(&self, start: i64) -> i64 {
         let end = Timestamp::from_millisecond(start).ok().and_then(|start| self.end(start));
         end.map_or(i64::MAX, |end| end.as_millisecond())
@@ -176,7 +223,6 @@ impl Zoned {
         self.midnight(first)
     }
 
-    #[cfg(any(feature = "metrics", feature = "jobs", feature = "records"))]
     fn end(&self, start: Timestamp) -> Option<Timestamp> {
         let day = start.to_zoned(self.zone.clone()).date();
         let next = match self.unit {

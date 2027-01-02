@@ -65,17 +65,6 @@ interface Entry<T> {
 }
 ```
 
-## Page
-
-```ts
-interface Page<T> {
-    entries: Entry<T>[]
-    next: string | undefined
-}
-```
-
-A page of a branch's keys, and where the next starts when there is one.
-
 ## CountersOptions
 
 ```ts
@@ -90,20 +79,119 @@ interface CountersOptions {
 }
 ```
 
-## Bucket
+## TxBucket
 
 ```ts
-class Bucket<T> {
+class TxBucket<T> {
     readonly name: string
 }
 ```
 
-A bucket's values under one branch of owners, the bucket's own when there are none.
+The calls of a bucket that a transaction takes in, from `tx.with(bucket)`; a
+`Bucket` has them too. Inside `store.tx` a read answers at once, and a write
+waits for the commit, which a later read of the transaction sees already.
+
+### TxBucket.under
+
+```ts
+under(...owners: Key[]): this
+```
+
+The branch the owners name below this one: whose keys these are.
+
+### TxBucket.get
+
+```ts
+get(key: Key): Promise<T | undefined>
+```
+
+The key's value, undefined when it holds none.
+
+### TxBucket.entry
+
+```ts
+entry(key: Key): Promise<Entry<T> | undefined>
+```
+
+The key's value with its version and expiry, undefined when it holds none.
+
+### TxBucket.has
+
+```ts
+has(key: Key): Promise<boolean>
+```
+
+### TxBucket.set
+
+```ts
+set(key: Key, value: T, options?: WriteOptions): Promise<void>
+```
+
+Writes the value; a key that exists keeps its expiry unless the options give one.
+
+### TxBucket.create
+
+```ts
+create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean>
+```
+
+Writes the value only where no live key is, and says whether it did.
+
+### TxBucket.add
+
+```ts
+add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean>
+```
+
+Puts the key in a bucket used as a set; false when it was there.
+
+### TxBucket.take
+
+```ts
+take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined>
+```
+
+Reads the value and removes the key in one commit: of two callers taking
+a one-time code at once, one gets it.
+
+### TxBucket.delete
+
+```ts
+delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean>
+```
+
+Removes the key, and says whether it was there.
+
+### TxBucket.expire
+
+```ts
+expire(key: Key, when: Duration | Date, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean>
+```
+
+Gives a live key a new expiry, a span from now or a time, keeping its
+value; false when it holds none.
+
+### TxBucket.clear
+
+```ts
+clear(): Promise<void>
+```
+
+Removes this branch's keys and every branch under it, at once however many.
+
+## Bucket
+
+```ts
+class Bucket<T> extends TxBucket<T> {}
+```
+
+A bucket's values under one branch of owners, the bucket's own when there
+are none: the calls a transaction takes too, and those that walk the branch.
 
 ### Bucket.under
 
 ```ts
-under(...owners: Key[]): Bucket<T>
+under(...owners: Key[]): this
 ```
 
 The branch the owners name below this one: whose keys these are.
@@ -145,25 +233,6 @@ create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<b
 ```
 
 Writes the value only where no live key is, and says whether it did.
-
-### Bucket.update
-
-```ts
-update(key: Key, change: (current: T | undefined) => T | undefined): Promise<T | undefined>
-```
-
-Writes what `change` makes of the key's value without losing a write
-made meanwhile: it reads the key, calls `change` with its value, or
-undefined where it holds none, and writes what `change` returns at the
-version it read, or creates the key. When another write came first it
-reads again and calls `change` again, eight times at most, then throws
-ConflictError: `change` may run more than once, so it must do nothing
-else. A change that returns undefined, or the very value it was given,
-writes nothing. It returns the value written, or the one there when
-nothing was. A key that is there keeps its expiry, and one it creates
-takes the bucket's, as set and create do.
-
-    await pinned.update(studentId, courses => [...(courses ?? []), 2518])
 
 ### Bucket.add
 
@@ -207,6 +276,25 @@ clear(): Promise<void>
 
 Removes this branch's keys and every branch under it, at once however many.
 
+### Bucket.update
+
+```ts
+update(key: Key, change: (current: T | undefined) => T | undefined): Promise<T | undefined>
+```
+
+Writes what `change` makes of the key's value without losing a write
+made meanwhile: it reads the key, calls `change` with its value, or
+undefined where it holds none, and writes what `change` returns at the
+version it read, or creates the key. When another write came first it
+waits a moment, reads again and calls `change` again: `change` may run
+more than once, so it must do nothing else. It throws ConflictError
+only once other writes came first for 30 seconds. A change that returns undefined, or the very value it was given,
+writes nothing. It returns the value written, or the one there when
+nothing was. A key that is there keeps its expiry, and one it creates
+takes the bucket's, as set and create do.
+
+    await pinned.update(studentId, courses => [...(courses ?? []), 2518])
+
 ### Bucket.reseal
 
 ```ts
@@ -238,7 +326,7 @@ may not be.
 list(options?: {
         limit?: number | undefined
         after?: Key | undefined
-    }): Promise<Page<T>>
+    }): Promise<Page<Entry<T>>>
 ```
 
 One page of this branch's own keys, in the byte order of their text: `"10"` before `"9"`.
@@ -321,14 +409,29 @@ interface RateLimitOptions {
 }
 ```
 
+## CalendarWindow
+
+```ts
+interface CalendarWindow {
+    limit: number
+    calendar: Calendar
+    timeZone: string
+}
+```
+
+A quota's window of a calendar: up to limit uses every local day, week from
+Monday or month in timeZone, an IANA name, reset for every key as it ends:
+`{ limit: 1000, calendar: 'day', timeZone: 'Europe/Moscow' }`.
+
 ## WindowUse
 
 ```ts
 interface WindowUse {
+    /** what was counted, more than limit after a charge past it */
     used: number
     limit: number
     left: number
-    /** when the window resets; undefined for one not started */
+    /** when the window resets; undefined for a span not started, which begins at a key's first use */
     resetsAt: Date | undefined
 }
 ```
@@ -364,26 +467,30 @@ A rate of requests a key: open it with `store.rateLimit(name, { rate })`.
 ### RateLimit.under
 
 ```ts
-under(...owners: Key[]): RateLimit
+under(...owners: Key[]): this
 ```
 
-The rate limit of a branch, each key apart from the same key elsewhere.
+The limit of a branch, each key apart from the same key elsewhere.
 
 ### RateLimit.allow
 
 ```ts
-allow(key: Key, n?: number): Promise<Allowance>
+allow(key: Key, n?: number): Promise<Allowance<never>>
 ```
 
-Asks for n requests of key, one unless given: all pass or none; more than the burst is InvalidError.
+Asks for n uses of key, one unless given: all pass or none, in every
+window of a quota. More than a rate limit's burst, or than a window's
+limit, is InvalidError.
+
+    const { ok, retryAt } = await api.allow(user.id)
 
 ### RateLimit.peek
 
 ```ts
-peek(key: Key): Promise<Allowance>
+peek(key: Key): Promise<Allowance<never>>
 ```
 
-The answer one request would get, using nothing.
+The answer one use would get, using nothing.
 
 ### RateLimit.reset
 
@@ -391,7 +498,24 @@ The answer one request would get, using nothing.
 reset(key: Key): Promise<void>
 ```
 
-Forgets key, so that its next request starts afresh.
+Forgets what key used, and ends a rate limit's pause of it, so that its next use starts afresh.
+
+### RateLimit.pause
+
+```ts
+pause(key: Key, options: {
+        until: DurationText | Date
+    }): Promise<void>
+```
+
+Lets no request of key through before until, a Date or a span from now,
+whoever asks: what a service that answered 429 asked for.
+
+    if (res.status === 429) await api.pause('account-1', { until: retryAt })
+
+A shorter pause than the key's changes nothing, and reset ends it. It is
+on disk when this resolves. A bare number is refused: a service's answer
+in seconds and unix milliseconds look alike.
 
 ## Quota
 
@@ -406,8 +530,10 @@ Uses by key in named windows: open it with `store.quota(name, { daily: '100/1d' 
 ### Quota.under
 
 ```ts
-under(...owners: Key[]): Quota<W>
+under(...owners: Key[]): this
 ```
+
+The limit of a branch, each key apart from the same key elsewhere.
 
 ### Quota.allow
 
@@ -415,10 +541,11 @@ under(...owners: Key[]): Quota<W>
 allow(key: Key, n?: number): Promise<Allowance<W>>
 ```
 
-Uses n of key's every window, one unless given, or none when one has no
-room; more than a window's limit is InvalidError.
+Asks for n uses of key, one unless given: all pass or none, in every
+window of a quota. More than a rate limit's burst, or than a window's
+limit, is InvalidError.
 
-    const { ok, retryAt, windows } = await ai.allow(user.id)
+    const { ok, retryAt } = await api.allow(user.id)
 
 ### Quota.peek
 
@@ -426,11 +553,28 @@ room; more than a window's limit is InvalidError.
 peek(key: Key): Promise<Allowance<W>>
 ```
 
+The answer one use would get, using nothing.
+
 ### Quota.reset
 
 ```ts
 reset(key: Key): Promise<void>
 ```
+
+Forgets what key used, and ends a rate limit's pause of it, so that its next use starts afresh.
+
+### Quota.charge
+
+```ts
+charge(key: Key, n: number): Promise<Allowance<W>>
+```
+
+Counts n uses in key's every window, past their limits too: a cost known
+once the work is done. The answer is how key stands after it, its ok
+whether one use more would pass.
+
+    if (!(await tokens.peek('team-1')).ok) return tooMany()
+    await tokens.charge('team-1', used)
 
 ### Quota.refund
 
@@ -438,7 +582,8 @@ reset(key: Key): Promise<void>
 refund(key: Key, n?: number): Promise<void>
 ```
 
-Gives n uses back to every window of key, one unless given.
+Gives n uses back to every window of key as it is now, one unless given:
+a use counted before a window reset is taken from the new window's.
 
 ## OnceOptions
 
@@ -461,6 +606,20 @@ interface OnceOptions {
 }
 ```
 
+## OnceRunOptions
+
+```ts
+interface OnceRunOptions {
+    /**
+     * What the answer is made from, a request's body: the store keeps a digest
+     * of its JSON beside the answer. The key run with another input is
+     * ConflictError, while its answer is kept and while the first still runs.
+     * The order of an object's keys does not matter.
+     */
+    input?: unknown
+}
+```
+
 ## Fetched
 
 ```ts
@@ -473,28 +632,29 @@ interface Fetched<T> {
 
 An answer with how old it is: stale once older than the `fresh` its answers opened with.
 
-## Once
+## TxOnce
 
 ```ts
-class Once<T> {
-    readonly name: string
-}
+class TxOnce<T> {}
 ```
 
-Answers kept once a key: open them with `store.once(name)`.
+The calls of answers that a transaction of their database takes in, from
+`tx.with(answers)`: an answer commits with the rows its function writes
+through the same `tx`, or neither does. A `Once` has them too.
 
-### Once.under
+### TxOnce.under
 
 ```ts
-under(...owners: Key[]): Once<T>
+under(...owners: Key[]): this
 ```
 
 The answers of a branch, each key apart from the same key elsewhere.
 
-### Once.run
+### TxOnce.run
 
 ```ts
 run(key: Key, fn: () => T | Promise<T>): Promise<T>
+run(key: Key, options: OnceRunOptions, fn: () => T | Promise<T>): Promise<T>
 ```
 
 The answer kept for key, or fn's, which is kept. A run of a key that
@@ -504,19 +664,73 @@ fn again. A connection lost after fn returned and before its answer was
 kept is OutcomeUnknownError.
 
     const receipt = await charges.run(requestId, () => pay.charge(order, requestId))
+    const receipt = await charges.run(requestId, { input: order }, () => pay.charge(order, requestId))
 
-### Once.fetch
+Inside a transaction, through `tx.with(answers)`, its commit keeps the
+answer with everything else it writes, and a throw of fn rolls it back
+unless it is caught. Another transaction that runs the key waits for the
+writer, as any does; a run of the key under way outside one is
+ConflictError, since it may need the writer this transaction holds.
+
+    const id = await db.tx(tx => tx.with(orders).run(key, { input: body }, () => insert(tx, body)))
+
+### TxOnce.get
 
 ```ts
-fetch(key: Key, fn: () => T | Promise<T>): Promise<Fetched<T>>
+get(key: Key): Promise<T | undefined>
 ```
 
-run's answer with how old it is. Opened with `fresh`, a kept answer older
-than it comes back at once, stale, and fn may make the next one in the
-background: its answer replaces the kept one, and its throw, which no
-caller sees, keeps it until `keep` ends.
+The answer kept for key, undefined when none is.
 
-    const { value, age, stale } = await books.fetch(userId, () => cabinet.book(userId))
+### TxOnce.delete
+
+```ts
+delete(key: Key): Promise<boolean>
+```
+
+Forgets the answer kept for key, so that its next run runs fn again; says whether there was one.
+
+## Once
+
+```ts
+class Once<T> extends TxOnce<T> {
+    readonly name: string
+}
+```
+
+Answers kept once a key: open them with `store.once(name)`, or `db.once(name)` in a database's file.
+
+### Once.under
+
+```ts
+under(...owners: Key[]): this
+```
+
+The answers of a branch, each key apart from the same key elsewhere.
+
+### Once.run
+
+```ts
+run(key: Key, fn: () => T | Promise<T>): Promise<T>
+run(key: Key, options: OnceRunOptions, fn: () => T | Promise<T>): Promise<T>
+```
+
+The answer kept for key, or fn's, which is kept. A run of a key that
+another runs, here or in another process, waits for it and gets its
+answer; a throw of fn keeps nothing and is thrown, so the next run runs
+fn again. A connection lost after fn returned and before its answer was
+kept is OutcomeUnknownError.
+
+    const receipt = await charges.run(requestId, () => pay.charge(order, requestId))
+    const receipt = await charges.run(requestId, { input: order }, () => pay.charge(order, requestId))
+
+Inside a transaction, through `tx.with(answers)`, its commit keeps the
+answer with everything else it writes, and a throw of fn rolls it back
+unless it is caught. Another transaction that runs the key waits for the
+writer, as any does; a run of the key under way outside one is
+ConflictError, since it may need the writer this transaction holds.
+
+    const id = await db.tx(tx => tx.with(orders).run(key, { input: body }, () => insert(tx, body)))
 
 ### Once.get
 
@@ -532,7 +746,21 @@ The answer kept for key, undefined when none is.
 delete(key: Key): Promise<boolean>
 ```
 
-Forgets the answer kept for key, so that its next run runs fn again.
+Forgets the answer kept for key, so that its next run runs fn again; says whether there was one.
+
+### Once.fetch
+
+```ts
+fetch(key: Key, fn: () => T | Promise<T>): Promise<Fetched<T>>
+fetch(key: Key, options: OnceRunOptions, fn: () => T | Promise<T>): Promise<Fetched<T>>
+```
+
+run's answer with how old it is. Opened with `fresh`, a kept answer older
+than it comes back at once, stale, and fn may make the next one in the
+background: its answer replaces the kept one, and its throw, which no
+caller sees, keeps it until `keep` ends.
+
+    const { value, age, stale } = await books.fetch(userId, () => cabinet.book(userId))
 
 ### Once.clear
 
@@ -570,114 +798,6 @@ with(counters: Counters): TxCounters
 with<T>(queue: Queue<T>): StoreTxQueue<T>
 with<T>(channel: Channel<T>): TxChannel<T>
 ```
-
-### Tx.read
-
-```ts
-read(parts: Parts, key: Key): Promise<Found>
-```
-
-What the key holds as this transaction sees it: its own writes over what the store held.
-
-### Tx.write
-
-```ts
-write(method: Method, parts: Parts, fields: CallFields, found?: Found): void
-```
-
-Keeps a write for the commit; found is what a read of its key answers after it.
-
-### Tx.clear
-
-```ts
-clear(parts: Parts): void
-```
-
-### Tx.commit
-
-```ts
-commit(): Promise<void>
-```
-
-Commits the writes, then hands over the messages published inside.
-
-## TxBucket
-
-```ts
-class TxBucket<T> {}
-```
-
-A bucket's calls inside a transaction: reads answer at once, writes wait for its commit.
-
-### TxBucket.under
-
-```ts
-under(...owners: Key[]): TxBucket<T>
-```
-
-### TxBucket.get
-
-```ts
-get(key: Key): Promise<T | undefined>
-```
-
-### TxBucket.entry
-
-```ts
-entry(key: Key): Promise<Entry<T> | undefined>
-```
-
-### TxBucket.has
-
-```ts
-has(key: Key): Promise<boolean>
-```
-
-### TxBucket.set
-
-```ts
-set(key: Key, value: T, options?: WriteOptions): Promise<void>
-```
-
-### TxBucket.create
-
-```ts
-create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean>
-```
-
-Writes the value only where no live key is, and says whether it will.
-
-### TxBucket.add
-
-```ts
-add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean>
-```
-
-### TxBucket.take
-
-```ts
-take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined>
-```
-
-### TxBucket.delete
-
-```ts
-delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean>
-```
-
-### TxBucket.expire
-
-```ts
-expire(key: Key, when: Duration | Date, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean>
-```
-
-### TxBucket.clear
-
-```ts
-clear(): Promise<void>
-```
-
-Removes this branch's keys and every branch's under it, with the commit.
 
 ## TxCounters
 

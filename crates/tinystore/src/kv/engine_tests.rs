@@ -188,3 +188,33 @@ fn a_copy_with_no_link_home_keeps_its_renewals_and_its_reads_wait_for_none() {
     drop((at_copy, kv));
     copy.close().unwrap();
 }
+
+// contract: KV-30, KV-32
+#[test]
+fn a_run_on_a_copy_takes_its_input_to_its_home_kv_s_own_and_a_database_s() {
+    let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
+    let (home_dir, copy_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = node_on(home_dir.path(), Node { serve: Some("127.0.0.1:0".into()), ..Node::default() }, &clock);
+    let (at_home, db) = (home.once::<i64>("orders").open().unwrap(), home.database("app").open().unwrap());
+    let in_db = db.once::<i64>("orders").open().unwrap();
+    let from = vec![home.node().unwrap().address()];
+    let copy = node_on(copy_dir.path(), Node { from, ..Node::default() }, &clock);
+    let copied = copy.database("app").open().unwrap();
+    for (there, here) in
+        [(at_home, copy.once::<i64>("orders").open().unwrap()), (in_db, copied.once::<i64>("orders").open().unwrap())]
+    {
+        let run = |input: &str, id: i64| here.key("key-1").input(input).run(|| Ok::<_, crate::Error>(id));
+        assert_eq!(run("lamp", 1).unwrap(), 1);
+        assert_eq!(there.get("key-1").unwrap(), Some(1), "its home kept it");
+        let refused = there.key("key-1").input("chair").run(|| Ok::<_, crate::Error>(2));
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::Conflict, "with what it was made from");
+        assert_eq!(run("lamp", 3).unwrap(), 1);
+        assert_eq!(run("chair", 4).unwrap_err().kind(), ErrorKind::Conflict);
+        there.key("key-2").input("desk").run(|| Ok::<_, crate::Error>(5)).unwrap();
+        let other = here.key("key-2").input("sofa").run(|| Ok::<_, crate::Error>(6));
+        assert_eq!(other.unwrap_err().kind(), ErrorKind::Conflict, "whether or not the copy holds the answer yet");
+    }
+    drop((db, copied));
+    copy.close().unwrap();
+    home.close().unwrap();
+}

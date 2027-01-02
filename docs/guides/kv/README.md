@@ -142,9 +142,9 @@ Counters, rate limits, quotas and `once` cross the same way.
 | [Branches](branches.md)           | `list`, `all`, `count` and `under`: keys listed and counted |
 | [Encrypted buckets](encrypted.md) | values sealed with the store's key                          |
 | [Counters](counters.md)           | totals by key, in memory or written every add               |
-| [Rate limits](rate-limits.md)     | a smooth rate with a burst, `allow`, `peek`, `reset`        |
-| [Quotas](quotas.md)               | uses in windows that reset, `refund`                        |
-| [Once](once.md)                   | requests sent twice, and memos                              |
+| [Rate limits](rate-limits.md)     | a smooth rate with a burst, `allow`, `peek`, `pause`        |
+| [Quotas](quotas.md)               | uses in windows that reset, `charge`, `refund`              |
+| [Once](once.md)                   | requests sent twice, answers kept with your rows, memos     |
 | [Transactions](transactions.md)   | `store.tx`: reads that decide what to write                 |
 
 New to KV? [Sessions and limits](../../handbook/chat/sessions-and-limits.md)

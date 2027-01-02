@@ -5,11 +5,7 @@
 //! row's path, its owners and its key in the bucket: copied to another place,
 //! it does not open. A key in the bucket is not sealed, only its value.
 //!
-//! ```text
-//! what is sealed:   0             nothing, as a set's key keeps
-//!                   1 | 8 bytes   an integer, big end first
-//!                   2 | bytes     bytes
-//! ```
+//! What is sealed is the row packed into bytes, as [`Raw::packed`] packs it.
 //!
 //! Each value says which key sealed it, and opens with that key of the
 //! store's ring; a write seals with the ring's sealing key. A bucket keeps the
@@ -43,17 +39,13 @@ use super::value::Raw;
 use crate::encryption::Keyring;
 use crate::{Error, Result};
 
-const NOTHING: u8 = 0;
-const INTEGER: u8 = 1;
-const BYTES: u8 = 2;
-
 /// What seals and opens the rows of one encrypted bucket.
 #[derive(Clone)]
 pub(crate) struct Encrypted {
     key: Arc<Keyring>,
     bucket: i64,
-    /// The file's owner and the bucket's name, which every row's place starts
-    /// with.
+    /// The file's owner, in a fork that of the file it was copied from, and
+    /// the bucket's name, which every row's place starts with.
     place: Arc<[u8]>,
 }
 
@@ -66,7 +58,7 @@ impl Encrypted {
             scope.kv.encryption_key(kept.as_deref())
         };
         let key = opened().map_err(|error| error.within(scope.shown()))?;
-        let place = [scope.kv.place().as_bytes(), &[0], scope.name().as_bytes(), &[0]].concat();
+        let place = [scope.kv.sealed_as().as_bytes(), &[0], scope.name().as_bytes(), &[0]].concat();
         Ok(Encrypted { key, bucket: scope.id, place: place.into() })
     }
 
@@ -103,12 +95,7 @@ impl Encrypted {
 
     /// The row as the file keeps it.
     pub(crate) fn seal(&self, path: &[u8], raw: &Raw) -> Result<Raw> {
-        let value = match raw {
-            Raw::None => vec![NOTHING],
-            Raw::Int(int) => [&[INTEGER][..], &int.to_be_bytes()].concat(),
-            Raw::Bytes(bytes) => [&[BYTES][..], bytes].concat(),
-        };
-        self.key.seal(&self.at(path), &value).map(Raw::Bytes)
+        self.key.seal(&self.at(path), &raw.packed()).map(Raw::Bytes)
     }
 
     /// The row a caller wrote, from what the file keeps of it.
@@ -117,15 +104,7 @@ impl Encrypted {
             return Err(Error::corrupt("its value is not one the store encrypted"));
         };
         let value = self.key.open(&self.at(path), sealed)?;
-        match value.split_first() {
-            Some((&NOTHING, [])) => Ok(Raw::None),
-            Some((&INTEGER, int)) => match <[u8; 8]>::try_from(int) {
-                Ok(int) => Ok(Raw::Int(i64::from_be_bytes(int))),
-                Err(_) => Err(Error::corrupt("its encrypted value is an integer of another size")),
-            },
-            Some((&BYTES, bytes)) => Ok(Raw::Bytes(bytes.to_vec())),
-            _ => Err(Error::corrupt("its encrypted value is of no kind a row is")),
-        }
+        Raw::unpacked(&value).map_err(|mismatch| Error::corrupt(format!("its encrypted value {mismatch}")))
     }
 
     /// The place of the row at `path`, which its seal is bound to.

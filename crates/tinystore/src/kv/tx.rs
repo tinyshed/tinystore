@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::bucket::{Bucket, Core, Entry, Page, clear_work};
+use super::bucket::{Bucket, Core, Entry, clear_work};
 use super::cells::{Cell, CellPage};
 use super::counters::Counters;
 use super::engine::Revision;
@@ -15,7 +15,7 @@ use super::scope::Scope;
 use super::value::Value;
 use crate::sqlite::Tx as SqlTx;
 use crate::transaction::sealed::Sealed;
-use crate::{Result, Transaction, TxHandle};
+use crate::{Page, Result, Transaction, TxHandle};
 
 /// Runs one call of a handle of `scope` on `key` in a savepoint of the
 /// transaction, once the handle is kept in the transaction's file.
@@ -120,7 +120,7 @@ impl<'a, V: Value> TxBucket<'a, V> {
     }
 
     /// One page of the branch's own keys, as `Bucket::list` reads it.
-    pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>> {
+    pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<Entry<V>>> {
         self.bucket.page_of(page_in(self.tx, self.bucket, limit, after)?)
     }
 }

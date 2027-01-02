@@ -45,7 +45,7 @@ fn get(asked: Asked) -> Done {
     let [bucket, key] = &rest[..] else {
         return Err(wrong("get takes a bucket and a key: get sessions 42"));
     };
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let reading = Reading { bucket, database: asked.value("--database"), key: Some(key), branch: None };
     show_one(&store, &reading, asked.has("--json"))
 }
@@ -55,7 +55,7 @@ fn list(asked: Asked) -> Done {
     let (Some(bucket), branch, None) = (rest.first(), rest.get(1), rest.get(2)) else {
         return Err(wrong("list takes a bucket and a branch at most: list sessions 42"));
     };
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let reading =
         Reading { bucket, database: asked.value("--database"), key: None, branch: branch.map(String::as_str) };
     show_all(&store, &reading, asked.has("--json"))
@@ -137,7 +137,7 @@ fn stdin_value() -> Result<String, Refused> {
 }
 
 fn show_one(store: &Store, reading: &Reading, json: bool) -> Done {
-    let found = entries(store, reading, 1).map_err(failed)?;
+    let found = entries(store, reading, 1).map_err(Refused::from)?;
     let Some(entry) = found.first() else {
         let (bucket, key) = (reading.bucket, reading.key.unwrap_or_default());
         return Err(failed(format!("kv bucket {bucket}: no key {key}")));
@@ -147,7 +147,7 @@ fn show_one(store: &Store, reading: &Reading, json: bool) -> Done {
 
 fn show_all(store: &Store, reading: &Reading, json: bool) -> Done {
     let (bucket, branch) = (reading.bucket, reading.branch);
-    let found = entries(store, reading, MOST + 1).map_err(failed)?;
+    let found = entries(store, reading, MOST + 1).map_err(Refused::from)?;
     if found.is_empty() {
         let under = branch.map_or_else(String::new, |branch| format!(" under {branch}"));
         return outln!("kv bucket {bucket} holds no key{under}");

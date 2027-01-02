@@ -94,9 +94,13 @@ In Rust a transaction holds `kv.db`'s writer while it reads and decides. Over
 the pipe or the network, a transaction never holds the writer while your
 program awaits: its reads go at once, its writes are sent together when the
 function returns, with a check that nothing it read has changed. If something
-did, the function runs again, five times at most before `conflict`. So keep
-the function free of side effects outside the store: it may run more than
-once.
+did, the function waits a moment and runs again, so 50 buyers of the same item
+at the same moment all get through (contract KV-33). So keep the function free
+of side effects outside the store: it may run more than once.
+
+The transaction fails with a conflict error only when something it read
+changed every time for 30 seconds, and at least 8 times. A caller's cancel or
+deadline ends it sooner.
 
 The values a transaction's `take`s hand back come in one answer, at most
 64 MiB from every SDK, or 2 MiB from a server of 0.13 or older. When they

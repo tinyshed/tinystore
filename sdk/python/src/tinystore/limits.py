@@ -15,19 +15,31 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ._connection import check_name
-from ._time import date_of, ms
+from ._time import Calendar, Duration, date_of, ms, unix_ms
 from ._wire.protocol import KvAllowance, KvQuotaOpen, KvRateLimitOpen
 from .errors import InvalidError
-from .kv import Parts, below, call_on
+from .kv import Branch, call_on
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from ._connection import Idempotence
     from ._wire.codec import Key
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarWindow:
+    """A quota's window of a local day, week from Monday or month, reset for every key as it ends.
+
+    ``daily=tinystore.CalendarWindow(1000, calendar="day", time_zone="Europe/Moscow")``;
+    a rate, ``daily="1000/1d"``, counts from each key's first use instead.
+    """
+
+    limit: int
+    calendar: Calendar
+    time_zone: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,10 +47,11 @@ class WindowUse:
     """One window of a quota as a key stands in it."""
 
     used: int
+    """what was counted, more than limit after a charge past it"""
     limit: int
     left: int
     resets_at: datetime | None
-    """when the window resets; None for one not started"""
+    """when the window resets; None for a span not started, which begins at a key's first use"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +88,19 @@ def rate_limit_open(name: str, rate: str, burst: int | None) -> bytes:
     return KvRateLimitOpen.encode(name=name, rate=count, per=per, burst=burst)
 
 
-def quota_open(name: str, windows: dict[str, str]) -> bytes:
+def quota_open(name: str, windows: dict[str, str | CalendarWindow]) -> bytes:
     """A quota's open: its windows by name, in the order they were given."""
     check_name(name, "quota")
     named: list[dict[str, Any]] = []
-    for window, rate in windows.items():
-        count, per = rate_of(rate)
+    for window, lasts in windows.items():
+        if isinstance(lasts, CalendarWindow):
+            limit = lasts.limit
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise InvalidError(f"kv quota {name}: window {window}: a limit of {limit!r}")
+            calendar = {"calendar": lasts.calendar, "time_zone": lasts.time_zone}
+            named.append({"name": window, "limit": limit, **calendar})
+            continue
+        count, per = rate_of(lasts)
         named.append({"name": window, "limit": count, "per": per})
     return KvQuotaOpen.encode(name=name, windows=named)
 
@@ -104,59 +124,61 @@ def _allowance_of(body: bytes) -> Allowance:
     )
 
 
-class RateLimit:
-    """A rate of requests a key: open it with ``store.rate_limit(name, rate=...)``."""
-
-    def __init__(self, parts: Parts) -> None:
-        self.name = parts.name
-        self._parts = parts
-
-    def under(self, *owners: Key) -> RateLimit:
-        """The rate limit of a branch, each key apart from the same key elsewhere."""
-        return RateLimit(below(self._parts, owners))
+class KeyLimit(Branch):
+    """What a rate limit and a quota are both asked: whether a use of a key passes."""
 
     async def allow(self, key: Key, n: int = 1) -> Allowance:
-        """Asks for n requests of key, one unless given: all pass or none; more than the burst is InvalidError."""
-        return _allowance_of(await self._call("kv.allow", key, n, "write"))
+        """Asks for n uses of key, one unless given: all pass or none.
 
-    async def peek(self, key: Key) -> Allowance:
-        """The answer one request would get, using nothing."""
-        return _allowance_of(await self._call("kv.peek", key, None, "read"))
-
-    async def reset(self, key: Key) -> None:
-        """Forgets key, so that its next request starts afresh."""
-        await self._call("kv.reset", key, None, "write")
-
-    async def _call(self, method: str, key: Key, n: int | None, idempotence: Idempotence) -> bytes:
-        return await call_on(self._parts, method, {"key": key, "n": None if n == 1 else n}, idempotence)
-
-
-class Quota:
-    """Uses by key in named windows: open it with ``store.quota(name, daily="100/1d")``."""
-
-    def __init__(self, parts: Parts) -> None:
-        self.name = parts.name
-        self._parts = parts
-
-    def under(self, *owners: Key) -> Quota:
-        return Quota(below(self._parts, owners))
-
-    async def allow(self, key: Key, n: int = 1) -> Allowance:
-        """Uses n of key's every window, one unless given, or none when one has no room.
-
-        More than a window's limit is InvalidError.
+        A quota counts them in every window of key, or in none when one has no
+        room. More than a rate limit's burst, or a window's limit, is
+        InvalidError.
         """
         return _allowance_of(await self._call("kv.allow", key, n, "write"))
 
     async def peek(self, key: Key) -> Allowance:
+        """The answer one use would get, using nothing."""
         return _allowance_of(await self._call("kv.peek", key, None, "read"))
 
     async def reset(self, key: Key) -> None:
+        """Forgets key, a rate limit's pause of it too, so that its next use starts afresh."""
         await self._call("kv.reset", key, None, "write")
-
-    async def refund(self, key: Key, n: int = 1) -> None:
-        """Gives n uses back to every window of key, one unless given."""
-        await self._call("kv.refund", key, n, "write")
 
     async def _call(self, method: str, key: Key, n: int | None, idempotence: Idempotence) -> bytes:
         return await call_on(self._parts, method, {"key": key, "n": None if n == 1 else n}, idempotence)
+
+
+class RateLimit(KeyLimit):
+    """A rate of requests a key: open it with ``store.rate_limit(name, rate=...)``."""
+
+    async def pause(self, key: Key, *, until: Duration | datetime) -> None:
+        """Lets no request of key through before until, a datetime or a span from now, whoever asks.
+
+        It is what a service that answered 429 asked for:
+        ``await api.pause("account-1", until=retry_at)``. A shorter pause than the
+        key's changes nothing, and reset ends it. It is on disk when this returns.
+        """
+        if isinstance(until, datetime):
+            # a pause ends no earlier than asked, and the wire carries whole milliseconds
+            ends = {"expires_at": unix_ms(until + timedelta(microseconds=999), "a pause's end")}
+        else:
+            ends = {"ttl": ms(until, "a pause")}
+        await call_on(self._parts, "kv.pause", {"key": key, **ends}, "write")
+
+
+class Quota(KeyLimit):
+    """Uses by key in named windows: open it with ``store.quota(name, daily="100/1d")``."""
+
+    async def charge(self, key: Key, n: int) -> Allowance:
+        """Counts n uses in key's every window, past their limits too: a cost known once the work is done.
+
+        The answer is how key stands after it, its ``ok`` whether one use more would pass.
+        """
+        return _allowance_of(await self._call("kv.charge", key, n, "write"))
+
+    async def refund(self, key: Key, n: int = 1) -> None:
+        """Gives n uses back to every window of key as it is now, one unless given.
+
+        A use counted before a window reset is taken from the new window's.
+        """
+        await self._call("kv.refund", key, n, "write")

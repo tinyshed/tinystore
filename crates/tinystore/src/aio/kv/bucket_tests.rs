@@ -6,6 +6,7 @@ use futures_core::Stream;
 
 use super::*;
 use crate::kv::fixture::{Fixture, MINUTE, SECOND, Session, eventually, fixture, session};
+use crate::race::{LEAST_TRIES, give_up_early};
 use crate::{CancellationToken, Clock, ErrorKind};
 
 /// The aio store of a fixture's store: the same store.
@@ -69,7 +70,7 @@ async fn each_call_answers_as_its_blocking_twin_on_the_same_bucket() {
     assert_eq!(user.list(1, None).await.unwrap(), blocking.under(42).list(1, None).unwrap());
     assert_eq!(user.list(10, Some("laptop")).await.unwrap(), blocking.under(42).list(10, Some("laptop")).unwrap());
     user.clear().await.unwrap();
-    assert!(blocking.under(42).list(10, None).unwrap().entries.is_empty(), "cleared at once");
+    assert!(blocking.under(42).list(10, None).unwrap().items.is_empty(), "cleared at once");
 
     let seen = store.bucket::<()>("stripe-events").open().unwrap();
     assert!(seen.add("evt_1").await.unwrap());
@@ -286,7 +287,7 @@ fn writes_joined_in_one_task_share_commits() {
     }
     let commits = f.commits() - before;
     assert!(commits < 20, "20 writes took {commits} commits");
-    assert_eq!(sessions.blocking().list(100, None).unwrap().entries.len(), 20);
+    assert_eq!(sessions.blocking().list(100, None).unwrap().items.len(), 20);
     f.store.close().unwrap();
 }
 
@@ -440,20 +441,38 @@ async fn awaited_updates_racing_on_a_key_keep_both_changes() {
 
 // contract: KV-14
 #[tokio::test]
+async fn two_hundred_awaited_updates_of_one_key_at_once_all_count() {
+    let f = fixture();
+    let sold = awaited(&f).bucket::<i64>("sold").open().unwrap();
+    let mut buyers = tokio::task::JoinSet::new();
+    for _ in 0..200 {
+        buyers.spawn(sold.update("pen", |count| Some(count.unwrap_or(0) + 1)));
+    }
+    while let Some(bought) = buyers.join_next().await {
+        bought.unwrap().unwrap();
+    }
+    assert_eq!(sold.get("pen").await.unwrap(), Some(200));
+    f.store.close().unwrap();
+}
+
+// contract: KV-14
+#[tokio::test]
 async fn an_awaited_update_raced_each_try_gives_up_as_its_blocking_twin_does() {
     let f = fixture();
     let store = awaited(&f);
     let visits = store.bucket::<i64>("visits").open().unwrap();
     let (other, runs) = (visits.blocking().clone(), Arc::new(AtomicI64::new(0)));
     let counted = Arc::clone(&runs);
+    give_up_early();
     let raced = visits.update("ann", move |count| {
         let run = counted.fetch_add(1, Ordering::Relaxed) + 1;
         other.set("ann", &-run).unwrap();
         Some(count.unwrap_or(0) + 1)
     });
-    let gave_up = r#"kv bucket visits: key "ann": other writes came first each time it was tried: conflict"#;
+    let gave_up =
+        r#"kv bucket visits: key "ann": other writes came first each time it was tried, for 30 seconds: conflict"#;
     assert_eq!(said(raced.await), (ErrorKind::Conflict, gave_up.to_owned()));
-    assert_eq!(runs.load(Ordering::Relaxed), UPDATE_ATTEMPTS as i64);
+    assert_eq!(runs.load(Ordering::Relaxed), i64::from(LEAST_TRIES));
     assert_eq!(visits.update("bob", |count| Some(count.unwrap_or(0) + 1)).await.unwrap(), Some(1), "created");
     f.store.close().unwrap();
 }

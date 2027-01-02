@@ -5,7 +5,7 @@ use std::time::SystemTime;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Allowance {
     pub ok: bool,
-    /// How many more would pass now.
+    /// How many more would pass now; 0 for one used past its limit.
     pub left: u64,
     /// When the request would pass; `None` when it did.
     pub retry_at: Option<SystemTime>,
@@ -21,7 +21,7 @@ pub struct Window {
     pub limit: u64,
     pub left: u64,
     /// When the window ends, and the next use starts another; `None` for a
-    /// window not started.
+    /// span not started. A calendar's window always has its end.
     pub resets_at: Option<SystemTime>,
 }
 

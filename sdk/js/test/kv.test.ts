@@ -14,6 +14,7 @@ import {
 	type Rate,
 	type Store,
 } from '../src/index.ts'
+import { patience } from '../src/race.ts'
 import { caught, removed, ways } from './ways.ts'
 
 interface Session {
@@ -139,10 +140,13 @@ for (const way of ways) {
 					await visits.set(key, -++runs)
 					return found
 				}
+				const before = patience.ms
+				patience.ms = 0
 				const err = await caught(visits.update('ann', count => (count ?? 0) + 1))
+				patience.ms = before
 				expect(err).toBeInstanceOf(ConflictError)
 				expect((err as Error).message).toBe(
-					'kv bucket visits: key "ann": other writes came first each time it was tried',
+					'kv bucket visits: key "ann": other writes came first each time it was tried, for 30 seconds',
 				)
 				expect(runs).toBe(8)
 				expect(await visits.get('ann')).toBe(-8)
@@ -186,12 +190,10 @@ for (const way of ways) {
 					await pages.set(`k${String(i).padStart(2, '0')}`, i)
 				}
 				const first = await pages.list({ limit: 10 })
-				expect(first.entries.map(e => e.key)).toEqual(
-					Array.from({ length: 10 }, (_, i) => `k0${i}`),
-				)
+				expect(first.items.map(e => e.key)).toEqual(Array.from({ length: 10 }, (_, i) => `k0${i}`))
 				expect(first.next).toBe('k09')
 				const second = await pages.list({ limit: 10, after: first.next })
-				expect(second.entries[0]?.key).toBe('k10')
+				expect(second.items[0]?.key).toBe('k10')
 				const all = []
 				for await (const e of pages.all({ limit: 7 })) {
 					all.push(e.value)
@@ -339,6 +341,61 @@ for (const way of ways) {
 				await ai.reset('user-1')
 				expect((await ai.peek('user-1')).windows.daily.used).toBe(0)
 			})
+
+			// contract: KV-22
+			test('a paused key passes nothing until its pause ends, which only grows and a reset ends', async () => {
+				const api = store.rateLimit('remote', { rate: '20/s', burst: 20 })
+				const until = new Date(Date.now() + 3_600_000)
+				await api.pause('account-1', { until })
+				await api.pause('account-1', { until: '1m' })
+				expect(await api.allow('account-1')).toEqual({
+					ok: false,
+					left: 0,
+					retryAt: until,
+					windows: {},
+				})
+				expect((await api.peek('account-1')).retryAt).toEqual(until)
+				expect((await api.allow('account-2')).ok).toBe(true)
+				await api.under('eu').pause('account-2', { until: '1h' })
+				const span = await api.under('eu').peek('account-2')
+				expect(span.retryAt?.getTime()).toBeGreaterThan(Date.now() + 3_500_000)
+				await api.reset('account-1')
+				expect((await api.allow('account-1')).left).toBe(19)
+				expect(
+					await caught(api.pause('account-1', { until: new Date(Number.NaN) })),
+				).toBeInstanceOf(InvalidError)
+				const bare = Date.now() + 60_000
+				expect(
+					await caught(api.pause('account-1', { until: bare as unknown as Date })),
+				).toBeInstanceOf(InvalidError)
+			})
+
+			// contract: KV-23, KV-24
+			test('a charge counts past the limit of a window that resets at a local midnight', async () => {
+				const tokens = store.quota('tokens', {
+					daily: { limit: 1000, calendar: 'day', timeZone: 'Europe/Moscow' },
+					ever: '20000/365d',
+				})
+				expect((await tokens.charge('team-1', 900)).ok).toBe(true)
+				const over = await tokens.charge('team-1', 250)
+				expect(over).toMatchObject({ ok: false, left: 0 })
+				expect(over.windows.daily).toMatchObject({ used: 1150, limit: 1000, left: 0 })
+				expect(over.windows.ever).toMatchObject({ used: 1150, left: 18_850 })
+				const midnight = over.windows.daily.resetsAt?.getTime() ?? 0
+				expect((midnight + 3 * 3_600_000) % 86_400_000).toBe(0) // Moscow is three hours ahead of UTC all year
+				expect(over.retryAt?.getTime()).toBe(midnight)
+				expect(await tokens.allow('team-1')).toEqual(over)
+				expect(await tokens.charge('team-1', 0)).toEqual(over)
+			})
+
+			test('a calendar no one has is refused, its unit before its call', async () => {
+				const opened = (limit: number, timeZone: string) =>
+					store.quota('bad', { daily: { limit, calendar: 'day', timeZone } })
+				expect(await caught(opened(1, 'Mars/Olympus').peek('k'))).toBeInstanceOf(InvalidError)
+				expect(() => opened(0, 'UTC')).toThrow(InvalidError)
+				// @ts-expect-error: a year is no span of a calendar
+				store.quota('bad', { daily: { limit: 1, calendar: 'year', timeZone: 'UTC' } })
+			})
 		})
 
 		describe('once', () => {
@@ -362,7 +419,7 @@ for (const way of ways) {
 				const guessed = { keep: '1h', secret: true } as never
 				expect(() => store.once<string>('grade-books', guessed)).toThrow(InvalidError)
 				expect(() => store.once<string>('grade-books', guessed)).toThrow(
-					'kv once grade-books: no field `secret`',
+					'kv once grade-books: no option `secret`',
 				)
 				const plural = { keeps: '1h' } as never
 				expect(() => store.once<string>('grade-books', plural)).toThrow('did you mean `keep`?')

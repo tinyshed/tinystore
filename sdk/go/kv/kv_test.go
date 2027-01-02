@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"tinyshed.org/tinystore"
+	"tinyshed.org/tinystore/internal/core"
 	"tinyshed.org/tinystore/internal/ways"
 	"tinyshed.org/tinystore/kv"
 )
@@ -163,6 +164,9 @@ func TestAnUpdateWhoseChangeReturnsFalseWritesNothing(t *testing.T) {
 
 // contract: KV-14
 func TestAnUpdateAnotherWriteComesBeforeEachTryGivesUpWithAConflict(t *testing.T) {
+	patience := core.RacePatience
+	core.RacePatience = 0
+	defer func() { core.RacePatience = patience }()
 	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
 		ctx := context.Background()
 		visits := ways.Must(kv.OpenBucket[int64](store, "visits"))
@@ -173,7 +177,7 @@ func TestAnUpdateAnotherWriteComesBeforeEachTryGivesUpWithAConflict(t *testing.T
 			return count + 1, true
 		})
 		is(t, err, tinystore.ErrConflict)
-		if want := `kv bucket visits: key "ann": other writes came first each time it was tried`; err.Error() != want {
+		if want := `kv bucket visits: key "ann": other writes came first each time it was tried, for 30 seconds`; err.Error() != want {
 			t.Fatalf("got %q", err)
 		}
 		if got, _ := ways.Must2(visits.Get(ctx, "ann")); runs != 8 || got != -8 {
@@ -293,11 +297,6 @@ func TestCountIsHowManyKeysAllWalksTheBranchItsOwnAnExpiredKeyNotCounted(t *test
 		if n := ways.Must(uploads.Under("u1").Count(ctx)); n != 0 {
 			t.Fatalf("a cleared branch counts %d", n)
 		}
-		err := store.Tx(ctx, func(tx *tinystore.Tx) error {
-			_, err := uploads.In(tx).Count(ctx)
-			return err
-		})
-		is(t, err, tinystore.ErrInvalid)
 	})
 }
 
@@ -309,12 +308,12 @@ func TestListReadsAPageInTheOrderOfTheKeysAndAllWalksEveryPage(t *testing.T) {
 			check(t, pages.Set(ctx, keyOf(i), int64(i)))
 		}
 		first := ways.Must(pages.List(ctx, kv.Limit(10)))
-		if len(first.Entries) != 10 || first.Entries[0].Key != "k00" || first.Next != "k09" {
-			t.Fatalf("first page %v next %q", first.Entries, first.Next)
+		if len(first.Items) != 10 || first.Items[0].Key != "k00" || first.Next != "k09" {
+			t.Fatalf("first page %v next %q", first.Items, first.Next)
 		}
 		second := ways.Must(pages.List(ctx, kv.Limit(10), kv.After(first.Next)))
-		if second.Entries[0].Key != "k10" {
-			t.Fatalf("second page starts at %q", second.Entries[0].Key)
+		if second.Items[0].Key != "k10" {
+			t.Fatalf("second page starts at %q", second.Items[0].Key)
 		}
 		var walked []int64
 		for entry, err := range pages.All(ctx, kv.Limit(7)) {
@@ -476,6 +475,61 @@ func TestAQuotaCountsInEveryWindowOrInNoneAndGivesUsesBack(t *testing.T) {
 		if ways.Must(ai.Peek(ctx, "user-1")).Windows["daily"].Used != 0 {
 			t.Fatal("a reset forgets the uses")
 		}
+	})
+}
+
+// contract: KV-22
+func TestAPausedKeyPassesNothingUntilItsPauseEndsWhichOnlyGrowsAndAResetEnds(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		api := ways.Must(kv.OpenRateLimit(store, "remote", kv.Rate(20, time.Second), kv.Burst(20)))
+		until := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+		check(t, api.Pause(ctx, "account-1", until.Add(-time.Microsecond)))
+		check(t, api.Pause(ctx, "account-1", until.Add(-time.Minute)))
+		answer := ways.Must(api.Allow(ctx, "account-1"))
+		if answer.OK || answer.Left != 0 || !answer.RetryAt.Equal(until) {
+			t.Fatalf("paused %+v, until %s", answer, until)
+		}
+		if peeked := ways.Must(api.Peek(ctx, "account-1")); peeked.OK || !peeked.RetryAt.Equal(until) {
+			t.Fatalf("peeked %+v", peeked)
+		}
+		if !ways.Must(api.Under("eu").Allow(ctx, "account-1")).OK {
+			t.Fatal("another branch is not paused")
+		}
+		check(t, api.Reset(ctx, "account-1"))
+		if ways.Must(api.Allow(ctx, "account-1")).Left != 19 {
+			t.Fatal("a reset ends the pause")
+		}
+	})
+}
+
+// contract: KV-23, KV-24
+func TestAChargeCountsPastTheLimitOfAWindowThatResetsAtALocalMidnight(t *testing.T) {
+	ways.Each(t, func(t *testing.T, store *tinystore.Store) {
+		ctx := context.Background()
+		tokens := ways.Must(kv.OpenQuota(store, "tokens",
+			kv.WindowCalendar("daily", 1000, tinystore.Day, "Europe/Moscow"), kv.Window("ever", 20000, 365*24*time.Hour)))
+		if !ways.Must(tokens.Charge(ctx, "team-1", 900)).OK {
+			t.Fatal("a charge within the limits leaves room")
+		}
+		over := ways.Must(tokens.Charge(ctx, "team-1", 250))
+		daily, ever := over.Windows["daily"], over.Windows["ever"]
+		if over.OK || daily.Used != 1150 || daily.Left != 0 || ever.Used != 1150 || ever.Left != 18850 {
+			t.Fatalf("over %+v", over)
+		}
+		// Moscow is three hours ahead of UTC all year
+		if at := daily.ResetsAt.UTC(); at.Hour() != 21 || at.Minute() != 0 || !over.RetryAt.Equal(at) {
+			t.Fatalf("resets at %s, retry at %s", at, over.RetryAt)
+		}
+		if ways.Must(tokens.Allow(ctx, "team-1")).OK {
+			t.Fatal("the next use waits for the window")
+		}
+		if again := ways.Must(tokens.Charge(ctx, "team-1", 0)); again.OK || again.Windows["daily"].Used != 1150 {
+			t.Fatalf("a charge of nothing counts nothing: %+v", again)
+		}
+		bad := ways.Must(kv.OpenQuota(store, "bad", kv.WindowCalendar("daily", 1, tinystore.Day, "Mars/Olympus")))
+		_, err := bad.Peek(ctx, "k")
+		is(t, err, tinystore.ErrInvalid)
 	})
 }
 

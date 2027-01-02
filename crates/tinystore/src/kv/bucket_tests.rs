@@ -8,6 +8,7 @@ use crate::kv::engine::Kv;
 use crate::kv::fixture::{Fixture, MINUTE, SECOND, Session, fixture, session};
 use crate::kv::path::Branch;
 use crate::kv::{self, Bytes};
+use crate::race::{LEAST_TRIES, give_up_early};
 
 // contract: KV-01
 #[test]
@@ -209,6 +210,73 @@ fn updates_racing_on_a_key_keep_both_changes() {
     assert_eq!(states.get("41207").unwrap(), Some(both));
 }
 
+/// One more than the count there, a key not there counting nothing.
+fn one_more(count: Option<i64>) -> Option<i64> {
+    Some(count.unwrap_or(0) + 1)
+}
+
+// contract: KV-14
+#[test]
+fn two_hundred_updates_of_one_key_at_once_all_count_and_one_that_panics_stops_no_other() {
+    let f = fixture();
+    let sold = f.store.bucket::<i64>("sold").open().unwrap();
+    let start = Barrier::new(201);
+    thread::scope(|scope| {
+        let buyers: Vec<_> = (0..200)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    sold.update("pen", one_more)
+                })
+            })
+            .collect();
+        let broken = scope.spawn(|| {
+            start.wait();
+            sold.update("pen", |_| panic!("a change of the program's own"))
+        });
+        for buyer in buyers {
+            buyer.join().unwrap().unwrap();
+        }
+        assert!(broken.join().is_err());
+    });
+    assert_eq!(sold.get("pen").unwrap(), Some(200));
+}
+
+// contract: KV-14
+#[test]
+fn an_update_inside_anothers_change_of_the_same_key_waits_for_no_turn_and_both_count() {
+    let f = fixture();
+    let sold = f.store.bucket::<i64>("sold").open().unwrap();
+    let mut runs = 0;
+    let outer = sold.update("pen", |count| {
+        runs += 1;
+        if runs == 1 {
+            assert_eq!(sold.update("pen", one_more).unwrap(), Some(1), "the one inside is written first");
+        }
+        one_more(count)
+    });
+    assert_eq!((outer.unwrap(), runs), (Some(2), 2), "the one outside ran again on it");
+}
+
+// contract: KV-14
+#[test]
+fn a_cancel_ends_an_update_that_other_writes_keep_coming_before() {
+    let f = fixture();
+    let sold = f.store.bucket::<i64>("sold").open().unwrap();
+    let (token, mut runs) = (crate::CancellationToken::new(), 0);
+    let given_up = token.run(|| {
+        sold.update("pen", |count| {
+            runs += 1;
+            sold.set("pen", &-runs).unwrap();
+            if runs == 3 {
+                token.cancel();
+            }
+            one_more(count)
+        })
+    });
+    assert_eq!((given_up.unwrap_err().kind(), runs), (ErrorKind::Cancelled, 3));
+}
+
 // contract: KV-14
 #[test]
 fn an_update_whose_change_returns_none_writes_nothing() {
@@ -257,6 +325,7 @@ fn an_update_another_write_comes_before_each_try_gives_up_as_a_conflict() {
     let f = fixture();
     let visits = f.store.bucket::<i64>("visits").open().unwrap();
     let (other, mut runs) = (visits.clone(), 0);
+    give_up_early();
     let error = visits
         .update("ann", |count| {
             runs += 1;
@@ -264,9 +333,10 @@ fn an_update_another_write_comes_before_each_try_gives_up_as_a_conflict() {
             Some(count.unwrap_or(0) + 1)
         })
         .unwrap_err();
-    assert_eq!(runs, UPDATE_ATTEMPTS as i64);
+    assert_eq!(runs, i64::from(LEAST_TRIES));
     assert_eq!(error.kind(), ErrorKind::Conflict);
-    let said = r#"kv bucket visits: key "ann": other writes came first each time it was tried: conflict"#;
+    let said =
+        r#"kv bucket visits: key "ann": other writes came first each time it was tried, for 30 seconds: conflict"#;
     assert_eq!(error.to_string(), said);
     assert_eq!(visits.get("ann").unwrap(), Some(-8), "the other writes stay");
 }
@@ -610,11 +680,11 @@ fn a_branch_reads_in_pages_in_the_order_of_its_keys() {
     items.under("list").under("deeper").set("x", &-1).unwrap();
 
     let first = items.under("list").list(1000, None).unwrap();
-    assert_eq!(first.entries.len(), 1000);
-    assert_eq!(first.entries[0].key, "00000");
+    assert_eq!(first.items.len(), 1000);
+    assert_eq!(first.items[0].key, "00000");
     assert_eq!(first.next.as_deref(), Some("00999"));
     let second = items.under("list").list(1000, first.next.as_deref()).unwrap();
-    assert_eq!(second.entries[0].key, "01000");
+    assert_eq!(second.items[0].key, "01000");
 
     let all: Vec<i64> = items.under("list").all().map(|entry| entry.unwrap().value).collect();
     assert_eq!(all, (0..2500).collect::<Vec<_>>(), "a branch's own keys, not those of the branches under it");
@@ -629,7 +699,7 @@ fn a_page_ends_before_the_value_that_passes_its_bytes_and_the_next_begins_with_i
         files.set(n.to_string(), &Bytes(vec![n; 1_000_000])).unwrap();
     }
     // four of a million bytes fit into 4 MiB
-    let keys = |page: &Page<Bytes>| page.entries.iter().map(|entry| entry.key.clone()).collect::<String>();
+    let keys = |page: &Page<Entry<Bytes>>| page.items.iter().map(|entry| entry.key.clone()).collect::<String>();
     let first = files.list(1000, None).unwrap();
     assert_eq!((keys(&first).as_str(), first.next.as_deref()), ("0123", Some("3")));
     let last = files.list(1000, Some("7")).unwrap();
@@ -724,7 +794,7 @@ fn an_expired_key_is_absent_to_every_call() {
     assert_eq!(codes.get("gone").unwrap(), None);
     assert_eq!(codes.entry("gone").unwrap(), None);
     assert!(!codes.has("gone").unwrap());
-    assert_eq!(codes.list(10, None).unwrap().entries, []);
+    assert_eq!(codes.list(10, None).unwrap().items, []);
     assert_eq!(codes.take("gone").unwrap(), None);
     assert!(!codes.delete("gone").unwrap());
     assert!(!codes.expire("gone", MINUTE).unwrap());

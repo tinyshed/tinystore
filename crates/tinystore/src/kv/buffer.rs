@@ -5,6 +5,8 @@
 //! changed since the last flush; a key it does not hold is as the file has it.
 //! A flush writes what changed, then lets go of what the file now holds as
 //! memory does, so that memory holds what is busy and not every key ever seen.
+//! A change that may not wait for a flush, a rate limit's pause, is written by
+//! `write_now`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -168,6 +170,23 @@ impl Buffer {
         }
         self.evict();
         Ok(written)
+    }
+
+    /// Writes the counter at `path` now, if it changed since the last flush: a
+    /// change that must be on disk as its call returns. No flush runs
+    /// meanwhile, so one that took the counter before has written it, and none
+    /// writes an older value over it.
+    pub(crate) fn write_now(&self, kv: &Kv, path: &[u8]) -> Result<()> {
+        let _flushing = lock(&self.flushing);
+        let changed = self.lock().counters.get_mut(path).filter(|counter| counter.dirty).map(|counter| {
+            counter.dirty = false;
+            *counter
+        });
+        let Some(counter) = changed else {
+            return Ok(());
+        };
+        let path = path.to_vec();
+        self.write(kv, vec![(path.clone(), counter)]).inspect_err(|_| self.give_back(&[path]))
     }
 
     /// Runs a clear of the branch under `prefix` with no flush beside it, and

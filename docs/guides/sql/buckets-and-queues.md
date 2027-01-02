@@ -78,16 +78,22 @@ db.tx(|tx| -> tinystore::Result<()> {
 | Handle                   | Inside `tx.with(…)`                                                             | Outside, as usual      |
 |--------------------------|---------------------------------------------------------------------------------|------------------------|
 | a bucket of the database | `get`, `set`, `delete` and the rest of a bucket's calls                         | every call             |
+| once of the database     | `run`, `get`, `delete`                                                          | every call             |
 | a queue of the database  | `add`, `set`, `update`, `cancel`, `get`                                         | `work`, `watch`, pages |
 | a channel                | `publish`, handed over at the commit                                            | subscriptions          |
 | files of the database    | `put`, `create`, `delete`, `copy`, `rename`, `head`, `list`, `clear`, `reserve` | reads, uploads         |
 | a slot of its files      | `commit`, `cancel`                                                              | `put`, `upload`        |
 | events of the database   | `append`, written to the stream at the commit                                   | every call             |
+| a [mirror](mirror.md)    | `replace`, `upsert`, `diff`                                                     | every call, and runs   |
 
 What the transaction writes through them commits with the rows, or not at
 all, and what it reads sees what the transaction wrote. A worker never sees a
 job before its commit (contract JOB-02), and a subscriber never receives a
 message of a transaction that rolled back.
+
+`db.once` keeps a request's answer in the commit of the rows it made, so that
+a request sent twice makes one row. See [Commit the answer with your
+rows](../kv/once.md#commit-the-answer-with-your-rows).
 
 A job that does not depend on a read can go in a batch instead, with the
 queue's `adding`. A batch shares its commit with other writes, and a

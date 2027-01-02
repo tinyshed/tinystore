@@ -684,12 +684,13 @@ thread_local! {
 /// a transaction, which the hold would keep while it waits, or the same key.
 fn refuse_where_a_hold_would_wait_for_itself(locks: &Arc<Locks>, place: &Place) -> Result<()> {
     if sqlite::in_a_transaction() {
-        let why = "a hold inside a transaction would keep its writer while the key is waited for: hold first";
-        return Err(Error::invalid(why).within(place));
+        let why = "a hold inside a transaction would keep its writer while the key is waited for";
+        return Err(crate::reasons::TX_SLOW_CALL.error(why).within(place));
     }
     let address = Arc::as_ptr(locks) as usize;
     if HOLDING.with(|holding| holding.borrow().iter().any(|(at, held)| *at == address && held == place)) {
-        return Err(Error::invalid("a hold of a key inside its own hold would wait for itself").within(place));
+        let why = "a hold of a key inside its own hold would wait for itself";
+        return Err(crate::reasons::LOCKS_NESTED_HOLD.error(why).within(place));
     }
     Ok(())
 }

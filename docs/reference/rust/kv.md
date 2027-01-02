@@ -185,10 +185,11 @@ Writes what `change` makes of the value under `key` without losing a
 write made meanwhile: it reads the key, calls `change` with its value,
 or `None` where there is none, and writes what `change` returns at the
 version it read, or creates the key. When another write came first it
-reads again and calls `change` again, eight tries at most, then fails
-`Conflict`; so `change` may run more than once, and must change
-nothing else. A `change` that returns `None` writes nothing. It answers
-the value written, or the one there when nothing was.
+waits a moment, reads again and calls `change` again, so `change` may
+run more than once, and must change nothing else. It fails `Conflict`
+only once other writes came first for 30 seconds. A `change` that
+returns `None` writes nothing. It answers the value written, or the one
+there when nothing was.
 
 A key that is there keeps its expiry, and one it creates takes the
 bucket's, as `set` and `create` do.
@@ -240,10 +241,10 @@ type is `Corrupt`, and stays.
 ### Bucket.list
 
 ```rust
-pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>>
+pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<Entry<V>>>
 ```
 
-One page of this branch's own keys, after `after` when it continues
+One page of this branch's own keys, in the byte order of their text, after `after` when it continues
 another; `limit` keys at most, one at least, and never more than
 `PAGE_KEYS`. A page ends early, with a `next`, before the value that
 would take it past 4 MiB of values.
@@ -404,17 +405,6 @@ pub const PAGE_KEYS: usize
 
 Keys a page holds at most.
 
-## Page
-
-```rust
-pub struct Page<V> {
-    pub entries: Vec<Entry<V>>,
-    pub next: Option<String>,
-}
-```
-
-One page of a branch's keys, in the byte order of their text.
-
 ## Version
 
 ```rust
@@ -570,6 +560,15 @@ answer older than `fresh` is answered at once, `stale`, and `work`
 makes the new one in the background, unless a build of the key is
 under way or failed within its pause.
 
+### Fresh.key
+
+```rust
+pub fn key(&self, key: impl Key) -> FreshCall<'_, V>
+```
+
+A call on `key` with what it asks beside its function, run by its last
+step: `books.key(user).input(&term).fetch(move || book(user, term))`.
+
 ### Fresh.run
 
 ```rust
@@ -660,6 +659,47 @@ pub fn open(self) -> Result<Fresh<V>>
 
 Opens the answers; a `fresh` of zero, or as long as `keep` or longer,
 is `Invalid`.
+
+## FreshCall
+
+```rust
+pub struct FreshCall<'a, V> { /* private fields */ }
+```
+
+A call of one key with what it asks beside its function, as
+`OnceCall` is one of answers opened without `fresh`.
+
+### FreshCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What the answer is made from, as `OnceCall::input`
+says: another input under a kept key is a `Conflict`.
+
+### FreshCall.run
+
+```rust
+pub fn run<E, W>(self, work: W) -> Result<V, E>
+where
+    E: From<Error> + Send + 'static,
+    W: FnOnce() -> Result<V, E> + Send + 'static,
+```
+
+`FreshCall::fetch`'s value alone.
+
+### FreshCall.fetch
+
+```rust
+pub fn fetch<E, W>(self, work: W) -> Result<Fetched<V>, E>
+where
+    E: From<Error> + Send + 'static,
+    W: FnOnce() -> Result<V, E> + Send + 'static,
+```
+
+The answer kept under the key, or `work`'s, as `Fresh::fetch` gives
+it.
 
 ## KeyCall
 
@@ -761,6 +801,15 @@ pub fn under(&self, owner: impl Key) -> Once<V>
 ```
 
 The same answers seen from the branch `owner` names under these.
+
+### Once.key
+
+```rust
+pub fn key(&self, key: impl Key) -> OnceCall<'_, V>
+```
+
+A call on `key` with what it asks beside its function, run by its last
+step: `charges.key(&request).input(&body).run(|| charge(&body))`.
 
 ### Once.fetch
 
@@ -888,6 +937,102 @@ is made in the background, as `crate::kv::Fresh` says.
 pub fn open(self) -> Result<Once<V>>
 ```
 
+## OnceCall
+
+```rust
+pub struct OnceCall<'a, V> { /* private fields */ }
+```
+
+A call of one key with what it asks beside its function:
+`charges.key(&request).input(&body).run(|| charge(&body))`.
+
+### OnceCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What the answer is made from, a request's body: a digest of its JSON is
+kept beside the answer, never the body. A call of the key with another
+input is a `Conflict` while the answer is kept, and while the first is
+still running, so that a client that sends another request under an old
+key is told so. The order of a map's keys does not matter; an answer
+kept without an input answers any.
+
+```rust
+let answers = store.once::<i64>("orders").open()?;
+let id = answers.key(key).input(&order).run(|| place(&order))?;
+```
+
+### OnceCall.run
+
+```rust
+pub fn run<E: From<Error>>(self, work: impl FnOnce() -> Result<V, E>) -> Result<V, E>
+```
+
+The answer kept under the key, or `work`'s, as `Once::run` gives it.
+
+### OnceCall.fetch
+
+```rust
+pub fn fetch<E: From<Error>>(self, work: impl FnOnce() -> Result<V, E>) -> Result<Fetched<V>, E>
+```
+
+`OnceCall::run`'s answer with how old it is.
+
+## TxOnce
+
+```rust
+pub struct TxOnce<'a, V> { /* private fields */ }
+```
+
+Once's calls inside a transaction of the file its answers are kept in.
+
+### TxOnce.run
+
+```rust
+pub fn run<E: From<Error>>(
+    &self,
+    key: impl Key,
+    work: impl FnOnce() -> Result<V, E>,
+) -> Result<V, E>
+```
+
+The answer kept under `key`, or `work`'s, which commits with what the
+transaction writes or not at all. `work` writes through the same
+transaction. Its error keeps nothing, and is the transaction's unless
+the program catches it. An answer that cannot be kept fails the run,
+since its rows would commit without it.
+
+A run of the key under way outside a transaction is a `Conflict`: it
+may need the writer this transaction holds.
+
+### TxOnce.key
+
+```rust
+pub fn key(&self, key: impl Key) -> OnceCall<'a, V>
+```
+
+A call on `key` with what it asks beside its function:
+`tx.with(&answers).key(&request).input(&body).run(|| …)`.
+
+### TxOnce.get
+
+```rust
+pub fn get(&self, key: impl Key) -> Result<Option<V>>
+```
+
+The answer kept under `key`, as the transaction sees it.
+
+### TxOnce.delete
+
+```rust
+pub fn delete(&self, key: impl Key) -> Result<bool>
+```
+
+Forgets the answer kept under `key`, once the transaction commits; says
+whether there was one.
+
 ## Key
 
 ```rust
@@ -920,6 +1065,9 @@ window("session", 100, 5 h): first use 13:42 → resets at 18:42;
                              a use at 19:07 starts the next, which resets at 00:07
 ```
 
+A window of a calendar is the local day, week or month itself, and resets
+for every key as it ends.
+
 An `allow` counts in every window or in none, in one durable write: two
 quotas asked one after the other would leave the first counted when the
 second refused.
@@ -951,6 +1099,28 @@ pub fn allow_n(&self, key: impl Key, n: u64) -> Result<Allowance>
 Uses `n` of each of `key`'s windows at once, or none when one has no
 room for `n`. More than a window's limit never passes, and is `Invalid`.
 
+### Quota.charge
+
+```rust
+pub fn charge(&self, key: impl Key, n: u64) -> Result<Allowance>
+```
+
+Counts `n` uses in each of `key`'s windows, past their limits too: a
+cost known once the work is done, and spent whatever was left. The
+answer is how the key stands after it, its `ok` whether one use more
+would pass: past a limit the next `allow` is refused until that window
+resets. `n` may be 0, which counts nothing.
+
+```rust
+use tinystore::Calendar;
+
+let tokens = store.quota("tokens").calendar("daily", 1000, Calendar::Day, "Europe/Moscow").open()?;
+if tokens.peek("team-1")?.ok {
+    let used = call_the_model();
+    tokens.charge("team-1", used)?;
+}
+```
+
 ### Quota.peek
 
 ```rust
@@ -966,7 +1136,10 @@ pass now.
 pub fn refund(&self, key: impl Key) -> Result<()>
 ```
 
-Gives one use back to each of `key`'s windows that has not reset since.
+Gives one use back to each of `key`'s windows as they are now. A refund
+does not know which use it gives back: one counted before a window
+reset and refunded after it is taken from the uses of the new window,
+where there are any.
 
 ### Quota.refund_n
 
@@ -1002,6 +1175,19 @@ Lets a key use up to `limit` every `span` from its first use. A name is
 a lowercase letter, then up to 31 of them, digits and '_'; a quota has
 one to eight windows.
 
+### QuotaBuilder.calendar
+
+```rust
+pub fn calendar(self, name: &str, limit: u64, unit: Calendar, zone: &str) -> Self
+```
+
+Lets a key use up to `limit` every local day, week or month in `zone`,
+an IANA name: every key's window resets at the same local midnight,
+`.calendar("daily", 1000, Calendar::Day, "Europe/Moscow")`. A day is 23
+or 25 hours on the days the clock moves, and a week begins on Monday.
+It is named and counted among the quota's windows as
+`window`'s are.
+
 ### QuotaBuilder.open
 
 ```rust
@@ -1027,6 +1213,18 @@ rate(3, 3 s), burst 3: three pass at once, and the fourth may pass 1 s later
 The times live in memory and reach kv.db every second and at close: a
 crash forgets at most the last second, which lets at most one burst more
 through. A key whose time has come is as one never seen.
+
+A service that answers `429` says when to come back, and `pause` tells
+every caller that shares the key:
+
+```rust
+let api = store.rate_limit("remote").rate(20, Duration::from_secs(1)).open()?;
+if api.allow("account-1")?.ok {
+    // the service answered 429, retry-after: 60
+    api.pause("account-1", Duration::from_secs(60))?;
+}
+assert!(!api.allow("account-1")?.ok); // until then, whoever asks
+```
 
 ### RateLimit.under
 
@@ -1062,13 +1260,28 @@ pub fn peek(&self, key: impl Key) -> Result<Allowance>
 
 Whether one request of `key` would pass now, using nothing.
 
+### RateLimit.pause
+
+```rust
+pub fn pause(&self, key: impl Key, until: impl Into<When>) -> Result<()>
+```
+
+Lets no request of `key` through before `until`, a time or a span from
+now, whoever asks: what a service that answered `429` asked for. As it
+ends one request passes, and the next ones at the rate.
+
+A pause only grows: a shorter one changes nothing, and `reset` ends it.
+It is on disk when this returns, where the limit's own times wait for
+the next flush. Its end is kept in whole milliseconds, rounded up.
+
 ### RateLimit.reset
 
 ```rust
 pub fn reset(&self, key: impl Key) -> Result<()>
 ```
 
-Forgets `key`'s requests, so that its next one has the whole burst.
+Forgets `key`'s requests and ends its pause, so that its next one has
+the whole burst.
 
 ## RateLimitBuilder
 
@@ -1180,7 +1393,7 @@ Removes every key of the bucket's branch and of the branches under it.
 ### TxBucket.list
 
 ```rust
-pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<V>>
+pub fn list(&self, limit: usize, after: Option<&str>) -> Result<Page<Entry<V>>>
 ```
 
 One page of the branch's own keys, as `Bucket::list` reads it.
@@ -1238,6 +1451,15 @@ Writes what kv keeps in memory, then deletes what expired and what large
 clears hid. The store runs it every minute, and writes memory every second;
 a store opened without background work leaves both to the caller.
 
+## aio::kv::Build
+
+```rust
+pub type Build = Pin<Box<dyn Future<Output = ()> + Send + 'static>>
+```
+
+A build in the background of what a caller was served an old answer of, as
+the program's runtime runs it: `tokio::spawn(build)`.
+
 ## aio::kv::All
 
 ```rust
@@ -1290,9 +1512,9 @@ pub fn update(
 
 Writes what `change` makes of the value under `key` without losing a
 write made meanwhile, as `crate::kv::Bucket::update` does: another
-write that came first has it read again and call `change` again, eight
-tries at most, so `change` must change nothing else. It answers the
-value written, or the one there when `change` returns `None`.
+write that came first has it wait a moment, on no thread, read again and
+call `change` again, so `change` must change nothing else. It answers
+the value written, or the one there when `change` returns `None`.
 
 Each read runs as `get`'s, `change` in the poll on the thread that
 polls the future, and each write is queued as `set`'s. Once polled,
@@ -1394,7 +1616,7 @@ pub fn list(
     &self,
     limit: usize,
     after: Option<&str>,
-) -> impl Future<Output = Result<Page<V>>> + Send + 'static
+) -> impl Future<Output = Result<Page<Entry<V>>>> + Send + 'static
 ```
 
 One page of this branch's own keys, after `after` when it continues
@@ -1669,15 +1891,6 @@ pub fn open(self) -> Result<Counters>
 
 Opens the counters: a plain call, made once at start.
 
-## aio::kv::Build
-
-```rust
-pub type Build = Pin<Box<dyn Future<Output = ()> + Send + 'static>>
-```
-
-A build in the background of a stale answer, as the program's runtime
-runs it: `tokio::spawn(build)`.
-
 ## aio::kv::Fresh
 
 ```rust
@@ -1718,6 +1931,15 @@ future `work` gives once none is kept, as `crate::kv::Fresh::fetch`
 gives it. A kept answer older than `fresh` is answered at once,
 `stale`, and `work`'s future, given to `spawn`, makes the new one,
 unless a build of the key is under way or failed within its pause.
+
+### aio::kv::Fresh.key
+
+```rust
+pub fn key(&self, key: impl Key) -> FreshCall<'_, V>
+```
+
+A call on `key` with what it asks beside its function, as
+`crate::kv::Fresh::key` makes one.
 
 ### aio::kv::Fresh.run
 
@@ -1830,6 +2052,52 @@ pub fn open(self) -> Result<Fresh<V>>
 Opens the answers: a plain call, made once at start. Without `spawn`
 it is `Invalid`, since a stale answer would have nowhere to be made.
 
+## aio::kv::FreshCall
+
+```rust
+pub struct FreshCall<'a, V> { /* private fields */ }
+```
+
+A call of one key with what it asks beside its function, as
+`crate::kv::FreshCall` is.
+
+### aio::kv::FreshCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What the answer is made from, as `crate::kv::OnceCall::input` says:
+another input under a kept key is a `Conflict`.
+
+### aio::kv::FreshCall.run
+
+```rust
+pub fn run<E, W, F>(self, work: W) -> impl Future<Output = Result<V, E>> + Send + use<V, E, W, F>
+where
+    E: From<Error> + Send + 'static,
+    W: FnOnce() -> F + Send + 'static,
+    F: Future<Output = Result<V, E>> + Send + 'static,
+```
+
+`FreshCall::fetch`'s value alone.
+
+### aio::kv::FreshCall.fetch
+
+```rust
+pub fn fetch<E, W, F>(
+    self,
+    work: W,
+) -> impl Future<Output = Result<Fetched<V>, E>> + Send + use<V, E, W, F>
+where
+    E: From<Error> + Send + 'static,
+    W: FnOnce() -> F + Send + 'static,
+    F: Future<Output = Result<V, E>> + Send + 'static,
+```
+
+The answer kept under the key, or the one `work`'s future makes, as
+`Fresh::fetch` gives it.
+
 ## aio::kv::Once
 
 ```rust
@@ -1897,6 +2165,16 @@ where
 
 `Once::run`'s answer with how old it is, as
 `crate::kv::Once::fetch` gives it.
+
+### aio::kv::Once.key
+
+```rust
+pub fn key(&self, key: impl Key) -> OnceCall<'_, V>
+```
+
+A call on `key` with what it asks beside its function, as
+`crate::kv::Once::key` makes one:
+`charges.key(&request).input(&body).run(|| charge(&body)).await`.
 
 ### aio::kv::Once.get
 
@@ -1993,6 +2271,52 @@ pub fn open(self) -> Result<Once<V>>
 
 Opens the answers: a plain call, made once at start.
 
+## aio::kv::OnceCall
+
+```rust
+pub struct OnceCall<'a, V> { /* private fields */ }
+```
+
+A call of one key with what it asks beside its function, as
+`crate::kv::OnceCall` is.
+
+### aio::kv::OnceCall.input
+
+```rust
+pub fn input(self, input: &impl Serialize + ?Sized) -> Self
+```
+
+What the answer is made from, as `crate::kv::OnceCall::input` says:
+another input under a kept key is a `Conflict`.
+
+### aio::kv::OnceCall.run
+
+```rust
+pub fn run<E, W, F>(self, work: W) -> impl Future<Output = Result<V, E>> + Send + use<V, E, W, F>
+where
+    E: From<Error> + Send,
+    W: FnOnce() -> F + Send,
+    F: Future<Output = Result<V, E>> + Send,
+```
+
+The answer kept under the key, or the one the future `work` gives
+makes, as `Once::run` gives it.
+
+### aio::kv::OnceCall.fetch
+
+```rust
+pub fn fetch<E, W, F>(
+    self,
+    work: W,
+) -> impl Future<Output = Result<Fetched<V>, E>> + Send + use<V, E, W, F>
+where
+    E: From<Error> + Send,
+    W: FnOnce() -> F + Send,
+    F: Future<Output = Result<V, E>> + Send,
+```
+
+`OnceCall::run`'s answer with how old it is.
+
 ## aio::kv::Quota
 
 ```rust
@@ -2024,6 +2348,20 @@ pub fn allow_n(
 Uses `n` of each of `key`'s windows at once, or none when one has no
 room for `n`. More than a window's limit never passes, and is `Invalid`.
 
+### aio::kv::Quota.charge
+
+```rust
+pub fn charge(
+    &self,
+    key: impl Key,
+    n: u64,
+) -> impl Future<Output = Result<Allowance>> + Send + 'static
+```
+
+Counts `n` uses in each of `key`'s windows, past their limits too: a
+cost known once the work is done. The answer's `ok` is whether one use
+more would pass.
+
 ### aio::kv::Quota.peek
 
 ```rust
@@ -2039,7 +2377,8 @@ pass now.
 pub fn refund(&self, key: impl Key) -> impl Future<Output = Result<()>> + Send + 'static
 ```
 
-Gives one use back to each of `key`'s windows that has not reset since.
+Gives one use back to each of `key`'s windows as they are now, a use
+counted before a window reset taken from the new window's.
 
 ### aio::kv::Quota.refund_n
 
@@ -2113,7 +2452,11 @@ first poll. A key memory does not hold yet is read from kv.db first, on
 the store's pool when the read would wait in the poll, and an `allow` or
 a `reset` polled once applies whether or not its future is still awaited.
 
-On a node that copies kv.db, `allow` and `reset` pass on to the file's
+A `pause` is on disk as its future answers, and so is the `reset` of a
+paused key: both commit on the store's pool, whether or not their futures
+are still awaited.
+
+On a node that copies kv.db, `allow`, `pause` and `reset` pass on to the file's
 home and wait for its answer on a thread of its own, and `peek` reads the
 node's copy.
 
@@ -2146,13 +2489,28 @@ pub fn peek(&self, key: impl Key) -> impl Future<Output = Result<Allowance>> + S
 
 Whether one request of `key` would pass now, using nothing.
 
+### aio::kv::RateLimit.pause
+
+```rust
+pub fn pause(
+    &self,
+    key: impl Key,
+    until: impl Into<When>,
+) -> impl Future<Output = Result<()>> + Send + 'static
+```
+
+Lets no request of `key` through before `until`, a time or a span from
+now: what a service that answered `429` asked for. A shorter pause than
+the key's changes nothing, and `reset` ends it.
+
 ### aio::kv::RateLimit.reset
 
 ```rust
 pub fn reset(&self, key: impl Key) -> impl Future<Output = Result<()>> + Send + 'static
 ```
 
-Forgets `key`'s requests, so that its next one has the whole burst.
+Forgets `key`'s requests and ends its pause, so that its next one has
+the whole burst.
 
 ### aio::kv::RateLimit.under
 

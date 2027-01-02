@@ -21,12 +21,19 @@
 //! infinities and a NaN's payload included. A newtype keeps what it wraps.
 //! `Vec<u8>` is a sequence to serde and becomes JSON; [`Bytes`] keeps bytes as
 //! they are.
+//!
+//! Once's answer kept with its input takes one more kind, which no value is:
+//! `07`, the 32 bytes of the input's digest, then the answer's own row packed
+//! as [`Raw::packed`] says.
 
 use std::fmt;
 
 use serde::de::{self, DeserializeOwned, Visitor};
 use serde::ser::{self, Impossible};
 use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::outcomes::Input;
 
 /// The first byte of a row of bytes: the kind of value that wrote it.
 const TEXT: u8 = 1;
@@ -35,6 +42,8 @@ const JSON: u8 = 3;
 const F64: u8 = 4;
 const U64: u8 = 5;
 const F32: u8 = 6;
+/// An answer of once beside the digest of its input.
+const MADE_FROM: u8 = 7;
 
 fn tagged(tag: u8, body: &[u8]) -> Raw {
     let mut row = Vec::with_capacity(body.len() + 1);
@@ -63,6 +72,11 @@ pub(crate) enum Raw {
     Bytes(Vec<u8>),
 }
 
+/// The first byte of a row packed into bytes: what kind of row it is.
+const PACKED_NOTHING: u8 = 0;
+const PACKED_INTEGER: u8 = 1;
+const PACKED_BYTES: u8 = 2;
+
 impl Raw {
     pub(crate) fn len(&self) -> usize {
         match self {
@@ -70,6 +84,63 @@ impl Raw {
             Raw::Int(_) => 8,
             Raw::Bytes(bytes) => bytes.len(),
         }
+    }
+
+    /// The bytes of the value alone: an answer's input is not its caller's.
+    pub(crate) fn value_len(&self) -> usize {
+        match self {
+            Raw::Bytes(bytes) if bytes.first() == Some(&MADE_FROM) => bytes.len().saturating_sub(2 + Input::BYTES),
+            raw => raw.len(),
+        }
+    }
+
+    /// Any row as bytes, for what keeps bytes alone, a seal among them:
+    ///
+    /// ```text
+    /// 0             nothing, as a set's key keeps
+    /// 1 | 8 bytes   an integer, big end first
+    /// 2 | bytes     bytes
+    /// ```
+    pub(crate) fn packed(&self) -> Vec<u8> {
+        match self {
+            Raw::None => vec![PACKED_NOTHING],
+            Raw::Int(int) => [&[PACKED_INTEGER][..], &int.to_be_bytes()].concat(),
+            Raw::Bytes(bytes) => [&[PACKED_BYTES][..], bytes].concat(),
+        }
+    }
+
+    /// The row [`Raw::packed`] made bytes of.
+    pub(crate) fn unpacked(packed: &[u8]) -> Result<Raw, Mismatch> {
+        match packed.split_first() {
+            Some((&PACKED_NOTHING, [])) => Ok(Raw::None),
+            Some((&PACKED_INTEGER, int)) => match <[u8; 8]>::try_from(int) {
+                Ok(int) => Ok(Raw::Int(i64::from_be_bytes(int))),
+                Err(_) => Err(Mismatch("is an integer of another size".to_owned())),
+            },
+            Some((&PACKED_BYTES, bytes)) => Ok(Raw::Bytes(bytes.to_vec())),
+            _ => Err(Mismatch("is of no kind a row is".to_owned())),
+        }
+    }
+
+    /// An answer's row as once keeps it: with what it is made from, when its
+    /// run named that.
+    pub(crate) fn made_from(self, input: Option<Input>) -> Raw {
+        match input {
+            Some(input) => Raw::Bytes([&[MADE_FROM][..], input.bytes(), &self.packed()].concat()),
+            None => self,
+        }
+    }
+
+    /// An answer's row, and what it is made from when its run named it.
+    pub(crate) fn and_input(self) -> crate::Result<(Raw, Option<Input>)> {
+        let bytes = match &self {
+            Raw::Bytes(bytes) if bytes.first() == Some(&MADE_FROM) => &bytes[1..],
+            _ => return Ok((self, None)),
+        };
+        let (input, answer) = bytes.split_at_checked(Input::BYTES).unwrap_or((bytes, &[]));
+        let input = Input::kept(input)?;
+        let answer = Raw::unpacked(answer).map_err(|mismatch| Error::corrupt(format!("its answer {mismatch}")))?;
+        Ok((answer, Some(input)))
     }
 }
 

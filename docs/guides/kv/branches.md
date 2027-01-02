@@ -9,7 +9,7 @@ call, however many keys it holds.
 const sessions = store.bucket<Session>('sessions', { idle: '30d' })
 
 await sessions.under(userId).set(digest(token), { userId, device: 'web' })
-const page = await sessions.under(userId).list({ limit: 100 }) // { entries, next }
+const page = await sessions.under(userId).list({ limit: 100 }) // { items, next }
 for await (const { key, value } of sessions.under(userId).all()) show(key, value)
 await sessions.under(userId).clear() // signed out everywhere
 ```
@@ -18,7 +18,7 @@ await sessions.under(userId).clear() // signed out everywhere
 sessions = store.bucket("sessions", Session, idle="30d")
 
 await sessions.under(user_id).set(digest(token), Session(user_id=user_id, device="web"))
-page = await sessions.under(user_id).list(limit=100)  # Page(entries, next)
+page = await sessions.under(user_id).list(limit=100)  # Page(items, next)
 async for entry in sessions.under(user_id).all():
     show(entry.key, entry.value)
 await sessions.under(user_id).clear()  # signed out everywhere
@@ -28,7 +28,7 @@ await sessions.under(user_id).clear()  # signed out everywhere
 sessions, err := kv.OpenBucket[Session](store, "sessions", kv.Idle(30*24*time.Hour))
 
 err = sessions.Under(userID).Set(ctx, digest(token), Session{UserID: userID, Device: "web"})
-page, err := sessions.Under(userID).List(ctx, kv.Limit(100)) // kv.Page[Session]{Entries, Next}
+page, err := sessions.Under(userID).List(ctx, kv.Limit(100)) // tinystore.Page[kv.Entry[Session]]{Items, Next}
 for entry, err := range sessions.Under(userID).All(ctx) {
 	if err != nil {
 		return err
@@ -51,7 +51,7 @@ version and when it expires. Two keys of a bucket of targets, one set with a
 
 ```json
 {
-  "entries": [
+  "items": [
     { "key": "api", "value": { "url": "https://api.example.com/health" }, "version": "2", "expiresAt": "2026-10-21T21:23:48.122Z" },
     { "key": "home", "value": { "url": "https://example.com" }, "version": "1" }
   ]

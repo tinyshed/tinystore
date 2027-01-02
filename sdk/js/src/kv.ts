@@ -11,9 +11,13 @@ import {
 	handleOn,
 	type Open,
 	ownerText,
+	type Page,
+	paged,
 	type Via,
 	viaLink,
 } from './handles.ts'
+import { checkOptions, named } from './options.ts'
+import { Race } from './race.ts'
 import { type Duration, dateOf, ms, type Time, unixMs } from './time.ts'
 import { type Key, type Raw, textOf, type Written } from './wire/codec.ts'
 import type { Reader } from './wire/msgpack.ts'
@@ -46,9 +50,6 @@ import {
  */
 export type ValueType = 'string' | 'bytes' | 'int' | 'bigint' | 'float' | 'bool'
 
-/** The tries an update makes while other writes come first, as many as a config's change makes. */
-const updateAttempts = 8
-
 export interface BucketOptions {
 	/** a key expires this long after it was written, unless its write gives its own */
 	ttl?: Duration | undefined
@@ -66,6 +67,8 @@ export interface BucketOptions {
 	encrypted?: boolean | undefined
 }
 
+const bucketNames = named<BucketOptions>({ ttl: true, idle: true, type: true, encrypted: true })
+
 export interface WriteOptions {
 	/** the key expires this long from now */
 	ttl?: Duration | undefined
@@ -75,6 +78,10 @@ export interface WriteOptions {
 	ifVersion?: string
 }
 
+export const writeNames = named<WriteOptions>({ ttl: true, expiresAt: true, ifVersion: true })
+export const createNames = named<Omit<WriteOptions, 'ifVersion'>>({ ttl: true, expiresAt: true })
+export const versionNames = named<Pick<WriteOptions, 'ifVersion'>>({ ifVersion: true })
+
 export interface Entry<T> {
 	key: string
 	value: T
@@ -82,12 +89,6 @@ export interface Entry<T> {
 	version: string
 	/** undefined for a key that never expires */
 	expiresAt: Date | undefined
-}
-
-/** A page of a branch's keys, and where the next starts when there is one. */
-export interface Page<T> {
-	entries: Entry<T>[]
-	next: string | undefined
 }
 
 export interface CountersOptions {
@@ -99,6 +100,11 @@ export interface CountersOptions {
 	 */
 	flushEvery?: Duration | undefined
 }
+
+const countersNames = named<CountersOptions>({ ttl: true, flushEvery: true })
+
+const listNames = named<{ limit: number; after: Key }>({ limit: true, after: true })
+const allNames = named<{ limit: number }>({ limit: true })
 
 /** Turns a bucket's values into what a row keeps, and back. */
 export interface Values<T> {
@@ -119,24 +125,186 @@ export interface Parts {
 	readonly home?: Home | undefined
 }
 
-// a handle's parts, kept out of its public shape, for store.tx
-const parts = new WeakMap<object, Parts & { values?: Values<unknown> }>()
+/** What a bucket's calls are made with. */
+export interface BucketParts<T> extends Parts {
+	readonly openMethod: 'kv.bucket.open'
+	readonly values: Values<T>
+	/** how its calls reach the server: the link's connection, or a database's transaction */
+	readonly via: Via
+}
 
-export function partsOf(handle: object): (Parts & { values?: Values<unknown> }) | undefined {
+export interface CountersParts extends Parts {
+	readonly openMethod: 'kv.counters.open'
+}
+
+// a handle's parts, kept out of its public shape, for store.tx and db.tx
+const parts = new WeakMap<object, BucketParts<unknown> | CountersParts>()
+
+export function partsOf(handle: object): BucketParts<unknown> | CountersParts | undefined {
 	return parts.get(handle)
 }
 
-/** A bucket's values under one branch of owners, the bucket's own when there are none. */
-export class Bucket<T> {
+/**
+ * The calls of a bucket that a transaction takes in, from `tx.with(bucket)`; a
+ * `Bucket` has them too. Inside `store.tx` a read answers at once, and a write
+ * waits for the commit, which a later read of the transaction sees already.
+ */
+export class TxBucket<T> {
 	readonly name: string
-	readonly #link: Link
-	readonly #open: Open
-	readonly #values: Values<T>
-	readonly #under: readonly string[]
-	readonly #home: Home | undefined
-	readonly #via: Via
+	readonly #parts: BucketParts<T>
 	/** reads a get's or a take's answer: the value, undefined where the key held none */
 	readonly #value: (r: Reader) => T | undefined
+
+	/** Comes from `tx.with(bucket)`. */
+	constructor(parts: BucketParts<T>) {
+		this.name = parts.name
+		this.#parts = parts
+		this.#value = r => valueIn(r, parts.values)
+	}
+
+	/** The branch the owners name below this one: whose keys these are. */
+	under(...owners: Key[]): this {
+		return this.branch([...this.#parts.under, ...owners.map(keyText)]) as this
+	}
+
+	/**
+	 * The same handle of another branch.
+	 * @internal
+	 */
+	protected branch(under: readonly string[]): TxBucket<T> {
+		return new TxBucket({ ...this.#parts, under })
+	}
+
+	/** The key's value, undefined when it holds none. */
+	get(key: Key): Promise<T | undefined> {
+		return this.#ask('kv.get', { key }, 'read', this.#value)
+	}
+
+	/** The key's value with its version and expiry, undefined when it holds none. */
+	entry(key: Key): Promise<Entry<T> | undefined> {
+		return this.#ask('kv.get', { key }, 'read', r => {
+			const found = KvEntry.read(r)
+			return found.found === true ? entryOf(key, found, this.#parts.values) : undefined
+		})
+	}
+
+	has(key: Key): Promise<boolean> {
+		return this.#ask('kv.has', { key }, 'read', found)
+	}
+
+	/** Writes the value; a key that exists keeps its expiry unless the options give one. */
+	async set(key: Key, value: T, options?: WriteOptions): Promise<void> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: set`, options, writeNames)
+		}
+		const raw = this.#parts.values.encode(value)
+		await this.#ask('kv.set', { key, value: raw, ...writeFields(options) }, 'write', unread)
+	}
+
+	/** Writes the value only where no live key is, and says whether it did. */
+	async create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: create`, options, createNames)
+		}
+		const raw = this.#parts.values.encode(value)
+		return this.#ask('kv.create', { key, value: raw, ...writeFields(options) }, 'write', written)
+	}
+
+	/** Puts the key in a bucket used as a set; false when it was there. */
+	async add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: add`, options, createNames)
+		}
+		return this.#ask('kv.create', { key, ...writeFields(options) }, 'write', written)
+	}
+
+	/**
+	 * Reads the value and removes the key in one commit: of two callers taking
+	 * a one-time code at once, one gets it.
+	 */
+	async take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: take`, options, versionNames)
+		}
+		return this.#ask('kv.take', { key, ...writeFields(options) }, 'write', this.#value)
+	}
+
+	/** Removes the key, and says whether it was there. */
+	async delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: delete`, options, versionNames)
+		}
+		return this.#ask('kv.delete', { key, ...writeFields(options) }, 'write', found)
+	}
+
+	/**
+	 * Gives a live key a new expiry, a span from now or a time, keeping its
+	 * value; false when it holds none.
+	 */
+	async expire(
+		key: Key,
+		when: Duration | Date,
+		options?: Pick<WriteOptions, 'ifVersion'>,
+	): Promise<boolean> {
+		if (options !== undefined) {
+			checkOptions(`kv bucket ${this.name}: expire`, options, versionNames)
+		}
+		const expiry = when instanceof Date ? { expiresAt: when } : { ttl: when }
+		const fields = { key, ...writeFields({ ...options, ...expiry }) }
+		return this.#ask('kv.expire', fields, 'write', found)
+	}
+
+	/** Removes this branch's keys and every branch under it, at once however many. */
+	async clear(): Promise<void> {
+		await onBranch(this.#parts, 'kv.clear', 'write')
+	}
+
+	// a call on one key: its fields written where they leave from, its answer read where it arrived
+	#ask<A>(
+		method: Method,
+		fields: CallFields,
+		idempotence: Idempotence,
+		read: (r: Reader) => A,
+	): Promise<A> {
+		// the caller's own fields, made the call's: an object more a call is one too many
+		const call = fields as { -readonly [K in keyof Call]: Call[K] }
+		call.under = underField(this.#parts.under)
+		return this.#parts.via.ask(
+			methods['kv.bucket.open'],
+			this.#parts.open,
+			methods[method],
+			(w, handle) => {
+				call.handle = handle
+				KvCall.write(w, call)
+			},
+			read,
+			idempotence,
+		)
+	}
+}
+
+/** A call on a bucket's whole branch rather than on one key. */
+function onBranch(
+	{ via, open, under }: Pick<BucketParts<unknown>, 'via' | 'open' | 'under'>,
+	method: 'kv.clear' | 'kv.reseal' | 'kv.count' | 'kv.list',
+	idempotence: Idempotence,
+	encode = (branch: { handle: number; under: string[] | undefined }) => KvBranch.encode(branch),
+): Promise<Uint8Array> {
+	return via.call(
+		methods['kv.bucket.open'],
+		open,
+		methods[method],
+		handle => encode({ handle, under: underField(under) }),
+		idempotence,
+	)
+}
+
+/**
+ * A bucket's values under one branch of owners, the bucket's own when there
+ * are none: the calls a transaction takes too, and those that walk the branch.
+ */
+export class Bucket<T> extends TxBucket<T> {
+	readonly #parts: BucketParts<T>
 
 	/**
 	 * Buckets come from `store.bucket`, `db.bucket` and their `under`; inside
@@ -150,53 +318,27 @@ export class Bucket<T> {
 		values: Values<T>,
 		under: readonly string[],
 		home?: Home,
-		via?: Via,
+		via: Via = home?.via(`kv bucket ${name}`) ?? viaLink(link),
 	) {
-		this.#link = link
-		this.name = name
-		this.#open = open
-		this.#values = values
-		this.#under = under
-		this.#home = home
-		this.#via = via ?? home?.via(`kv bucket ${name}`) ?? viaLink(link)
-		this.#value = r => valueIn(r, values)
-		const own = { link, name, open, openMethod: 'kv.bucket.open', under, home } as const
-		parts.set(this, { ...own, values: values as Values<unknown> })
+		const own = {
+			link,
+			name,
+			open,
+			openMethod: 'kv.bucket.open',
+			values,
+			under,
+			home,
+			via,
+		} as const
+		super(own)
+		this.#parts = own
+		parts.set(this, own as BucketParts<unknown>)
 	}
 
-	/** The branch the owners name below this one: whose keys these are. */
-	under(...owners: Key[]): Bucket<T> {
-		const under = [...this.#under, ...owners.map(keyText)]
-		return new Bucket(this.#link, this.name, this.#open, this.#values, under, this.#home, this.#via)
-	}
-
-	/** The key's value, undefined when it holds none. */
-	get(key: Key): Promise<T | undefined> {
-		return this.#ask('kv.get', { key }, 'read', this.#value)
-	}
-
-	/** The key's value with its version and expiry, undefined when it holds none. */
-	entry(key: Key): Promise<Entry<T> | undefined> {
-		return this.#ask('kv.get', { key }, 'read', r => {
-			const found = KvEntry.read(r)
-			return found.found === true ? entryOf(key, found, this.#values) : undefined
-		})
-	}
-
-	has(key: Key): Promise<boolean> {
-		return this.#ask('kv.has', { key }, 'read', found)
-	}
-
-	/** Writes the value; a key that exists keeps its expiry unless the options give one. */
-	async set(key: Key, value: T, options?: WriteOptions): Promise<void> {
-		const raw = this.#values.encode(value)
-		await this.#ask('kv.set', { key, value: raw, ...writeFields(options) }, 'write', unread)
-	}
-
-	/** Writes the value only where no live key is, and says whether it did. */
-	async create(key: Key, value: T, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
-		const raw = this.#values.encode(value)
-		return this.#ask('kv.create', { key, value: raw, ...writeFields(options) }, 'write', written)
+	/** @internal */
+	protected override branch(under: readonly string[]): Bucket<T> {
+		const { link, name, open, values, home, via } = this.#parts
+		return new Bucket(link, name, open, values, under, home, via)
 	}
 
 	/**
@@ -204,9 +346,9 @@ export class Bucket<T> {
 	 * made meanwhile: it reads the key, calls `change` with its value, or
 	 * undefined where it holds none, and writes what `change` returns at the
 	 * version it read, or creates the key. When another write came first it
-	 * reads again and calls `change` again, eight times at most, then throws
-	 * ConflictError: `change` may run more than once, so it must do nothing
-	 * else. A change that returns undefined, or the very value it was given,
+	 * waits a moment, reads again and calls `change` again: `change` may run
+	 * more than once, so it must do nothing else. It throws ConflictError
+	 * only once other writes came first for 30 seconds. A change that returns undefined, or the very value it was given,
 	 * writes nothing. It returns the value written, or the one there when
 	 * nothing was. A key that is there keeps its expiry, and one it creates
 	 * takes the bucket's, as set and create do.
@@ -217,7 +359,8 @@ export class Bucket<T> {
 		key: Key,
 		change: (current: T | undefined) => T | undefined,
 	): Promise<T | undefined> {
-		for (let attempt = 0; attempt < updateAttempts; attempt++) {
+		const race = new Race()
+		do {
 			const entry = await this.entry(key)
 			const next = change(entry?.value)
 			if (next === undefined || (entry !== undefined && next === entry.value)) {
@@ -226,54 +369,10 @@ export class Bucket<T> {
 			if (await this.#written(key, next, entry?.version)) {
 				return next
 			}
-		}
-		const shown = [this.#home?.label, `kv bucket ${this.name}`, this.#shownKey(key)]
+		} while (await race.nextTry())
+		const shown = [this.#parts.home?.label, `kv bucket ${this.name}`, this.#shownKey(key)]
 		throw new ConflictError(
-			`${shown.filter(part => part !== undefined).join(': ')}: other writes came first each time it was tried`,
-		)
-	}
-
-	/** Puts the key in a bucket used as a set; false when it was there. */
-	async add(key: Key, options?: Omit<WriteOptions, 'ifVersion'>): Promise<boolean> {
-		return this.#ask('kv.create', { key, ...writeFields(options) }, 'write', written)
-	}
-
-	/**
-	 * Reads the value and removes the key in one commit: of two callers taking
-	 * a one-time code at once, one gets it.
-	 */
-	async take(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<T | undefined> {
-		return this.#ask('kv.take', { key, ...writeFields(options) }, 'write', this.#value)
-	}
-
-	/** Removes the key, and says whether it was there. */
-	async delete(key: Key, options?: Pick<WriteOptions, 'ifVersion'>): Promise<boolean> {
-		return this.#ask('kv.delete', { key, ...writeFields(options) }, 'write', found)
-	}
-
-	/**
-	 * Gives a live key a new expiry, a span from now or a time, keeping its
-	 * value; false when it holds none.
-	 */
-	async expire(
-		key: Key,
-		when: Duration | Date,
-		options?: Pick<WriteOptions, 'ifVersion'>,
-	): Promise<boolean> {
-		const expiry = when instanceof Date ? { expiresAt: when } : { ttl: when }
-		const fields = { key, ...writeFields({ ...options, ...expiry }) }
-		return this.#ask('kv.expire', fields, 'write', found)
-	}
-
-	/** Removes this branch's keys and every branch under it, at once however many. */
-	async clear(): Promise<void> {
-		const under = underField(this.#under)
-		await this.#via.call(
-			methods['kv.bucket.open'],
-			this.#open,
-			methods['kv.clear'],
-			handle => KvBranch.encode({ handle, under }),
-			'write',
+			`${shown.filter(part => part !== undefined).join(': ')}: other writes came first each time it was tried, for 30 seconds`,
 		)
 	}
 
@@ -286,14 +385,7 @@ export class Bucket<T> {
 	 * goes on.
 	 */
 	async reseal(): Promise<number> {
-		const under = underField(this.#under)
-		const answer = await this.#via.call(
-			methods['kv.bucket.open'],
-			this.#open,
-			methods['kv.reseal'],
-			handle => KvBranch.encode({ handle, under }),
-			'write',
-		)
+		const answer = await onBranch(this.#parts, 'kv.reseal', 'write')
 		return KvResealed.decode(answer).count ?? 0
 	}
 
@@ -305,30 +397,23 @@ export class Bucket<T> {
 	 * may not be.
 	 */
 	async count(): Promise<number> {
-		const under = underField(this.#under)
-		const answer = await this.#via.call(
-			methods['kv.bucket.open'],
-			this.#open,
-			methods['kv.count'],
-			handle => KvBranch.encode({ handle, under }),
-			'read',
-		)
+		const answer = await onBranch(this.#parts, 'kv.count', 'read')
 		return Number(KvCount.decode(answer).value ?? 0)
 	}
 
 	/** One page of this branch's own keys, in the byte order of their text: `"10"` before `"9"`. */
-	async list(options?: { limit?: number | undefined; after?: Key | undefined }): Promise<Page<T>> {
-		const under = underField(this.#under)
-		const body = await this.#via.call(
-			methods['kv.bucket.open'],
-			this.#open,
-			methods['kv.list'],
-			handle => KvList.encode({ handle, under, after: options?.after, limit: options?.limit }),
-			'read',
+	async list(options?: {
+		limit?: number | undefined
+		after?: Key | undefined
+	}): Promise<Page<Entry<T>>> {
+		checkOptions(`kv bucket ${this.name}: list`, options, listNames)
+		const body = await onBranch(this.#parts, 'kv.list', 'read', branch =>
+			KvList.encode({ ...branch, after: options?.after, limit: options?.limit }),
 		)
 		const page = KvPage.decode(body)
-		const entries = (page.entries ?? []).map(found => entryOf(found.key ?? '', found, this.#values))
-		return { entries, next: page.next === undefined ? undefined : keyText(page.next) }
+		const { values } = this.#parts
+		const entries = (page.entries ?? []).map(found => entryOf(found.key ?? '', found, values))
+		return paged(entries, page.next === undefined ? undefined : keyText(page.next), 'KvPage')
 	}
 
 	/**
@@ -337,10 +422,11 @@ export class Bucket<T> {
 	 * idle key.
 	 */
 	async *all(options?: { limit?: number | undefined }): AsyncGenerator<Entry<T>> {
+		checkOptions(`kv bucket ${this.name}: all`, options, allNames)
 		let after: string | undefined
 		for (;;) {
 			const page = await this.list({ ...options, ...(after === undefined ? {} : { after }) })
-			yield* page.entries
+			yield* page.items
 			if (page.next === undefined) {
 				return
 			}
@@ -366,30 +452,7 @@ export class Bucket<T> {
 
 	// the key as the core's errors show it, after its branch's owners
 	#shownKey(key: Key): string {
-		return `key ${JSON.stringify([...this.#under, keyText(key)].join('/'))}`
-	}
-
-	// a call on one key: its fields written where they leave from, its answer read where it arrived
-	#ask<A>(
-		method: Method,
-		fields: CallFields,
-		idempotence: Idempotence,
-		read: (r: Reader) => A,
-	): Promise<A> {
-		// the caller's own fields, made the call's: an object more a call is one too many
-		const call = fields as { -readonly [K in keyof Call]: Call[K] }
-		call.under = underField(this.#under)
-		return this.#via.ask(
-			methods['kv.bucket.open'],
-			this.#open,
-			methods[method],
-			(w, handle) => {
-				call.handle = handle
-				KvCall.write(w, call)
-			},
-			read,
-			idempotence,
-		)
+		return `key ${JSON.stringify([...this.#parts.under, keyText(key)].join('/'))}`
 	}
 }
 
@@ -496,6 +559,7 @@ export function bucketOpen(
 	database?: number,
 ): Uint8Array {
 	checkName(name, 'bucket')
+	checkOptions(`kv bucket ${name}`, options, bucketNames)
 	if (options.ttl !== undefined && options.idle !== undefined) {
 		throw new InvalidError(`kv bucket ${name}: ttl and idle are one or the other`)
 	}
@@ -510,6 +574,7 @@ export function bucketOpen(
 
 export function countersOpen(name: string, options: CountersOptions = {}): Uint8Array {
 	checkName(name, 'counters')
+	checkOptions(`kv counters ${name}`, options, countersNames)
 	return KvCountersOpen.encode({
 		name,
 		ttl: options.ttl === undefined ? undefined : ms(options.ttl),
@@ -518,7 +583,7 @@ export function countersOpen(name: string, options: CountersOptions = {}): Uint8
 }
 
 type Call = Written<typeof KvCall.fields>
-type CallFields = Omit<Call, 'handle' | 'under'>
+export type CallFields = Omit<Call, 'handle' | 'under'>
 
 /** Calls a method of a handle's branch on the link's connection, the handle opened there first. */
 export function callOn(

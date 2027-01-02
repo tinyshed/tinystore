@@ -66,6 +66,16 @@ func IfVersion(v Version) ifVersion
 
 IfVersion writes only while the key is at this version, an entry's Version: tinystore.ErrConflict otherwise.
 
+## Input
+
+```go
+func Input(value any) input
+```
+
+Input is what a run's answer is made from, a request's body: the store keeps a digest of its JSON beside the answer. The key run with another input is tinystore.ErrConflict, while its answer is kept and while the first still runs. The order of a map's keys does not matter, and a \[]byte is the list of its numbers.
+
+	id, err := orders.Run(ctx, key, place, kv.Input(body))
+
 ## Keep
 
 ```go
@@ -106,6 +116,14 @@ func Window(name string, n int, per time.Duration) windowOption
 
 Window is a quota's window: n uses a per, counted from a key's first use, kv.Window("daily", 100, 24\*time.Hour).
 
+## WindowCalendar
+
+```go
+func WindowCalendar(name string, n int, c tinystore.Calendar, timeZone string) windowOption
+```
+
+WindowCalendar is a quota's window of n uses every local day, week or month in a time zone, an IANA name, reset for every key as it ends: kv.WindowCalendar("daily", 1000, tinystore.Day, "Europe/Moscow").
+
 ## Allowance
 
 ```go
@@ -125,12 +143,10 @@ Allowance is what a rate limit or a quota answers a request.
 ## Bucket
 
 ```go
-type Bucket[T any] struct {
-	// contains filtered or unexported fields
-}
+type Bucket[T any] struct{ TxBucket[T] }
 ```
 
-Bucket is a bucket's values under one branch of owners, the bucket's own when there are none. Inside a transaction, from In, its calls go through it.
+Bucket is a bucket's values under one branch of owners, the bucket's own when there are none. It reads and writes by TxBucket's calls.
 
 ### OpenBucket
 
@@ -176,7 +192,7 @@ Clear removes this branch's keys and every branch under it, at once however many
 func (b *Bucket[T]) Count(ctx context.Context) (int64, error)
 ```
 
-Count is how many keys All would walk now: this branch's own, not those of the branches under it. An expired key not yet swept and a cleared one are not counted, and an idle key is counted without being renewed. A large branch is counted in several reads, so a key written meanwhile may or may not be. Inside a transaction it is refused as Invalid.
+Count is how many keys All would walk now: this branch's own, not those of the branches under it. An expired key not yet swept and a cleared one are not counted, and an idle key is counted without being renewed. A large branch is counted in several reads, so a key written meanwhile may or may not be.
 
 ### Bucket.Create
 
@@ -237,7 +253,7 @@ Has says whether the key holds a value.
 ### Bucket.In
 
 ```go
-func (b *Bucket[T]) In(tx tinystore.InTx) *Bucket[T]
+func (b *Bucket[T]) In(tx tinystore.InTx) *TxBucket[T]
 ```
 
 In is the bucket inside a transaction: the store's, whose writes commit together when its function returns, or a database's, whose writes commit with its rows.
@@ -245,10 +261,10 @@ In is the bucket inside a transaction: the store's, whose writes commit together
 ### Bucket.List
 
 ```go
-func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error)
+func (b *Bucket[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[Entry[T]], error)
 ```
 
-List is one page of this branch's own keys, in the byte order of their text: "10" before "9".
+List is one page of this branch's own keys, in the byte order of their text: "10" before "9". Inside a database's transaction it sees what the transaction wrote, and inside the store's it does not.
 
 ### Bucket.Name
 
@@ -296,7 +312,7 @@ Under is the branch the owners name below this one: whose keys these are.
 func (b *Bucket[T]) Update(ctx context.Context, key string, change func(current T, found bool) (T, bool)) (T, bool, error)
 ```
 
-Update writes what change makes of the key's value without losing a write made meanwhile: it reads the key, calls change with its value and whether it holds one, and writes what change returns at the version it read, or creates the key. When another write came first it reads again and calls change again, eight times at most, then fails with a Conflict: change may run more than once, so it must do nothing else. A change that returns false writes nothing. Update returns the value written, or the one there when nothing was, and whether there is one. A key that is there keeps its expiry, and one it creates takes the bucket's, as Set and Create do.
+Update writes what change makes of the key's value without losing a write made meanwhile: it reads the key, calls change with its value and whether it holds one, and writes what change returns at the version it read, or creates the key. When another write came first it waits a moment, reads again and calls change again: change may run more than once, so it must do nothing else. It fails with a Conflict only once other writes came first for 30 seconds, and ctx ends its wait. A change that returns false writes nothing. Update returns the value written, or the one there when nothing was, and whether there is one. A key that is there keeps its expiry, and one it creates takes the bucket's, as Set and Create do.
 
 	pinned, _, err := courses.Update(ctx, studentID, func(pinned []int, found bool) ([]int, bool) {
 		return append(pinned, 2518), true
@@ -327,12 +343,10 @@ CheckOption is the version a Take, a Delete or an Expire needs the key at.
 ## Counters
 
 ```go
-type Counters struct {
-	// contains filtered or unexported fields
-}
+type Counters struct{ TxCounters }
 ```
 
-Counters are numbers by key that only add up: 0 for one never added to, or expired.
+Counters are numbers by key that only add up: 0 for one never added to, or expired. They add by TxCounters' Add.
 
 ### OpenCounters
 
@@ -379,7 +393,7 @@ Get is the key's count.
 ### Counters.In
 
 ```go
-func (c *Counters) In(tx tinystore.InTx) *Counters
+func (c *Counters) In(tx tinystore.InTx) *TxCounters
 ```
 
 In is the counters inside the store's transaction: an add commits with its writes.
@@ -452,6 +466,7 @@ ListOption is how a page of keys reads.
 
 ```go
 type Once[T any] struct {
+	TxOnce[T]
 	// contains filtered or unexported fields
 }
 ```
@@ -464,11 +479,12 @@ Once runs a function once a key and keeps its answer: a request sent twice is an
 func OpenOnce[T any](home tinystore.Home, name string, opts ...OnceOption) (*Once[T], error)
 ```
 
-OpenOnce opens answers of type T kept once a key, a day unless Keep says.
+OpenOnce opens answers of type T kept once a key, a day unless Keep says: in the store's kv.db, or in a database's file, where In takes them into its transaction.
 
 	charges, err := kv.OpenOnce[Receipt](store, "charges", kv.Keep(24*time.Hour))
 	books, err := kv.OpenOnce[GradeBook](store, "cabinet-books", kv.Fresh(10*time.Minute), kv.Keep(12*time.Hour))
 	grades, err := kv.OpenOnce[GradeBook](store, "grade-books", kv.Encrypted())
+	orders, err := kv.OpenOnce[int64](db, "orders") // commits with db's rows, by In
 
 ### Once.Clear
 
@@ -484,12 +500,12 @@ Clear forgets every answer of this branch and of the branches under it, in one c
 func (o *Once[T]) Delete(ctx context.Context, key string) (bool, error)
 ```
 
-Delete forgets the answer kept for key, so that its next run runs fn again.
+Delete forgets the answer kept for key, so that its next run runs fn again, and says whether there was one.
 
 ### Once.Fetch
 
 ```go
-func (o *Once[T]) Fetch(ctx context.Context, key string, fn func(ctx context.Context) (T, error)) (Fetched[T], error)
+func (o *Once[T]) Fetch(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (Fetched[T], error)
 ```
 
 Fetch is Run's answer with how old it is. Opened with Fresh, a kept answer older than it comes back at once, Stale, and fn may make the next one in the background, on a context that the caller's cancel does not reach: its answer replaces the kept one, and its error, which no caller sees, keeps it until Keep ends.
@@ -502,7 +518,22 @@ Fetch is Run's answer with how old it is. Opened with Fresh, a kept answer older
 func (o *Once[T]) Get(ctx context.Context, key string) (T, bool, error)
 ```
 
-Get is the answer kept for key, and whether one is.
+Get is the answer kept for key, and whether one is; a transaction sees what it kept itself.
+
+### Once.In
+
+```go
+func (o *Once[T]) In(tx tinystore.InTx) *TxOnce[T]
+```
+
+In is the answers inside a transaction of the database that keeps them: an answer commits with the rows its function writes through the same tx, or neither does.
+
+	err = db.Tx(ctx, func(tx *sqldb.Tx) error {
+		id, err := orders.In(tx).Run(ctx, key, func(ctx context.Context) (int64, error) {
+			return sqldb.Scalar[int64](ctx, tx, "insert into orders (item) values (?) returning id", body.Item)
+		}, kv.Input(body))
+		return err
+	})
 
 ### Once.Reseal
 
@@ -515,10 +546,10 @@ Reseal seals again with the store's sealing key every answer of this branch, and
 ### Once.Run
 
 ```go
-func (o *Once[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error)) (T, error)
+func (o *Once[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (T, error)
 ```
 
-Run is the answer kept for key, or fn's, which is kept. A run of a key that another runs, here or in another process, waits for it and gets its answer; an error of fn keeps nothing and is Run's, so the next run runs fn again. A connection lost after fn returned and before its answer was kept is OutcomeUnknown.
+Run is the answer kept for key, or fn's, which is kept. A run of a key that another runs, here or in another process, waits for it and gets its answer; an error of fn keeps nothing and is Run's, so the next run runs fn again. A connection lost after fn returned and before its answer was kept is OutcomeUnknown. Input has a key run with another input fail.
 
 ### Once.Under
 
@@ -538,17 +569,6 @@ type OnceOption interface {
 
 OnceOption is how answers kept once a key open.
 
-## Page
-
-```go
-type Page[T any] struct {
-	Entries []Entry[T]
-	Next    string
-}
-```
-
-Page is a page of a branch's keys, and where the next starts: "" on the last.
-
 ## Quota
 
 ```go
@@ -565,23 +585,31 @@ Quota counts uses by key in named windows that reset, all of them or none in one
 func OpenQuota(home tinystore.Home, name string, opts ...QuotaOption) (*Quota, error)
 ```
 
-OpenQuota opens a quota of windows, each counted from a key's first use: kv.OpenQuota(store, "ai", kv.Window("daily", 100, 24\*time.Hour)).
+OpenQuota opens a quota of windows, each counted from a key's first use: kv.OpenQuota(store, "ai", kv.Window("daily", 100, 24\*time.Hour)); or in a local day, week or month, as kv.WindowCalendar gives one.
 
 ### Quota.Allow
 
 ```go
-func (q *Quota) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
+func (l *Quota) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
 ```
 
-Allow uses one of key's every window, or n, or none when one has no room; more than a window's limit is Invalid.
+Allow asks for one request of key, or n: all pass or none, and in every window of a quota or in none. More than a rate limit's burst, or than a window's limit, is Invalid.
+
+### Quota.Charge
+
+```go
+func (q *Quota) Charge(ctx context.Context, key string, n int64) (Allowance, error)
+```
+
+Charge counts n uses in key's every window, past their limits too: a cost known once the work is done. The answer is how key stands after it, its OK whether one use more would pass.
 
 ### Quota.Peek
 
 ```go
-func (q *Quota) Peek(ctx context.Context, key string) (Allowance, error)
+func (l *Quota) Peek(ctx context.Context, key string) (Allowance, error)
 ```
 
-Peek is how key stands in every window, using nothing.
+Peek is how key stands, in every window of a quota, using nothing: its OK is whether one request would pass.
 
 ### Quota.Refund
 
@@ -589,15 +617,15 @@ Peek is how key stands in every window, using nothing.
 func (q *Quota) Refund(ctx context.Context, key string, n ...int64) error
 ```
 
-Refund gives one use back to every window of key, or n.
+Refund gives one use back to every window of key as it is now, or n: a use counted before a window reset is taken from the new window's.
 
 ### Quota.Reset
 
 ```go
-func (q *Quota) Reset(ctx context.Context, key string) error
+func (l *Quota) Reset(ctx context.Context, key string) error
 ```
 
-Reset forgets key's uses in every window.
+Reset forgets key, so that its next request starts afresh: a rate limit's pause ends, and a quota's uses go in every window.
 
 ### Quota.Under
 
@@ -638,26 +666,34 @@ OpenRateLimit opens a rate limit: kv.OpenRateLimit(store, "api", kv.Rate(100, ti
 ### RateLimit.Allow
 
 ```go
-func (r *RateLimit) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
+func (l *RateLimit) Allow(ctx context.Context, key string, n ...int64) (Allowance, error)
 ```
 
-Allow asks for one request of key, or n: all pass or none; more than the burst is Invalid.
+Allow asks for one request of key, or n: all pass or none, and in every window of a quota or in none. More than a rate limit's burst, or than a window's limit, is Invalid.
+
+### RateLimit.Pause
+
+```go
+func (r *RateLimit) Pause(ctx context.Context, key string, until time.Time) error
+```
+
+Pause lets no request of key through before until, whoever asks: what a service that answered 429 asked for. A shorter pause than the key's changes nothing, and Reset ends it. It is on disk when this returns.
 
 ### RateLimit.Peek
 
 ```go
-func (r *RateLimit) Peek(ctx context.Context, key string) (Allowance, error)
+func (l *RateLimit) Peek(ctx context.Context, key string) (Allowance, error)
 ```
 
-Peek is the answer one request would get, using nothing.
+Peek is how key stands, in every window of a quota, using nothing: its OK is whether one request would pass.
 
 ### RateLimit.Reset
 
 ```go
-func (r *RateLimit) Reset(ctx context.Context, key string) error
+func (l *RateLimit) Reset(ctx context.Context, key string) error
 ```
 
-Reset forgets key, so that its next request starts afresh.
+Reset forgets key, so that its next request starts afresh: a rate limit's pause ends, and a quota's uses go in every window.
 
 ### RateLimit.Under
 
@@ -677,6 +713,16 @@ type RateLimitOption interface {
 
 RateLimitOption is how a rate limit opens.
 
+## RunOption
+
+```go
+type RunOption interface {
+	// contains filtered or unexported methods
+}
+```
+
+RunOption is what a once's Run or Fetch gives besides its function.
+
 ## SetOption
 
 ```go
@@ -686,6 +732,218 @@ type SetOption interface {
 ```
 
 SetOption is what a Set gives besides its value: an expiry, or the version the key must still be at.
+
+## TxBucket
+
+```go
+type TxBucket[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxBucket is what a bucket can do inside a transaction too, from In, where its calls go through the transaction. Every Bucket has them.
+
+### TxBucket.Add
+
+```go
+func (b *TxBucket[T]) Add(ctx context.Context, key string, opts ...CreateOption) (bool, error)
+```
+
+Add puts the key in a bucket used as a set, a bucket of struct{}; false when it was there.
+
+### TxBucket.All
+
+```go
+func (b *TxBucket[T]) All(ctx context.Context, opts ...ListOption) iter.Seq2[Entry[T], error]
+```
+
+All walks this branch's own keys a page at a time, holding nothing between pages. A key written during the walk may or may not be met; it renews no idle key.
+
+### TxBucket.Clear
+
+```go
+func (b *TxBucket[T]) Clear(ctx context.Context) error
+```
+
+Clear removes this branch's keys and every branch under it, at once however many.
+
+### TxBucket.Create
+
+```go
+func (b *TxBucket[T]) Create(ctx context.Context, key string, value T, opts ...CreateOption) (bool, error)
+```
+
+Create writes the value only where no live key is, and says whether it did.
+
+### TxBucket.Delete
+
+```go
+func (b *TxBucket[T]) Delete(ctx context.Context, key string, opts ...CheckOption) (bool, error)
+```
+
+Delete removes the key, and says whether it was there.
+
+### TxBucket.Entry
+
+```go
+func (b *TxBucket[T]) Entry(ctx context.Context, key string) (Entry[T], bool, error)
+```
+
+Entry is the key's value with its version and expiry, and whether it holds one.
+
+### TxBucket.Expire
+
+```go
+func (b *TxBucket[T]) Expire(ctx context.Context, key string, d time.Duration, opts ...CheckOption) error
+```
+
+Expire gives a live key a new expiry, d from now, keeping its value.
+
+### TxBucket.ExpireAt
+
+```go
+func (b *TxBucket[T]) ExpireAt(ctx context.Context, key string, at time.Time, opts ...CheckOption) error
+```
+
+ExpireAt gives a live key a new expiry at a time, keeping its value.
+
+### TxBucket.Get
+
+```go
+func (b *TxBucket[T]) Get(ctx context.Context, key string) (T, bool, error)
+```
+
+Get is the key's value, and whether it holds one.
+
+### TxBucket.Has
+
+```go
+func (b *TxBucket[T]) Has(ctx context.Context, key string) (bool, error)
+```
+
+Has says whether the key holds a value.
+
+### TxBucket.List
+
+```go
+func (b *TxBucket[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[Entry[T]], error)
+```
+
+List is one page of this branch's own keys, in the byte order of their text: "10" before "9". Inside a database's transaction it sees what the transaction wrote, and inside the store's it does not.
+
+### TxBucket.Name
+
+```go
+func (b *TxBucket[T]) Name() string
+```
+
+Name is the bucket's name.
+
+### TxBucket.Set
+
+```go
+func (b *TxBucket[T]) Set(ctx context.Context, key string, value T, opts ...SetOption) error
+```
+
+Set writes the value; a key that exists keeps its expiry unless the call gives one.
+
+### TxBucket.Take
+
+```go
+func (b *TxBucket[T]) Take(ctx context.Context, key string, opts ...CheckOption) (T, bool, error)
+```
+
+Take reads the value and removes the key in one commit: of two callers taking a code at once, one gets it.
+
+### TxBucket.Under
+
+```go
+func (b *TxBucket[T]) Under(owners ...any) *TxBucket[T]
+```
+
+Under is the branch the owners name below this one: whose keys these are.
+
+### TxBucket.Update
+
+```go
+func (b *TxBucket[T]) Update(ctx context.Context, key string, change func(current T, found bool) (T, bool)) (T, bool, error)
+```
+
+Update writes what change makes of the key's value without losing a write made meanwhile: it reads the key, calls change with its value and whether it holds one, and writes what change returns at the version it read, or creates the key. When another write came first it waits a moment, reads again and calls change again: change may run more than once, so it must do nothing else. It fails with a Conflict only once other writes came first for 30 seconds, and ctx ends its wait. A change that returns false writes nothing. Update returns the value written, or the one there when nothing was, and whether there is one. A key that is there keeps its expiry, and one it creates takes the bucket's, as Set and Create do.
+
+	pinned, _, err := courses.Update(ctx, studentID, func(pinned []int, found bool) ([]int, bool) {
+		return append(pinned, 2518), true
+	})
+
+A store's transaction refuses it, since the transaction runs its function again when a key it read changed: read with Get and write with Set there.
+
+## TxCounters
+
+```go
+type TxCounters struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxCounters is what counters can do inside the store's transaction too, from In. Counters have it.
+
+### TxCounters.Add
+
+```go
+func (c *TxCounters) Add(ctx context.Context, key string, n int64) (int64, error)
+```
+
+Add adds n and gives the new count; inside a transaction the count is known once it committed, and Add gives 0.
+
+### TxCounters.Under
+
+```go
+func (c *TxCounters) Under(owners ...any) *TxCounters
+```
+
+Under is the counters of a branch, each key apart from the same key elsewhere.
+
+## TxOnce
+
+```go
+type TxOnce[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+
+TxOnce is what once's answers can do inside a transaction of their database too, from In. Every Once has its Get and its Delete, and a Run of its own.
+
+### TxOnce.Delete
+
+```go
+func (o *TxOnce[T]) Delete(ctx context.Context, key string) (bool, error)
+```
+
+Delete forgets the answer kept for key, so that its next run runs fn again, and says whether there was one.
+
+### TxOnce.Get
+
+```go
+func (o *TxOnce[T]) Get(ctx context.Context, key string) (T, bool, error)
+```
+
+Get is the answer kept for key, and whether one is; a transaction sees what it kept itself.
+
+### TxOnce.Run
+
+```go
+func (o *TxOnce[T]) Run(ctx context.Context, key string, fn func(ctx context.Context) (T, error), opts ...RunOption) (T, error)
+```
+
+Run is the answer kept for key, or fn's, which the transaction's commit keeps with everything else it writes. Another transaction that runs the key waits for the writer, as any does, and then gets the kept answer. A run of the key under way outside a transaction is tinystore.ErrConflict, since it may need the writer this transaction holds. An error of fn keeps nothing.
+
+### TxOnce.Under
+
+```go
+func (o *TxOnce[T]) Under(owners ...any) *TxOnce[T]
+```
+
+Under is the answers of a branch, each key apart from the same key elsewhere.
 
 ## Version
 
@@ -699,8 +957,10 @@ Version is what a key was when it was read: compared only for equality, given ba
 
 ```go
 type WindowUse struct {
+	// Used is what was counted, more than Limit after a Charge past it.
 	Used, Limit, Left uint64
-	// ResetsAt is when the window resets; the zero time for one not started.
+	// ResetsAt is when the window resets; the zero time for a span not
+	// started, which begins at a key's first use.
 	ResetsAt time.Time
 }
 ```

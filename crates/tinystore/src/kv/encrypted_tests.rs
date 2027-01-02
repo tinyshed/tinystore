@@ -58,7 +58,7 @@ fn every_call_of_an_encrypted_bucket_gives_what_was_written() {
     assert!(sessions.create("b", &session(2)).unwrap());
     assert!(!sessions.create("b", &session(3)).unwrap());
     assert_eq!(sessions.entry("b").unwrap().unwrap().value, session(2));
-    assert_eq!(sessions.list(10, None).unwrap().entries.len(), 2);
+    assert_eq!(sessions.list(10, None).unwrap().items.len(), 2);
     assert_eq!(sessions.all().map(|entry| entry.unwrap().value).collect::<Vec<_>>(), [session(1), session(2)]);
     assert_eq!(sessions.take("a").unwrap(), Some(session(1)));
     assert_eq!(sessions.take("a").unwrap(), None);
@@ -80,7 +80,7 @@ fn every_call_of_an_encrypted_bucket_gives_what_was_written() {
         let counts = tx.with(&counts);
         let n = counts.take("n")?;
         counts.set("m", &42)?;
-        assert_eq!(counts.list(10, None)?.entries.len(), 1);
+        assert_eq!(counts.list(10, None)?.items.len(), 1);
         Ok(n)
     });
     assert_eq!((moved.unwrap(), counts.get("m").unwrap()), (Some(i64::MIN), Some(42)));

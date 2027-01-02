@@ -21,7 +21,7 @@
 //! `under`, `key` and a key's options, which touch no file. A handle crosses
 //! to the blocking API and back: `Bucket::from(bucket)` and
 //! `bucket.blocking()` are the same bucket. The answers are the blocking
-//! API's own types: [`Entry`](crate::kv::Entry), [`Page`](crate::kv::Page),
+//! API's own types: [`Entry`](crate::kv::Entry), [`Page`](crate::Page),
 //! [`Version`](crate::kv::Version) and [`Allowance`](crate::kv::Allowance).
 //!
 //! # Where the work runs
@@ -37,10 +37,11 @@
 //!
 //! - A write is a bucket's `set`, `create`, `add`, `take`, `delete`,
 //!   `expire` and `clear`, an add, delete or clear of counters written each
-//!   add, and a quota's `allow`, `refund` and `reset`.
+//!   add, and a quota's `allow`, `charge`, `refund` and `reset`.
 //! - A key's read is a bucket's `get`, `entry` and `has`, a counter's `get`,
 //!   and a quota's or a rate limit's `peek`.
-//! - A memory step is a rate limit's `allow` and `reset`, and an add or
+//! - A memory step is a rate limit's `allow` and `reset`, its `pause`, which
+//!   runs on the pool and commits there, and an add or
 //!   delete of counters opened with `flush_every`: a write that commits with
 //!   a later flush, so that once polled it applies as a write commits.
 //! - A page is a bucket's `list`, and each page of its `all`.
@@ -67,6 +68,8 @@
 //! decides, are a transaction: `store.tx(|tx| …)`, whose closure takes these
 //! handles through `tx.with(&handle)` as it takes blocking ones.
 
+pub use super::outcomes::Build;
+
 mod bucket;
 mod counters;
 mod fresh;
@@ -76,8 +79,8 @@ mod rate_limit;
 
 pub use bucket::{All, Bucket, BucketBuilder, KeyCall};
 pub use counters::{Counters, CountersBuilder};
-pub use fresh::{Build, Fresh, FreshBuilder};
-pub use once::{Once, OnceBuilder};
+pub use fresh::{Fresh, FreshBuilder, FreshCall};
+pub use once::{Once, OnceBuilder, OnceCall};
 pub use quota::{Quota, QuotaBuilder};
 pub use rate_limit::{RateLimit, RateLimitBuilder};
 

@@ -12,18 +12,22 @@
 use std::time::Duration;
 
 use super::allowance::{Allowance, Window as WindowUse};
+use super::asked::{Asked, Hand};
 use super::bucket::{Bucket, Expires, Expiry, Put, Stamp, Version, WriteOptions};
 use super::cells::Cell;
 use super::counters::Counters;
 use super::engine::Kv;
-use super::quota::Quota;
+use super::quota::{Lasts, Quota, Window as QuotaWindow};
 use super::rate_limit::RateLimit;
 use super::renewals::Renewal;
 use super::scope::Kind;
 use super::value::Raw;
+use crate::calendar::LocalUnit;
 use crate::clock::from_unix_millis;
+use crate::engine::Home;
+use crate::outcomes::Input;
 use crate::replication::{In, Out};
-use crate::{Error, ErrorKind, Result, Store, unix_millis};
+use crate::{Error, ErrorKind, Result, Store, When, unix_millis};
 
 /// Opens the engine at the home, which makes its file for a copy waiting
 /// for it.
@@ -32,7 +36,7 @@ pub(crate) fn make(store: &Store) -> Result<()> {
 }
 
 /// Opens kv in the file `home` lends, which makes its tables there.
-pub(crate) fn make_in(home: &crate::engine::Home) -> Result<()> {
+pub(crate) fn make_in(home: &Home) -> Result<()> {
     Kv::at(home).map(drop)
 }
 
@@ -58,6 +62,8 @@ pub(crate) enum Handle {
         name: String,
         keep: u64,
         encrypted: bool,
+        /// The database whose file keeps them; kv.db when none.
+        database: Option<String>,
     },
     /// A rate limit, its rate as the nanoseconds one request takes.
     RateLimit {
@@ -65,10 +71,9 @@ pub(crate) enum Handle {
         interval: i64,
         burst: i64,
     },
-    /// A quota and its windows: their names, limits and spans in milliseconds.
     Quota {
         name: String,
-        windows: Vec<(String, u64, i64)>,
+        windows: Vec<QuotaWindow>,
     },
     /// A name alone, made of a kind, as a handle opening makes it.
     Name {
@@ -105,8 +110,11 @@ pub(crate) enum Call {
         options: WriteOptions,
         key_id: String,
     },
-    /// Claims a once's key for the node that asked, or answers what is kept.
-    OnceClaim,
+    /// Claims a once's key for the node that asked, or answers what is kept,
+    /// unless it is made from another input than the run's.
+    OnceClaim {
+        input: Option<Input>,
+    },
     /// Keeps what the run a claim handed over answered, none when it failed.
     OnceKeep {
         token: u64,
@@ -116,6 +124,7 @@ pub(crate) enum Call {
     /// `key_id`, whose kept answer comes back sealed with it.
     OnceClaimSealed {
         key_id: String,
+        input: Option<Input>,
     },
     /// A keep of an encrypted once's answer, sealed where it was made with
     /// the key `key_id`: no answer crosses the link unsealed.
@@ -130,6 +139,10 @@ pub(crate) enum Call {
     Refund(u64),
     /// Forgets a rate limit's or a quota's key.
     Reset,
+    /// Counts `n` uses of a quota's key, past its limits too.
+    Charge(u64),
+    /// Pauses a rate limit's key: a span is taken on the home's clock.
+    Pause(When),
     /// A put of an encrypted bucket's value, sealed where it was written
     /// with the key `key_id`, which its home shares: no value crosses the
     /// link unsealed.
@@ -188,12 +201,44 @@ fn handle_out(out: &mut Out, handle: &Handle) {
         Handle::RateLimit { name, interval, burst } => {
             out.byte(3).text(name).long(*interval as u64).long(*burst as u64)
         }
-        Handle::Quota { name, windows } => out.byte(4).text(name).list(windows, |out, (window, limit, span)| {
-            out.text(window).long(*limit).long(*span as u64);
-        }),
-        // encrypted answers take a byte of their own, so that a home of a release before refuses them
-        Handle::Once { name, keep, encrypted } => out.byte(if *encrypted { 6 } else { 5 }).text(name).long(*keep),
+        Handle::Quota { name, windows } => quota_out(out, name, windows),
+        // encrypted answers, and a database's, take a byte of their own, so that a home of a release before
+        // refuses them
+        Handle::Once { name, keep, encrypted, database: None } => {
+            out.byte(if *encrypted { 6 } else { 5 }).text(name).long(*keep)
+        }
+        Handle::Once { name, keep, encrypted, database } => {
+            out.byte(8).text(name).long(*keep).byte(u8::from(*encrypted)).maybe_text(database.as_deref())
+        }
     };
+}
+
+/// A quota whose windows are all spans is the bytes it always was. One with a
+/// calendar takes a byte of its own, so that a home of a release before
+/// refuses it, and each window says which it is.
+fn quota_out<'a>(out: &'a mut Out, name: &str, windows: &[QuotaWindow]) -> &'a mut Out {
+    let calendars = windows.iter().any(|window| matches!(window.lasts, Lasts::Calendar(_)));
+    out.byte(if calendars { 7 } else { 4 }).text(name).list(windows, |out, window| {
+        out.text(&window.name).long(window.limit);
+        match &window.lasts {
+            Lasts::Span(span) if calendars => out.maybe_text(None).long(*span as u64),
+            Lasts::Span(span) => out.long(*span as u64),
+            Lasts::Calendar(unit) => out.maybe_text(Some(&unit.text())).long(0),
+        };
+    })
+}
+
+fn quota_window_in(at: &mut In<'_>) -> Result<QuotaWindow> {
+    let (name, limit, calendar, span) = (at.text()?, at.long()?, at.maybe_text()?, at.long()?);
+    let lasts = match calendar {
+        Some(unit) => Lasts::Calendar(LocalUnit::parse(&unit).ok_or_else(|| corrupt("a quota's calendar"))?),
+        None => Lasts::Span(span as i64),
+    };
+    Ok(QuotaWindow { name, limit, lasts })
+}
+
+fn span_window_in(at: &mut In<'_>) -> Result<QuotaWindow> {
+    Ok(QuotaWindow { name: at.text()?, limit: at.long()?, lasts: Lasts::Span(at.long()? as i64) })
 }
 
 fn call_out(out: &mut Out, call: &Call) {
@@ -217,7 +262,9 @@ fn call_out(out: &mut Out, call: &Call) {
         Call::Allow(n) => out.byte(10).long(*n),
         Call::Refund(n) => out.byte(11).long(*n),
         Call::Reset => out.byte(12),
-        Call::OnceClaim => out.byte(13),
+        // one with an input takes a byte of its own: a home of a release before would give another request's answer
+        Call::OnceClaim { input: None } => out.byte(13),
+        Call::OnceClaim { input: Some(input) } => out.byte(22).bytes(input.bytes()),
         Call::OnceKeep { token, answer } => match answer {
             Some(raw) => raw_out(out.byte(14).long(*token).byte(1), raw),
             None => out.byte(14).long(*token).byte(0),
@@ -230,8 +277,12 @@ fn call_out(out: &mut Out, call: &Call) {
         Call::Renew(renewal) => {
             out.byte(17).long(renewal.version as u64).long(renewal.seen as u64).long(renewal.until as u64)
         }
-        Call::OnceClaimSealed { key_id } => out.byte(18).text(key_id),
+        Call::OnceClaimSealed { key_id, input: None } => out.byte(18).text(key_id),
+        Call::OnceClaimSealed { key_id, input: Some(input) } => out.byte(23).text(key_id).bytes(input.bytes()),
         Call::OnceKeepSealed { token, raw, key_id } => raw_out(out.byte(19).long(*token), raw).text(key_id),
+        Call::Charge(n) => out.byte(20).long(*n),
+        Call::Pause(When::At(time)) => out.byte(21).byte(0).long(unix_millis(*time) as u64),
+        Call::Pause(When::After(span)) => out.byte(21).byte(1).span(*span),
     };
 }
 
@@ -246,9 +297,9 @@ pub(crate) fn run(store: &Store, lenders: crate::replication::Lenders<'_>, bytes
         return Err(corrupt("a call that holds more than its fields"));
     }
     let file = match &handle {
-        Handle::Bucket { database: Some(database), .. } | Handle::Name { database: Some(database), .. } => {
-            crate::replication::database_file(database)
-        }
+        Handle::Bucket { database: Some(database), .. }
+        | Handle::Once { database: Some(database), .. }
+        | Handle::Name { database: Some(database), .. } => crate::replication::database_file(database),
         _ => FILE.to_owned(),
     };
     let renews = matches!(call, Call::Renew(_));
@@ -282,12 +333,13 @@ fn handle_in(at: &mut In<'_>) -> Result<Handle> {
         1 => Handle::Counters { name: at.text()?, ttl: at.maybe_long()?.map(Duration::from_millis) },
         2 => Handle::Name { name: at.text()?, role: at.text()?, database: at.maybe_text()? },
         3 => Handle::RateLimit { name: at.text()?, interval: at.long()? as i64, burst: at.long()? as i64 },
-        4 => Handle::Quota {
-            name: at.text()?,
-            windows: at.list(1 << 10, |at| Ok((at.text()?, at.long()?, at.long()? as i64)))?,
-        },
-        5 => Handle::Once { name: at.text()?, keep: at.long()?, encrypted: false },
-        6 => Handle::Once { name: at.text()?, keep: at.long()?, encrypted: true },
+        4 => Handle::Quota { name: at.text()?, windows: at.list(1 << 10, span_window_in)? },
+        5 => Handle::Once { name: at.text()?, keep: at.long()?, encrypted: false, database: None },
+        6 => Handle::Once { name: at.text()?, keep: at.long()?, encrypted: true, database: None },
+        7 => Handle::Quota { name: at.text()?, windows: at.list(1 << 10, quota_window_in)? },
+        8 => {
+            Handle::Once { name: at.text()?, keep: at.long()?, encrypted: at.byte()? == 1, database: at.maybe_text()? }
+        }
         _ => return Err(corrupt("a handle")),
     })
 }
@@ -307,13 +359,21 @@ fn call_in(at: &mut In<'_>) -> Result<Call> {
         10 => Call::Allow(at.long()?),
         11 => Call::Refund(at.long()?),
         12 => Call::Reset,
-        13 => Call::OnceClaim,
+        13 => Call::OnceClaim { input: None },
         14 => Call::OnceKeep { token: at.long()?, answer: if at.byte()? == 1 { Some(raw_in(at)?) } else { None } },
         15 => Call::AddQueued { n: at.long()? as i64, from: Some((at.text()?, at.long()?)) },
         16 => Call::TakeSealed { options: options_in(at)?, key_id: at.text()? },
         17 => Call::Renew(Renewal { version: at.long()? as i64, seen: at.long()? as i64, until: at.long()? as i64 }),
-        18 => Call::OnceClaimSealed { key_id: at.text()? },
+        18 => Call::OnceClaimSealed { key_id: at.text()?, input: None },
         19 => Call::OnceKeepSealed { token: at.long()?, raw: raw_in(at)?, key_id: at.text()? },
+        20 => Call::Charge(at.long()?),
+        21 => Call::Pause(match at.byte()? {
+            0 => When::At(from_unix_millis(at.long()? as i64)),
+            1 => When::After(at.span()?),
+            _ => return Err(corrupt("a pause's end")),
+        }),
+        22 => Call::OnceClaim { input: Some(Input::kept(at.bytes()?)?) },
+        23 => Call::OnceClaimSealed { key_id: at.text()?, input: Some(Input::kept(at.bytes()?)?) },
         _ => return Err(corrupt("a call")),
     })
 }
@@ -352,8 +412,12 @@ fn call_here(
             let builder = if encrypted { builder.encrypted() } else { builder };
             on_bucket(&owners.iter().fold(builder.open()?, |bucket, owner| bucket.under(owner)), key, call)
         }
-        Handle::Once { name, keep, encrypted } => {
-            let answers = super::once::rows(store, &name, (Some(Duration::from_millis(keep)), None), encrypted)?;
+        Handle::Once { name, keep, encrypted, database } => {
+            let home = match database {
+                Some(database) => lenders(&database)?,
+                None => Home::Store(store.clone()),
+            };
+            let answers = super::once::rows(&home, &name, (Some(Duration::from_millis(keep)), None), encrypted)?;
             on_once(&owners.iter().fold(answers, |answers, owner| answers.under(owner)), key, call)
         }
         Handle::RateLimit { name, interval, burst } => {
@@ -362,9 +426,7 @@ fn call_here(
             on_rate_limit(&owners.iter().fold(limit, |limit, owner| limit.under(owner)), key, call)
         }
         Handle::Quota { name, windows } => {
-            let builder = windows.iter().fold(store.quota(&name), |quota, (window, limit, span)| {
-                quota.window(window, *limit, Duration::from_millis(u64::try_from(*span).unwrap_or(0)))
-            });
+            let builder = windows.into_iter().fold(store.quota(&name), |quota, window| quota.passed(window));
             on_quota(&owners.iter().fold(builder.open()?, |quota, owner| quota.under(owner)), key, call)
         }
         Handle::Counters { name, ttl } => {
@@ -399,10 +461,10 @@ fn on_bucket(bucket: &Bucket<()>, key: &str, call: Call) -> Result<Answer> {
 
 fn on_once(answers: &Bucket<()>, key: &str, call: Call) -> Result<Answer> {
     match call {
-        Call::OnceClaim => Ok(Answer::Claimed(claim_here(answers, key)?)),
-        Call::OnceClaimSealed { key_id } => {
+        Call::OnceClaim { input } => Ok(Answer::Claimed(claim_here(answers, key, input)?)),
+        Call::OnceClaimSealed { key_id, input } => {
             let sealing = answers.shared_seal(key, &key_id)?;
-            Ok(Answer::Claimed(match claim_here(answers, key)? {
+            Ok(Answer::Claimed(match claim_here(answers, key, input)? {
                 Claimed::Kept(raw) => Claimed::Kept(sealing.seal(&raw)?),
                 yours => yours,
             }))
@@ -433,6 +495,10 @@ fn on_rate_limit(limit: &RateLimit, key: &str, call: Call) -> Result<Answer> {
             limit.reset(key)?;
             Answer::Done
         }
+        Call::Pause(until) => {
+            limit.pause(key, until)?;
+            Answer::Done
+        }
         _ => return Err(Error::invalid("a call a rate limit does not take")),
     })
 }
@@ -440,6 +506,7 @@ fn on_rate_limit(limit: &RateLimit, key: &str, call: Call) -> Result<Answer> {
 fn on_quota(quota: &Quota, key: &str, call: Call) -> Result<Answer> {
     Ok(match call {
         Call::Allow(n) => Answer::Allowance(quota.allow_n(key, n)?),
+        Call::Charge(n) => Answer::Allowance(quota.charge(key, n)?),
         Call::Refund(n) => {
             quota.refund_n(key, n)?;
             Answer::Done
@@ -540,23 +607,22 @@ pub(crate) fn claimed(bytes: &[u8]) -> Result<Claimed> {
 
 /// Claims `key` at the home for the node that asked: the answer kept, or the
 /// run handed over and kept by a token, waiting meanwhile for a run under way.
-fn claim_here(answers: &Bucket<()>, key: &str) -> Result<Claimed> {
+fn claim_here(answers: &Bucket<()>, key: &str, input: Option<Input>) -> Result<Claimed> {
+    let asked = Asked { answers: answers.clone(), key: key.to_owned(), fresh: None, input };
     let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    let mut ended = None;
     loop {
-        let (ended, waiting) = std::sync::mpsc::channel();
-        let waiter = Box::new(move |unkept| {
-            let _ = ended.send(unkept);
+        let (told, waiting) = std::sync::mpsc::channel();
+        let waiter = Box::new(move |end| {
+            let _ = told.send(end);
         });
-        match super::once::hand(answers, None, key, waiter)? {
-            super::once::Hand::Kept(kept) => return Ok(Claimed::Kept(kept.raw)),
-            super::once::Hand::Refresh(kept, _) => return Ok(Claimed::Kept(kept.raw)),
-            super::once::Hand::Yours(handed) => return Ok(Claimed::Yours(answers.scope.kv.keep_passed(handed))),
-            super::once::Hand::Wait => {
+        match asked.hand(ended.take(), waiter)? {
+            Hand::Kept(kept) | Hand::Refresh(kept, _) => return Ok(Claimed::Kept(kept.raw)),
+            Hand::Yours(handed) => return Ok(Claimed::Yours(answers.scope.kv.keep_passed(handed))),
+            Hand::Wait => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 match waiting.recv_timeout(left) {
-                    // the run waited for could not keep its answer, which is this node's to have
-                    Ok(Some(unkept)) => return Ok(Claimed::Kept(Raw::clone(&unkept))),
-                    Ok(None) => {}
+                    Ok(end) => ended = Some(end),
                     Err(_) if std::time::Instant::now() >= deadline => {
                         return Err(Error::new(ErrorKind::Unavailable, "another run of the key held it too long"));
                     }

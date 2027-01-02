@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::SystemTime;
 
+use crate::Calendar::{Day, Month, Week};
 use crate::ErrorKind;
 use crate::kv::Allowance;
 use crate::kv::fixture::*;
@@ -163,4 +165,133 @@ fn a_sign_in_admits_no_more_password_checks_than_its_quotas() {
         }
     });
     assert_eq!(checked.load(Ordering::SeqCst), 5, "twenty attempts ran five password checks");
+}
+
+fn time(text: &str) -> SystemTime {
+    text.parse::<jiff::Timestamp>().unwrap().into()
+}
+
+// contract: KV-23
+#[test]
+fn a_calendars_window_resets_for_every_key_as_its_local_unit_ends() {
+    let f = fixture();
+    let tokens = f.store.quota("tokens").calendar("daily", 1000, Day, "Europe/Moscow");
+    let tokens = tokens.calendar("weekly", 5000, Week, "Europe/Moscow").calendar("monthly", 20_000, Month, "UTC");
+    let tokens = tokens.open().unwrap();
+    f.clock.set(time("2027-01-31T20:50:00Z")).unwrap(); // a Sunday, 23:50 in Moscow
+    let unused = tokens.peek("team-1").unwrap();
+    expect(&unused, true, 1000, &[0, 0, 0]);
+    assert_eq!(unused.window("daily").unwrap().resets_at, Some(time("2027-01-31T21:00:00Z")), "known before a use");
+
+    tokens.allow_n("team-1", 1000).unwrap();
+    f.clock.advance(5 * MINUTE);
+    tokens.allow_n("team-2", 1000).unwrap();
+    let refused = tokens.allow("team-1").unwrap();
+    assert_eq!((refused.ok, refused.retry_at), (false, Some(time("2027-01-31T21:00:00Z"))));
+    let resets: Vec<_> = refused.windows.iter().map(|window| window.resets_at.unwrap()).collect();
+    assert_eq!(resets, ["2027-01-31T21:00:00Z", "2027-01-31T21:00:00Z", "2027-02-01T00:00:00Z"].map(time));
+
+    f.clock.set(time("2027-01-31T21:00:00Z")).unwrap();
+    for team in ["team-1", "team-2"] {
+        let used = tokens.allow_n(team, 10).unwrap();
+        expect(&used, true, 990, &[10, 10, 1010]);
+        let resets: Vec<_> = used.windows.iter().map(|window| window.resets_at.unwrap()).collect();
+        assert_eq!(resets, ["2027-02-01T21:00:00Z", "2027-02-07T21:00:00Z", "2027-02-01T00:00:00Z"].map(time));
+    }
+}
+
+// contract: KV-23
+#[test]
+fn a_local_day_is_23_or_25_hours_where_the_clock_moves() {
+    let f = fixture();
+    let daily = f.store.quota("daily").calendar("day", 10, Day, "Europe/Berlin").open().unwrap();
+    for (begins, ends) in
+        [("2027-03-27T23:00:00Z", "2027-03-28T22:00:00Z"), ("2027-10-30T22:00:00Z", "2027-10-31T23:00:00Z")]
+    {
+        f.clock.set(time(begins)).unwrap();
+        assert_eq!(daily.allow_n("k", 10).unwrap().window("day").unwrap().resets_at, Some(time(ends)));
+        f.clock.set(time(ends) - SECOND).unwrap();
+        assert!(!daily.allow("k").unwrap().ok, "the day's last second");
+        f.clock.advance(SECOND);
+        assert!(daily.allow("k").unwrap().ok, "the next day's first");
+    }
+}
+
+// contract: KV-23
+#[test]
+fn a_window_turned_from_a_span_or_a_longer_unit_to_a_day_resets_at_midnight_all_the_same() {
+    let f = fixture();
+    f.clock.set(time("2027-01-31T20:50:00Z")).unwrap();
+    f.store.quota("tokens").window("daily", 1000, DAY).open().unwrap().allow_n("team-1", 900).unwrap();
+    f.store.quota("tokens").calendar("daily", 1000, Month, "UTC").open().unwrap().allow_n("team-2", 900).unwrap();
+    let tokens = f.store.quota("tokens").calendar("daily", 1000, Day, "Europe/Moscow").open().unwrap();
+    for team in ["team-1", "team-2"] {
+        let turned = tokens.allow_n(team, 300).unwrap();
+        expect(&turned, true, 700, &[300]);
+        assert_eq!(turned.window("daily").unwrap().resets_at, Some(time("2027-01-31T21:00:00Z")));
+    }
+    f.clock.set(time("2027-01-31T21:00:00Z")).unwrap();
+    expect(&tokens.peek("team-1").unwrap(), true, 1000, &[0]);
+}
+
+// contract: KV-24
+#[test]
+fn a_charge_counts_past_a_limit_and_the_next_use_waits_for_the_window() {
+    let f = fixture();
+    let tokens = f.store.quota("tokens").window("hour", 1000, HOUR).window("day", 5000, DAY).open().unwrap();
+    let start = f.store.now();
+    expect(&tokens.charge("team-1", 900).unwrap(), true, 100, &[900, 900]);
+
+    let over = tokens.charge("team-1", 250).unwrap();
+    assert_eq!((over.ok, over.left, over.retry_at), (false, 0, Some(start + HOUR)));
+    let used: Vec<_> = over.windows.iter().map(|window| (window.used, window.left)).collect();
+    assert_eq!(used, [(1150, 0), (1150, 3850)]);
+    assert_eq!(tokens.peek("team-1").unwrap(), over);
+    assert_eq!(tokens.allow("team-1").unwrap(), over, "refused, and nothing counted");
+    assert_eq!(tokens.charge("team-1", 0).unwrap(), over, "a cost of nothing counts nothing");
+
+    let larger = tokens.charge("team-2", 9000).unwrap();
+    assert_eq!((larger.ok, larger.retry_at), (false, Some(start + DAY)), "past every window at once");
+    let exactly = tokens.charge("team-3", 1000).unwrap();
+    assert_eq!((exactly.ok, exactly.left), (false, 0), "a full window lets no more through");
+    f.clock.advance(HOUR);
+    expect(&tokens.allow("team-1").unwrap(), true, 999, &[1, 1151]);
+    assert_eq!(tokens.charge("team-1", u64::MAX).unwrap().window("hour").unwrap().used, u64::MAX, "held at the most");
+}
+
+// contract: KV-24
+#[test]
+fn charges_racing_for_a_key_are_all_counted() {
+    let f = fixture();
+    let tokens = f.store.quota("tokens").window("hour", 10, HOUR).open().unwrap();
+    thread::scope(|scope| {
+        for _ in 0..40 {
+            scope.spawn(|| tokens.charge("team-1", 3).unwrap());
+        }
+    });
+    assert_eq!(tokens.peek("team-1").unwrap().window("hour").unwrap().used, 120);
+}
+
+/// A refund knows no use, so that one counted before a reset is taken from
+/// what the new window counted.
+#[test]
+fn a_refund_after_a_reset_takes_from_the_new_windows_uses() {
+    let f = fixture();
+    let messages = f.store.quota("messages").window("hour", 10, HOUR).window("day", 50, DAY).open().unwrap();
+    messages.allow_n("user-1", 4).unwrap();
+    f.clock.advance(HOUR);
+    messages.refund_n("user-1", 1).unwrap();
+    expect(&messages.peek("user-1").unwrap(), true, 10, &[0, 3]);
+    messages.allow_n("user-1", 2).unwrap();
+    messages.refund_n("user-1", 1).unwrap();
+    expect(&messages.peek("user-1").unwrap(), true, 9, &[1, 4]);
+}
+
+#[test]
+fn a_calendar_no_one_has_does_not_open() {
+    let f = fixture();
+    let refused = f.store.quota("bad").calendar("daily", 1, Day, "Mars/Olympus").open().unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Invalid, "{refused}");
+    assert!(refused.to_string().contains(r#"kv quota bad: window "daily": time zone "Mars/Olympus""#), "{refused}");
+    assert!(f.store.quota("bad").calendar("daily", 0, Day, "UTC").open().is_err(), "a limit of none");
 }

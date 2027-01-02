@@ -85,6 +85,27 @@ fn of_two_transactions_taking_the_last_item_one_gets_it() {
     assert_eq!(orders.all().count(), 1);
 }
 
+// contract: KV-33
+#[test]
+fn fifty_transactions_that_read_and_write_one_key_at_once_all_commit() {
+    let f = fixture();
+    let sold = f.store.bucket::<i64>("sold").open().unwrap();
+    let start = Barrier::new(50);
+    thread::scope(|scope| {
+        for _ in 0..50 {
+            scope.spawn(|| {
+                start.wait();
+                let sold = f.store.tx(|tx| -> Result<()> {
+                    let count = tx.with(&sold).get("pen")?.unwrap_or(0);
+                    tx.with(&sold).set("pen", &(count + 1))
+                });
+                sold.unwrap();
+            });
+        }
+    });
+    assert_eq!(sold.get("pen").unwrap(), Some(50));
+}
+
 // contract: DUR-07
 #[test]
 fn a_call_made_around_a_transaction_from_inside_it_fails_rather_than_waits() {
@@ -92,7 +113,7 @@ fn a_call_made_around_a_transaction_from_inside_it_fails_rather_than_waits() {
     let notes = f.store.bucket::<String>("notes").open().unwrap();
     let error = f.store.tx(|_| -> Result<()> { notes.set("a", &"outside the transaction".to_owned()) }).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Invalid, "{error}");
-    assert!(error.to_string().contains("make it through the transaction"), "{error}");
+    assert_eq!(error.reason(), Some("tx/bypassed"), "{error}");
     let read = f.store.tx(|_| notes.get("a")).unwrap_err();
     assert_eq!(read.kind(), ErrorKind::Invalid, "a read around it would miss what it wrote: {read}");
     let nested = f.store.tx(|_| f.store.tx(|_| Ok::<_, Error>(()))).unwrap_err();

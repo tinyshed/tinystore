@@ -2,6 +2,8 @@ package kv
 
 import (
 	"time"
+
+	"tinyshed.org/tinystore"
 )
 
 // Each call takes the options it has a use for, and a call given one it has
@@ -28,6 +30,9 @@ type ListOption interface{ list(*listOptions) }
 
 // OnceOption is how answers kept once a key open.
 type OnceOption interface{ once(*onceOptions) }
+
+// RunOption is what a once's Run or Fetch gives besides its function.
+type RunOption interface{ run(*runOptions) }
 
 // RateLimitOption is how a rate limit opens.
 type RateLimitOption interface{ rateLimit(*rateLimitOptions) }
@@ -61,6 +66,11 @@ type onceOptions struct {
 	encrypted   bool
 }
 
+type runOptions struct {
+	input any
+	given bool
+}
+
 type rateLimitOptions struct {
 	rate  uint64
 	per   time.Duration
@@ -70,9 +80,11 @@ type rateLimitOptions struct {
 type quotaOptions struct{ windows []window }
 
 type window struct {
-	name  string
-	limit uint64
-	per   time.Duration
+	name     string
+	limit    uint64
+	per      time.Duration
+	calendar *tinystore.Calendar // in the place of per, with its zone
+	timeZone string
 }
 
 type ttl time.Duration
@@ -102,6 +114,19 @@ func Encrypted() encrypted { return encrypted{} }
 
 func (encrypted) bucket(o *bucketOptions) { o.encrypted = true }
 func (encrypted) once(o *onceOptions)     { o.encrypted = true }
+
+type input struct{ value any }
+
+// Input is what a run's answer is made from, a request's body: the store
+// keeps a digest of its JSON beside the answer. The key run with another
+// input is tinystore.ErrConflict, while its answer is kept and while the
+// first still runs. The order of a map's keys does not matter, and a []byte
+// is the list of its numbers.
+//
+//	id, err := orders.Run(ctx, key, place, kv.Input(body))
+func Input(value any) input { return input{value} }
+
+func (i input) run(o *runOptions) { o.input, o.given = i.value, true }
 
 type flushEvery time.Duration
 
@@ -185,7 +210,14 @@ type windowOption window
 // Window is a quota's window: n uses a per, counted from a key's first use,
 // kv.Window("daily", 100, 24*time.Hour).
 func Window(name string, n int, per time.Duration) windowOption {
-	return windowOption{name, uint64(max(n, 0)), per}
+	return windowOption{name: name, limit: uint64(max(n, 0)), per: per}
+}
+
+// WindowCalendar is a quota's window of n uses every local day, week or month
+// in a time zone, an IANA name, reset for every key as it ends:
+// kv.WindowCalendar("daily", 1000, tinystore.Day, "Europe/Moscow").
+func WindowCalendar(name string, n int, c tinystore.Calendar, timeZone string) windowOption {
+	return windowOption{name: name, limit: uint64(max(n, 0)), calendar: &c, timeZone: timeZone}
 }
 
 func (w windowOption) quota(o *quotaOptions) { o.windows = append(o.windows, window(w)) }

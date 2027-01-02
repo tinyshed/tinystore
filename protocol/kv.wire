@@ -20,10 +20,11 @@ message kv.Call {
   2 under: [key]             # the branch's owners, outermost first; the bucket's root when empty
   3 key: key
   4 value: value?            # what a set or a create writes
-  5 ttl: duration?           # the expiry a write gives, from now
-  6 expiresAt: time?         # the expiry a write gives, as a time
+  5 ttl: duration?           # the expiry a write gives, or how long a pause lasts, from now
+  6 expiresAt: time?         # the expiry a write gives, or when a pause ends, as a time; a pause takes one of the two
   7 ifVersion: bin?          # the version the key must still be at
-  8 n: int64?                # what a counter adds; the requests or uses a limit is asked for, 1 when absent
+  8 n: int64?                # what a counter adds; the requests or uses a limit is asked for, the uses a charge counts, 1 when absent
+  9 input: bin?              # the JSON a once's answer is made from: one made from another is a conflict, kept or still being made
 }
 
 # A key's value with what a conditional write needs.
@@ -94,11 +95,14 @@ message kv.RateLimitOpen {
   4 burst: uint?             # the rate when absent
 }
 
-# One window of a quota: a key may use up to limit every per from its first use.
+# One window of a quota: a key may use up to limit every per from its first
+# use, or every local day, week or month of a time zone.
 message kv.Window {
   1 name: str                # [a-z][a-z0-9_]{0,31}
   2 limit: uint
-  3 per: duration
+  3 per: duration            # 0 beside a calendar
+  4 calendar: str?           # day, week or month, in the place of per; with timeZone
+  5 timeZone: str?           # an IANA name, Europe/Moscow
 }
 
 message kv.QuotaOpen {
@@ -112,7 +116,7 @@ message kv.WindowUse {
   2 used: uint
   3 limit: uint
   4 left: uint
-  5 resetsAt: time?          # absent for a window not started
+  5 resetsAt: time?          # absent for a span not started
 }
 
 # What a rate limit or a quota answers a request.
@@ -132,6 +136,7 @@ message kv.OnceOpen {
   3 fresh: duration?         # how long an answer is answered without making a new one, shorter than keep
   4 aged: bool               # the client reads age and stale; an older one sends none and is sent neither
   5 encrypted: bool          # its answers are sealed with the server's encryption key; a read connection opens none
+  6 database: uint?          # a database's handle: the answers live in its file, and join its transactions; kv.db when absent
 }
 
 # An answer of once: in the server's RESPONSE, found when one was kept, and
@@ -146,6 +151,17 @@ message kv.Answer {
   3 age: duration?           # how old the kept answer is, to a handle opened aged
   4 stale: bool              # older than the handle's fresh
   5 refresh: bool            # the client makes the new answer in the background
+}
+
+# The end of a run a database's transaction claimed: what it answered, kept in
+# the transaction's commit, or not found when its function failed, which lets
+# the transaction run the key again.
+message kv.Kept {
+  1 handle: uint
+  2 under: [key]
+  3 key: key
+  4 found: bool
+  5 value: value?
 }
 
 # A read a transaction made, which its commit checks: the key still at the
@@ -209,10 +225,21 @@ write 0x0122 kv.allow(kv.Call)                   -> kv.Allowance
 read  0x0123 kv.peek(kv.Call)                    -> kv.Allowance
 write 0x0124 kv.reset(kv.Call)                   -> Empty
 write 0x0125 kv.refund(kv.Call)                  -> Empty
+# Lets no request of a rate limit's key through until expiresAt, or for ttl
+# from now; on disk as it answers. A shorter pause changes nothing.
+write 0x0126 kv.pause(kv.Call)                   -> Empty
+# Counts n uses in every window of a quota's key, past their limits too, and
+# answers how the key stands after it.
+write 0x0127 kv.charge(kv.Call)                  -> kv.Allowance
 
 read  0x0130 kv.once.open(kv.OnceOpen) -> Handle
 write 0x0131 kv.once.run(kv.Call)      -> handover kv.Answer
 read  0x0132 kv.once.get(kv.Call)      -> kv.Answer
 write 0x0133 kv.once.delete(kv.Call)   -> kv.Found
+# Inside a transaction of the database that keeps the answers, as get and
+# delete are too: the answer kept, or not found, and the run is the client's
+# until the transaction ends.
+write 0x0135 kv.once.claim(kv.Call)    -> kv.Answer
+write 0x0136 kv.once.keep(kv.Kept)     -> Empty
 
 write 0x0140 kv.tx(kv.Tx) -> kv.TxResults

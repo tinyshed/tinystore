@@ -26,6 +26,11 @@ async fn each_call_answers_as_its_blocking_twin_on_the_same_clock() {
     blocking.reset("43").unwrap();
     assert_eq!(api.under("eu").peek("43").await.unwrap(), blocking.under("eu").peek("43").unwrap());
     assert_eq!(api.peek("43").await.unwrap(), blocking.peek("43").unwrap());
+    api.pause("43", 60 * SECOND).await.unwrap();
+    blocking.pause("43", 60 * SECOND).unwrap();
+    assert_eq!(api.allow("43").await.unwrap(), blocking.allow("43").unwrap(), "paused, with its retry");
+    api.reset("43").await.unwrap();
+    assert!(api.allow("43").await.unwrap().ok, "a reset ends a pause");
     let past = api.allow_n("42", 4).await.unwrap_err();
     assert_eq!(past.kind(), blocking.allow_n("42", 4).unwrap_err().kind());
     f.store.close().unwrap();
@@ -79,5 +84,26 @@ async fn a_rate_limit_crosses_to_the_blocking_api_and_back_as_the_same_limit() {
     assert_eq!(api.allow("42").await.unwrap().left, 1);
     assert_eq!(blocking.allow("42").unwrap().left, 0, "one limit counts both");
     assert!(!api.blocking().allow("42").unwrap().ok);
+    f.store.close().unwrap();
+}
+
+// contract: DUR-11, STORE-10, KV-22
+#[test]
+fn a_pause_polled_once_waits_for_its_commit_off_the_executor_and_counts_though_dropped() {
+    let f = fixture();
+    let store = Store::from(f.store.clone());
+    let api = store.rate_limit("api").rate(100, SECOND).open().unwrap();
+    {
+        let _writer = f.hold_writer();
+        let mut paused = pin!(api.pause("42", 60 * SECOND));
+        assert!(poll_once(paused.as_mut()).is_pending(), "its commit waits on the pool");
+    }
+    eventually("the dropped pause counted", || !api.blocking().peek("42").unwrap().ok);
+    {
+        let _writer = f.hold_writer();
+        let mut reset = pin!(api.reset("42"));
+        assert!(poll_once(reset.as_mut()).is_pending(), "and so does its end");
+    }
+    eventually("the dropped reset counted", || api.blocking().peek("42").unwrap().ok);
     f.store.close().unwrap();
 }
