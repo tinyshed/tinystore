@@ -81,6 +81,9 @@ pub(super) struct Field {
     pub(super) line: usize,
     /// Its type takes no null, for sure.
     pub(super) refuses_null: bool,
+    /// Its type takes no text, for sure: nor does the SDK read the text into
+    /// it, as Python's, Go's and Rust's read JSON into a list or a struct.
+    pub(super) refuses_text: bool,
     /// The row may come without it.
     pub(super) optional: bool,
 }
