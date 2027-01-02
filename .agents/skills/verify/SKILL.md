@@ -42,6 +42,9 @@ does here. Say in your report which checks ran, where, and which could not.
   --log-failed` for what failed, fixed in the next commit. A push cancels
   the run before it on the same branch, and a change of `docs/`, `web/`,
   `.agents/` or the root's README and AGENTS alone starts none.
+- A run red only because GitHub had no macOS machine, a job "cancelled" with
+  no step run, wants `gh run rerun <id> --failed` and no new push. A push cancels
+  the jobs still under way: when one has failed, read the others first.
 - `just check` runs all of CI here, half an hour: for a change too wide for
   `just quick`, or a platform's failure to reproduce before pushing again.
 - Run `just` from Git Bash on Windows: a recipe runs in PowerShell, and
