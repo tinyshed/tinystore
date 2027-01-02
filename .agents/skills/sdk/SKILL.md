@@ -9,7 +9,7 @@ An SDK is the protocol's client and nothing more: every call is a message the
 core answers, so a behaviour is the core's, and an SDK only says it in its
 language. Read [docs/wire.md](../../../docs/wire.md) and
 [protocol/README.md](../../../protocol/README.md) first, and the engine's
-guide in `docs/guides/` and its pages in `docs/reference/` for its call sites
+pages in `docs/<engine>/` and in `docs/reference/` for its call sites
 in every language.
 
 | SDK    | Where        | Its core in the process                                       |

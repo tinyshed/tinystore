@@ -1,4 +1,4 @@
-"""A backup of the whole store as docs/guides/backup/README.md has it,
+"""A backup of the whole store as docs/operate/backup-and-keys.md has it,
 through each way a store is reached.
 
 One zip of every engine that the server writes while the store keeps

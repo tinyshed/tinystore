@@ -169,8 +169,8 @@ describe('the README', () => {
 
 		expect(readmeProblems(readme, site)).toEqual([])
 		expect(
-			readmeProblems('[gone](docs/gone.md), [why](docs/handbook/start/why.md#nowhere)', site),
-		).toEqual(['docs/gone.md does not exist', 'docs/handbook/start/why.md has no heading #nowhere'])
+			readmeProblems('[gone](docs/gone.md), [connect](docs/start/connect.md#nowhere)', site),
+		).toEqual(['docs/gone.md does not exist', 'docs/start/connect.md has no heading #nowhere'])
 	})
 
 	test.each(readmes.filter(shape => shape.page === 'package'))(

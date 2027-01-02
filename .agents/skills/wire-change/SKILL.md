@@ -61,7 +61,7 @@ language, and `gone.catalogue`, the public names that left a release.
 `store.Options` reaches the core two ways and both change together: the
 pipe's `open` decodes it (`asked` in `crates/tinystore/src/pipe.rs`), and an
 SDK that starts a server passes the same as `tinystore serve`'s flags
-(`crates/cli/src/args.rs`, `help.rs`, and `docs/guides/cli/serve.md`).
+(`crates/cli/src/args.rs`, `help.rs`, and `docs/operate/serve-and-deploy.md`).
 
 ## The profile's rules
 

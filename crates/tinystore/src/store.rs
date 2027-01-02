@@ -67,13 +67,13 @@ pub struct Options {
     pub node: Option<crate::replication::Node>,
     /// Measures the store into its own `metrics.db`, under names that start
     /// with `tinystore_`: its commits, their waits, its files, its memory and
-    /// the machine it runs on, as docs/guides/metrics/self-metrics.md lists them. `None`
+    /// the machine it runs on, as docs/metrics/prometheus-and-self-metrics.md lists them. `None`
     /// unless asked for.
     #[cfg(feature = "metrics")]
     pub self_metrics: Option<crate::metrics::SelfMetrics>,
     /// The metrics series the store holds at most: a new series past them is
     /// a `Limit` error, and a series kept no longer gives its place back.
-    /// 100,000 unless said; docs/guides/metrics/ingesting.md says what one costs.
+    /// 100,000 unless said; docs/metrics/README.md says what one costs.
     #[cfg(feature = "metrics")]
     pub max_series: u64,
     /// Lets the `tinystore` command line write to this store while the

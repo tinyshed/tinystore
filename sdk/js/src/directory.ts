@@ -1,4 +1,4 @@
-// A directory, as docs/guides/blobs/directories.md has it: a folder of the
+// A directory, as docs/blobs/s3-and-directories.md has it: a folder of the
 // store's machine under a name, which the store lists and reads and never
 // writes. A scan writes down what appeared, changed or went; changes keep a
 // copy in step from a cursor; a read comes from the disk, held to the version

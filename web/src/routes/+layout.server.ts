@@ -22,7 +22,6 @@ export const load: LayoutServerLoad = async () => {
 		}),
 	}))
 
-	// the header's Reference tab: the section's first page, or the section in the index
 	// each part's tab leads to its first page
 	const books = [...new Set(nav.map(group => group.book))].map(book => ({
 		title: book,

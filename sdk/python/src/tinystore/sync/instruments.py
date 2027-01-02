@@ -1,4 +1,4 @@
-"""A program's instruments, as docs/guides/metrics/README.md has them.
+"""A program's instruments, as docs/metrics/README.md has them.
 
 Written by tools/write_sync.py from instruments.py: change that, and run it again.
 """

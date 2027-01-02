@@ -35,7 +35,7 @@ export interface Page {
 	headings: { id: string; text: string }[]
 	/** the index's section the page is listed under, its breadcrumb */
 	section: string
-	/** the part it is in, a tab of the header: Handbook, Guides or Reference */
+	/** the part it is in, a tab of the header: Start, Engines, Operate, Reference or Releases */
 	book: string
 	kind: Kind
 	/** when the file last changed, from the history */
@@ -164,7 +164,8 @@ async function buildSite(root: string): Promise<Site> {
 }
 
 /**
- * The index itself, then every page it links, in its order, then the API
+ * The index itself, in the section that lists it, then every other page it
+ * links, in its order, then the API
  * pages the index reaches through docs/reference/api.md, then the kitchen sink.
  */
 function entriesOf(index: Index, root: string): Entry[] {
@@ -183,14 +184,16 @@ function entriesOf(index: Index, root: string): Entry[] {
 				: [],
 		),
 	)
+	const itself = linked.find(entry => entry.file === indexFile)
+	const others = linked.filter(entry => entry !== itself)
 	// the newest release is the first after their index: an older one's calls were its own version's API
 	const isRelease = (entry: Entry) => entry.kind === 'release' && !entry.file.endsWith('/README.md')
-	const newest = linked.find(isRelease)
-	const marked = linked.map(entry =>
+	const newest = others.find(isRelease)
+	const marked = others.map(entry =>
 		isRelease(entry) && entry !== newest ? { ...entry, past: true } : entry,
 	)
 	return [
-		{ file: indexFile, slug: '', section: '', book: '', kind: 'guide' },
+		itself ?? { file: indexFile, slug: '', section: '', book: '', kind: 'guide' },
 		...marked,
 		...apiEntries(root),
 		{ file: kitchenSink, slug: 'kitchen-sink', section: '', book: '', kind: 'guide', hidden: true },
@@ -297,13 +300,11 @@ function finishPage(
 	}
 }
 
-// the index's first page is the index itself, which has no neighbours of its own
+// a page the index lists in no part, as an API page or the kitchen sink, has no neighbours
 function linkNeighbours(pages: Page[]): void {
-	const listed = pages.filter(
-		page => page.slug !== '' && page.hidden !== true && page.unlisted !== true,
-	)
+	const listed = pages.filter(page => page.book !== '' && page.unlisted !== true)
 	listed.forEach((page, at) => {
-		// previous and next stay inside a part: the Handbook's last chapter leads to no guide
+		// previous and next stay inside a part: the last engine's page leads to none of Operate's
 		const before = listed[at - 1]?.book === page.book ? listed[at - 1] : undefined
 		const after = listed[at + 1]?.book === page.book ? listed[at + 1] : undefined
 		if (before !== undefined) {

@@ -23,18 +23,18 @@ export interface ApiEngine {
 }
 
 export const apiEngines: ApiEngine[] = [
-	{ slug: 'store', title: 'Store', guide: 'handbook/start/directory.md' },
-	{ slug: 'sql', title: 'SQL', guide: 'guides/sql/README.md' },
-	{ slug: 'kv', title: 'KV', guide: 'guides/kv/README.md' },
-	{ slug: 'jobs', title: 'Jobs', guide: 'guides/jobs/README.md' },
-	{ slug: 'blobs', title: 'Blobs', guide: 'guides/blobs/README.md' },
-	{ slug: 'search', title: 'Search', guide: 'guides/search/README.md' },
-	{ slug: 'channels', title: 'Channels', guide: 'guides/channels/README.md' },
-	{ slug: 'locks', title: 'Locks', guide: 'guides/locks/README.md' },
-	{ slug: 'config', title: 'Config', guide: 'guides/config/README.md' },
-	{ slug: 'records', title: 'Records', guide: 'guides/records/README.md' },
-	{ slug: 'metrics', title: 'Metrics', guide: 'guides/metrics/README.md' },
-	{ slug: 'backup', title: 'Backup', guide: 'guides/backup/README.md' },
+	{ slug: 'store', title: 'Store', guide: 'start/connect.md' },
+	{ slug: 'sql', title: 'SQL', guide: 'sql/README.md' },
+	{ slug: 'kv', title: 'KV', guide: 'kv/README.md' },
+	{ slug: 'jobs', title: 'Jobs', guide: 'jobs/README.md' },
+	{ slug: 'blobs', title: 'Blobs', guide: 'blobs/README.md' },
+	{ slug: 'search', title: 'Search', guide: 'search/README.md' },
+	{ slug: 'channels', title: 'Channels', guide: 'channels/README.md' },
+	{ slug: 'locks', title: 'Locks', guide: 'locks/README.md' },
+	{ slug: 'config', title: 'Config', guide: 'config/README.md' },
+	{ slug: 'records', title: 'Records', guide: 'records/README.md' },
+	{ slug: 'metrics', title: 'Metrics', guide: 'metrics/README.md' },
+	{ slug: 'backup', title: 'Backup', guide: 'operate/backup-and-keys.md' },
 ]
 
 export const apiIndexFile = 'docs/reference/api.md'

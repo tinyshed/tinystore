@@ -1,7 +1,7 @@
-// Logs, as docs/guides/sql/logs.md has them: entries appended under a key,
+// Logs, as docs/sql/live-and-logs.md has them: entries appended under a key,
 // numbered 1, 2, 3 … within it, read from any number and on as they come, and
 // folded into a state once there are many. A table's changes, as
-// docs/guides/sql/changes.md has them, are such a log its own triggers write.
+// docs/sql/live-and-logs.md has them, are such a log its own triggers write.
 
 import { again } from './channels.ts'
 import { InvalidError } from './errors.ts'

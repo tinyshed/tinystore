@@ -28,12 +28,12 @@ web/landing.md, and the site's tests fail when the two differ. Change them there
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square"></a>
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.95-B7410E?style=flat-square">
-  <img alt="Status" src="https://img.shields.io/badge/status-0.15-orange?style=flat-square">
+  <img alt="Status" src="https://img.shields.io/badge/status-0.16-orange?style=flat-square">
 </p>
 
 ---
 
-> **Version 0.15.** It is published to npm, PyPI, crates.io and GHCR. Until
+> **Version 0.16.** It is published to npm, PyPI, crates.io and GHCR. Until
 > `1.0`, a minor release may still change the API, and
 > [its notes](docs/releases/README.md) say what changed.
 
@@ -156,42 +156,42 @@ cargo add tinystore
 
 <!-- /landing:sample -->
 
-[Your first store](docs/handbook/start/first-store.md) builds a first program step by step.
+[Quickstart](docs/start/quickstart.md) builds a first program step by step.
 
 ## Engines
 
 <!-- landing:engines -->
 
-|                                            |                   |                                                                         |
-|--------------------------------------------|-------------------|-------------------------------------------------------------------------|
-| [SQL](docs/guides/sql/README.md)           | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
-| [KV](docs/guides/kv/README.md)             | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
-| [Jobs](docs/guides/jobs/README.md)         | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
-| [Blobs](docs/guides/blobs/README.md)       | Files             | Files by path, written whole or not at all, checked when read.          |
-| [Search](docs/guides/search/README.md)     | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
-| [Channels](docs/guides/channels/README.md) | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
-| [Locks](docs/guides/locks/README.md)       | Coordination      | Locks and semaphores with fences, across processes and connections.     |
-| [Config](docs/guides/config/README.md)     | Settings          | Files and the environment in layers; secrets; settings changed live.    |
-| [Records](docs/guides/records/README.md)   | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
-| [Metrics](docs/guides/metrics/README.md)   | Time series       | Samples kept bit for bit, answered exactly.                             |
-| [Backup](docs/guides/backup/README.md)     | The whole store   | One checked zip of every engine, taken while it runs.                   |
+|                                           |                   |                                                                         |
+|-------------------------------------------|-------------------|-------------------------------------------------------------------------|
+| [SQL](docs/sql/README.md)                 | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
+| [KV](docs/kv/README.md)                   | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
+| [Jobs](docs/jobs/README.md)               | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
+| [Blobs](docs/blobs/README.md)             | Files             | Files by path, written whole or not at all, checked when read.          |
+| [Search](docs/search/README.md)           | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
+| [Channels](docs/channels/README.md)       | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
+| [Locks](docs/locks/README.md)             | Coordination      | Locks and semaphores with fences, across processes and connections.     |
+| [Config](docs/config/README.md)           | Settings          | Files and the environment in layers; secrets; settings changed live.    |
+| [Records](docs/records/README.md)         | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
+| [Metrics](docs/metrics/README.md)         | Time series       | Samples kept bit for bit, answered exactly.                             |
+| [Backup](docs/operate/backup-and-keys.md) | The whole store   | One checked zip of every engine, taken while it runs.                   |
 
 <!-- /landing:engines -->
 
 By default each engine has its own file and its own writer. An application can
 keep its jobs in its SQL database and commit a job together with its rows in
-one commit, as [One directory, many engines](docs/handbook/start/directory.md#two-engines-in-one-file)
+one commit, as [Connect](docs/start/connect.md#commit-two-engines-together)
 shows. One call backs up every engine into one checked zip.
 
 ## Documentation
 
-The [documentation](docs/README.md) is a book that builds one application, an
-AI chat, with each example in TypeScript, Python, Go and Rust. Start with these:
+The [documentation](docs/README.md) has a few short pages for each engine, with
+each example in TypeScript, Python, Go and Rust. Start with these:
 
-- [Why TinyStore](docs/handbook/start/why.md): what TinyStore is for and what it replaces
-- [Your first store](docs/handbook/start/first-store.md): install it and write a first program
-- [One directory, many engines](docs/handbook/start/directory.md): the files, and how each language reaches a store
-- [The chat we build](docs/handbook/start/chat.md): the application the book builds
+- [Overview](docs/README.md): what TinyStore replaces, and when it is not a good fit
+- [Quickstart](docs/start/quickstart.md): install it and write a first program
+- [Connect](docs/start/connect.md): the files, and how each language reaches a store
+- [Limits and promises](docs/operate/limits-and-promises.md): every bound, and what you can rely on
 
 For reference, see the [API reference](docs/reference/api.md) and the
 [wire protocol](docs/wire.md).
@@ -212,14 +212,14 @@ tinystore stop ./data                              # its server, once its work i
 claude mcp add tinystore -- tinystore mcp ./data   # logs, kv, jobs and SQL for an agent, read only
 ```
 
-[Your first store](docs/handbook/start/first-store.md#look-inside) shows the commands
+[Quickstart](docs/start/quickstart.md#inspect-what-you-saved) shows the commands
 at work. The image `ghcr.io/tinyshed/tinystore` serves a store to
-remote clients, as [One directory, many engines](docs/handbook/start/directory.md#four-ways-to-open-a-store) shows.
+remote clients, as [Serve and deploy](docs/operate/serve-and-deploy.md#run-in-a-container) shows.
 
 ## For AI agents
 
 Each package carries a skill, a short page that tells an AI agent how to write
-code with the installed version. [`tinystore agents`](docs/guides/cli/agents.md)
+code with the installed version. [`tinystore agents`](docs/operate/mcp.md#point-agents-to-the-right-skill)
 writes where it is into your project's `AGENTS.md`.
 
 ## Numbers
@@ -254,7 +254,7 @@ PostgreSQL syncs one. Writes that return before the sync stop at 30,000 a
 second where Redis reaches 200,000. MinIO reads a 1 MiB file twice as fast,
 VictoriaMetrics keeps a sample in 0.71 bytes against 1.00, and zstd keeps
 LogHub's text in 5.5 % where TinyStore keeps 14.2 %.
-[Benchmarks](docs/handbook/production/benchmarks.md) has every test and
+[Benchmarks](docs/operate/benchmarks.md) has every test and
 these losses beside the wins.
 
 v0.1.0 from npm and crates.io, medians of three passes in one Linux container

@@ -49,7 +49,7 @@
 	bind:open={menu}
 	nav={data.nav}
 	books={data.books}
-	book={book || 'Handbook'}
+	book={book || (data.books[0]?.title ?? '')}
 	current={sidebarPath(path)}
 	onsearch={() => (searching = true)}
 />

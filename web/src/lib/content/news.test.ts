@@ -20,28 +20,28 @@ const release = (...links: Element[]) =>
 describe('what the newest release brought', () => {
 	test("a heading the release links gets a badge back to the release's section", () => {
 		const guide = page(
-			'docs/guides/metrics/aggregates.md',
+			'docs/metrics/aggregates.md',
 			'Aggregates',
 			h('h2', { id: 'days-in-a-time-zone' }, 'Days in a time zone'),
 		)
 		const notes = release(
-			h('a', { href: '../guides/metrics/aggregates.md#days-in-a-time-zone' }, 'Aggregates'),
+			h('a', { href: '../metrics/aggregates.md#days-in-a-time-zone' }, 'Aggregates'),
 		)
 
 		markNew([guide, notes], notes)
 
 		const html = toHtml(guide.hast)
-		expect(html).toContain('<a class="new-in" href="../../releases/v0.2.0.md#days-in-a-time-zone"')
+		expect(html).toContain('<a class="new-in" href="../releases/v0.2.0.md#days-in-a-time-zone"')
 		expect(html).toContain('>New in 0.2.0</a></h2>')
 	})
 
 	test('a page the release links whole is marked nowhere: it was there before', () => {
 		const guide = page(
-			'docs/guides/jobs/concurrency.md',
+			'docs/jobs/concurrency.md',
 			'Concurrency and rate',
 			h('h2', { id: 'the-limits' }, 'The limits'),
 		)
-		const notes = release(h('a', { href: '../guides/jobs/concurrency.md' }, 'Concurrency and rate'))
+		const notes = release(h('a', { href: '../jobs/concurrency.md' }, 'Concurrency and rate'))
 
 		markNew([guide, notes], notes)
 
@@ -49,12 +49,12 @@ describe('what the newest release brought', () => {
 	})
 
 	test('links within the release, out of the site or to a heading twice add nothing more', () => {
-		const guide = page('docs/guides/kv/expiry.md', 'Expiry', h('h2', { id: 'ttl' }, 'TTL'))
+		const guide = page('docs/kv/expiry.md', 'Expiry', h('h2', { id: 'ttl' }, 'TTL'))
 		const notes = release(
 			h('a', { href: '#install' }, 'Install'),
 			h('a', { href: 'https://github.com/tinyshed/tinystore' }, 'GitHub'),
-			h('a', { href: '../guides/kv/expiry.md#ttl' }, 'one'),
-			h('a', { href: '../guides/kv/expiry.md#ttl' }, 'two'),
+			h('a', { href: '../kv/expiry.md#ttl' }, 'one'),
+			h('a', { href: '../kv/expiry.md#ttl' }, 'two'),
 		)
 
 		markNew([guide, notes], notes)

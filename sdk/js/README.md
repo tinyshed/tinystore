@@ -13,7 +13,7 @@ follow a relative one. Every call, by engine, is in docs/reference/bun/.
 
 <!-- /landing:headline -->
 
-> **Version 0.15.** Until `1.0`, a minor release may still change the API,
+> **Version 0.16.** Until `1.0`, a minor release may still change the API,
 > and its notes say what changed.
 
 The SDK starts a small `tinystore` server next to your program, called the
@@ -59,19 +59,19 @@ contains. With npm, pnpm or Yarn, install it as `npm install @tinyshed/tinystore
 
 <!-- landing:engines -->
 
-|                                                                                            |                   |                                                                         |
-|--------------------------------------------------------------------------------------------|-------------------|-------------------------------------------------------------------------|
-| [SQL](https://github.com/tinyshed/tinystore/blob/main/docs/guides/sql/README.md)           | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
-| [KV](https://github.com/tinyshed/tinystore/blob/main/docs/guides/kv/README.md)             | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
-| [Jobs](https://github.com/tinyshed/tinystore/blob/main/docs/guides/jobs/README.md)         | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
-| [Blobs](https://github.com/tinyshed/tinystore/blob/main/docs/guides/blobs/README.md)       | Files             | Files by path, written whole or not at all, checked when read.          |
-| [Search](https://github.com/tinyshed/tinystore/blob/main/docs/guides/search/README.md)     | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
-| [Channels](https://github.com/tinyshed/tinystore/blob/main/docs/guides/channels/README.md) | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
-| [Locks](https://github.com/tinyshed/tinystore/blob/main/docs/guides/locks/README.md)       | Coordination      | Locks and semaphores with fences, across processes and connections.     |
-| [Config](https://github.com/tinyshed/tinystore/blob/main/docs/guides/config/README.md)     | Settings          | Files and the environment in layers; secrets; settings changed live.    |
-| [Records](https://github.com/tinyshed/tinystore/blob/main/docs/guides/records/README.md)   | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
-| [Metrics](https://github.com/tinyshed/tinystore/blob/main/docs/guides/metrics/README.md)   | Time series       | Samples kept bit for bit, answered exactly.                             |
-| [Backup](https://github.com/tinyshed/tinystore/blob/main/docs/guides/backup/README.md)     | The whole store   | One checked zip of every engine, taken while it runs.                   |
+|                                                                                           |                   |                                                                         |
+|-------------------------------------------------------------------------------------------|-------------------|-------------------------------------------------------------------------|
+| [SQL](https://github.com/tinyshed/tinystore/blob/main/docs/sql/README.md)                 | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
+| [KV](https://github.com/tinyshed/tinystore/blob/main/docs/kv/README.md)                   | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
+| [Jobs](https://github.com/tinyshed/tinystore/blob/main/docs/jobs/README.md)               | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
+| [Blobs](https://github.com/tinyshed/tinystore/blob/main/docs/blobs/README.md)             | Files             | Files by path, written whole or not at all, checked when read.          |
+| [Search](https://github.com/tinyshed/tinystore/blob/main/docs/search/README.md)           | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
+| [Channels](https://github.com/tinyshed/tinystore/blob/main/docs/channels/README.md)       | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
+| [Locks](https://github.com/tinyshed/tinystore/blob/main/docs/locks/README.md)             | Coordination      | Locks and semaphores with fences, across processes and connections.     |
+| [Config](https://github.com/tinyshed/tinystore/blob/main/docs/config/README.md)           | Settings          | Files and the environment in layers; secrets; settings changed live.    |
+| [Records](https://github.com/tinyshed/tinystore/blob/main/docs/records/README.md)         | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
+| [Metrics](https://github.com/tinyshed/tinystore/blob/main/docs/metrics/README.md)         | Time series       | Samples kept bit for bit, answered exactly.                             |
+| [Backup](https://github.com/tinyshed/tinystore/blob/main/docs/operate/backup-and-keys.md) | The whole store   | One checked zip of every engine, taken while it runs.                   |
 
 <!-- /landing:engines -->
 
@@ -85,7 +85,7 @@ await using alone = await open('./data', { private: true }) // a server for this
 await using remote = await connect('tls://db.internal:7070', { token })
 ```
 
-[One directory, many engines](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/directory.md#four-ways-to-open-a-store)
+[Connect](https://github.com/tinyshed/tinystore/blob/main/docs/start/connect.md#which-mode-should-you-pick)
 explains each one.
 
 ## From CommonJS (NestJS)
@@ -113,21 +113,21 @@ bunx @tinyshed/tinystore logs ./data -f                         # the applicatio
 claude mcp add tinystore -- bunx @tinyshed/tinystore mcp ./data # read-only access for an AI agent
 ```
 
-See [Your first store](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/first-store.md#look-inside)
+See [Quickstart](https://github.com/tinyshed/tinystore/blob/main/docs/start/quickstart.md#inspect-what-you-saved)
 for the commands at work.
 
 ## For AI agents
 
 The package carries a skill, `skills/tinystore/SKILL.md`, a short page that
 tells an AI agent how to write code with this version.
-[`bunx @tinyshed/tinystore agents`](https://github.com/tinyshed/tinystore/blob/main/docs/guides/cli/agents.md)
+[`bunx @tinyshed/tinystore agents`](https://github.com/tinyshed/tinystore/blob/main/docs/operate/mcp.md#point-agents-to-the-right-skill)
 writes where it is into your project's `AGENTS.md`.
 
 ## Documentation
 
-- [Your first store](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/first-store.md): install it and write a first program
-- [The chat we build](https://github.com/tinyshed/tinystore/blob/main/docs/handbook/start/chat.md): the application the book builds
-- [The documentation](https://github.com/tinyshed/tinystore/blob/main/docs/README.md): the book, each example in TypeScript, Python, Go and Rust
+- [Quickstart](https://github.com/tinyshed/tinystore/blob/main/docs/start/quickstart.md): install it and write a first program
+- [Connect](https://github.com/tinyshed/tinystore/blob/main/docs/start/connect.md): the files, and the ways to reach a store
+- [The documentation](https://github.com/tinyshed/tinystore/blob/main/docs/README.md): a few pages for each engine, each example in TypeScript, Python, Go and Rust
 - [API reference](https://github.com/tinyshed/tinystore/blob/main/docs/reference/api.md): every call, by engine
 
 ## License

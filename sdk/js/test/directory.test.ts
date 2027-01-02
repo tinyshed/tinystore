@@ -1,4 +1,4 @@
-// directories as docs/guides/blobs/directories.md has them over the protocol,
+// directories as docs/blobs/s3-and-directories.md has them over the protocol,
 // through each way a store is reached: a scan, its changes from a cursor, the
 // list's answers, a file read from the disk held to its version, a growing
 // file read past the size its get gave, and a token that names no path.

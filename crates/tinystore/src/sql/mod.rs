@@ -18,7 +18,7 @@
 //! # }
 //! ```
 //!
-//! docs/guides/sql/README.md is the guide: the TypeScript, Python and Go spellings, and
+//! docs/sql/README.md is the guide: the TypeScript, Python and Go spellings, and
 //! why each call is as it is.
 
 mod additive;

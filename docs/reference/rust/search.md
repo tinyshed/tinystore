@@ -1,6 +1,6 @@
 # Search API for Rust
 
-Every public type, trait and function of the Search engine in `tinystore::search` and `tinystore::aio::search`, generated from its source. The [Search guide](../../guides/search/README.md) explains how to use them, and the [Bun and Node](../bun/search.md), [Python](../python/search.md) and [Go](../go/search.md) pages list the same API.
+Every public type, trait and function of the Search engine in `tinystore::search` and `tinystore::aio::search`, generated from its source. The [Search guide](../../search/README.md) explains how to use them, and the [Bun and Node](../bun/search.md), [Python](../python/search.md) and [Go](../go/search.md) pages list the same API.
 
 ## Store
 

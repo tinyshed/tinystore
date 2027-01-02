@@ -103,7 +103,7 @@ Every SDK grants 2 MiB, so its frames carry 2 MiB at most. Every SDK and
 the command line ask for a max message of 64 MiB, send a larger message in
 frames of the agreed body, and refuse a request past the max message before
 they send it, with the `limit` error that [Over the
-wire](handbook/production/limits.md#over-the-wire) shows.
+wire](operate/limits-and-promises.md#over-the-wire) shows.
 
 `WELCOME`:
 
@@ -794,7 +794,7 @@ the client's credit. A row a query downloads past the agreed body is `limit`.
 A batch's results travel in one message, and past the agreed body they are
 `outcome_unknown`, since the batch committed. A query holds its rows in the
 server's memory before the first leaves, as many as one `all` may hold
-([Limits and defaults](handbook/production/limits.md#sql)). A
+([Limits and defaults](operate/limits-and-promises.md#sql)). A
 `sql.tx` holds its database's writer while the client's calls come as `DATA`,
 and a transaction whose client stalls, cancels or leaves is rolled back. A
 call with `parts` set gets rows past one answer in several `sql.TxAnswer`s,
@@ -1029,7 +1029,7 @@ Its messages are in `protocol/channels.wire`. A subscription answers once the
 store has it, then sends its batches within the client's credit. Neither the
 publisher nor the server waits for a client that grants nothing: it misses
 messages, and the next batch says how many, as
-[Subscriptions](guides/channels/subscriptions.md) explains.
+[Channels](channels/README.md#subscribe-and-handle-missed-messages) explains.
 
 ### search
 

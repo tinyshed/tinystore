@@ -1,251 +1,169 @@
 # TinyStore documentation
 
-TinyStore gives an application SQL databases, key-value state, background
-jobs, files, search, channels, locks, settings, logs and metrics in one
-directory on its own disk. The core is written in Rust. Rust programs call it
-directly, and Bun, Node, Python and Go programs reach the same core through
-their SDK.
+TinyStore stores all your app data in one directory on disk. It gives you SQL, KV, jobs, files, search, channels, locks, config, logs, metrics, and backups.
 
-The documentation has four parts, each for a different moment:
+The core is written in Rust. Rust programs call it directly. TypeScript on Bun and Node, Python, and Go use the same core through an SDK.
 
-- **[Learn from scratch](handbook/README.md)**: the Handbook builds one
-  application, an AI chat, chapter by chapter, from a first store to copies
-  in another region, and explains why TinyStore is built the way it is.
-- **[Explore the engines](guides/README.md)**: the Guides cover each engine,
-  a page per feature, for when you know what you need: expiry in KV, retries
-  in Jobs, filters in Search.
-- **[Browse the API](reference/api.md)**: the Reference lists every call of
-  every SDK, generated from the source.
-- **[See what changed](releases/README.md)**: the Releases show what each
-  version added and renamed, with code.
+```ts
+import { open } from '@tinyshed/tinystore'
 
-Every example is shown in TypeScript, Python, Go and Rust.
+await using store = await open('./data')
 
-<!--
-This file is the documentation's table of contents, here and on the site,
-which is built from these files. Each second-level heading is a part, a tab
-of the site's header; each third-level heading a section of that part's
-sidebar, and each item a page, in this order, which is also the order the
-pages' previous and next links follow. A part with no third-level heading is
-one section of its own name. An item without a link is a page nobody has
-written yet; the site shows it and links nowhere. The docs skill has the shape
-and the voice: .agents/skills/docs/SKILL.md.
+const sessions = store.bucket<Session>('sessions', { idle: '30d' })
+const emails = store.queue<Email>('emails')
+```
+
+```python
+import tinystore
+
+async with await tinystore.open("data") as store:
+    sessions = store.bucket("sessions", Session, idle="30d")
+    emails = store.queue("emails", Email)
+```
+
+```go
+store, err := tinystore.Open(ctx, "data")
+if err != nil {
+	return err
+}
+defer store.Close()
+
+sessions, err := kv.OpenBucket[Session](store, "sessions", kv.Idle(30*24*time.Hour))
+emails, err := jobs.OpenQueue[Email](store, "emails")
+```
+
+```rust
+let store = Store::open("data", Options::default())?;
+
+let sessions = store.bucket::<Session>("sessions").idle(Duration::from_hours(24 * 30)).open()?;
+let emails = store.queue::<Email>("emails").open()?;
+```
+
+## What does it replace?
+
+Each engine replaces a separate server and stores its data in the directory. You open the directory once, and every engine shares the same error types and backup.
+
+| Engine                               | Replaces                         | Keeps in        |
+|--------------------------------------|----------------------------------|-----------------|
+| [SQL](sql/README.md)                 | PostgreSQL or MySQL              | `sql/<name>.db` |
+| [KV](kv/README.md)                   | Redis                            | `kv.db`         |
+| [Jobs](jobs/README.md)               | a queue service and workers      | `jobs.db`       |
+| [Blobs](blobs/README.md)             | S3 or a folder                   | `blobs/`        |
+| [Search](search/README.md)           | Elasticsearch or a vector store  | `search.db`     |
+| [Channels](channels/README.md)       | Redis pub/sub                    | memory          |
+| [Locks](locks/README.md)             | Redis locks                      | memory          |
+| [Config](config/README.md)           | config files and env helpers     | `kv.db`         |
+| [Records](records/README.md)         | Loki or Elasticsearch            | `records.db`    |
+| [Metrics](metrics/README.md)         | Prometheus                       | `metrics.db`    |
+| [Backup](operate/backup-and-keys.md) | separate backups for each server | one zip file    |
+
+In SQL, KV, jobs, blobs and search, a write returns after it is synced to disk. Logs and metrics skip the sync by default, so they write faster. A power loss can take the newest ones.
+
+## When is TinyStore not a good fit?
+
+- **Many machines writing one table.** One process owns a store directory at a time. Other processes share it through that owner or a server, and each file writes on one node. Use PostgreSQL or MySQL if many machines must write the same rows at once.
+- **Top speed for one engine alone.** Other tools can beat TinyStore at their own single job. Redis handles unsynced writes faster, and MinIO reads large files faster. See [Benchmarks](operate/benchmarks.md) for where TinyStore wins and loses.
+- **Frozen APIs before 1.0.** Minor releases before `1.0` may still rename calls. Check [Releases](releases/README.md) before you upgrade.
+
+## Where do you start?
+
+- **New here?** Follow [Quickstart](start/quickstart.md) to install TinyStore and run a small app in ten minutes.
+- **Opening in production?** Read [Connect](start/connect.md) for sidecar, private, embedded, and remote modes.
+- **Need one engine?** Pick a row in the table above.
+- **Looking up a call or error?** Open the [API reference](reference/api.md) or [Errors and their fixes](reference/errors.md).
+- **Writing a wire client?** Read the [Wire protocol](wire.md).
+
+<!-- contents
+What follows is the documentation's table of contents, here and on the site,
+whose sidebar is read from it. Each second-level heading is a part, a tab of
+the site's header. Each third-level heading is a section of that part's
+sidebar. Each item is a page, in reading order. The docs skill says how a page
+is written: .agents/skills/docs/SKILL.md.
 -->
 
-## Handbook
+## Start
 
-### Start
+- [Overview](README.md)
+- [Quickstart](start/quickstart.md)
+- [Connect](start/connect.md)
+- [Testing](start/testing.md)
+- [Rust with async](start/rust-async.md)
+- [Python without asyncio](start/python-sync.md)
 
-- [Learn TinyStore](handbook/README.md)
-- [Why TinyStore](handbook/start/why.md)
-- [Your first store](handbook/start/first-store.md)
-- [One directory, many engines](handbook/start/directory.md)
-- [Rust with async](handbook/start/rust-async.md)
-- [Python without asyncio](handbook/start/python-sync.md)
-- [The chat we build](handbook/start/chat.md)
-
-### Building the chat
-
-- [Messages](handbook/chat/messages.md)
-- [Sessions and limits](handbook/chat/sessions-and-limits.md)
-- [Replies in the background](handbook/chat/replies.md)
-- [Attachments](handbook/chat/attachments.md)
-- [Finding old messages](handbook/chat/finding-old-messages.md)
-- [Live updates](handbook/chat/live-updates.md)
-- [Settings](handbook/chat/settings.md)
-- [What it is doing](handbook/chat/what-it-is-doing.md)
-- [How fast it is](handbook/chat/how-fast-it-is.md)
-- [Keeping it](handbook/chat/keeping-it.md)
-
-### Under the hood
-
-- [The journey of a write](handbook/inside/journey-of-a-write.md)
-- [SQLite as TinyStore runs it](handbook/inside/sqlite.md)
-- [One budget of memory](handbook/inside/memory.md)
-- [Time and errors](handbook/inside/time-and-errors.md)
-- [How a job lives](handbook/inside/how-a-job-lives.md)
-- [How logs and metrics pack](handbook/inside/how-logs-and-metrics-pack.md)
-- [How search finds](handbook/inside/how-search-finds.md)
-- [One core, four languages](handbook/inside/one-core.md)
-
-### Beyond one machine
-
-- [The server](handbook/nodes/server.md)
-- [Readers in another region](handbook/nodes/copies.md)
-- [When the home dies](handbook/nodes/home-dies.md)
-
-### Production
-
-- [What TinyStore promises](handbook/production/promises.md)
-- [Limits and defaults](handbook/production/limits.md)
-- [Running it](handbook/production/running-it.md)
-- [Rolling deploys](handbook/production/rolling-deploys.md)
-- [Benchmarks](handbook/production/benchmarks.md)
-
-## Guides
-
-### Engines
-
-- [All engines](guides/README.md)
-- [Connecting](guides/connecting.md)
-- [Testing](guides/testing.md)
-- [Single-file builds](guides/single-file.md)
+## Engines
 
 ### SQL
 
-- [Overview](guides/sql/README.md)
-- [Migrations](guides/sql/migrations.md)
-- [Writes and transactions](guides/sql/writes.md)
-- [Stopping a slow query](guides/sql/cancel.md)
-- [Tables and queries](guides/sql/tables.md)
-- [Deleted rows and versions](guides/sql/deleted-and-versions.md)
-- [Rows that somebody may see](guides/sql/visible.md)
-- [Rows that include rows](guides/sql/include.md)
-- [One read over several databases](guides/sql/several-databases.md)
-- [Live queries](guides/sql/live.md)
-- [Logs](guides/sql/logs.md)
-- [Changes of a table](guides/sql/changes.md)
-- [Undo and preview](guides/sql/undo.md)
-- [Forks](guides/sql/fork.md)
-- [Mirrors](guides/sql/mirror.md)
-- [Buckets and queues in a database](guides/sql/buckets-and-queues.md)
-- [FTS5 and R*Tree](guides/sql/fts5.md)
+- [Overview](sql/README.md)
+- [Migrations](sql/migrations.md)
+- [Tables and queries](sql/tables.md)
+- [History and undo](sql/history-and-undo.md)
+- [Visibility](sql/visibility.md)
+- [Live queries and logs](sql/live-and-logs.md)
+- [Mirror](sql/mirror.md)
 
 ### KV
 
-- [Overview](guides/kv/README.md)
-- [Expiry](guides/kv/expiry.md)
-- [Versions](guides/kv/versions.md)
-- [Branches](guides/kv/branches.md)
-- [Encrypted buckets](guides/kv/encrypted.md)
-- [Counters](guides/kv/counters.md)
-- [Rate limits](guides/kv/rate-limits.md)
-- [Quotas](guides/kv/quotas.md)
-- [Once](guides/kv/once.md)
-- [Transactions](guides/kv/transactions.md)
+- [Overview](kv/README.md)
+- [Counters, rate limits, and quotas](kv/limits.md)
+- [Once](kv/once.md)
 
 ### Jobs
 
-- [Overview](guides/jobs/README.md)
-- [Ids](guides/jobs/ids.md)
-- [Gather and quiet hours](guides/jobs/gather.md)
-- [Schedules and cron](guides/jobs/schedules.md)
-- [Alerts](guides/jobs/alerts.md)
-- [Concurrency and rate](guides/jobs/concurrency.md)
-- [Watching a job](guides/jobs/watching.md)
-- [Steps](guides/jobs/steps.md)
-- [How a job ended](guides/jobs/outcomes.md)
-- [Wait for a person](guides/jobs/answers.md)
-- [Jobs in your database](guides/jobs/your-database.md)
-- [Testing jobs](guides/jobs/testing.md)
+- [Overview](jobs/README.md)
+- [Ids and watching](jobs/ids-and-watching.md)
+- [Outcomes and answers](jobs/outcomes-and-answers.md)
+- [Schedules and alerts](jobs/schedules-and-alerts.md)
 
 ### Blobs
 
-- [Overview](guides/blobs/README.md)
-- [Uploads](guides/blobs/uploads.md)
-- [Serving files](guides/blobs/serving.md)
-- [Copies and expiry](guides/blobs/copies-and-expiry.md)
-- [Integrity](guides/blobs/integrity.md)
-- [Caching](guides/blobs/caching.md)
-- [Reservations](guides/blobs/reservations.md)
-- [Files in S3](guides/blobs/s3.md)
-- [Get or create](guides/blobs/get-or-create.md)
-- [Directories](guides/blobs/directories.md)
+- [Overview](blobs/README.md)
+- [Caching](blobs/caching.md)
+- [Get or create](blobs/get-or-create.md)
+- [S3 and directories](blobs/s3-and-directories.md)
 
 ### Search
 
-- [Overview](guides/search/README.md)
-- [Fields and weights](guides/search/fields.md)
-- [Typos](guides/search/typos.md)
-- [As you type](guides/search/prefix.md)
-- [Keyboard layouts](guides/search/layouts.md)
-- [Show what matched](guides/search/matches.md)
-- [Abbreviations and synonyms](guides/search/synonyms.md)
-- [Filters](guides/search/filters.md)
-- [Vectors](guides/search/vectors.md)
-- [Words and vectors together](guides/search/hybrid.md)
-- [A table's index](guides/search/table-index.md)
-- [Ask several indexes at once](guides/search/many.md)
-- [Rebuilds](guides/search/rebuilds.md)
+- [Overview](search/README.md)
+- [Filters and vectors](search/filters-and-vectors.md)
+- [Tables, many indexes, and rebuilds](search/tables-many-and-rebuilds.md)
 
 ### Channels
 
-- [Overview](guides/channels/README.md)
-- [Subscriptions and missed messages](guides/channels/subscriptions.md)
-- [Publishing from a transaction](guides/channels/transactions.md)
+- [Overview](channels/README.md)
 
 ### Locks
 
-- [Overview](guides/locks/README.md)
-- [Holding and waiting](guides/locks/holding.md)
-- [Leases over a connection](guides/locks/leases.md)
-- [Fences](guides/locks/fences.md)
-- [Semaphores](guides/locks/semaphores.md)
+- [Overview](locks/README.md)
 
 ### Config
 
-- [Overview](guides/config/README.md)
-- [Layers and files](guides/config/layers.md)
-- [From process.env and dotenv](guides/config/from-process-env.md)
-- [Settings whose shape is known at run time](guides/config/runtime.md)
-- [Secrets and required settings](guides/config/secrets.md)
-- [Live settings](guides/config/live.md)
-- [Watching](guides/config/watching.md)
-- [Explain and validate](guides/config/explain.md)
+- [Overview](config/README.md)
+- [Live and runtime settings](config/live-and-runtime.md)
 
 ### Records
 
-- [Overview](guides/records/README.md)
-- [Logging](guides/records/logging.md)
-- [Console output](guides/records/console.md)
-- [Events](guides/records/events.md)
-- [An audit that commits with the change](guides/records/audit.md)
-- [Reading](guides/records/reading.md)
-- [Traces](guides/records/traces.md)
-- [Tail and poll](guides/records/tail-and-poll.md)
-- [Other programs' output](guides/records/other-programs.md)
-- [Deleting events](guides/records/deleting.md)
-- [Repair](guides/records/repair.md)
+- [Overview](records/README.md)
+- [Reading](records/reading.md)
+- [Deleting and repair](records/deleting-and-repair.md)
 
 ### Metrics
 
-- [Overview](guides/metrics/README.md)
-- [Instruments](guides/metrics/instruments.md)
-- [Reading](guides/metrics/reading.md)
-- [Aggregates](guides/metrics/aggregates.md)
-- [Compare now with usual](guides/metrics/compare.md)
-- [Ingesting](guides/metrics/ingesting.md)
-- [To Prometheus](guides/metrics/exposition.md)
-- [The store's own metrics](guides/metrics/self-metrics.md)
-- [The metrics crate](guides/metrics/metrics-crate.md)
+- [Overview](metrics/README.md)
+- [Reading](metrics/reading.md)
+- [Prometheus and self-metrics](metrics/prometheus-and-self-metrics.md)
 
-### Backup
+## Operate
 
-- [Overview](guides/backup/README.md)
-- [Restore](guides/backup/restore.md)
-- [The encryption key](guides/backup/encryption-key.md)
-
-### Command line
-
-- [Overview](guides/cli/README.md)
-- [serve](guides/cli/serve.md)
-- [status and logs](guides/cli/status-and-logs.md)
-- [The console](guides/cli/console.md)
-- [kv, sql and schema](guides/cli/kv-sql-schema.md)
-- [rehearse](guides/cli/rehearse.md)
-- [types](guides/cli/types.md)
-- [agents](guides/cli/agents.md)
-- [jobs](guides/cli/jobs.md)
-- [files](guides/cli/files.md)
-- [channels](guides/cli/channels.md)
-- [lock](guides/cli/lock.md)
-- [config](guides/cli/config.md)
-- [metrics](guides/cli/metrics.md)
-- [events](guides/cli/events.md)
-- [Backup and restore](guides/cli/backup.md)
-- [Nodes](guides/cli/nodes.md)
-- [AI agents](guides/cli/mcp.md)
-- [Your own MCP server](guides/cli/mcp-server.md)
+- [Command line](operate/cli.md)
+- [Serve and deploy](operate/serve-and-deploy.md)
+- [Backup and encryption keys](operate/backup-and-keys.md)
+- [Nodes](operate/nodes.md)
+- [Running it](operate/running.md)
+- [AI agents and MCP](operate/mcp.md)
+- [Limits and promises](operate/limits-and-promises.md)
+- [How it works](operate/how-it-works.md)
+- [Benchmarks](operate/benchmarks.md)
 
 ## Reference
 
@@ -256,6 +174,7 @@ and the voice: .agents/skills/docs/SKILL.md.
 ## Releases
 
 - [All releases](releases/README.md)
+- [0.16.0](releases/v0.16.0.md)
 - [0.15.0](releases/v0.15.0.md)
 - [0.14.0](releases/v0.14.0.md)
 - [0.13.1](releases/v0.13.1.md)

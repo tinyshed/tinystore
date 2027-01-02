@@ -20,7 +20,7 @@
 //! # }
 //! ```
 //!
-//! docs/guides/sql/mirror.md is the guide, in every language.
+//! docs/sql/mirror.md is the guide, in every language.
 
 mod affinity;
 mod calls;

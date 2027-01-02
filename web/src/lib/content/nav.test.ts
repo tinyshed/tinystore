@@ -11,7 +11,7 @@ describe('the index', () => {
 				[
 					'# Docs',
 					'## Metrics',
-					'- [Why](handbook/start/why.md)',
+					'- [Quickstart](start/quickstart.md)',
 					'- Instruments',
 					'## Reference',
 					'- [Bun API](../sdk/js/README.md)',
@@ -27,9 +27,9 @@ describe('the index', () => {
 		expect(index.sections[0]?.items).toEqual([
 			{
 				kind: 'page',
-				title: 'Why',
-				file: 'docs/handbook/start/why.md',
-				slug: 'handbook/start/why',
+				title: 'Quickstart',
+				file: 'docs/start/quickstart.md',
+				slug: 'start/quickstart',
 			},
 			{ kind: 'planned', title: 'Instruments' },
 		])
@@ -40,6 +40,17 @@ describe('the index', () => {
 				href: 'https://github.com/tinyshed/tinystore/blob/abc123/sdk/js/README.md',
 			},
 			{ kind: 'link', title: 'Elsewhere', href: 'https://example.com' },
+		])
+	})
+
+	test('begins after the comment that says so: the text before it is the page alone', () => {
+		const page =
+			'# Docs\n## Why\n- Fast\n\n<!-- contents -->\n\n## Engines\n### KV\n- [Overview](kv/README.md)'
+		const index = readIndex(parse(page), checkout(), 'abc123')
+
+		expect(index.title).toBe('Docs')
+		expect(index.sections.map(section => [section.book, section.title])).toEqual([
+			['Engines', 'KV'],
 		])
 	})
 

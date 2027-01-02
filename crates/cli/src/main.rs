@@ -11,7 +11,7 @@
 //! migrations and checks its statements; `agents` points AGENTS.md at the
 //! installed package's skill; `backup` and `restore` keep a store; `node` and
 //! `witness` run the nodes of a network. `help` lists them all, and
-//! docs/guides/cli/README.md is their guide.
+//! docs/operate/cli.md is their guide.
 
 /// `print!` for what a command answers on stdout. It gives the command's
 /// `Done`, so that `?` ends the command quietly once the reader has gone, as

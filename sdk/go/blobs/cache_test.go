@@ -11,7 +11,7 @@ import (
 	"tinyshed.org/tinystore/internal/ways"
 )
 
-// A set of files as a cache, as docs/guides/blobs/caching.md has it, through
+// A set of files as a cache, as docs/blobs/caching.md has it, through
 // each way a store is reached.
 
 func listed(t *testing.T, files *blobs.Files) []string {

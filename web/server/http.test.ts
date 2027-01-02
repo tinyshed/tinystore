@@ -90,7 +90,31 @@ describe('a page', () => {
 		const response = await call('/docs/kv/?a=1')
 
 		expect(response.status).toBe(308)
-		expect(response.headers.get('location')).toBe('http://site/docs/kv?a=1')
+		expect(response.headers.get('location')).toBe('/docs/kv?a=1')
+	})
+
+	test('of the old docs is moved for good to what holds its text now, and its markdown to markdown', async () => {
+		const to = async (path: string) => {
+			const response = await call(path)
+			expect(response.status).toBe(308)
+			return response.headers.get('location')
+		}
+
+		expect(await to('/docs/guides/kv/expiry')).toBe('/docs/kv#set-key-expiry')
+		expect(await to('/docs/guides/kv/expiry/?a=1')).toBe('/docs/kv?a=1#set-key-expiry')
+		expect(await to('/docs/guides/kv/expiry.md')).toBe('/docs/kv.md#set-key-expiry')
+		expect(await to('/docs/guides/sql')).toBe('/docs/sql')
+		expect(await to('/docs/handbook.md')).toBe('/docs.md')
+	})
+
+	test('moves under the path a proxy serves the site at, which the request does not name', async () => {
+		const site = { ...readSite(dir), origin: 'https://docs.example/tinystore' }
+		const route = createRouter(site, analytics, store, logger('test', { console: 'off' }))
+		const moved = async (path: string) =>
+			(await route(new Request(`http://site${path}`), '10.0.0.1')).headers.get('location')
+
+		expect(await moved('/docs/guides/sql')).toBe('/tinystore/docs/sql')
+		expect(await moved('/docs/kv/')).toBe('/tinystore/docs/kv')
 	})
 
 	test('takes nothing but GET and HEAD, and HEAD is not counted', async () => {

@@ -1,4 +1,4 @@
-"""Numbers that move over time, as docs/guides/metrics/README.md has them.
+"""Numbers that move over time, as docs/metrics/README.md has them.
 
 Written by tools/write_sync.py from metrics.py: change that, and run it again.
 """

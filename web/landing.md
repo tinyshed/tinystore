@@ -99,19 +99,19 @@ store.metrics()?.counter("signups_total").open()?.inc();
 
 ## Engines
 
-|                                               |                   |                                                                         |
-|-----------------------------------------------|-------------------|-------------------------------------------------------------------------|
-| [SQL](../docs/guides/sql/README.md)           | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
-| [KV](../docs/guides/kv/README.md)             | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
-| [Jobs](../docs/guides/jobs/README.md)         | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
-| [Blobs](../docs/guides/blobs/README.md)       | Files             | Files by path, written whole or not at all, checked when read.          |
-| [Search](../docs/guides/search/README.md)     | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
-| [Channels](../docs/guides/channels/README.md) | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
-| [Locks](../docs/guides/locks/README.md)       | Coordination      | Locks and semaphores with fences, across processes and connections.     |
-| [Config](../docs/guides/config/README.md)     | Settings          | Files and the environment in layers; secrets; settings changed live.    |
-| [Records](../docs/guides/records/README.md)   | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
-| [Metrics](../docs/guides/metrics/README.md)   | Time series       | Samples kept bit for bit, answered exactly.                             |
-| [Backup](../docs/guides/backup/README.md)     | The whole store   | One checked zip of every engine, taken while it runs.                   |
+|                                              |                   |                                                                         |
+|----------------------------------------------|-------------------|-------------------------------------------------------------------------|
+| [SQL](../docs/sql/README.md)                 | Relational state  | Your own SQLite databases: checked migrations, a query builder.         |
+| [KV](../docs/kv/README.md)                   | Application state | Values with expiry and versions; counters, rate limits, quotas, `once`. |
+| [Jobs](../docs/jobs/README.md)               | Background work   | Work that runs at its time: retries, steps, schedules, gathers, limits. |
+| [Blobs](../docs/blobs/README.md)             | Files             | Files by path, written whole or not at all, checked when read.          |
+| [Search](../docs/search/README.md)           | Words and vectors | Indexes of documents or of your tables, by words, by meaning, or both.  |
+| [Channels](../docs/channels/README.md)       | Messages          | Messages to whoever listens now, sent from a transaction at its commit. |
+| [Locks](../docs/locks/README.md)             | Coordination      | Locks and semaphores with fences, across processes and connections.     |
+| [Config](../docs/config/README.md)           | Settings          | Files and the environment in layers; secrets; settings changed live.    |
+| [Records](../docs/records/README.md)         | Logs and events   | Read back by time, level, fields and text; followed as they arrive.     |
+| [Metrics](../docs/metrics/README.md)         | Time series       | Samples kept bit for bit, answered exactly.                             |
+| [Backup](../docs/operate/backup-and-keys.md) | The whole store   | One checked zip of every engine, taken while it runs.                   |
 
 ## Measured against what it replaces.
 
@@ -127,7 +127,7 @@ memory and the start at rest are v0.4.0's, measured again there. These
 are not universal wins: with one to eight clients the services answer twice
 the requests, Redis takes writes that skip the disk sync six times faster, and
 VictoriaMetrics keeps a sample in fewer bytes.
-[Every test, the wins and the losses](../docs/handbook/production/benchmarks.md) ·
+[Every test, the wins and the losses](../docs/operate/benchmarks.md) ·
 [The round's report ↗](https://github.com/tinyshed/research/blob/main/tinystore/reports/release-2026-10-23.md)
 
 ### Memory, service by service

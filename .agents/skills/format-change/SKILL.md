@@ -115,6 +115,6 @@ one that says why the format is as it is.
 
 ## Docs
 
-The handbook's chapter on the engine says what the new format does for a
-program, in plain words; the release's page says a file it opened cannot be
-opened by the release before.
+The engine's page says what the new format does for a program, in plain words
+and only when a program sees it; the release's page says a file it opened
+cannot be opened by the release before.

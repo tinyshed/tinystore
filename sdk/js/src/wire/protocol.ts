@@ -2952,7 +2952,7 @@ export const BlobsClaim = message(
 )
 
 /**
- * A message published on a channel's branch, as docs/guides/channels/README.md has
+ * A message published on a channel's branch, as docs/channels/README.md has
  * it: every subscription listening there now receives it.
  */
 export const ChannelsPublish = message(
@@ -3231,7 +3231,7 @@ export const ChannelsMessage = message(
 
 /**
  * A config a program opens: its declaration and its layers as data, as
- * docs/guides/config/README.md has them, with what the program read itself, a file's
+ * docs/config/README.md has them, with what the program read itself, a file's
  * text and its variables, since those belong to it and not to the server.
  */
 export const ConfigOpen = message(
@@ -8834,7 +8834,7 @@ export const KvTxResults = message(
 
 /**
  * A key of a lock or a semaphore that a holder through a connection asks
- * for, as docs/guides/locks/README.md has it: the lease lasts `ttl` from its grant and
+ * for, as docs/locks/README.md has it: the lease lasts `ttl` from its grant and
  * from each renewal, so that a holder whose program froze loses it.
  */
 export const LocksHold = message(
@@ -20653,7 +20653,7 @@ export const RecordsAggregateAsked = message(
 
 /**
  * Opens an index, made the first time; one that holds other settings is
- * changed to these, as docs/guides/search/rebuilds.md has it. A read
+ * changed to these, as docs/search/tables-many-and-rebuilds.md has it. A read
  * connection opens an index only as it is. With a database, the index
  * follows a table of it: its fields and filters are columns.
  */

@@ -1,4 +1,4 @@
-"""The application's current state, as docs/guides/kv/README.md has it.
+"""The application's current state, as docs/kv/README.md has it.
 
 Written by tools/write_sync.py from kv.py: change that, and run it again.
 """

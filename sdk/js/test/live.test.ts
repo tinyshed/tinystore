@@ -1,4 +1,4 @@
-// Live queries as docs/guides/sql/live.md has them, through each way a store is
+// Live queries as docs/sql/live-and-logs.md has them, through each way a store is
 // reached: a read's tag, its changes, a transaction that expects an answer,
 // and a connection lost under the changes.
 

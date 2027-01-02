@@ -26,7 +26,7 @@ import (
 	"tinyshed.org/tinystore/sqldb"
 )
 
-// Files in a bucket of S3, as docs/guides/blobs/s3.md has them, through each
+// Files in a bucket of S3, as docs/blobs/s3-and-directories.md has them, through each
 // way a store is reached. The bucket is a double on this machine, at
 // localhost/app/ and at app.localhost/, that checks no signature, which the
 // core's own tests do.

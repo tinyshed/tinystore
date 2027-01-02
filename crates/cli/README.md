@@ -5,7 +5,7 @@ storage runtime for applications. It serves a store's directory to Bun, Node,
 Python and Go programs and to remote clients, and reads a store while its
 program runs.
 
-> **Version 0.15.** Until `1.0`, a minor release may still change the
+> **Version 0.16.** Until `1.0`, a minor release may still change the
 > commands.
 
 ```sh
@@ -23,5 +23,5 @@ tinystore serve ./data                             # the directory's sidecar, un
 claude mcp add tinystore -- tinystore mcp ./data   # logs, kv, jobs and SQL for an agent, read only
 ```
 
-[The command line's guide](https://tinyshed.org/tinystore/docs/guides/cli) has every
+[The command line's guide](https://tinyshed.org/tinystore/docs/operate/cli) has every
 command. Licensed under Apache-2.0.

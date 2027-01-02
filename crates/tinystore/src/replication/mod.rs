@@ -7,7 +7,7 @@
 //! grows, applied to a copy its engines read; and it serves what it copies to
 //! the nodes that take from it in turn, the same bytes its home wrote.
 //!
-//! [the nodes guide]: https://github.com/tinyshed/tinystore/blob/main/docs/handbook/nodes/copies.md
+//! [the nodes guide]: https://github.com/tinyshed/tinystore/blob/main/docs/operate/nodes.md
 
 mod ask;
 mod catalog;

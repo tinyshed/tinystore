@@ -1,4 +1,4 @@
-"""Logs: entries appended under a key, numbered 1, 2, 3 … within it, and a table's changes, as docs/guides/sql has them.
+"""Logs: entries appended under a key, numbered 1, 2, 3 … within it, and a table's changes, as docs/sql has them.
 
 A log is read from any number and on as it grows, and folded into a state once
 it is long. A table's changes are such a log, which the table's own triggers

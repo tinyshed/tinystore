@@ -17,8 +17,9 @@ language, `skill-<language>.md`, which is the file that language's package carri
 a `robots.txt` whose `Content-Signal` lets the docs train a model, be searched and answer a question,
 `llms-full.txt`, the API pages with `llms-<language>.txt`, a page per release, the sitemap,
 and the server with its analytics. The docs
-are written for Rust: the Handbook's
-five parts in `docs/handbook/`, and the Guides in `docs/guides/`, every engine page by page, the command line by its overview.
+say how to start, have a folder an engine, and say how to operate a store. They
+were written again in January 2027, and `server/moved.ts` sends each address from
+before that to the page that holds its text now.
 
 Not built: a page of the site's own statistics.
 
@@ -31,12 +32,14 @@ own `/.well-known/` answers is the landing's to route.
 ## The docs are the source, the site a reading of them
 
 **`docs/README.md` is the sidebar.** Each second-level heading is a part, a
-tab of the header with a sidebar of its own (Handbook, Guides, Reference),
+tab of the header with a sidebar of its own (Start, Engines, Operate, Reference,
+Releases),
 each third-level heading a section of it, and each item of its list an entry
 in order: a link to a file under `docs/` is a
-page at the same path, `docs/handbook/start/why.md` → `/docs/handbook/start/why`; a link
+page at the same path, `docs/start/connect.md` → `/docs/start/connect`; a link
 anywhere else is a link out; an item without a link is a page not written yet,
-shown and not linked. GitHub shows the same file as the table of contents.
+shown and not linked. They begin after the comment `<!-- contents`: what stands
+before it is the page's own text. GitHub shows the same file as the table of contents.
 
 **Whatever reads on GitHub reads here.** A page is plain GitHub markdown: no
 front matter, which GitHub would draw as a table, and nothing GitHub would

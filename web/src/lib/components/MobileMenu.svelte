@@ -296,6 +296,13 @@
 		transition: color 0.15s;
 	}
 
+	/* five parts side by side on a narrow phone */
+	@media (max-width: 400px) {
+		.books button {
+			font-size: 12px;
+		}
+	}
+
 	.books button[aria-selected='true'] {
 		color: var(--ts-text);
 	}

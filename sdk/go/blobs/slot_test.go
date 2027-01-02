@@ -11,7 +11,7 @@ import (
 	"tinyshed.org/tinystore/internal/ways"
 )
 
-// Places held for files, as docs/guides/blobs/reservations.md has them,
+// Places held for files, as docs/blobs/caching.md has them,
 // through each way a store is reached.
 
 // contract: BLOB-29

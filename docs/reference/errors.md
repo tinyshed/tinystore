@@ -50,7 +50,7 @@ if let Err(error) = db.tx(|_| db.exec(sql!("delete from carts"))) {
 ```
 
 An error without a reason has neither: its [kind and its
-message](../handbook/inside/time-and-errors.md) say all there is. A reason
+message](../operate/limits-and-promises.md#one-clock-and-error-kinds) say all there is. A reason
 keeps its name from release to release, and its fix is a fixed text. It never
 contains a key, a row or a value of your store.
 
@@ -76,7 +76,7 @@ contains a key, a row or a value of your store.
 - **Rust**: Close the program that holds the directory, a server with `tinystore stop <dir>`; when it is an old process about to end, wait for it with `Options { wait: Some(Duration::from_secs(5)), ..Options::default() }`.
 - **Command line**: Use the store through the program that holds it, or stop a server with `tinystore stop <dir>` and run this again.
 
-See [One directory, many engines](../handbook/start/directory.md#four-ways-to-open-a-store).
+See [Connect](../start/connect.md#which-mode-should-you-pick).
 
 ### `store/opened-otherwise`
 
@@ -87,7 +87,7 @@ See [One directory, many engines](../handbook/start/directory.md#four-ways-to-op
 - **Go**: Open the store once and pass it to what uses it; two opens of one directory give the same options.
 - **Rust**: Open the store once and pass its clone to what uses it; two opens of one database give the same options.
 
-See [One directory, many engines](../handbook/start/directory.md#four-ways-to-open-a-store).
+See [Connect](../start/connect.md#good-to-know-open-waits-and-start-errors).
 
 ### `store/closed`
 
@@ -98,7 +98,7 @@ See [One directory, many engines](../handbook/start/directory.md#four-ways-to-op
 - **Go**: Keep the store open as long as the program runs, and `defer store.Close()` where it is opened, not where it is used.
 - **Rust**: Keep the `Store` alive as long as its handles are used: a handle does not keep it open.
 
-See [One directory, many engines](../handbook/start/directory.md#close-the-store).
+See [Connect](../start/connect.md#close-the-store).
 
 ### `store/older-server`
 
@@ -108,7 +108,7 @@ Run the server with the same version as the program's package, or a newer one.
 
 From the command line: Upgrade the server to this version of `tinystore`.
 
-See [Rolling deploys](../handbook/production/rolling-deploys.md#when-the-two-copies-differ).
+See [Serve and deploy](../operate/serve-and-deploy.md#run-rolling-deploys-on-one-volume).
 
 ### `store/read-only`
 
@@ -120,7 +120,7 @@ See [Rolling deploys](../handbook/production/rolling-deploys.md#when-the-two-cop
 - **Rust**: Write in the program that holds the store: this connection was given a token that reads.
 - **Command line**: Ask the store's owner for a token that writes: the one given here only reads.
 
-See [The server](../handbook/nodes/server.md#connect).
+See [Serve and deploy](../operate/serve-and-deploy.md#serve-locally-or-remotely).
 
 ### `store/outcome-unknown`
 
@@ -132,7 +132,7 @@ See [The server](../handbook/nodes/server.md#connect).
 - **Rust**: Read what the call writes, and write again only when it is not there; give a write that must not run twice a key of its own with `store.once(name)`.
 - **Command line**: Read what the command writes before running it again.
 
-See [Time and errors](../handbook/inside/time-and-errors.md#one-set-of-errors).
+See [Limits and promises](../operate/limits-and-promises.md#one-clock-and-error-kinds).
 
 ### `sync/inside-loop`
 
@@ -140,7 +140,7 @@ See [Time and errors](../handbook/inside/time-and-errors.md#one-set-of-errors).
 
 - **Python**: In async code, `import tinystore` and await its calls: `await settings.get(key)`; `tinystore.sync` is for code without a loop.
 
-See [Python without asyncio](../handbook/start/python-sync.md).
+See [Python without asyncio](../start/python-sync.md#mix-with-async-code).
 
 ### `store/encryption-key`
 
@@ -151,7 +151,7 @@ See [Python without asyncio](../handbook/start/python-sync.md).
 - **Go**: Give the store the key that sealed it beside the newest one: `tinystore.OlderEncryptionKeys(oldKeyFile)`.
 - **Rust**: Give the store the key that sealed it beside the newest one: `Options { older_encryption_keys: vec![old_key_file], .. }`.
 
-See [Encrypted buckets](../guides/kv/encrypted.md#older-keys).
+See [Backup and encryption keys](../operate/backup-and-keys.md#include-or-rotate-the-encryption-key).
 
 ### `option/unknown`
 
@@ -170,7 +170,7 @@ See [API reference](api.md).
 - **Python**: Write the span as text with its unit, `"30d"`, `"1h30m"` or `"250ms"`, or as a `timedelta`.
 - **Go**: Write the span as text with its unit: `"30d"`, `"1h30m"`, `"15m"`, `"1s"` or `"250ms"`.
 
-See [Expiry](../guides/kv/expiry.md#the-three-kinds-of-term).
+See [KV](../kv/README.md#set-key-expiry).
 
 ### `name/invalid`
 
@@ -182,7 +182,7 @@ See [Expiry](../guides/kv/expiry.md#the-three-kinds-of-term).
 - **Rust**: Name it with lowercase letters, digits, `_` and `-`, 64 at most, and put what varies, as a user's id, in the key: `drafts.under(&user_id)`.
 - **Command line**: Name it with lowercase letters, digits, `_` and `-`, 64 at most.
 
-See [Limits and defaults](../handbook/production/limits.md#the-store).
+See [Limits and promises](../operate/limits-and-promises.md#the-store).
 
 ### `name/gone`
 
@@ -201,7 +201,7 @@ Pass the `next` of the page before, unchanged, to the same query, and begin with
 
 From the command line: Pass the cursor the page before ended with, and begin without one when the filter changes.
 
-See [Tables and queries](../guides/sql/tables.md#pages).
+See [Tables and queries](../sql/tables.md#page-results-and-stream-with-each).
 
 ### `tx/bypassed`
 
@@ -212,7 +212,7 @@ See [Tables and queries](../guides/sql/tables.md#pages).
 - **Go**: Make the call through the transaction: `tx.Exec(ctx, …)` for its rows, `queue.In(tx).Add(ctx, …)` for a handle.
 - **Rust**: Make the call through the transaction: `tx.exec`, `tx.all` or `tx.table` for its rows, `tx.with(&queue).add(…)` for a handle.
 
-See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-joins-a-transaction).
+See [SQL](../sql/README.md#commit-rows-with-buckets-queues-and-files).
 
 ### `tx/unawaited`
 
@@ -221,7 +221,7 @@ See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-
 - **TypeScript**: Write `await` before each call of the transaction, or `await Promise.all([…])` around several, before its function returns.
 - **Python**: Write `await` before each call of the transaction, or `await asyncio.gather(…)` around several, before its function returns; in `tinystore.sync`, wait for each thread's future, `future.result()`.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `tx/streams-inside`
 
@@ -230,7 +230,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 - **TypeScript**: Put the bytes whole, `await tx.with(files).put(path, bytes)`, and read or stream them after the commit.
 - **Python**: Put the bytes whole, `await tx.with_(files).put(path, data)`, and read or stream them after the commit.
 
-See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-joins-a-transaction).
+See [SQL](../sql/README.md#commit-rows-with-buckets-queues-and-files).
 
 ### `tx/new-handle`
 
@@ -240,7 +240,7 @@ See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-
 - **Python**: Make the handle before the transaction, `sends = db.queue("sends")`, and take it in with `tx.with_(sends)`.
 - **Go**: Open the handle before the transaction, `sends, err := jobs.OpenQueue[Mail](db, "sends")`, and take it in with `sends.In(tx)`.
 
-See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-joins-a-transaction).
+See [SQL](../sql/README.md#commit-rows-with-buckets-queues-and-files).
 
 ### `tx/other-file`
 
@@ -251,7 +251,7 @@ See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#what-
 - **Go**: Take a handle in where it is kept: one opened from a database, `kv.OpenBucket[T](db, …)`, in that database's own `db.Tx`, one opened from the store in `store.Tx`.
 - **Rust**: Take a handle in where it is kept: `db.bucket(…)`, `db.queue(…)` and `db.files(…)` in that database's own `db.tx`, `store.bucket(…)` in `store.tx`.
 
-See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#why-not-two-files).
+See [Connect](../start/connect.md#commit-two-engines-together).
 
 ### `tx/ended`
 
@@ -261,7 +261,7 @@ See [Buckets and queues in a database](../guides/sql/buckets-and-queues.md#why-n
 - **Python**: Make every call of `tx` inside the function given to `db.tx`, awaited before it returns, and return from it what the rest needs.
 - **Go**: Make every call of `tx` inside the function given to `db.Tx`, before it returns, and keep no `tx` past it.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `tx/deadlock`
 
@@ -269,7 +269,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 
 Run this transaction again from its start, and take the databases in the same order in every transaction that holds two.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `tx/slow-call`
 
@@ -277,7 +277,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 
 Make the call before the transaction, and write what it gave inside it.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `sql/migration-name`
 
@@ -289,7 +289,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 - **Rust**: Name each migration by its number and what it does, as a file or in code: `store.database("app").migrations([("0001_notes.sql", "create table …")]).open()`.
 - **Command line**: Name the migration's file by its number and what it does: `0001_notes.sql`.
 
-See [Migrations](../guides/sql/migrations.md#a-migration-file).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/edited-migration`
 
@@ -297,7 +297,7 @@ See [Migrations](../guides/sql/migrations.md#a-migration-file).
 
 Put the migration's text back as it was, and write the change as the next one, `0008_what_it_does.sql`.
 
-See [Migrations](../guides/sql/migrations.md#change-a-schema).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/moved-migration`
 
@@ -305,7 +305,7 @@ See [Migrations](../guides/sql/migrations.md#change-a-schema).
 
 Give the applied migration its old name and number back, and number the new one after the last.
 
-See [Migrations](../guides/sql/migrations.md#change-a-schema).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/newer-database`
 
@@ -315,7 +315,7 @@ Run the version of the program that has the migration, or add the migration's fi
 
 From the command line: Give the migrations of the newest version of the program that opened this database.
 
-See [Migrations](../guides/sql/migrations.md#several-programs-one-database).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/edited-draft`
 
@@ -325,7 +325,7 @@ Save the rows written since the draft was applied, which are lost, then stop the
 
 From the command line: Save the rows written since the draft was applied, which are lost, then run the command the message names, which applies the draft again.
 
-See [Migrations](../guides/sql/migrations.md#a-migration-still-being-written).
+See [Migrations](../sql/migrations.md#edit-drafts-while-building).
 
 ### `sql/missing-table`
 
@@ -337,7 +337,7 @@ See [Migrations](../guides/sql/migrations.md#a-migration-still-being-written).
 - **Rust**: Correct the table's name, or create it in a migration and open the database with them: `store.database("app").migrations("migrations").open()`.
 - **Command line**: List the tables with `tinystore schema <dir> <database>` and correct the name.
 
-See [Migrations](../guides/sql/migrations.md#a-migration-file).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/missing-column`
 
@@ -347,7 +347,7 @@ Correct the column's name, or add the column in a new migration; text is quoted 
 
 From the command line: List the columns with `tinystore schema <dir> <database>` and correct the name.
 
-See [Migrations](../guides/sql/migrations.md#change-a-schema).
+See [Migrations](../sql/migrations.md#add-and-check-migration-files).
 
 ### `sql/placeholders`
 
@@ -358,7 +358,7 @@ See [Migrations](../guides/sql/migrations.md#change-a-schema).
 - **Go**: Give one value after the statement for each `?` in it: `db.Exec(ctx, "update … where id = ?", id)`.
 - **Rust**: Give one value after the statement for each `?` in it: `sql!("select … where id = ?", id)`.
 
-See [Writes and transactions](../guides/sql/writes.md#values).
+See [SQL](../sql/README.md#handle-write-errors-and-values).
 
 ### `sql/shared-connection`
 
@@ -370,7 +370,7 @@ See [Writes and transactions](../guides/sql/writes.md#values).
 - **Rust**: Run writes that belong together in `db.tx(|tx| …)`, and read several databases with `store.reader([…])`.
 - **Command line**: Give the statement alone: a write commits by itself.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `sql/no-condition`
 
@@ -381,7 +381,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 - **Go**: Say which rows with `.Where(…)` before the write.
 - **Rust**: Say which rows with `.filter(…)` before the write.
 
-See [Tables and queries](../guides/sql/tables.md#update-and-delete).
+See [Tables and queries](../sql/tables.md#filter-join-update-and-delete).
 
 ### `sql/no-viewer`
 
@@ -392,7 +392,7 @@ See [Tables and queries](../guides/sql/tables.md#update-and-delete).
 - **Go**: Say who asks: `pages.For(viewer)`, in a join too.
 - **Rust**: Say who asks: `pages.for_viewer(&viewer)`, in a join too.
 
-See [Rows that somebody may see](../guides/sql/visible.md#write-the-rule).
+See [Row visibility](../sql/visibility.md#read-and-join-through-the-handle).
 
 ### `sql/write-in-read`
 
@@ -404,7 +404,7 @@ See [Rows that somebody may see](../guides/sql/visible.md#write-the-rule).
 - **Rust**: Write with `db.exec`, `db.batch` or `db.tx`, and give this call a `select`.
 - **Command line**: Give a `select` here, or allow writes with `--write`.
 
-See [One read over several databases](../guides/sql/several-databases.md#what-it-doesnt-do).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `sql/no-row-key`
 
@@ -415,7 +415,7 @@ See [One read over several databases](../guides/sql/several-databases.md#what-it
 - **Go**: Name the column that tells the answer's rows apart, and select it: `tree.Changes(ctx, sqldb.Key("id"))`.
 - **Rust**: Name the column that tells the answer's rows apart, and select it: `tree.changes().key(["id"]).open()`.
 
-See [Live queries](../guides/sql/live.md#the-key-of-a-row).
+See [Live queries, logs, and table changes](../sql/live-and-logs.md#watch-a-query-with-live).
 
 ### `sql/stale-answer`
 
@@ -426,7 +426,7 @@ See [Live queries](../guides/sql/live.md#the-key-of-a-row).
 - **Go**: Read the query again with `Read`, decide on the rows it gives now, and run the transaction with the new `Tag`.
 - **Rust**: Read the query again with `read()`, decide on the rows it gives now, and run the transaction with the new `tag`.
 
-See [Live queries](../guides/sql/live.md#write-only-if-nothing-changed).
+See [Live queries, logs, and table changes](../sql/live-and-logs.md#check-tags-with-iscurrent-and-expectsame).
 
 ### `sql/stale-diff`
 
@@ -434,7 +434,7 @@ See [Live queries](../guides/sql/live.md#write-only-if-nothing-changed).
 
 Ask for the difference again, show that one, and replace with its tag.
 
-See [Mirrors](../guides/sql/mirror.md#show-the-difference-first).
+See [Mirrors](../sql/mirror.md#preview-with-diff-and-guard-with-minkept).
 
 ### `sql/append-raced`
 
@@ -445,7 +445,7 @@ See [Mirrors](../guides/sql/mirror.md#show-the-difference-first).
 - **Go**: Read what came since with `List`, make the entry again on top of it, and append it with `AppendIfSeq` and the newest number.
 - **Rust**: Read what came since with `list`, make the entry again on top of it, and append it with `append_if_seq` and the newest number.
 
-See [Logs](../guides/sql/logs.md#append-only-if-nobody-was-first).
+See [Live queries, logs, and table changes](../sql/live-and-logs.md#append-and-tail-a-log-per-key).
 
 ### `sql/compact-with-keep`
 
@@ -453,7 +453,7 @@ See [Logs](../guides/sql/logs.md#append-only-if-nobody-was-first).
 
 Use one of the two: leave `compact` out, and `keep` removes what is old, or keep the key's state in a log without `keep`.
 
-See [Logs](../guides/sql/logs.md#when-entries-are-gone).
+See [Live queries, logs, and table changes](../sql/live-and-logs.md#compact-or-delete-a-log).
 
 ### `sql/undo-expired`
 
@@ -464,7 +464,7 @@ See [Logs](../guides/sql/logs.md#when-entries-are-gone).
 - **Go**: Say that it can no longer be taken back; to keep an undo longer, give `tx.Undoable` a longer time.
 - **Rust**: Say that it can no longer be taken back; to keep an undo longer, give `tx.undoable` a longer time.
 
-See [Undo and preview](../guides/sql/undo.md#limits-and-defaults).
+See [History, undo, and forks](../sql/history-and-undo.md#undo-a-transaction-or-preview-changes).
 
 ### `sql/not-additive`
 
@@ -472,7 +472,7 @@ See [Undo and preview](../guides/sql/undo.md#limits-and-defaults).
 
 Take the line `-- additive` off the migration, and deploy the program with it, so that no older one opens the database after.
 
-See [Migrations](../guides/sql/migrations.md#a-migration-the-version-before-can-live-with).
+See [Migrations](../sql/migrations.md#deploy-with-additive-migrations-or-rollback-copies).
 
 ### `sql/way-back-on-node`
 
@@ -482,7 +482,7 @@ Leave drafts and the copies before migrations out on a node, and go back with a 
 
 From the command line: Go back with a new migration that undoes the last one: a node's database is never written back.
 
-See [Migrations](../guides/sql/migrations.md#go-back-after-a-deploy).
+See [Migrations](../sql/migrations.md#deploy-with-additive-migrations-or-rollback-copies).
 
 ### `locks/nested-hold`
 
@@ -490,7 +490,7 @@ See [Migrations](../guides/sql/migrations.md#go-back-after-a-deploy).
 
 Hold the key once, at the outermost call, and pass what its function needs to the calls inside.
 
-See [Holding and waiting](../guides/locks/holding.md#where-hold-may-not-be-called).
+See [Locks](../locks/README.md#hold-a-lock-and-wait).
 
 ### `once/nested-run`
 
@@ -498,7 +498,7 @@ See [Holding and waiting](../guides/locks/holding.md#where-hold-may-not-be-calle
 
 Run the key once, at the outermost call, and give work inside it a key of its own.
 
-See [Once](../guides/kv/once.md#what-run-does).
+See [Once](../kv/once.md#handle-retries-and-crashes).
 
 ### `once/other-input`
 
@@ -506,7 +506,7 @@ See [Once](../guides/kv/once.md#what-run-does).
 
 Give each request a key of its own, and send a request again under its key only with the same input.
 
-See [Once](../guides/kv/once.md#refuse-a-different-request-under-the-same-key).
+See [Once](../kv/once.md#reject-a-different-request-on-the-same-key).
 
 ### `jobs/caught-wait`
 
@@ -517,7 +517,7 @@ See [Once](../guides/kv/once.md#refuse-a-different-request-under-the-same-key).
 - **Go**: Return the error from the handler, as it is or wrapped with `%w`.
 - **Rust**: Return the error from the handler, with `?`.
 
-See [Wait for a person](../guides/jobs/answers.md#let-the-end-of-the-run-through).
+See [Outcomes and answers](../jobs/outcomes-and-answers.md#wait-for-a-person-or-webhook).
 
 ### `time/too-old`
 
@@ -527,7 +527,7 @@ Check the time's unit first, since seconds read as milliseconds fall in 1970; hi
 
 From the command line: Check the time's unit first: seconds read as milliseconds fall in 1970.
 
-See [Time and errors](../handbook/inside/time-and-errors.md#a-window-for-every-time).
+See [Limits and promises](../operate/limits-and-promises.md#one-clock-and-error-kinds).
 
 ### `time/too-new`
 
@@ -537,7 +537,7 @@ Check the time's unit first, since microseconds read as milliseconds fall far ah
 
 From the command line: Check the time's unit first, then the clock of the machine that gave it.
 
-See [Time and errors](../handbook/inside/time-and-errors.md#a-window-for-every-time).
+See [Limits and promises](../operate/limits-and-promises.md#one-clock-and-error-kinds).
 
 ### `blobs/bucket-host`
 
@@ -549,7 +549,7 @@ See [Time and errors](../handbook/inside/time-and-errors.md#a-window-for-every-t
 - **Rust**: Open the set with `.addressing(Addressing::Path)`, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
 - **Command line**: Write `addressing = "path"` in the file `--s3` names, or name a bucket of lower-case letters, digits and dashes at a service reached by its domain name.
 
-See [Files in S3](../guides/blobs/s3.md#where-the-bucket-stands-in-an-address).
+See [S3 and directories](../blobs/s3-and-directories.md#put-the-bucket-in-the-host).
 
 ### `search/unknown-filter`
 
@@ -561,7 +561,7 @@ See [Files in S3](../guides/blobs/s3.md#where-the-bucket-stands-in-an-address).
 - **Rust**: Name the field where the index opens, `.filters(["brand"])`, and the index reads its documents again for it.
 - **Command line**: Filter by one of the fields the index was opened with.
 
-See [Filters](../guides/search/filters.md#conditions).
+See [Filters and vectors](../search/filters-and-vectors.md#filter-results-before-ranking).
 
 ### `config/unknown-setting`
 
@@ -571,7 +571,7 @@ Spell the setting as the declaration does, or declare it there with its default.
 
 From the command line: List the settings with `tinystore config <dir> <name>` and correct the name.
 
-See [Layers and files](../guides/config/layers.md#the-declaration).
+See [Config](../config/README.md#layer-files-and-environment).
 
 ### `config/missing-setting`
 
@@ -579,14 +579,14 @@ See [Layers and files](../guides/config/layers.md#the-declaration).
 
 Give the setting in the file or the variable the message names, or declare a default for it.
 
-See [Secrets and required settings](../guides/config/secrets.md#required-settings).
+See [Config](../config/README.md#hide-secrets-and-require-values).
 
 <!-- end of what `just protocol` writes -->
 
 ## Limits
 
 A call past a bound has a reason too: `limit/` and the bound's name. [Bounds by
-name](../handbook/production/limits.md#bounds-by-name) lists the numbers.
+name](../operate/limits-and-promises.md#bounds-by-name) lists the numbers.
 
 <!-- written from protocol/errors.catalogue by `just protocol`: limits -->
 
@@ -600,7 +600,7 @@ name](../handbook/production/limits.md#bounds-by-name) lists the numbers.
 - **Rust**: Keep the value as a file, `store.files(name)`, and its path in the bucket.
 - **Command line**: Keep the value as a file with `tinystore files put`, and its path in the bucket.
 
-See [Uploads](../guides/blobs/uploads.md).
+See [Blobs](../blobs/README.md#upload-files-safely).
 
 ### `limit/setting-bytes`
 
@@ -608,7 +608,7 @@ See [Uploads](../guides/blobs/uploads.md).
 
 Keep the data in a bucket or a table, and its name in the setting.
 
-See [Live settings](../guides/config/live.md#limits-and-defaults).
+See [Live and runtime settings](../config/live-and-runtime.md#limits-and-defaults).
 
 ### `limit/config-bytes`
 
@@ -616,7 +616,7 @@ See [Live settings](../guides/config/live.md#limits-and-defaults).
 
 Reset the changes no longer needed, and keep data in a bucket or a table rather than in settings.
 
-See [Live settings](../guides/config/live.md#limits-and-defaults).
+See [Live and runtime settings](../config/live-and-runtime.md#limits-and-defaults).
 
 ### `limit/lock-waiters`
 
@@ -624,7 +624,7 @@ See [Live settings](../guides/config/live.md#limits-and-defaults).
 
 Try again after a pause, and hold the key for less, or split it into several keys.
 
-See [Holding and waiting](../guides/locks/holding.md#one-key-one-holder).
+See [Locks](../locks/README.md#limits-and-defaults).
 
 ### `limit/subscriptions`
 
@@ -632,7 +632,7 @@ See [Holding and waiting](../guides/locks/holding.md#one-key-one-holder).
 
 Subscribe once in a process, close what nobody listens to, and hand each message on inside the program.
 
-See [Subscriptions and missed messages](../guides/channels/subscriptions.md#limits-and-defaults).
+See [Channels](../channels/README.md#limits-and-defaults).
 
 ### `limit/job-bytes`
 
@@ -640,7 +640,7 @@ See [Subscriptions and missed messages](../guides/channels/subscriptions.md#limi
 
 Keep the data as a file and give the job the file's path.
 
-See [How a job ended](../guides/jobs/outcomes.md#limits-and-defaults).
+See [Outcomes and answers](../jobs/outcomes-and-answers.md#limits-and-defaults).
 
 ### `limit/progress-bytes`
 
@@ -648,7 +648,7 @@ See [How a job ended](../guides/jobs/outcomes.md#limits-and-defaults).
 
 Report a count or a step in the progress, and give what the job made as its result.
 
-See [Watching a job](../guides/jobs/watching.md#what-a-job-says).
+See [Ids and watching](../jobs/ids-and-watching.md#watch-a-job-and-report-progress).
 
 ### `limit/mirror-rows`
 
@@ -656,7 +656,7 @@ See [Watching a job](../guides/jobs/watching.md#what-a-job-says).
 
 Give the mirror a narrower scope, and replace one scope after another.
 
-See [Mirrors](../guides/sql/mirror.md#limits-and-defaults).
+See [Mirrors](../sql/mirror.md#limits-and-defaults).
 
 ### `limit/log-entry-bytes`
 
@@ -664,7 +664,7 @@ See [Mirrors](../guides/sql/mirror.md#limits-and-defaults).
 
 Keep the data as a file and its path in the entry.
 
-See [Logs](../guides/sql/logs.md#limits-and-defaults).
+See [Live queries, logs, and table changes](../sql/live-and-logs.md#limits-and-defaults).
 
 ### `limit/event-bytes`
 
@@ -672,7 +672,7 @@ See [Logs](../guides/sql/logs.md#limits-and-defaults).
 
 Keep the large part as a file and its path in the event's fields.
 
-See [Events](../guides/records/events.md#limits).
+See [Records](../records/README.md#limits-and-defaults).
 
 ### `limit/append-bytes`
 
@@ -682,7 +682,7 @@ Append the events in several lists, each of which is written whole.
 
 From the command line: Append the events in several commands, each of which is written whole.
 
-See [Events](../guides/records/events.md#limits).
+See [Records](../records/README.md#limits-and-defaults).
 
 ### `limit/where-value-bytes`
 
@@ -690,7 +690,7 @@ See [Events](../guides/records/events.md#limits).
 
 Have the statement select a short key the events carry, not the text itself.
 
-See [Reading](../guides/records/reading.md#a-where-kept-to-a-databases-statement).
+See [Reading records](../records/reading.md#filter-queries-and-where-clauses).
 
 ### `limit/sum-range`
 
@@ -698,7 +698,7 @@ See [Reading](../guides/records/reading.md#a-where-kept-to-a-databases-statement
 
 Aggregate a shorter range, or keep the field in a larger unit.
 
-See [Reading](../guides/records/reading.md#count-top-and-aggregate).
+See [Reading records](../records/reading.md#count-top-aggregate-and-largest).
 
 ### `limit/ingest-samples`
 
@@ -706,7 +706,7 @@ See [Reading](../guides/records/reading.md#count-top-and-aggregate).
 
 Ingest the samples in several calls, each of which is written whole.
 
-See [Ingesting](../guides/metrics/ingesting.md#limits).
+See [Metrics](../metrics/README.md#limits-and-defaults).
 
 ### `limit/ingest-bytes`
 
@@ -714,7 +714,7 @@ See [Ingesting](../guides/metrics/ingesting.md#limits).
 
 Ingest the samples in several calls, each of which is written whole.
 
-See [Ingesting](../guides/metrics/ingesting.md#limits).
+See [Metrics](../metrics/README.md#limits-and-defaults).
 
 ### `limit/replace-samples`
 
@@ -724,7 +724,7 @@ Replace shorter ranges one after another, each of which is replaced whole.
 
 From the command line: Correct shorter ranges one after another, each of which is replaced whole.
 
-See [Ingesting](../guides/metrics/ingesting.md#correcting-a-gauge-after-the-fact).
+See [Metrics](../metrics/README.md#replace-gauge-ranges).
 
 ### `limit/replace-bytes`
 
@@ -734,7 +734,7 @@ Replace shorter ranges one after another, each of which is replaced whole.
 
 From the command line: Correct shorter ranges one after another, each of which is replaced whole.
 
-See [Ingesting](../guides/metrics/ingesting.md#correcting-a-gauge-after-the-fact).
+See [Metrics](../metrics/README.md#replace-gauge-ranges).
 
 ### `limit/text-samples`
 
@@ -744,7 +744,7 @@ Cut the text between two metrics, and ingest each part.
 
 From the command line: Cut the text between two metrics, or write it as a stream.
 
-See [Ingesting](../guides/metrics/ingesting.md#from-prometheus).
+See [Metrics](../metrics/README.md#ingest-prometheus-text).
 
 ### `limit/text-bytes`
 
@@ -754,7 +754,7 @@ Cut the text between two metrics, and ingest each part.
 
 From the command line: Cut the text between two metrics, or write it as a stream.
 
-See [Ingesting](../guides/metrics/ingesting.md#from-prometheus).
+See [Metrics](../metrics/README.md#ingest-prometheus-text).
 
 ### `limit/set-many-documents`
 
@@ -765,7 +765,7 @@ See [Ingesting](../guides/metrics/ingesting.md#from-prometheus).
 - **Go**: Cut the list with `slices.Chunk(documents, int(limits.SetManyDocuments.Bound))`, each part of which is written whole.
 - **Rust**: Cut the list with `documents.chunks(SET_MANY_DOCUMENTS.bound as usize)`, each part of which is written whole.
 
-See [Limits and defaults](../handbook/production/limits.md#bounds-by-name).
+See [Limits and promises](../operate/limits-and-promises.md#bounds-by-name).
 
 ### `limit/set-many-bytes`
 
@@ -773,7 +773,7 @@ See [Limits and defaults](../handbook/production/limits.md#bounds-by-name).
 
 Cut the list into smaller calls, each of which is written whole.
 
-See [Limits and defaults](../handbook/production/limits.md#bounds-by-name).
+See [Limits and promises](../operate/limits-and-promises.md#bounds-by-name).
 
 ### `limit/document-bytes`
 
@@ -781,7 +781,7 @@ See [Limits and defaults](../handbook/production/limits.md#bounds-by-name).
 
 Index the document's parts, as its chapters, each under an id of its own.
 
-See [Fields and weights](../guides/search/fields.md#limits).
+See [Search](../search/README.md#limits-and-defaults).
 
 ### `limit/search-hits`
 
@@ -789,7 +789,7 @@ See [Fields and weights](../guides/search/fields.md#limits).
 
 Narrow the search by its text or a filter rather than page past the first thousand.
 
-See [Fields and weights](../guides/search/fields.md#pages).
+See [Search](../search/README.md#index-and-read-documents).
 
 ### `limit/search-text`
 
@@ -797,7 +797,7 @@ See [Fields and weights](../guides/search/fields.md#pages).
 
 Search for the words that matter, the first 32 of which are read.
 
-See [Fields and weights](../guides/search/fields.md#limits).
+See [Search](../search/README.md#limits-and-defaults).
 
 ### `limit/filter-conditions`
 
@@ -805,7 +805,7 @@ See [Fields and weights](../guides/search/fields.md#limits).
 
 Keep one field in the document that says what several conditions ask, and filter by it.
 
-See [Filters](../guides/search/filters.md#limits).
+See [Filters and vectors](../search/filters-and-vectors.md#limits-and-defaults).
 
 ### `limit/filter-values`
 
@@ -813,7 +813,7 @@ See [Filters](../guides/search/filters.md#limits).
 
 Filter by a field the documents share, as their group's id, or open the index from a table and give the `where` a statement.
 
-See [Filters](../guides/search/filters.md#the-rows-of-a-statement).
+See [Filters and vectors](../search/filters-and-vectors.md#filter-results-before-ranking).
 
 ### `limit/filter-text`
 
@@ -821,7 +821,7 @@ See [Filters](../guides/search/filters.md#the-rows-of-a-statement).
 
 Filter by a short field, as an id or a slug, and search the long text by its words.
 
-See [Filters](../guides/search/filters.md#limits).
+See [Filters and vectors](../search/filters-and-vectors.md#limits-and-defaults).
 
 ### `limit/vector-dimensions`
 
@@ -829,7 +829,7 @@ See [Filters](../guides/search/filters.md#limits).
 
 Ask the model for shorter vectors, 4,096 dimensions or fewer.
 
-See [Vectors](../guides/search/vectors.md#limits).
+See [Filters and vectors](../search/filters-and-vectors.md#limits-and-defaults).
 
 ### `limit/request-bytes`
 
@@ -839,7 +839,7 @@ Cut the call's list into several calls, or stream a file's bytes with an upload.
 
 From the command line: Cut what the command writes into several commands.
 
-See [Limits and defaults](../handbook/production/limits.md#over-the-wire).
+See [Limits and promises](../operate/limits-and-promises.md#over-the-wire).
 
 ### `limit/answer-bytes`
 
@@ -851,7 +851,7 @@ See [Limits and defaults](../handbook/production/limits.md#over-the-wire).
 - **Rust**: Read a page at a time with `limit` and `next`, or the rows one by one with `db.each`.
 - **Command line**: Ask for fewer rows with a limit.
 
-See [Limits and defaults](../handbook/production/limits.md#over-the-wire).
+See [Limits and promises](../operate/limits-and-promises.md#over-the-wire).
 
 ### `limit/store-memory`
 
@@ -863,7 +863,7 @@ See [Limits and defaults](../handbook/production/limits.md#over-the-wire).
 - **Rust**: Read less at once, a page with `limit` and `next`, or open the store with more: `Options { memory: 1 << 30, .. }`.
 - **Command line**: Ask for less at once: a shorter range, or a page.
 
-See [Limits and defaults](../handbook/production/limits.md#the-store).
+See [Limits and promises](../operate/limits-and-promises.md#the-store).
 
 ### `limit/store-memory-now`
 
@@ -873,7 +873,7 @@ Try again after a pause, and run fewer large reads at once.
 
 From the command line: Try again after a pause.
 
-See [Limits and defaults](../handbook/production/limits.md#the-store).
+See [Limits and promises](../operate/limits-and-promises.md#the-store).
 
 ### `limit/disk-space`
 
@@ -883,7 +883,7 @@ Free room on the store's disk, then write again.
 
 From the command line: Free room on the store's disk, then run this again.
 
-See [Running it](../handbook/production/running-it.md#when-the-disk-fills).
+See [Running it](../operate/running.md#recover-from-full-disk-or-corruption).
 
 ### `limit/counter-range`
 
@@ -891,7 +891,7 @@ See [Running it](../handbook/production/running-it.md#when-the-disk-fills).
 
 Count in a larger unit, so that the sum stays inside 64 bits.
 
-See [Counters](../guides/kv/counters.md#how-counters-behave).
+See [Counters, rate limits, and quotas](../kv/limits.md#count-totals-with-counters).
 
 ### `limit/waiting-jobs`
 
@@ -901,7 +901,7 @@ Add again once its workers have caught up, or run more of them at once; `maxWait
 
 From the command line: Add again once the queue's workers have caught up.
 
-See [Limits and defaults](../handbook/production/limits.md#jobs).
+See [Limits and promises](../operate/limits-and-promises.md#jobs).
 
 ### `limit/transaction-millis`
 
@@ -909,7 +909,7 @@ See [Limits and defaults](../handbook/production/limits.md#jobs).
 
 Do what is slow before the transaction, and write a long list in several transactions or in one batch.
 
-See [Writes and transactions](../guides/sql/writes.md#a-transaction).
+See [SQL](../sql/README.md#write-with-exec-batch-and-tx).
 
 ### `limit/snapshot-millis`
 
@@ -920,7 +920,7 @@ See [Writes and transactions](../guides/sql/writes.md#a-transaction).
 - **Go**: Walk a table by its key, `table.Each(ctx)`, or read pages with `List`, and do slow work after the rows are read.
 - **Rust**: Walk a table by its key, `table.each()`, or read pages with `list`, and do slow work after the rows are read.
 
-See [Tables and queries](../guides/sql/tables.md#every-row-one-at-a-time).
+See [Tables and queries](../sql/tables.md#page-results-and-stream-with-each).
 
 ### `limit/mirror-run-idle-millis`
 
@@ -928,7 +928,7 @@ See [Tables and queries](../guides/sql/tables.md#every-row-one-at-a-time).
 
 Fetch the source's list first, then begin the run and add its parts one after another.
 
-See [Mirrors](../guides/sql/mirror.md#a-list-in-parts).
+See [Mirrors](../sql/mirror.md#send-large-lists-in-parts-or-inside-a-transaction).
 
 ### `limit/mirror-runs`
 
@@ -936,7 +936,7 @@ See [Mirrors](../guides/sql/mirror.md#a-list-in-parts).
 
 Commit or close a run before the next begins.
 
-See [Mirrors](../guides/sql/mirror.md#a-list-in-parts).
+See [Mirrors](../sql/mirror.md#send-large-lists-in-parts-or-inside-a-transaction).
 
 ### `limit/reader-databases`
 
@@ -944,7 +944,7 @@ See [Mirrors](../guides/sql/mirror.md#a-list-in-parts).
 
 Read the databases in groups of ten, and join the answers in the program.
 
-See [One read over several databases](../guides/sql/several-databases.md#what-it-costs).
+See [Tables and queries](../sql/tables.md#read-across-several-databases).
 
 ### `limit/row-bytes`
 
@@ -952,7 +952,7 @@ See [One read over several databases](../guides/sql/several-databases.md#what-it
 
 Select the columns the loop needs, and read a large one by its row's key.
 
-See [Tables and queries](../guides/sql/tables.md#every-row-one-at-a-time).
+See [Tables and queries](../sql/tables.md#page-results-and-stream-with-each).
 
 ### `limit/page-events`
 
@@ -962,7 +962,7 @@ Read with a larger `limit`, since a page ends between two times.
 
 From the command line: Read with a larger `--limit`, since a page ends between two times.
 
-See [Reading](../guides/records/reading.md#events-with-the-same-time).
+See [Reading records](../records/reading.md#page-and-keep-same-time-order).
 
 ### `limit/series-in-a-store`
 
@@ -970,7 +970,7 @@ See [Reading](../guides/records/reading.md#events-with-the-same-time).
 
 Take out the label that has a value for each user or request, since every set of labels is a series.
 
-See [Ingesting](../guides/metrics/ingesting.md#how-many-series).
+See [Metrics](../metrics/README.md#measure-with-instruments).
 
 ### `limit/file-bytes`
 
@@ -980,7 +980,7 @@ Make the file smaller, or give the set a larger `maxFileSize` where it opens.
 
 From the command line: Make the file smaller: the set's program says how large one may be.
 
-See [Uploads](../guides/blobs/uploads.md#sizes).
+See [Blobs](../blobs/README.md#limits-and-defaults).
 
 ### `limit/set-bytes`
 
@@ -990,7 +990,7 @@ Delete files the set no longer needs, or give it a larger `maxSize` where it ope
 
 From the command line: Delete files the set no longer needs, or change its ceiling with `tinystore files`.
 
-See [Caching](../guides/blobs/caching.md#a-quota-that-refuses).
+See [Caching](../blobs/caching.md#evict-or-refuse-past-maxsize).
 
 ### `limit/folder-bytes`
 
@@ -998,7 +998,7 @@ See [Caching](../guides/blobs/caching.md#a-quota-that-refuses).
 
 Delete files of that folder, or give the set a larger `maxFolderSize` where it opens.
 
-See [Reservations](../guides/blobs/reservations.md#a-quota-for-each-folder).
+See [Caching](../blobs/caching.md#cap-each-folder).
 
 ### `limit/waiting-builds`
 
@@ -1006,7 +1006,7 @@ See [Reservations](../guides/blobs/reservations.md#a-quota-for-each-folder).
 
 Answer that the file is not ready and ask again later, or run more builds at once where the set opens.
 
-See [Get or create](../guides/blobs/get-or-create.md#bound-the-builds).
+See [Get or create](../blobs/get-or-create.md#limit-concurrent-builds).
 
 ### `limit/link-bytes`
 
@@ -1014,7 +1014,7 @@ See [Get or create](../guides/blobs/get-or-create.md#bound-the-builds).
 
 Upload the file through the store, which sends it in parts.
 
-See [Files in S3](../guides/blobs/s3.md#the-browser-sends-the-file-itself).
+See [S3 and directories](../blobs/s3-and-directories.md#upload-and-read-with-signed-links).
 
 ### `limit/body-memory`
 
@@ -1022,12 +1022,11 @@ See [Files in S3](../guides/blobs/s3.md#the-browser-sends-the-file-itself).
 
 Cut the call's list into several calls.
 
-See [Limits and defaults](../handbook/production/limits.md#over-the-wire).
+See [Limits and promises](../operate/limits-and-promises.md#over-the-wire).
 
 <!-- end of what `just protocol` writes -->
 
 ## See also
 
-- [Time and errors](../handbook/inside/time-and-errors.md): the kinds of error
-  and what each means.
-- [Limits and defaults](../handbook/production/limits.md): every bound.
+- [Limits and promises](../operate/limits-and-promises.md): every bound, and the
+  kinds of error and what each means.

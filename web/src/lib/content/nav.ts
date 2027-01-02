@@ -10,7 +10,7 @@ export type NavItem =
 	| { kind: 'planned'; title: string }
 
 export interface NavSection {
-	/** the part of the documentation it is in, a tab of the header: Handbook, Guides, Reference */
+	/** the part of the documentation it is in, a tab of the header: Start, Engines, Operate */
 	book: string
 	title: string
 	items: NavItem[]
@@ -29,9 +29,11 @@ export const indexFile = 'docs/README.md'
  * each third-level heading a section of it, and each item of the list under
  * it an entry, in the order written. A list right under a part is a section
  * of the part's own name. GitHub shows the same file as the table of
- * contents of docs/.
+ * contents of docs/. What stands before the comment `<!-- contents … -->` is
+ * the page's own text, whose headings and lists are no part of the sidebar.
  *
- *     ## KV                         KV
+ *     ## Engines                    a tab of the header
+ *     ### KV                        KV
  *     - [Overview](kv/README.md)    Overview, /docs/kv
  *     - [Quotas](kv/quotas.md)      Quotas, /docs/kv/quotas
  *     - Sessions                    Sessions, written later: shown, not linked
@@ -42,9 +44,14 @@ export function readIndex(tree: Root, root: string, commit: string): Index {
 	const sections: NavSection[] = []
 
 	let book = ''
-	for (const node of tree.children) {
+	const contents = tree.children.findIndex(
+		node => node.type === 'html' && node.value.startsWith('<!-- contents'),
+	)
+	for (const [at, node] of tree.children.entries()) {
 		if (node.type === 'heading' && node.depth === 1) {
 			title = textOf(node)
+		} else if (at <= contents) {
+			// the page's own text
 		} else if (node.type === 'heading' && node.depth === 2) {
 			book = textOf(node)
 			sections.push({ book, title: book, items: [] })

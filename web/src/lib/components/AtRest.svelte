@@ -152,7 +152,7 @@
 		<div class="foot">
 			<p class="note">
 				{@html rebase(note)}
-				<a href={href('/docs/handbook/production/benchmarks#at-rest')}>Every figure at rest</a>
+				<a href={href('/docs/operate/benchmarks#at-rest')}>Every figure at rest</a>
 			</p>
 		</div>
 	</div>

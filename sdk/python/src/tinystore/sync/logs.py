@@ -1,4 +1,4 @@
-"""Logs: entries appended under a key, numbered 1, 2, 3 … within it, and a table's changes, as docs/guides/sql has them.
+"""Logs: entries appended under a key, numbered 1, 2, 3 … within it, and a table's changes, as docs/sql has them.
 
 Written by tools/write_sync.py from logs.py: change that, and run it again.
 """

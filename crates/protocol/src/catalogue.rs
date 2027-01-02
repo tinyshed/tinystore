@@ -7,7 +7,7 @@
 //! reason tx/deadlock unavailable
 //!   why: two transactions each wait for the database the other one writes
 //!   all: Run this transaction again from its start, …
-//!   guide: guides/sql/writes.md#a-transaction
+//!   guide: sql/README.md#write-with-exec-batch-and-tx
 //! ```
 
 use std::collections::BTreeMap;

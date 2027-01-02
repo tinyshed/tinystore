@@ -1,4 +1,4 @@
-"""Files in a bucket of S3 as docs/guides/blobs/s3.md has them, through each way a store is reached.
+"""Files in a bucket of S3 as docs/blobs/s3-and-directories.md has them, through each way a store is reached.
 
 The bytes in the bucket and the rows in the store, links a browser follows,
 a server's client that names no bucket, and keys nothing prints. The bucket

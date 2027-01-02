@@ -1,4 +1,4 @@
-"""Logs and a table's changes as docs/guides/sql/logs.md and changes.md have them, through each way to a store."""
+"""Logs and a table's changes as docs/sql/live-and-logs.md has them, through each way to a store."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { checkout } from './repo'
@@ -65,7 +65,8 @@ function markdownFiles(root: string): string[] {
 		['ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.md'],
 		{ cwd: root, encoding: 'utf8' },
 	)
-	return listed.split('\0').filter(file => file !== '')
+	// git lists a file deleted and not yet committed too
+	return listed.split('\0').filter(file => file !== '' && existsSync(join(root, file)))
 }
 
 // a fence opens with three or more backticks or tildes, and closes with as many of the same

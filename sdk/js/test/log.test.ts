@@ -1,4 +1,4 @@
-// Logs and a table's changes as docs/guides/sql/logs.md and changes.md have
+// Logs and a table's changes as docs/sql/live-and-logs.md has
 // them, through each way a store is reached: numbers within a key, a tail with
 // no gap and nothing twice, a compaction, and a connection lost under a tail.
 

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { readerEvents } from '../src/lib/events.ts'
 import type { Analytics } from './analytics.ts'
 import { respond, type Site } from './files.ts'
+import { movedTo } from './moved.ts'
 
 export interface HttpServerConfig {
 	host: string
@@ -151,9 +152,15 @@ function serveFile(
 		return notFound(site, request, url.pathname)
 	}
 
+	const moved = movedTo(pathname)
+	if (moved !== undefined) {
+		const [page = '', heading] = moved.split('#')
+		return movedForGood(site, `${page}${url.search}${heading === undefined ? '' : `#${heading}`}`)
+	}
+
 	// one address a page: /docs/ is /docs
 	if (pathname.length > 1 && pathname.endsWith('/')) {
-		return Response.redirect(`${url.origin}${pathname.replace(/\/+$/, '')}${url.search}`, 308)
+		return movedForGood(site, `${pathname.replace(/\/+$/, '')}${url.search}`)
 	}
 
 	const file = site.find(pathname)
@@ -174,6 +181,13 @@ function serveFile(
 		void analytics.view(request, served, address)
 	}
 	return response
+}
+
+// A proxy may serve the site under a path and take it off the request, as
+// Caddy does /tinystore, so the path to answer with is the origin's.
+function movedForGood(site: Site, address: string): Response {
+	const base = site.origin === '' ? '' : new URL(site.origin).pathname.replace(/\/$/, '')
+	return new Response(null, { status: 308, headers: { location: `${base}${address}` } })
 }
 
 // a request for markdown, by its path or by what it accepts, is told in markdown where the pages are

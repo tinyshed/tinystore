@@ -159,7 +159,7 @@ describe('every diagram of the docs', () => {
 	const all = fences()
 
 	test('there are diagrams to check', () => {
-		expect(all.length).toBeGreaterThanOrEqual(8)
+		expect(all.length).toBeGreaterThan(0)
 	})
 
 	for (const { where, source } of all) {

@@ -1,4 +1,4 @@
-"""Directories as docs/guides/blobs/directories.md has them, through each way a store is reached.
+"""Directories as docs/blobs/s3-and-directories.md has them, through each way a store is reached.
 
 A scan, its changes from a cursor, the list's answers, a file read from the
 disk held to its version, a growing file read past the size its get gave,

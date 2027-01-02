@@ -1,4 +1,4 @@
-// once opened with fresh, as docs/guides/kv/once.md has it: a kept answer
+// once opened with fresh, as docs/kv/once.md has it: a kept answer
 // answered at once while one new one is made, and kept when the source is
 // down, through the ways a store runs on a test's clock, and on the real
 // clock through a sidecar and a remote server, which take none.

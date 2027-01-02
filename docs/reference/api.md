@@ -2,20 +2,20 @@
 
 Every public type, function and method of TinyStore in Bun and Node, Python, Go and Rust, generated from the source with its signature and doc comment. Use it to look up an exact name or type. The guides explain how to use each engine.
 
-| Engine                                   | Bun and Node                    | Python                             | Go                             | Rust                             |
-|------------------------------------------|---------------------------------|------------------------------------|--------------------------------|----------------------------------|
-| [Store](../handbook/start/directory.md)  | [Store API](bun/store.md)       | [Store API](python/store.md)       | [Store API](go/store.md)       | [Store API](rust/store.md)       |
-| [SQL](../guides/sql/README.md)           | [SQL API](bun/sql.md)           | [SQL API](python/sql.md)           | [SQL API](go/sql.md)           | [SQL API](rust/sql.md)           |
-| [KV](../guides/kv/README.md)             | [KV API](bun/kv.md)             | [KV API](python/kv.md)             | [KV API](go/kv.md)             | [KV API](rust/kv.md)             |
-| [Jobs](../guides/jobs/README.md)         | [Jobs API](bun/jobs.md)         | [Jobs API](python/jobs.md)         | [Jobs API](go/jobs.md)         | [Jobs API](rust/jobs.md)         |
-| [Blobs](../guides/blobs/README.md)       | [Blobs API](bun/blobs.md)       | [Blobs API](python/blobs.md)       | [Blobs API](go/blobs.md)       | [Blobs API](rust/blobs.md)       |
-| [Search](../guides/search/README.md)     | [Search API](bun/search.md)     | [Search API](python/search.md)     | [Search API](go/search.md)     | [Search API](rust/search.md)     |
-| [Channels](../guides/channels/README.md) | [Channels API](bun/channels.md) | [Channels API](python/channels.md) | [Channels API](go/channels.md) | [Channels API](rust/channels.md) |
-| [Locks](../guides/locks/README.md)       | [Locks API](bun/locks.md)       | [Locks API](python/locks.md)       | [Locks API](go/locks.md)       | [Locks API](rust/locks.md)       |
-| [Config](../guides/config/README.md)     | [Config API](bun/config.md)     | [Config API](python/config.md)     | [Config API](go/config.md)     | [Config API](rust/config.md)     |
-| [Records](../guides/records/README.md)   | [Records API](bun/records.md)   | [Records API](python/records.md)   | [Records API](go/records.md)   | [Records API](rust/records.md)   |
-| [Metrics](../guides/metrics/README.md)   | [Metrics API](bun/metrics.md)   | [Metrics API](python/metrics.md)   | [Metrics API](go/metrics.md)   | [Metrics API](rust/metrics.md)   |
-| [Backup](../guides/backup/README.md)     | [Backup API](bun/backup.md)     | [Backup API](python/backup.md)     | [Backup API](go/backup.md)     | [Backup API](rust/backup.md)     |
+| Engine                                  | Bun and Node                    | Python                             | Go                             | Rust                             |
+|-----------------------------------------|---------------------------------|------------------------------------|--------------------------------|----------------------------------|
+| [Store](../start/connect.md)            | [Store API](bun/store.md)       | [Store API](python/store.md)       | [Store API](go/store.md)       | [Store API](rust/store.md)       |
+| [SQL](../sql/README.md)                 | [SQL API](bun/sql.md)           | [SQL API](python/sql.md)           | [SQL API](go/sql.md)           | [SQL API](rust/sql.md)           |
+| [KV](../kv/README.md)                   | [KV API](bun/kv.md)             | [KV API](python/kv.md)             | [KV API](go/kv.md)             | [KV API](rust/kv.md)             |
+| [Jobs](../jobs/README.md)               | [Jobs API](bun/jobs.md)         | [Jobs API](python/jobs.md)         | [Jobs API](go/jobs.md)         | [Jobs API](rust/jobs.md)         |
+| [Blobs](../blobs/README.md)             | [Blobs API](bun/blobs.md)       | [Blobs API](python/blobs.md)       | [Blobs API](go/blobs.md)       | [Blobs API](rust/blobs.md)       |
+| [Search](../search/README.md)           | [Search API](bun/search.md)     | [Search API](python/search.md)     | [Search API](go/search.md)     | [Search API](rust/search.md)     |
+| [Channels](../channels/README.md)       | [Channels API](bun/channels.md) | [Channels API](python/channels.md) | [Channels API](go/channels.md) | [Channels API](rust/channels.md) |
+| [Locks](../locks/README.md)             | [Locks API](bun/locks.md)       | [Locks API](python/locks.md)       | [Locks API](go/locks.md)       | [Locks API](rust/locks.md)       |
+| [Config](../config/README.md)           | [Config API](bun/config.md)     | [Config API](python/config.md)     | [Config API](go/config.md)     | [Config API](rust/config.md)     |
+| [Records](../records/README.md)         | [Records API](bun/records.md)   | [Records API](python/records.md)   | [Records API](go/records.md)   | [Records API](rust/records.md)   |
+| [Metrics](../metrics/README.md)         | [Metrics API](bun/metrics.md)   | [Metrics API](python/metrics.md)   | [Metrics API](go/metrics.md)   | [Metrics API](rust/metrics.md)   |
+| [Backup](../operate/backup-and-keys.md) | [Backup API](bun/backup.md)     | [Backup API](python/backup.md)     | [Backup API](go/backup.md)     | [Backup API](rust/backup.md)     |
 
 ## For AI agents
 

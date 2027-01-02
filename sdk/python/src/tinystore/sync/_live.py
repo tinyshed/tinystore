@@ -1,4 +1,4 @@
-"""Live queries, as docs/guides/sql/live.md has them: a query whose answer can be asked about later.
+"""Live queries, as docs/sql/live-and-logs.md has them: a query whose answer can be asked about later.
 
 Written by tools/write_sync.py from _live.py: change that, and run it again.
 """

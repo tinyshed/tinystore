@@ -33,7 +33,7 @@ use crate::walk::{Cut, Out, Reads};
 use crate::{Error, Result};
 
 /// How long a walk holds one snapshot at most, by the store's clock, as
-/// `docs/handbook/production/limits.md` says of one `each` read.
+/// `docs/operate/limits-and-promises.md` says of one `each` read.
 pub(crate) const BOUND: Duration = Duration::from_millis(HELD.bound);
 /// [`BOUND`] as a refusal names it, in milliseconds.
 pub(crate) use crate::limits::SNAPSHOT_MILLIS as HELD;

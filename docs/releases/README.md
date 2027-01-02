@@ -4,6 +4,9 @@ What changed in each version of TinyStore, with code in every language. One
 version covers the Rust crates, the Bun and Node, Python and Go SDKs, the
 command line and the server image.
 
+- **[TinyStore 0.16.0](v0.16.0.md)** · 2 January 2027  Errors that say the fix, live queries, logs and undo in SQL, a job's result
+  and a person's answer, Python without asyncio, `{ items, next }` in every
+  list, and docs a third as long.
 - **[TinyStore 0.15.0](v0.15.0.md)** · 23 December 2026\
   Alerts that tell a queue, a row's past versions, one query over several
   databases, a place reserved for a file before its bytes, a quota for each

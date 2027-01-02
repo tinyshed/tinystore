@@ -8,7 +8,7 @@
 //! old home go on from where they stand, and an entry of the old epoch that
 //! the copy never had, which another node may hold, conflicts by its check.
 //!
-//! [the nodes guide]: https://github.com/tinyshed/tinystore/blob/main/docs/handbook/nodes/copies.md
+//! [the nodes guide]: https://github.com/tinyshed/tinystore/blob/main/docs/operate/nodes.md
 
 use std::path::Path;
 

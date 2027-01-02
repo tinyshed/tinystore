@@ -1,4 +1,4 @@
-"""Channels, as docs/guides/channels/README.md has them.
+"""Channels, as docs/channels/README.md has them.
 
 Written by tools/write_sync.py from channels.py: change that, and run it again.
 """

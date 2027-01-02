@@ -1,4 +1,4 @@
-// A program's settings as one typed value, as docs/guides/config/README.md has it: a
+// A program's settings as one typed value, as docs/config/README.md has it: a
 // declaration, then objects, files and the environment in the order the
 // program writes them, each declaring again what came before, and the live
 // settings' changes, which the store keeps and every process sees. The core
@@ -34,7 +34,7 @@ import {
 const mark = '~setting'
 const layerMark = '~layer'
 
-// The declaration as the core reads it: docs/guides/config/README.md, and
+// The declaration as the core reads it: docs/config/README.md, and
 // crates/tinystore/src/config/data.rs, which reads this JSON.
 type Kind =
 	| 'text'

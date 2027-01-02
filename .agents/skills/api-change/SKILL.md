@@ -16,7 +16,7 @@ guide shows it in all four.
   instead, is decided first: the `feature-design` skill.
 - A change starts from the call site, in all four languages, before any
   code: what a program writes and what it gets back. The owner accepts the
-  names. The engine's guide, `docs/guides/<engine>/`, shows the call sites
+  names. The engine's pages, `docs/<engine>/`, show the call sites
   as they are today; research's `tinystore/plan/api/` keeps the books they
   were accepted in, and why.
 - The rules every name keeps:
@@ -68,8 +68,9 @@ guide shows it in all four.
    the process, a private child, a sidecar and a remote server: `sdk/js`
    (Bun's suites run under Node too), `sdk/python`, `sdk/go`. The `sdk`
    skill has how.
-4. What a program reads: the engine's guide in `docs/guides/<engine>/` and
-   any handbook page that shows the call, in all four languages; the
+4. What a program reads: the engine's pages in `docs/<engine>/` and any
+   other page that shows the call, in all four languages, as little as the
+   `docs` skill says; the
    reference, written again from the doc comments with `cd web && bun run
    reference`; `web/landing.md`'s sample, then `bun run readme` there too;
    the skill each package carries for AI agents, when it names the call:

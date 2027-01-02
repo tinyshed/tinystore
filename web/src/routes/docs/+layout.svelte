@@ -10,8 +10,10 @@
 
 	let sidebar: HTMLElement | undefined = $state()
 
-	// the sidebar is the current part's: the Handbook's at /docs, which belongs to none
-	const book = $derived((page.data.page as { book?: string } | undefined)?.book || 'Handbook')
+	// the sidebar is the current part's, or the first's on a page that belongs to none
+	const book = $derived(
+		(page.data.page as { book?: string } | undefined)?.book || data.nav[0]?.book,
+	)
 
 	afterNavigate(() => revealCurrent(sidebar))
 </script>

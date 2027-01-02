@@ -1,4 +1,4 @@
-"""The application's own SQLite databases, sql/<name>.db, as docs/guides/sql/README.md has them.
+"""The application's own SQLite databases, sql/<name>.db, as docs/sql/README.md has them.
 
 Written by tools/write_sync.py from sql.py: change that, and run it again.
 """

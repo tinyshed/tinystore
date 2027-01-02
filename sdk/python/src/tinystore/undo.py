@@ -1,4 +1,4 @@
-"""What a transaction changed, as docs/guides/sql/undo.md has it.
+"""What a transaction changed, as docs/sql/history-and-undo.md has it.
 
 An undo takes it back column by column, and a preview says every row it would
 change and keeps none of it.

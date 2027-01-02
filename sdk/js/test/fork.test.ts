@@ -1,4 +1,4 @@
-// Forks and the copies kept from before a migration, as docs/guides/sql/fork.md
+// Forks and the copies kept from before a migration, as docs/sql/history-and-undo.md
 // and migrations.md have them, through each way a store is reached.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'

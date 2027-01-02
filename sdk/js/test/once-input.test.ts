@@ -1,4 +1,4 @@
-// once given an input, and once of a database, as docs/guides/kv/once.md has
+// once given an input, and once of a database, as docs/kv/once.md has
 // them, through each way a store is reached: another request under a kept key
 // is refused, and an answer commits with the rows its function wrote.
 

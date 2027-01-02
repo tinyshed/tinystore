@@ -1,4 +1,4 @@
-"""A set of files as a cache, as docs/guides/blobs/caching.md has it, through each way a store is reached.
+"""A set of files as a cache, as docs/blobs/caching.md has it, through each way a store is reached.
 
 A ceiling kept in the set that evicts or refuses, its change, a trim, and a
 term from a file's last use.

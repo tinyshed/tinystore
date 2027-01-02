@@ -1,4 +1,4 @@
-"""Undo and preview as docs/guides/sql/undo.md has them, through each way a store is reached."""
+"""Undo and preview as docs/sql/history-and-undo.md has them, through each way a store is reached."""
 
 from __future__ import annotations
 

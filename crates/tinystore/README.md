@@ -5,7 +5,7 @@ jobs, files, search, logs and metrics in one directory, with one lifecycle,
 one memory budget and one backup. SQLite is underneath, and a Rust program
 compiles all of it in: the program is the store.
 
-> **Version 0.15.** Until `1.0`, a minor release may still change the API,
+> **Version 0.16.** Until `1.0`, a minor release may still change the API,
 > and its notes say what changed.
 
 ```sh
@@ -54,16 +54,16 @@ A program that only reads its settings, with `config::load`, asks for
 the flags above nor a C compiler:
 
 ```toml
-tinystore = { version = "0.15", default-features = false, features = ["config-load"] }
+tinystore = { version = "0.16", default-features = false, features = ["config-load"] }
 ```
 
 The crate carries a skill, `skills/tinystore/SKILL.md`, a short page that tells
 an AI agent how to write code with this version. The `tinystore` command writes
 where it is into your project's `AGENTS.md`, with
-[`tinystore agents`](https://tinyshed.org/tinystore/docs/guides/cli/agents).
+[`tinystore agents`](https://tinyshed.org/tinystore/docs/operate/mcp#point-agents-to-the-right-skill).
 
-- [Your first store](https://tinyshed.org/tinystore/docs/handbook/start/first-store): a first program, step by step
-- [The guides](https://tinyshed.org/tinystore/docs): every engine, page by page, in Rust, TypeScript, Python and Go
+- [Quickstart](https://tinyshed.org/tinystore/docs/start/quickstart): a first program, step by step
+- [The documentation](https://tinyshed.org/tinystore/docs): a few pages for each engine, in Rust, TypeScript, Python and Go
 - [The `tinystore` command](https://crates.io/crates/tinystore-cli): a store's directory served to other processes, and read while it runs
 
 Licensed under Apache-2.0.

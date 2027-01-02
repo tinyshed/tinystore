@@ -1,4 +1,4 @@
-"""Streams of events, as docs/guides/records/README.md has them.
+"""Streams of events, as docs/records/README.md has them.
 
 Written by tools/write_sync.py from records.py: change that, and run it again.
 """

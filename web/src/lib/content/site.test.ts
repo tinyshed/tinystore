@@ -19,15 +19,32 @@ describe('the docs as a site', () => {
 		}
 	})
 
+	test('have a part for each moment, and the index as the first page of the first', async () => {
+		const site = await loadSite()
+
+		expect([...new Set(site.nav.map(section => section.book))]).toEqual([
+			'Start',
+			'Engines',
+			'Operate',
+			'Reference',
+			'Releases',
+		])
+		expect(
+			site.nav.flatMap(section => section.items).filter(item => item.kind === 'planned'),
+		).toEqual([])
+		expect(site.pages.filter(page => page.url === '/docs')).toHaveLength(1)
+		expect(site.pages[0]).toMatchObject({ book: 'Start', next: { url: '/docs/start/quickstart' } })
+	})
+
 	test('give an agent markdown whose links still lead somewhere', async () => {
 		const site = await loadSite()
-		const why = site.pages.find(page => page.slug === 'handbook/start/why')
+		const connect = site.pages.find(page => page.slug === 'start/connect')
 
-		expect(why?.markdown).toStartWith('# Why TinyStore')
-		expect(why?.markdown).not.toContain('](../')
-		expect(llmsIndex(site)).toContain(`(${site.origin}/docs/handbook/start/why.md)`)
-		expect(llmsFull(site)).toContain(`Source: ${site.origin}/docs/handbook/start/why`)
-		expect(sitemap(site)).toContain(`<loc>${site.origin}/docs/handbook/start/why</loc>`)
+		expect(connect?.markdown).toStartWith('# Connect')
+		expect(connect?.markdown).not.toContain('](../')
+		expect(llmsIndex(site)).toContain(`(${site.origin}/docs/start/connect.md)`)
+		expect(llmsFull(site)).toContain(`Source: ${site.origin}/docs/start/connect`)
+		expect(sitemap(site)).toContain(`<loc>${site.origin}/docs/start/connect</loc>`)
 	})
 
 	test('pin the newest release wherever a page names a version, so that no page asks for an old one', async () => {
@@ -55,7 +72,7 @@ describe('the docs as a site', () => {
 		const old: string[] = []
 		// a release's page and a benchmark name the version they were, or measured
 		const current = (file: string) =>
-			!file.startsWith('docs/releases/') && file !== 'docs/handbook/production/benchmarks.md'
+			!file.startsWith('docs/releases/') && file !== 'docs/operate/benchmarks.md'
 		const files = [
 			...site.pages.filter(page => current(page.file)).map(page => page.file),
 			...readmes,

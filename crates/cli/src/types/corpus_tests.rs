@@ -14,7 +14,7 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// What the tests get wrong on purpose, to see it refused, and the values a
 /// test takes for no null since it just wrote them: the file, and the
 /// statement, the type or the problem told of it.
-const MEANT: [(&str, &str); 12] = [
+const MEANT: [(&str, &str); 17] = [
     ("clock.test.ts", "number  may be null"),
     ("sql.test.ts", "string  may be null"),
     ("sql.test.ts", "number  may be null"),
@@ -27,6 +27,13 @@ const MEANT: [(&str, &str); 12] = [
     ("test_sql.py", "int  may be null"),
     ("test_sql.py", "str  may be null"),
     ("test_plain_functions.py", "int  may be null"),
+    ("test_mistakes.py", "select titel from notes"),
+    // it reads the titles alone, of notes it just wrote
+    ("unawaited.test.ts", "the statement answers no such column"),
+    ("unawaited.test.ts", "string  may be null"),
+    // the packages' skills are only compiled, and a list's `?` is the SDK's to spell out
+    ("skill_calls.py", "select * from some where id in ?"),
+    ("calls_test.go", "select * from some where id in ?"),
     ("sqldb_test.go", "select titel from notes"),
     // its columns are asked twice by one name
     ("sqldb_test.go", "the statement answers no such column"),
@@ -35,11 +42,11 @@ const MEANT: [(&str, &str); 12] = [
 /// Columns the docs' prose speaks of, whose migration its page leaves out or
 /// another page shows.
 const PROSE: &str = "
-    create table notes (id text, author_id integer, title text);
+    create table notes (id text, author_id integer, title text, body text);
     create table chats (id text, title text, summary text, summary_fence text);
-    create table messages (id integer, chat_id text, role text, text text, created_at integer, reply_to integer,
-        embedding blob);
-    create table orders (id integer primary key, item text not null);
+    create table messages (id integer primary key, chat_id text, role text, text text, created_at integer,
+        reply_to integer, embedding blob);
+    create table orders (id integer primary key, item text not null, paid integer);
     create table tasks (id integer primary key, title text, status text, list integer);
 ";
 

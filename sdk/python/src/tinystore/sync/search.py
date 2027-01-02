@@ -1,4 +1,4 @@
-"""Search, as docs/guides/search/README.md has it.
+"""Search, as docs/search/README.md has it.
 
 Written by tools/write_sync.py from search.py: change that, and run it again.
 """

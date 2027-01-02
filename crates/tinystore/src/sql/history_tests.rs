@@ -19,11 +19,11 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-/// The migrations docs/guides/sql/deleted-and-versions.md shows, by the name
+/// The migrations docs/sql/history-and-undo.md shows, by the name
 /// each block's first line gives it, so that the table the guide makes is the
 /// one tested here.
 fn guide_migrations() -> Vec<(String, String)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guides/sql/deleted-and-versions.md");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/sql/history-and-undo.md");
     let page = std::fs::read_to_string(path).unwrap();
     let blocks = page.split("```sql\n").skip(1).map(|rest| rest.split("```").next().unwrap());
     let named = blocks.filter_map(|block| {

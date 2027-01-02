@@ -1,4 +1,4 @@
-"""Locks and semaphores, as docs/guides/locks/README.md has them.
+"""Locks and semaphores, as docs/locks/README.md has them.
 
 Written by tools/write_sync.py from locks.py: change that, and run it again.
 """

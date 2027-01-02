@@ -1,4 +1,4 @@
-"""A program's settings as one typed value, as docs/guides/config/README.md has it.
+"""A program's settings as one typed value, as docs/config/README.md has it.
 
 Written by tools/write_sync.py from config.py: change that, and run it again.
 """

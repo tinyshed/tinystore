@@ -1,4 +1,4 @@
-"""Directories, as docs/guides/blobs/directories.md has them.
+"""Directories, as docs/blobs/s3-and-directories.md has them.
 
 Written by tools/write_sync.py from directory.py: change that, and run it again.
 """

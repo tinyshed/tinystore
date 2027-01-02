@@ -1,4 +1,4 @@
-"""Live queries as docs/guides/sql/live.md has them, through each way a store is reached."""
+"""Live queries as docs/sql/live-and-logs.md has them, through each way a store is reached."""
 
 from __future__ import annotations
 

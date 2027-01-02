@@ -1,4 +1,4 @@
-// Live queries, as docs/guides/sql/live.md has them: a query whose answer can
+// Live queries, as docs/sql/live-and-logs.md has them: a query whose answer can
 // be asked about later. Its tag says whether the answer stands, in another
 // process, in a browser or inside a transaction, and its changes come as
 // commits make them, one for each that the program asks for.

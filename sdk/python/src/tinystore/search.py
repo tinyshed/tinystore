@@ -1,4 +1,4 @@
-"""Search, as docs/guides/search/README.md has it.
+"""Search, as docs/search/README.md has it.
 
 Documents of one type set by id in a named index and found again by their
 words, by vectors the program's own model gives them, or by both, kept to the

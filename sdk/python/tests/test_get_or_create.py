@@ -1,4 +1,4 @@
-"""A set of files' get_or_create, as docs/guides/blobs/get-or-create.md has it, through each way a store is reached.
+"""A set of files' get_or_create, as docs/blobs/get-or-create.md has it, through each way a store is reached.
 
 A miss runs the function once while every other call of the path waits for
 it; a put or a failure meanwhile answers them all.

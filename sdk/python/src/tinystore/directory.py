@@ -1,4 +1,4 @@
-"""Directories, as docs/guides/blobs/directories.md has them.
+"""Directories, as docs/blobs/s3-and-directories.md has them.
 
 A folder of the store's machine under a name, which the store lists and
 reads and never writes. A scan writes down what appeared, changed or went;

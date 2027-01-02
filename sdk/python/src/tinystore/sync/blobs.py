@@ -1,4 +1,4 @@
-"""The application's files, as docs/guides/blobs/README.md has them.
+"""The application's files, as docs/blobs/README.md has them.
 
 Written by tools/write_sync.py from blobs.py: change that, and run it again.
 """
