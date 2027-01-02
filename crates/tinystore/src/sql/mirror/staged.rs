@@ -37,6 +37,7 @@ use super::{refuse_on_a_copy, table};
 use crate::limits::{MIRROR_IDLE_MILLIS as IDLE_HELD, MIRROR_ROWS};
 use crate::sql::database::Database;
 use crate::sql::rows::Held;
+use crate::sql::run::Writer;
 use crate::sql::values::Value;
 use crate::sqlite::Tx;
 use crate::sync::lock;
@@ -167,7 +168,7 @@ impl Staged {
     fn part(&self, listed: Listed) -> Result<(usize, impl FnOnce(&Tx<'_>) -> Result<()> + Send + 'static)> {
         self.touch()?;
         let given = Given::checked(&self.shape, listed, &self.mode)?;
-        let (weight, listed) = (given.weight(), given.into_listed());
+        let (weight, listed) = (given.weight(&self.mode), given.into_listed());
         let state = Arc::clone(&self.state);
         Ok((weight, move |tx: &Tx<'_>| keep(tx, &state, listed)))
     }
@@ -186,10 +187,12 @@ impl Staged {
         lock(&self.state).ended = Some(Ended::Committed);
         let (shape, mode, state) = (Arc::clone(&self.shape), self.mode.clone(), Arc::clone(&self.state));
         let (memory, now) = (Arc::clone(self.db.memory()), shape.unit.of(self.db.now()));
+        let commits = Arc::clone(&self.db.base().commits);
         Ok(move |tx: &Tx<'_>| {
             let (listed, _held) = read_back(tx, &state, &memory)?;
             let given = Given::checked(&shape, listed, &mode)?;
-            let found = mirror_on(tx, &shape, (&given, &mode), &Running { now, memory: &memory, answer })?;
+            let running = Running { now, memory: &memory, answer };
+            let found = mirror_on(&Writer::new(tx, &commits), &shape, (&given, &mode), &running)?;
             drop_on(tx, &state)?;
             Ok(found)
         })

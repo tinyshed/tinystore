@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
-use crate::sql::{Changed, Database, Diff};
+use crate::sql::{Added, Changed, Database};
 use crate::{ErrorKind, Options, Store, TestClock, sql, unix_millis};
 
 const WORKS: &str = "create table works (
@@ -65,6 +65,11 @@ impl Fixture {
     }
 }
 
+/// The rows an answer tells as new, none of which was held before.
+fn new<T: Clone>(rows: &[T]) -> Vec<Added<T>> {
+    rows.iter().map(|row| Added { before: None, after: row.clone() }).collect()
+}
+
 fn three() -> Vec<Work> {
     vec![work(1, "a", "Essay", Some(4.0)), work(1, "b", "Quiz", None), work(1, "c", "Lab", Some(3.0))]
 }
@@ -76,14 +81,15 @@ fn replace_answers_exactly_what_was_added_changed_gone_and_the_same() {
     let works =
         f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").change_on(["grade"]).open().unwrap();
     let first = works.replace(&[("course_id", 1)], &three()).unwrap();
-    assert_eq!(first, Diff { added: three(), changed: vec![], gone: vec![], same: 0, suspect: false });
+    assert_eq!((&first.added, first.same, first.suspect), (&new(&three()), 0, false));
+    assert!(first.changed.is_empty() && first.gone.is_empty());
 
     // b graded, c dropped by the source, d new, a's title alone rewritten
     f.clock.advance(Duration::from_secs(60));
     let fetched =
         vec![work(1, "a", "Essay (v2)", Some(4.0)), work(1, "b", "Quiz", Some(5.0)), work(1, "d", "Exam", None)];
     let diff = works.replace(&[("course_id", 1)], &fetched).unwrap();
-    assert_eq!(diff.added, [work(1, "d", "Exam", None)]);
+    assert_eq!(diff.added, new(&[work(1, "d", "Exam", None)]));
     assert_eq!(diff.changed, [Changed { before: work(1, "b", "Quiz", None), after: work(1, "b", "Quiz", Some(5.0)) }]);
     assert_eq!(diff.gone, [work(1, "c", "Lab", Some(3.0))]);
     assert_eq!((diff.same, diff.suspect), (1, false));
@@ -100,13 +106,15 @@ fn replace_answers_exactly_what_was_added_changed_gone_and_the_same() {
     let title: String = f.db.scalar("select title from works where id = 'a'").unwrap();
     assert_eq!(title, "Essay", "a's title alone differs, and grade is what is compared: a is not written");
 
-    // c marked is neither marked nor answered again; back, it is added and loses its mark
+    // c marked is neither marked nor answered again; back, it is added with what it was, and loses its mark
     let again = works.replace(&[("course_id", 1)], &fetched).unwrap();
     assert_eq!((again.added.len(), again.changed.len(), again.gone.len(), again.same), (0, 0, 0, 3));
-    let back = [fetched.clone(), vec![work(1, "c", "Lab", Some(3.0))]].concat();
+    let back = [fetched.clone(), vec![work(1, "c", "Lab", Some(2.0)), work(1, "e", "New", None)]].concat();
     let returned = works.replace(&[("course_id", 1)], &back).unwrap();
-    assert_eq!((returned.added, returned.same), (vec![work(1, "c", "Lab", Some(3.0))], 3));
-    assert_eq!(f.held()[2], (1, "c".to_owned(), Some(3.0), None));
+    let was = Added { before: Some(work(1, "c", "Lab", Some(3.0))), after: work(1, "c", "Lab", Some(2.0)) };
+    assert_eq!(returned.added, [new(&[work(1, "e", "New", None)]), vec![was]].concat());
+    assert_eq!(returned.same, 3);
+    assert_eq!(f.held()[2], (1, "c".to_owned(), Some(2.0), None));
 }
 
 // contract: SQL-19
@@ -161,7 +169,7 @@ fn a_replace_in_parts_writes_nothing_until_its_commit_and_answers_as_one_replace
     assert!(f.written().is_empty(), "a part writes nothing to the table");
     assert_eq!(runs_left(&f.db).len(), 1, "the parts wait on the writer");
     let diff = run.commit().unwrap();
-    assert_eq!(diff.added, [work(1, "y", "New", None), work(1, "z", "Newer", None)]);
+    assert_eq!(diff.added, new(&[work(1, "y", "New", None), work(1, "z", "Newer", None)]));
     assert_eq!(diff.changed.len(), 1);
     let gone: Vec<&str> = diff.gone.iter().map(|work| work.id.as_str()).collect();
     assert_eq!((gone, diff.same), (vec!["b", "c"], 0), "gone: what no part named");
@@ -230,7 +238,7 @@ fn upsert_writes_what_it_adds_and_changes_and_marks_nothing_gone() {
     let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
     works.replace(&[("course_id", 1)], &three()).unwrap();
     let diff = works.upsert(&[work(1, "b", "Quiz", Some(1.0)), work(3, "z", "New", None)]).unwrap();
-    assert_eq!(diff.added, [work(3, "z", "New", None)]);
+    assert_eq!(diff.added, new(&[work(3, "z", "New", None)]));
     assert_eq!(diff.changed.len(), 1);
     assert!(diff.gone.is_empty());
     assert_eq!(f.held().len(), 4);
@@ -328,7 +336,7 @@ fn a_row_type_that_carries_the_mark_null_is_mirrored_and_one_that_gives_it_is_re
     let works = f.db.mirror::<Marked>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
     let marked = |id: &str, gone_at| Marked { course_id: 1, id: id.to_owned(), title: "T".to_owned(), gone_at };
     let first = works.replace(&[("course_id", 1)], &[marked("a", None), marked("b", None)]).unwrap();
-    assert_eq!(first.added, [marked("a", None), marked("b", None)]);
+    assert_eq!(first.added, new(&[marked("a", None), marked("b", None)]));
     let dropped = works.replace(&[("course_id", 1)], &[marked("a", None)]).unwrap();
     assert_eq!((dropped.same, dropped.gone.clone()), (1, vec![marked("b", None)]), "the answer carries no mark");
     assert!(f.held()[1].3.is_some(), "b is marked");
@@ -384,6 +392,7 @@ fn a_mirror_on_a_copy_is_refused_unavailable_naming_it() {
     let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).open().unwrap();
     works.replace(&[("course_id", 1)], &three()).unwrap();
     f.db.file().become_copy().unwrap();
+    assert_eq!(works.diff(COURSE, &three()).unwrap().same, 3, "a diff reads, which a copy does");
     for refused in [works.replace(&[("course_id", 1)], &three()), works.upsert(&three()[..1])] {
         let refused = refused.unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::Unavailable, "{refused}");
@@ -465,6 +474,141 @@ fn a_mirror_joins_its_databases_transaction_and_alone_is_refused_inside_it() {
     });
     assert!(rolled.is_err());
     assert!(f.held().is_empty(), "the mirror's rows went with the transaction");
+}
+
+const COURSE: &[(&str, i64)] = &[("course_id", 1)];
+
+// contract: SQL-50
+#[test]
+fn a_diff_answers_what_replace_would_and_writes_nothing() {
+    let f = fixture();
+    let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
+    works.replace(COURSE, &three()).unwrap();
+    works.replace(COURSE, &three()[..2]).unwrap(); // c is marked gone
+    f.written();
+    let before = f.held();
+    // a graded anew, b dropped, c back, d new
+    let list = [work(1, "a", "Essay", Some(5.0)), three()[2].clone(), work(1, "d", "Exam", None)];
+    let plan = works.diff(COURSE, &list).unwrap();
+    assert_eq!((plan.added.len(), plan.changed.len(), plan.gone.len()), (2, 1, 1));
+    assert_eq!(plan.added[1].before, Some(three()[2].clone()), "c as it was held");
+    assert_eq!(f.held(), before);
+    assert!(f.written().is_empty(), "a diff writes nothing");
+    assert!(works.min_kept(0.9).diff(COURSE, &list).unwrap().suspect, "and says what the guard would");
+
+    let waiting = f.db.file().hold_writer();
+    assert_eq!(works.diff(COURSE, &list).unwrap(), plan, "a diff waits for no writer");
+    drop(waiting);
+    assert_eq!(works.replace(COURSE, &list).unwrap(), plan, "replace changes what the diff said");
+}
+
+// contract: SQL-51
+#[test]
+fn a_replace_of_one_difference_is_a_conflict_once_the_difference_is_another() {
+    let f = fixture();
+    let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
+    works.replace(COURSE, &three()).unwrap();
+    let list = [work(1, "a", "Essay", Some(5.0)), work(1, "d", "Exam", None)];
+    let plan = works.diff(COURSE, &list).unwrap();
+
+    f.db.exec("update works set grade = 1 where id = 'c'").unwrap(); // c goes, but not as it was shown
+    f.written();
+    let before = f.held();
+    let moved = works.if_same(&plan).replace(COURSE, &list).unwrap_err();
+    assert_eq!(moved.kind(), ErrorKind::Conflict, "{moved}");
+    assert!(moved.to_string().starts_with("sql lms: mirror works: "), "{moved}");
+    assert!(moved.to_string().contains("its difference is another now than the one expected"), "{moved}");
+    let run = works.if_same(&plan).begin(COURSE).unwrap();
+    run.add(&list).unwrap();
+    assert_eq!(run.commit().unwrap_err().kind(), ErrorKind::Conflict, "a run's commit too");
+    assert_eq!(f.held(), before);
+    assert!(f.written().is_empty(), "a conflict writes nothing");
+
+    // a row that stays the same may change beside it, and the tag comes back as text
+    let tag = works.diff(COURSE, &list).unwrap().tag;
+    let done = works.if_same(&tag).min_kept(0.1).replace(COURSE, &list).unwrap();
+    assert_eq!(done.tag, tag);
+    assert_ne!(tag, plan.tag);
+}
+
+#[test]
+fn a_tag_is_of_the_difference_and_not_of_its_lists_order_or_its_numbers_kinds() {
+    let f = fixture();
+    f.db.exec("create table loose (id text not null primary key, amount integer)").unwrap();
+    let loose = f.db.mirror::<serde_json::Value>("loose").key(["id"]).open().unwrap();
+    let all: &[(&str, i64)] = &[];
+    let tag = |list: &[serde_json::Value]| loose.diff(all, list).unwrap().tag;
+    let (one, two) = (serde_json::json!({ "id": "1", "amount": 4 }), serde_json::json!({ "id": "2", "amount": 1.5 }));
+    // the digest as Python's hashlib makes it: a program keeps tags, so it never changes
+    let first = tag(&[one.clone(), two.clone()]);
+    assert_eq!(first, "e1a7660851370b076b074c3ab6f691f9");
+    assert_eq!(tag(&[two.clone(), one.clone()]), first, "the list's order says nothing");
+    let spelled = serde_json::json!({ "id": 1, "amount": 4.0 });
+    assert_eq!(tag(&[spelled, two.clone()]), first, "a value is as its column keeps it");
+    assert_ne!(tag(std::slice::from_ref(&one)), first);
+}
+
+// contract: SQL-52
+#[test]
+fn an_upsert_marks_the_keys_it_is_told_are_gone_in_the_same_write() {
+    let f = fixture();
+    let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
+    works.replace(COURSE, &three()).unwrap();
+    works.replace(COURSE, &three()[..2]).unwrap(); // c is marked already
+    f.written();
+    let keys = [(1, "b"), (1, "c"), (1, "never"), (1, "b")];
+    let diff = works.gone(&keys).upsert(&[work(1, "a", "Essay", Some(5.0))]).unwrap();
+    assert_eq!((diff.changed.len(), diff.gone), (1, vec![three()[1].clone()]), "b alone was there and live");
+    assert_eq!(f.written(), ["a", "b"]);
+    assert_eq!(f.held().iter().filter(|(_, _, _, gone)| gone.is_some()).count(), 2);
+    // keys alone, as the rows themselves
+    assert_eq!(works.gone(&three()[..1]).upsert(&[]).unwrap().gone.len(), 1);
+
+    let both = works.gone(&[(1, "a")]).upsert(&three()[..1]).unwrap_err();
+    assert_eq!(both.kind(), ErrorKind::Invalid);
+    assert!(both.to_string().contains("row (course_id 1, id \"a\"): given among the rows"), "{both}");
+    let short = works.gone(&[1]).upsert(&[]).unwrap_err();
+    assert!(short.to_string().contains("gone key 1: not a value a column of the key (course_id, id)"), "{short}");
+    let none = works.gone(&[(Some(1), None::<&str>)]).upsert(&[]).unwrap_err();
+    assert!(none.to_string().contains("its key's id is null"), "{none}");
+}
+
+#[test]
+fn a_gone_key_is_compared_as_the_table_keeps_it_and_deleted_without_a_mark() {
+    let f = fixture();
+    f.db.exec("create table people (email text not null primary key collate nocase, name text not null)").unwrap();
+    let people = f.db.mirror::<Person>("people").key(["email"]).open().unwrap();
+    let ann = Person { email: "ann@example.org".to_owned(), name: "Ann".to_owned() };
+    people.upsert(std::slice::from_ref(&ann)).unwrap();
+    let both = people.gone(&["ANN@example.org"]).upsert(std::slice::from_ref(&ann)).unwrap_err();
+    assert!(both.to_string().contains("given among the rows, and among the gone"), "{both}");
+    assert_eq!(people.gone(&["ANN@example.org"]).upsert(&[]).unwrap().gone, [ann]);
+    assert_eq!(f.db.scalar::<i64>("select count(*) from people").unwrap(), 0);
+}
+
+// contract: SQL-50
+#[test]
+fn a_mirror_in_a_transaction_commits_with_it_and_has_every_guard() {
+    let f = fixture();
+    f.db.exec("create table syncs (course_id integer primary key, cursor text)").unwrap();
+    let works = f.db.mirror::<Work>("works").key(["course_id", "id"]).gone("gone_at").open().unwrap();
+    f.db.tx(|tx| -> crate::Result<()> {
+        let joined = tx.with(&works);
+        joined.upsert(&three())?;
+        let plan = joined.diff(COURSE, &three()[..2])?;
+        assert_eq!(plan.gone.len(), 1, "a diff sees what the transaction wrote");
+        assert!(joined.min_kept(0.9).replace(COURSE, &three()[..2])?.suspect);
+        joined.gone(&[(1, "b")]).upsert(&[])?;
+        let moved = joined.if_same(&plan).replace(COURSE, &three()[..2]).unwrap_err();
+        assert_eq!(moved.kind(), ErrorKind::Conflict, "b came back beside it");
+        assert_eq!(joined.min_kept(0.5).begin(COURSE).unwrap_err().kind(), ErrorKind::Invalid);
+        tx.exec("insert into syncs values (1, 'page-2')")?;
+        Ok(())
+    })
+    .unwrap();
+    let marked: Vec<bool> = f.held().iter().map(|(_, _, _, gone)| gone.is_some()).collect();
+    assert_eq!(marked, [false, true, false], "what failed or was held back left the transaction as it was");
+    assert_eq!(f.db.scalar::<String>("select cursor from syncs").unwrap(), "page-2");
 }
 
 /// A course of `rows` works, `changed` of them graded anew.

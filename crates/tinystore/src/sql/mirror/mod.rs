@@ -23,9 +23,12 @@
 //! docs/guides/sql/mirror.md is the guide, in every language.
 
 mod affinity;
+mod calls;
 mod list;
+mod plan;
 mod staged;
 mod table;
+mod tag;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -34,15 +37,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::database::Database;
-use super::mark::Mark;
-use super::mark::Unit;
+use super::mark::{Mark, Unit};
 use super::rows::Rows;
 use super::values::{Value, row_of, to_value};
-use crate::transaction::sealed::Sealed;
-use crate::{Error, ErrorKind, Result, Transaction, TxHandle};
+use crate::{Error, ErrorKind, Result};
+pub(crate) use calls::Prepared;
+#[cfg(feature = "async")]
+pub(crate) use calls::keys_of;
+pub use calls::{Delta, Guarded, TxMirror};
 #[cfg(feature = "wire")]
 pub(crate) use list::{Fits, row_bytes};
-pub(crate) use list::{Found, Given, Listed, Mode, Running, Shape, mirror_on};
+pub(crate) use list::{Found, Guard, Listed, Mode, Shape};
 pub(crate) use staged::Staged;
 
 impl Database {
@@ -126,20 +131,39 @@ impl<T> Clone for Mirror<T> {
     }
 }
 
-/// What a mirror's call changed, each row a `T`: the rows added, the rows
-/// changed as they were and as they are, the rows the source dropped, and
-/// how many it named as they were held. A suspect answer wrote nothing.
+/// What a mirror's call changed, or would change, each row a `T`: the rows
+/// added, the rows changed as they were and as they are, the rows the source
+/// dropped, and how many it named as they were held. A suspect answer wrote
+/// nothing, and neither did [`Mirror::diff`].
 ///
-/// A row answers by the columns the list's rows carry: an added row and a
-/// changed one's `after` as the list gave it, a changed one's `before` and a
-/// gone one as the table held them.
+/// A row answers by the columns the list's rows carry: an `after` as the
+/// list gave it, a `before` and a gone row as the table held them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diff<T> {
-    pub added: Vec<T>,
+    pub added: Vec<Added<T>>,
     pub changed: Vec<Changed<T>>,
     pub gone: Vec<T>,
     pub same: u64,
     pub suspect: bool,
+    /// A digest of what was added, changed and gone, as text: the same for
+    /// the same difference in every language and after a restart. Give it
+    /// to [`Mirror::if_same`] to write this difference and no other.
+    pub tag: String,
+}
+
+/// The difference's tag, which [`Mirror::if_same`] takes of it.
+impl<T> AsRef<str> for Diff<T> {
+    fn as_ref(&self) -> &str {
+        &self.tag
+    }
+}
+
+/// A row that was added: as the source gave it, and, when it came back after
+/// it was marked gone, as the table held it. A new row has no `before`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added<T> {
+    pub before: Option<T>,
+    pub after: T,
 }
 
 /// A row that changed: as the table held it, and as the source gave it.
@@ -164,13 +188,56 @@ impl<T: Serialize + DeserializeOwned> Mirror<T> {
     /// A scope of mixed types takes `serde_json::Value`s, `json!(1)` beside
     /// `json!("fall")`.
     pub fn replace<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)], rows: &[T]) -> Result<Diff<T>> {
-        self.run(scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: None }), rows)
+        self.prepare(replace_of(scope, Guard::default()), rows)?.write().and_then(Diff::of)
+    }
+
+    /// What [`Mirror::replace`] would change by now, and nothing is written:
+    /// the same answer, its `tag` among it. It reads what the scope holds in
+    /// one snapshot and compares after it, so it holds up no writer, and it
+    /// runs on a copy of a node too. To write what was shown and nothing
+    /// else, give it to [`Mirror::if_same`].
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize, serde::Deserialize)] struct Price { shop: i64, sku: String, price: i64 }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let db = tinystore::Store::open("data", Default::default())?.database("app").open()?;
+    /// # let prices = db.mirror::<Price>("prices").key(["shop", "sku"]).open()?;
+    /// # let list: Vec<Price> = Vec::new();
+    /// let plan = prices.diff(&[("shop", 1)], &list)?; // shown to a person, who says yes
+    /// prices.if_same(&plan).replace(&[("shop", 1)], &list)?; // a conflict if the difference is another by now
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn diff<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)], rows: &[T]) -> Result<Diff<T>> {
+        self.prepare(replace_of(scope, Guard::default()), rows)?.diff().and_then(Diff::of)
     }
 
     /// Writes what `rows` adds and changes, a delta of the source's, and
-    /// marks nothing gone: its `gone` is always empty.
+    /// marks nothing gone: its `gone` is empty. A delta that names what the
+    /// source deleted too goes through [`Mirror::gone`].
     pub fn upsert(&self, rows: &[T]) -> Result<Diff<T>> {
-        self.run(Ok(Mode::Upsert), rows)
+        self.gone::<i64>(&[]).upsert(rows)
+    }
+
+    /// An upsert that marks the rows of `keys` gone in the same write, or
+    /// deletes them in a mirror without a mark: a page of a source's feed of
+    /// changes whole. A key is a value for a key of one column, a tuple in
+    /// the key's order, or a struct or a map that carries the key's columns,
+    /// a row among them. One the table does not hold live is left out of
+    /// the answer, and one `rows` gives too is `Invalid`.
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize, serde::Deserialize)] struct Price { shop: i64, sku: String, price: i64 }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let db = tinystore::Store::open("data", Default::default())?.database("app").open()?;
+    /// # let prices = db.mirror::<Price>("prices").key(["shop", "sku"]).gone("gone_at").open()?;
+    /// # let rows: Vec<Price> = Vec::new();
+    /// let diff = prices.gone(&[(1, "c"), (1, "d")]).upsert(&rows)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn gone<K: Serialize>(&self, keys: &[K]) -> Delta<'_, T> {
+        Delta::alone(self, keys)
     }
 
     /// The mirror's `replace` guarded against an answer that cannot be
@@ -190,7 +257,15 @@ impl<T: Serialize + DeserializeOwned> Mirror<T> {
     /// # }
     /// ```
     pub fn min_kept(&self, fraction: f64) -> Guarded<'_, T> {
-        Guarded { mirror: self, min_kept: fraction }
+        Guarded::alone(self).min_kept(fraction)
+    }
+
+    /// The mirror's `replace` of one difference alone: when what it would
+    /// change by now is another than `plan`, it fails `Conflict` and writes
+    /// nothing. `plan` is what [`Mirror::diff`] answered, or its `tag` as a
+    /// browser sent it back.
+    pub fn if_same(&self, plan: impl AsRef<str>) -> Guarded<'_, T> {
+        Guarded::alone(self).if_same(plan)
     }
 
     /// Begins a `replace` of the scope whose list comes in parts: each
@@ -214,65 +289,21 @@ impl<T: Serialize + DeserializeOwned> Mirror<T> {
     /// # }
     /// ```
     pub fn begin<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)]) -> Result<Run<T>> {
-        self.begin_in(scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: None }))
+        self.begin_in(replace_of(scope, Guard::default()))
     }
 
-    fn begin_in(&self, mode: Result<Mode>) -> Result<Run<T>> {
+    pub(crate) fn begin_in(&self, mode: Result<Mode>) -> Result<Run<T>> {
         let mode = mode.map_err(|error| error.within(self.describe()))?;
         let staged = Staged::begin(&self.db, Arc::clone(&self.shape), mode, self.describe())?;
         Ok(Run { staged: Arc::new(staged), row: PhantomData })
     }
 
-    fn run(&self, mode: Result<Mode>, rows: &[T]) -> Result<Diff<T>> {
-        self.prepare(mode, rows)?.write().and_then(Diff::of)
-    }
-
-    /// A call made: its rows checked and converted now, before it takes the
-    /// writer, and the write that compares them there.
+    /// A call made: its rows checked and converted now, before it reaches
+    /// the table, to be written, asked about or run in a transaction.
     pub(crate) fn prepare(&self, mode: Result<Mode>, rows: &[T]) -> Result<Prepared> {
-        let prepared = mode.and_then(|mode| {
-            let given = Given::checked(&self.shape, listed_of(rows)?, &mode)?;
-            Ok((given.weight(), given, mode))
-        });
-        let (weight, given, mode) = prepared.map_err(|error| error.within(self.describe()))?;
-        let (shape, memory, now) =
-            (Arc::clone(&self.shape), Arc::clone(self.db.memory()), self.shape.unit.of(self.db.now()));
-        let write = Box::new(move |tx: &crate::sqlite::Tx<'_>| {
-            mirror_on(tx, &shape, (&given, &mode), &Running { now, memory: &memory, answer: None })
-        });
-        Ok(Prepared { db: self.db.clone(), weight, write, describe: self.describe() })
-    }
-}
-
-/// What a mirror's call runs on the writer, in its savepoint.
-type Compare = Box<dyn FnOnce(&crate::sqlite::Tx<'_>) -> Result<Found> + Send>;
-
-/// A mirror's call whose rows are checked, waiting for the writer.
-pub(crate) struct Prepared {
-    db: Database,
-    weight: usize,
-    write: Compare,
-    describe: String,
-}
-
-impl Prepared {
-    fn write(self) -> Result<Found> {
-        refuse_on_a_copy(&self.db, &self.describe)?;
-        let describe = self.describe;
-        self.db.file().write(self.weight, self.write).map_err(|error| error.within(describe))
-    }
-
-    /// The write without waiting: `done` is called with what it found on
-    /// the thread that commits it.
-    #[cfg(feature = "async")]
-    pub(crate) fn submit(self, done: impl FnOnce(Result<Found>) + Send + 'static) {
-        if let Err(error) = refuse_on_a_copy(&self.db, &self.describe) {
-            return done(Err(error));
-        }
-        let describe = self.describe;
-        self.db
-            .file()
-            .submit(self.weight, self.write, move |found| done(found.map_err(|error| error.within(describe))));
+        let given = mode.and_then(|mode| Ok((listed_of(rows)?, mode)));
+        let (listed, mode) = given.map_err(|error| error.within(self.describe()))?;
+        Prepared::new(&self.db, Arc::clone(&self.shape), listed, mode)
     }
 }
 
@@ -288,27 +319,6 @@ fn refuse_on_a_copy(db: &Database, describe: &str) -> Result<()> {
     let why =
         format!("{describe}: a mirror writes on its file's writer, which a copy has not: run it at the file's home");
     Err(Error::new(ErrorKind::Unavailable, why))
-}
-
-/// A mirror's `replace` with its min_kept guard; [`Mirror::min_kept`] makes one.
-#[derive(Debug)]
-pub struct Guarded<'m, T> {
-    mirror: &'m Mirror<T>,
-    min_kept: f64,
-}
-
-impl<T: Serialize + DeserializeOwned> Guarded<'_, T> {
-    /// [`Mirror::replace`], which writes nothing when the guard holds it back.
-    pub fn replace<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)], rows: &[T]) -> Result<Diff<T>> {
-        let mode = scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: Some(self.min_kept) });
-        self.mirror.run(mode, rows)
-    }
-
-    /// [`Mirror::begin`], whose commit writes nothing when the guard holds it back.
-    pub fn begin<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)]) -> Result<Run<T>> {
-        let mode = scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: Some(self.min_kept) });
-        self.mirror.begin_in(mode)
-    }
 }
 
 /// A mirror's `replace` whose list comes in parts; [`Mirror::begin`] makes
@@ -356,24 +366,33 @@ impl<T: DeserializeOwned> Diff<T> {
             |rows: Vec<Vec<Value>>| Rows::of(Arc::clone(&columns), rows.into_iter().flatten().collect()).decode();
         let (before, after): (Vec<_>, Vec<_>) = found.changed.into_iter().unzip();
         let changed = decode(before)?.into_iter().zip(decode(after)?).map(|(before, after)| Changed { before, after });
+        let new = found.added.len() - found.returned.len();
+        let before = std::iter::repeat_with(|| None).take(new).chain(decode(found.returned)?.into_iter().map(Some));
+        let added = before.zip(decode(found.added)?).map(|(before, after)| Added { before, after });
         Ok(Diff {
-            added: decode(found.added)?,
+            added: added.collect(),
             changed: changed.collect(),
             gone: decode(found.gone)?,
             same: found.same,
             suspect: found.suspect,
+            tag: found.tag,
         })
     }
 }
 
 /// The scope's columns and values, each value as SQLite keeps it.
-pub(crate) fn scope_of<S: AsRef<str>, V: Serialize>(scope: &[(S, V)]) -> Result<Vec<(String, Value)>> {
+fn scope_of<S: AsRef<str>, V: Serialize>(scope: &[(S, V)]) -> Result<Vec<(String, Value)>> {
     let value = |(column, value): &(S, V)| {
         let column = column.as_ref();
         let kept = to_value(value).map_err(|why| Error::invalid(format!("the scope's {column}: {why}")))?;
         Ok((column.to_owned(), kept))
     };
     scope.iter().map(value).collect()
+}
+
+/// A replace of the scope, held back by `guard`.
+pub(crate) fn replace_of<S: AsRef<str>, V: Serialize>(scope: &[(S, V)], guard: Guard) -> Result<Mode> {
+    Ok(Mode::Replace { scope: scope_of(scope)?, guard })
 }
 
 /// The program's rows as cells: one shape, their columns once.
@@ -390,85 +409,6 @@ pub(crate) fn listed_of<T: Serialize>(rows: &[T]) -> Result<Listed> {
         listed.rows.push(values);
     }
     Ok(listed)
-}
-
-impl<T> Sealed for Mirror<T> {}
-
-impl<T> TxHandle for Mirror<T> {
-    type InTx<'t>
-        = TxMirror<'t, T>
-    where
-        Self: 't;
-
-    fn in_tx<'t>(&'t self, tx: &'t Transaction<'t>) -> TxMirror<'t, T> {
-        TxMirror { mirror: self, tx }
-    }
-}
-
-/// A mirror's calls inside a transaction of its database, `tx.with(&works)`:
-/// what they write commits with the transaction or not at all, and they see
-/// what it wrote.
-pub struct TxMirror<'t, T> {
-    mirror: &'t Mirror<T>,
-    tx: &'t Transaction<'t>,
-}
-
-impl<T> std::fmt::Debug for TxMirror<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TxMirror({})", self.mirror.shape.table)
-    }
-}
-
-impl<T: Serialize + DeserializeOwned> TxMirror<'_, T> {
-    /// [`Mirror::replace`], inside the transaction.
-    pub fn replace<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)], rows: &[T]) -> Result<Diff<T>> {
-        self.run(scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: None }), rows)
-    }
-
-    /// [`Mirror::upsert`], inside the transaction.
-    pub fn upsert(&self, rows: &[T]) -> Result<Diff<T>> {
-        self.run(Ok(Mode::Upsert), rows)
-    }
-
-    fn run(&self, mode: Result<Mode>, rows: &[T]) -> Result<Diff<T>> {
-        let mirror = self.mirror;
-        let ran = mode.and_then(|mode| {
-            let given = Given::checked(&mirror.shape, listed_of(rows)?, &mode)?;
-            self.tx.takes(mirror.db.file(), &mirror.db.shown())?;
-            let now = mirror.shape.unit.of(mirror.db.now());
-            let running = Running { now, memory: mirror.db.memory(), answer: None };
-            self.tx.call(|raw| mirror_on(raw, &mirror.shape, (&given, &mode), &running))
-        });
-        ran.and_then(Diff::of).map_err(|error| error.within(mirror.describe()))
-    }
-}
-
-impl Database {
-    /// A mirror's call for a client that is not Rust, the wire's, without
-    /// waiting for its commit: its table is checked on a reader first, as an
-    /// open checks it, its answer is held within `answer`, and `done` is
-    /// called on the thread that commits it.
-    #[cfg(feature = "wire")]
-    pub(crate) fn mirror_then(
-        &self,
-        (shape, given, mode): (Shape, Given, Mode),
-        answer: crate::limits::Limit,
-        done: impl FnOnce(Result<Found>) + Send + 'static,
-    ) {
-        let describe = format!("{}: mirror {}", self.shown(), shape.table);
-        let (memory, now, weight) = (Arc::clone(self.memory()), shape.unit.of(self.now()), given.weight());
-        if let Err(error) = refuse_on_a_copy(self, &describe) {
-            return done(Err(error));
-        }
-        if let Err(error) = self.file().read(|connection| table::check(connection, &shape)) {
-            return done(Err(error.within(describe)));
-        }
-        let write = move |tx: &crate::sqlite::Tx<'_>| {
-            let answer = Some(Fits::Whole(answer));
-            mirror_on(tx, &shape, (&given, &mode), &Running { now, memory: &memory, answer })
-        };
-        self.file().submit(weight, write, move |found| done(found.map_err(|error| error.within(describe))));
-    }
 }
 
 #[cfg(test)]

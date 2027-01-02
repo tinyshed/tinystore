@@ -3,31 +3,36 @@
 //! writer, in one savepoint, it reads what the scope holds, compares by key in
 //! memory, and writes only the difference:
 //!
-//! | The given row's key        | Held as                 | Written                                | Answered |
-//! |----------------------------|-------------------------|----------------------------------------|----------|
-//! | not held                   |                         | an insert                              | added    |
-//! | held                       | marked gone             | its differing columns, the mark nulled | added    |
-//! | held                       | a compared column apart | its differing given columns            | changed  |
-//! | held                       | the same                | nothing                                | same     |
-//! | not given, `replace` alone | live                    | the mark set to now, or a delete       | gone     |
-//! | not given, `replace` alone | marked gone             | nothing                                |          |
+//! | The given row's key    | Held as                 | Written                                | Answered          |
+//! |------------------------|-------------------------|----------------------------------------|-------------------|
+//! | not held               |                         | an insert                              | added             |
+//! | held                   | marked gone             | its differing columns, the mark nulled | added, and before |
+//! | held                   | a compared column apart | its differing given columns            | changed           |
+//! | held                   | the same                | nothing                                | same              |
+//! | left out, or told gone | live                    | the mark set to now, or a delete       | gone              |
+//! | left out, or told gone | marked gone             | nothing                                |                   |
 //!
 //! A row that is the same is not written at all, so no page of it is dirtied:
 //! that is what a mirror saves against a delete of everything and an insert,
 //! or an upsert of the whole list.
+//!
+//! A difference only asked about is the same comparison, read on a reader in
+//! one snapshot and compared after it ended, and no plan of it is written.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use rusqlite::Connection;
 
 use super::affinity::{Affinity, Collation};
+use super::plan::Plan;
 use super::table::{self, Kept};
 use crate::limits::{Limit, MIRROR_ROWS};
 use crate::sql::mark::Unit;
 use crate::sql::pieces::quote_one;
 use crate::sql::rows::{Held, Rows};
-use crate::sql::run::{self, Wanted};
+use crate::sql::run::{self, Read, Wanted, Writer};
 use crate::sql::statement::Sql;
 use crate::sql::values::Value;
 use crate::{Error, Memory, Result};
@@ -52,24 +57,48 @@ pub(crate) struct Listed {
 }
 
 /// What a call compares the list with: the scope it replaces, or the rows
-/// the list names alone.
+/// the list names alone and those to mark gone, each by its key's values in
+/// the key's order.
 #[derive(Clone, Debug)]
 pub(crate) enum Mode {
-    Replace { scope: Vec<(String, Value)>, min_kept: Option<f64> },
-    Upsert,
+    Replace { scope: Vec<(String, Value)>, guard: Guard },
+    Upsert { gone: Vec<Vec<Value>> },
+}
+
+impl Mode {
+    /// The keys it marks gone besides what its list says.
+    fn gone(&self) -> &[Vec<Value>] {
+        match self {
+            Mode::Replace { .. } => &[],
+            Mode::Upsert { gone } => gone,
+        }
+    }
+}
+
+/// What holds a replace back from writing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Guard {
+    /// The fraction of the scope's live rows that must stay live: a list that
+    /// leaves fewer is suspect, and its difference answered unwritten.
+    pub(crate) min_kept: Option<f64>,
+    /// The tag of the one difference it may write; another is a conflict.
+    pub(crate) if_same: Option<String>,
 }
 
 /// What a call found, each row by `columns`: the list's columns, or the
 /// table's when the list names none. A changed row is held as it was, and
-/// given as it is now.
+/// given as it is now; `returned` is the last of `added` as they were held
+/// while marked gone, in their order. `tag` digests the difference.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) columns: Vec<String>,
     pub(crate) added: Vec<Vec<Value>>,
+    pub(crate) returned: Vec<Vec<Value>>,
     pub(crate) changed: Vec<(Vec<Value>, Vec<Value>)>,
     pub(crate) gone: Vec<Vec<Value>>,
     pub(crate) same: u64,
     pub(crate) suspect: bool,
+    pub(crate) tag: String,
 }
 
 impl Found {
@@ -79,10 +108,11 @@ impl Found {
         self.rows().map(|row| row_bytes(row)).sum()
     }
 
-    /// Every row it answers with, the changed ones before and after.
+    /// Every row it answers with, the returned and the changed ones before and
+    /// after.
     pub(crate) fn rows(&self) -> impl Iterator<Item = &Vec<Value>> {
         let changed = self.changed.iter().flat_map(|(before, after)| [before, after]);
-        self.added.iter().chain(&self.gone).chain(changed)
+        self.added.iter().chain(&self.returned).chain(&self.gone).chain(changed)
     }
 }
 
@@ -111,26 +141,84 @@ pub(crate) struct Running<'a> {
 }
 
 /// Compares the list with what the table holds and writes the difference on
-/// `connection`, the writer inside a savepoint, so that one that fails leaves
-/// nothing. A suspect answer, or one past its bound, writes nothing either.
+/// `writer`, inside a savepoint, so that one that fails leaves nothing. A
+/// suspect answer, or one past its bound, writes nothing either.
 pub(crate) fn mirror_on(
-    connection: &Connection,
+    writer: &Writer<'_>,
     shape: &Shape,
     (given, mode): (&Given, &Mode),
     running: &Running<'_>,
 ) -> Result<Found> {
-    let kept = table::check(connection, shape)?;
-    let as_kept = AsKept::of(connection, given, &kept)?;
-    let held = held_rows(connection, shape, given, (mode, running.memory))?;
-    let plan = Plan::of(shape, &as_kept, &held)?;
-    let found = plan.found(given, &held, mode)?;
-    if let Some(answer) = running.answer {
-        refuse_past(&found, answer)?;
-    }
+    let compared = Compared::read(Source::Writer(writer), shape, (given, mode), running.memory)?;
+    let (plan, found) = compared.found(shape, mode, running.answer)?;
     if !found.suspect {
-        plan.write(connection, shape, (given, &held), running.now)?;
+        plan.write(writer, shape, &compared, running.now)?;
     }
     Ok(found)
+}
+
+/// Where a call reads what the table holds: on the writer its write or its
+/// transaction has, or on a reader, for a difference only asked about.
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Writer(&'a Writer<'a>),
+    Reader(&'a Connection),
+}
+
+impl Source<'_> {
+    fn rows(&self, statement: &Sql, wanted: Wanted, held: Held) -> Result<Rows> {
+        let connection = match self {
+            Source::Writer(writer) => return run::write(writer, statement, wanted, held),
+            Source::Reader(connection) => connection,
+        };
+        match run::read(connection, statement, wanted, held)? {
+            Read::Rows(rows) => Ok(rows),
+            Read::Writes => Err(Error::internal("a mirror's select that writes")),
+        }
+    }
+}
+
+impl Deref for Source<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Source::Writer(writer) => writer,
+            Source::Reader(connection) => connection,
+        }
+    }
+}
+
+/// The list as the table keeps it beside what the table holds, both read on
+/// one connection, which comparing them needs no more.
+pub(crate) struct Compared<'g> {
+    pub(super) given: AsKept<'g>,
+    pub(super) held: HeldRows,
+}
+
+impl<'g> Compared<'g> {
+    pub(crate) fn read(
+        source: Source<'_>,
+        shape: &Shape,
+        (given, mode): (&'g Given, &Mode),
+        memory: &Arc<Memory>,
+    ) -> Result<Compared<'g>> {
+        let kept = table::check(&source, shape)?;
+        let given = AsKept::of(&source, shape, (given, mode), &kept)?;
+        let held = held_rows(source, shape, &given, (mode, memory))?;
+        Ok(Compared { given, held })
+    }
+
+    /// What a write would do, and what it answers, refused when it is not
+    /// the difference the mode's guard expects or does not fit `answer`.
+    pub(crate) fn found(&self, shape: &Shape, mode: &Mode, answer: Option<Fits>) -> Result<(Plan, Found)> {
+        let plan = Plan::of(shape, self)?;
+        let found = plan.found(self, mode)?;
+        if let Some(answer) = answer {
+            refuse_past(&found, answer)?;
+        }
+        Ok((plan, found))
+    }
 }
 
 /// Refuses an answer that does not fit what it must: past one message, or,
@@ -156,7 +244,7 @@ fn refuse_past(found: &Found, answer: Fits) -> Result<()> {
 /// one key, as SQLite's `is` says, and so are two texts its collation calls
 /// one.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-enum Part {
+pub(super) enum Part {
     Null,
     Integer(i64),
     Real(u64),
@@ -167,13 +255,17 @@ enum Part {
 /// 2^63, the first real past every `i64`.
 const PAST_I64: f64 = 9_223_372_036_854_775_808.0;
 
+/// The integer a real is the number of, if it is one's.
+pub(super) fn whole(x: f64) -> Option<i64> {
+    #[expect(clippy::cast_possible_truncation, reason = "a whole real within i64, which the cast keeps")]
+    (x.fract() == 0.0 && (-PAST_I64..PAST_I64).contains(&x)).then_some(x as i64)
+}
+
 fn part_of(value: &Value, collation: Collation) -> Part {
     match value {
         Value::Null => Part::Null,
         Value::Integer(n) => Part::Integer(*n),
-        #[expect(clippy::cast_possible_truncation, reason = "a whole real within i64, which the cast keeps")]
-        Value::Real(x) if x.fract() == 0.0 && (-PAST_I64..PAST_I64).contains(x) => Part::Integer(*x as i64),
-        Value::Real(x) => Part::Real(x.to_bits()),
+        Value::Real(x) => whole(*x).map_or(Part::Real(x.to_bits()), Part::Integer),
         Value::Text(text) => Part::Text(collation.folded(text)),
         Value::Blob(bytes) => Part::Blob(bytes.clone()),
     }
@@ -203,11 +295,11 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
 /// compared columns lie among its columns, and each row by its key.
 #[derive(Debug)]
 pub(crate) struct Given {
-    listed: Listed,
-    key: Vec<usize>,
-    compared: Vec<usize>,
+    pub(super) listed: Listed,
+    pub(super) key: Vec<usize>,
+    pub(super) compared: Vec<usize>,
     /// The list's columns a write may set: all but the key's.
-    settable: Vec<usize>,
+    pub(super) settable: Vec<usize>,
 }
 
 /// The list without the column that marks what is gone, which a row type that
@@ -231,9 +323,10 @@ fn without_gone(shape: &Shape, mut listed: Listed) -> Result<Listed> {
 impl Given {
     /// The list, refused when it passes the bound, misses a column the
     /// mirror names, holds a ragged row, a key twice or a key with a null
-    /// in it, or a row outside the scope.
+    /// in it, or a row outside the scope; and so are the keys to mark gone.
     pub(crate) fn checked(shape: &Shape, listed: Listed, mode: &Mode) -> Result<Given> {
-        let rows = listed.rows.len() as u64;
+        refuse_misnamed(shape, mode.gone())?;
+        let rows = (listed.rows.len() + mode.gone().len()) as u64;
         if rows > MIRROR_ROWS.bound {
             let why = format!("a list of {rows} rows, past {}: mirror a scope at a time", MIRROR_ROWS.bound);
             return Err(MIRROR_ROWS.refuse(rows, why));
@@ -256,7 +349,7 @@ impl Given {
             Mode::Replace { scope, .. } => {
                 scope.iter().map(|(column, value)| Ok((carried(column, "scope")?, value))).collect::<Result<_>>()?
             }
-            Mode::Upsert => Vec::new(),
+            Mode::Upsert { .. } => Vec::new(),
         };
         let given = Given { listed, key, compared, settable };
         given.refuse_misfits(shape, &scope)?;
@@ -294,17 +387,36 @@ impl Given {
         self.listed
     }
 
-    /// What the list adds to a shared commit.
-    pub(crate) fn weight(&self) -> usize {
-        self.listed.rows.iter().flatten().map(Value::size).sum()
+    /// What the list, and the keys the mode marks gone, add to a shared commit.
+    pub(crate) fn weight(&self, mode: &Mode) -> usize {
+        self.listed.rows.iter().chain(mode.gone()).flatten().map(Value::size).sum()
     }
 
-    /// A row as an error names it, by its key: `row (course_id 1, id "a7")`.
+    /// A row as an error names it, by its key.
     fn shown(&self, key: &[String], row: &[Value]) -> String {
-        let parts: Vec<String> =
-            key.iter().zip(&self.key).map(|(name, at)| format!("{name} {}", shown(&row[*at]))).collect();
-        format!("row ({})", parts.join(", "))
+        shown_by(key, self.key.iter().map(|at| &row[*at]))
     }
+}
+
+/// Refuses a key to mark gone that is not a value a column of the key, or
+/// that holds a null, which names no row.
+fn refuse_misnamed(shape: &Shape, gone: &[Vec<Value>]) -> Result<()> {
+    for (at, key) in gone.iter().enumerate() {
+        if key.len() != shape.key.len() {
+            let (values, columns) = (key.len(), shape.key.join(", "));
+            return Err(Error::invalid(format!("gone key {}: {values} values for the key ({columns})", at + 1)));
+        }
+        if let Some((name, _)) = shape.key.iter().zip(key).find(|(_, value)| **value == Value::Null) {
+            return Err(Error::invalid(format!("gone {}: its key's {name} is null", shown_by(&shape.key, key))));
+        }
+    }
+    Ok(())
+}
+
+/// A row by its key's columns and their values: `row (course_id 1, id "a7")`.
+fn shown_by<'v>(key: &[String], values: impl IntoIterator<Item = &'v Value>) -> String {
+    let parts: Vec<String> = key.iter().zip(values).map(|(name, value)| format!("{name} {}", shown(value))).collect();
+    format!("row ({})", parts.join(", "))
 }
 
 /// A value as an error shows it.
@@ -321,14 +433,21 @@ fn shown(value: &Value) -> String {
 /// The list's values as the table keeps them: a value its column converts as
 /// it stores it, a `4` given to a text column, converted, the rest as given;
 /// and how the key's columns compare their text.
-struct AsKept<'g> {
-    given: &'g Given,
+pub(super) struct AsKept<'g> {
+    pub(super) given: &'g Given,
     converted: HashMap<(usize, usize), Value>,
-    collations: Vec<Collation>,
+    /// The keys to mark gone besides, each once and no row's of the list.
+    gone: Vec<Vec<Value>>,
+    pub(super) collations: Vec<Collation>,
 }
 
 impl<'g> AsKept<'g> {
-    fn of(connection: &Connection, given: &'g Given, kept: &Kept) -> Result<AsKept<'g>> {
+    fn of(
+        connection: &Connection,
+        shape: &Shape,
+        (given, mode): (&'g Given, &Mode),
+        kept: &Kept,
+    ) -> Result<AsKept<'g>> {
         let affinities: Vec<Affinity> = given.listed.columns.iter().map(|column| kept.affinity(column)).collect();
         let mut converted = HashMap::new();
         for (at, row) in given.listed.rows.iter().enumerate() {
@@ -338,26 +457,62 @@ impl<'g> AsKept<'g> {
                 }
             }
         }
-        Ok(AsKept { given, converted, collations: kept.collations.clone() })
+        let listed = AsKept { given, converted, gone: Vec::new(), collations: kept.collations.clone() };
+        let gone = listed.keys_gone(connection, shape, (mode.gone(), kept))?;
+        Ok(AsKept { gone, ..listed })
     }
 
-    fn rows(&self) -> &'g [Vec<Value>] {
+    /// The keys to mark gone as the table keeps them, one the source named
+    /// twice once. A key of a row the list gives too is refused: the source
+    /// cannot have both.
+    fn keys_gone(
+        &self,
+        connection: &Connection,
+        shape: &Shape,
+        (gone, kept): (&[Vec<Value>], &Kept),
+    ) -> Result<Vec<Vec<Value>>> {
+        if gone.is_empty() {
+            return Ok(Vec::new());
+        }
+        let affinities: Vec<Affinity> = shape.key.iter().map(|column| kept.affinity(column)).collect();
+        let listed: HashSet<Vec<Part>> = (0..self.rows().len()).map(|row| self.key_of(row)).collect();
+        let (mut once, mut keys) = (HashSet::with_capacity(gone.len()), Vec::with_capacity(gone.len()));
+        for key in gone {
+            let as_kept = key
+                .iter()
+                .zip(&affinities)
+                .map(|(value, affinity)| Ok(affinity.kept(connection, value)?.unwrap_or_else(|| value.clone())));
+            let as_kept = as_kept.collect::<Result<Vec<Value>>>()?;
+            let parts: Vec<Part> =
+                as_kept.iter().zip(&self.collations).map(|(value, collation)| part_of(value, *collation)).collect();
+            if listed.contains(&parts) {
+                let row = shown_by(&shape.key, key);
+                return Err(Error::invalid(format!("{row}: given among the rows, and among the gone")));
+            }
+            if once.insert(parts) {
+                keys.push(as_kept);
+            }
+        }
+        Ok(keys)
+    }
+
+    pub(super) fn rows(&self) -> &'g [Vec<Value>] {
         &self.given.listed.rows
     }
 
     /// A given row's value as its column keeps it.
-    fn value(&self, row: usize, column: usize) -> &Value {
+    pub(super) fn value(&self, row: usize, column: usize) -> &Value {
         self.converted.get(&(row, column)).unwrap_or(&self.given.listed.rows[row][column])
     }
 
-    fn key_of(&self, row: usize) -> Vec<Part> {
+    pub(super) fn key_of(&self, row: usize) -> Vec<Part> {
         let parts = self.given.key.iter().zip(&self.collations);
         parts.map(|(column, collation)| part_of(self.value(row, *column), *collation)).collect()
     }
 
     /// Refuses a key the table holds as one another row of the list gave,
     /// `"4"` beside `4` for a text key, which its insert would refuse.
-    fn refuse_twice(
+    pub(super) fn refuse_twice(
         &self,
         shape: &Shape,
         keys: &mut HashSet<Vec<Part>>,
@@ -366,7 +521,7 @@ impl<'g> AsKept<'g> {
         if keys.insert(key) { Ok(()) } else { Err(self.twice(shape, row)) }
     }
 
-    fn twice(&self, shape: &Shape, row: &[Value]) -> Error {
+    pub(super) fn twice(&self, shape: &Shape, row: &[Value]) -> Error {
         Error::invalid(format!("{}: given twice, as the table compares its key", self.given.shown(&shape.key, row)))
     }
 }
@@ -374,35 +529,35 @@ impl<'g> AsKept<'g> {
 /// The rows the table holds that the list is compared with, by the table's
 /// columns, and where the list's columns, the key's and the mark lie among
 /// them.
-struct HeldRows {
-    columns: Vec<String>,
-    rows: Vec<Vec<Value>>,
+pub(super) struct HeldRows {
+    pub(super) columns: Vec<String>,
+    pub(super) rows: Vec<Vec<Value>>,
     /// Where each of the list's columns lies among the table's.
-    given: Vec<usize>,
-    key: Vec<usize>,
+    pub(super) given: Vec<usize>,
+    pub(super) key: Vec<usize>,
     gone: Option<usize>,
     /// The store's memory the rows hold, given back when the call ends.
     _held: Held,
 }
 
 fn held_rows(
-    connection: &Connection,
+    source: Source<'_>,
     shape: &Shape,
-    given: &Given,
+    given: &AsKept<'_>,
     (mode, memory): (&Mode, &Arc<Memory>),
 ) -> Result<HeldRows> {
     let rows = match mode {
         Mode::Replace { scope, .. } => {
-            let rows: Rows = run::write(connection, &scope_select(shape, scope)?, Wanted::All, Held::of(memory))?;
+            let rows = source.rows(&scope_select(shape, scope)?, Wanted::All, Held::of(memory))?;
             if rows.len() as u64 > MIRROR_ROWS.bound {
                 let why = format!("its scope holds more than {} rows: mirror a narrower scope", MIRROR_ROWS.bound);
                 return Err(MIRROR_ROWS.refuse(rows.len() as u64, why));
             }
             rows.into_parts()
         }
-        Mode::Upsert => keyed_rows(connection, shape, given, memory)?,
+        Mode::Upsert { .. } => keyed_rows(source, shape, given, memory)?,
     };
-    HeldRows::of(rows, shape, given)
+    HeldRows::of(rows, shape, given.given)
 }
 
 impl HeldRows {
@@ -422,21 +577,26 @@ impl HeldRows {
         Ok(HeldRows { columns: columns.to_vec(), rows, given: given_at, key, gone, _held: held })
     }
 
-    fn key_of(&self, row: &[Value], collations: &[Collation]) -> Vec<Part> {
+    pub(super) fn key_of(&self, row: &[Value], collations: &[Collation]) -> Vec<Part> {
         self.key.iter().zip(collations).map(|(at, collation)| part_of(&row[*at], *collation)).collect()
     }
 
-    fn is_marked(&self, row: &[Value]) -> bool {
+    pub(super) fn is_marked(&self, row: &[Value]) -> bool {
         self.gone.is_some_and(|at| row[at] != Value::Null)
     }
 
     /// A held row by the answer's columns: the list's, or the table's when
     /// the list names none.
-    fn answered(&self, row: &[Value], listed: &Listed) -> Vec<Value> {
-        if listed.columns.is_empty() {
-            return row.to_vec();
+    pub(super) fn answered(&self, kept_at: usize) -> Vec<Value> {
+        if self.given.is_empty() {
+            return self.rows[kept_at].clone();
         }
-        self.given.iter().map(|at| row[*at].clone()).collect()
+        (0..self.given.len()).map(|column| self.answer(kept_at, column).clone()).collect()
+    }
+
+    /// A held row's value in the answer's column `column`.
+    pub(super) fn answer(&self, kept_at: usize, column: usize) -> &Value {
+        &self.rows[kept_at][self.given.get(column).copied().unwrap_or(column)]
     }
 }
 
@@ -452,12 +612,12 @@ fn scope_select(shape: &Shape, scope: &[(String, Value)]) -> Result<Sql> {
     Ok(Sql::piece(text, scope.iter().map(|(_, value)| value.clone()).collect(), false))
 }
 
-/// The held row of each key the list names, a statement a key, within the
-/// store's memory and one call's bound together.
+/// The held row of each key the list names, or that is to be marked gone, a
+/// statement a key, within the store's memory and one call's bound together.
 fn keyed_rows(
-    connection: &Connection,
+    source: Source<'_>,
     shape: &Shape,
-    given: &Given,
+    given: &AsKept<'_>,
     memory: &Arc<Memory>,
 ) -> Result<(Arc<[String]>, Vec<Value>, Held)> {
     let table = quoted(&shape.table)?;
@@ -465,11 +625,11 @@ fn keyed_rows(
     let mut held = Held::of(memory);
     // the table's columns, from a read of no row
     let none = Sql::piece(format!("select * from {table} limit 0"), Vec::new(), false);
-    let (columns, mut values, _) = run::write::<Rows>(connection, &none, Wanted::All, Held::default())?.into_parts();
+    let (columns, mut values, _) = source.rows(&none, Wanted::All, Held::default())?.into_parts();
     let mut bytes = 0;
-    for row in &given.listed.rows {
-        let key = given.key.iter().map(|at| row[*at].clone()).collect();
-        let rows: Rows = run::write(connection, &Sql::piece(text.clone(), key, false), Wanted::One, Held::default())?;
+    let listed = given.rows().iter().map(|row| given.given.key.iter().map(|at| row[*at].clone()).collect());
+    for key in listed.chain(given.gone.iter().cloned()) {
+        let rows = source.rows(&Sql::piece(text.clone(), key, false), Wanted::One, Held::default())?;
         let found = rows.into_parts().1;
         bytes += found.iter().map(Value::size).sum::<usize>();
         values.extend(found);
@@ -479,178 +639,13 @@ fn keyed_rows(
 }
 
 /// `k1 is ? and k2 is ?`: a row by its key.
-fn by_key(shape: &Shape) -> Result<String> {
+pub(super) fn by_key(shape: &Shape) -> Result<String> {
     let parts = shape.key.iter().map(|column| Ok(format!("{} is ?", quoted(column)?)));
     Ok(parts.collect::<Result<Vec<_>>>()?.join(" and "))
 }
 
 /// The table's name or one of its columns', quoted as the table names it: a
 /// dot in it is its own, as `pragma_table_info` found it.
-fn quoted(name: &str) -> Result<String> {
+pub(super) fn quoted(name: &str) -> Result<String> {
     quote_one(name).map_err(Error::invalid)
-}
-
-/// What a call writes, each row by its place in the list or among the held.
-#[derive(Default)]
-struct Plan {
-    /// A given row not held.
-    added: Vec<usize>,
-    /// A given row held as gone, and the given columns that differ.
-    returned: Vec<(usize, Vec<usize>)>,
-    /// A given row held apart, its held row, and the given columns that differ.
-    changed: Vec<(usize, usize, Vec<usize>)>,
-    /// A held row live that the list left out.
-    gone: Vec<usize>,
-    same: u64,
-    /// The held rows live, which the min_kept guard counts.
-    live: usize,
-}
-
-impl Plan {
-    /// What to write of each given row, compared as the table keeps it with
-    /// the held row of its key, and of each held row the list left out.
-    fn of(shape: &Shape, given: &AsKept<'_>, held: &HeldRows) -> Result<Plan> {
-        let mut plan = Plan::default();
-        let mut seen = vec![false; held.rows.len()];
-        let by_key: HashMap<Vec<Part>, usize> =
-            held.rows.iter().enumerate().map(|(at, row)| (held.key_of(row, &given.collations), at)).collect();
-        let differs = |at: usize, kept: &[Value], columns: &[usize]| -> Vec<usize> {
-            let apart = |column: &usize| !same(given.value(at, *column), &kept[held.given[*column]]);
-            columns.iter().copied().filter(apart).collect()
-        };
-        let mut keys = HashSet::with_capacity(given.rows().len());
-        for (at, row) in given.rows().iter().enumerate() {
-            let key = given.key_of(at);
-            let Some(&kept_at) = by_key.get(&key) else {
-                plan.added.push(at);
-                given.refuse_twice(shape, &mut keys, (key, row))?;
-                continue;
-            };
-            if std::mem::replace(&mut seen[kept_at], true) {
-                return Err(given.twice(shape, row));
-            }
-            let kept = &held.rows[kept_at];
-            if held.is_marked(kept) {
-                plan.returned.push((at, differs(at, kept, &given.given.settable)));
-            } else if differs(at, kept, &given.given.compared).is_empty() {
-                plan.same += 1;
-            } else {
-                plan.changed.push((at, kept_at, differs(at, kept, &given.given.settable)));
-            }
-        }
-        for (kept_at, _) in held.rows.iter().enumerate().filter(|(_, kept)| !held.is_marked(kept)) {
-            plan.live += 1;
-            if !seen[kept_at] {
-                plan.gone.push(kept_at);
-            }
-        }
-        Ok(plan)
-    }
-
-    /// The answer, each row by the answer's columns, and whether the min_kept
-    /// guard holds it back: a scope that held live rows and would keep fewer
-    /// than its fraction of them.
-    fn found(&self, given: &Given, held: &HeldRows, mode: &Mode) -> Result<Found> {
-        let listed = &given.listed;
-        let suspect = match mode {
-            Mode::Replace { min_kept: Some(min_kept), .. } => {
-                if !(*min_kept > 0.0 && *min_kept <= 1.0) {
-                    return Err(Error::invalid(format!("a min_kept of {min_kept}: a fraction above 0, and 1 at most")));
-                }
-                let left = self.live - self.gone.len();
-                self.live > 0 && (left as f64) < min_kept * self.live as f64
-            }
-            _ => false,
-        };
-        let added = self.added.iter().chain(self.returned.iter().map(|(at, _)| at));
-        let changed = self
-            .changed
-            .iter()
-            .map(|(at, kept_at, _)| (held.answered(&held.rows[*kept_at], listed), listed.rows[*at].clone()));
-        Ok(Found {
-            columns: if listed.columns.is_empty() { held.columns.clone() } else { listed.columns.clone() },
-            added: added.map(|at| listed.rows[*at].clone()).collect(),
-            changed: changed.collect(),
-            gone: self.gone.iter().map(|kept_at| held.answered(&held.rows[*kept_at], listed)).collect(),
-            same: self.same,
-            suspect,
-        })
-    }
-
-    fn write(
-        &self,
-        connection: &Connection,
-        shape: &Shape,
-        (given, held): (&Given, &HeldRows),
-        now: i64,
-    ) -> Result<()> {
-        let listed = &given.listed;
-        let writing = Writing { connection, shape, listed, key: &given.key };
-        for at in &self.added {
-            writing.insert(&listed.rows[*at])?;
-        }
-        for (at, columns) in &self.returned {
-            writing.update(&listed.rows[*at], columns, true)?;
-        }
-        for (at, _, columns) in &self.changed {
-            writing.update(&listed.rows[*at], columns, false)?;
-        }
-        for kept_at in &self.gone {
-            let kept = &held.rows[*kept_at];
-            writing.remove(held.key.iter().map(|at| kept[*at].clone()).collect(), now)?;
-        }
-        Ok(())
-    }
-}
-
-/// The statements a plan runs, a row's each, on the writer in its savepoint.
-struct Writing<'a> {
-    connection: &'a Connection,
-    shape: &'a Shape,
-    listed: &'a Listed,
-    key: &'a [usize],
-}
-
-impl Writing<'_> {
-    fn insert(&self, row: &[Value]) -> Result<()> {
-        let table = quoted(&self.shape.table)?;
-        let columns = self.listed.columns.iter().map(|column| quoted(column)).collect::<Result<Vec<_>>>()?;
-        let marks = vec!["?"; row.len()].join(", ");
-        self.run(format!("insert into {table} ({}) values ({marks})", columns.join(", ")), row.to_vec())
-    }
-
-    /// Sets the given `columns` of a held row to the list's values, and its
-    /// mark back to null when it came back.
-    fn update(&self, row: &[Value], columns: &[usize], came_back: bool) -> Result<()> {
-        let mut sets = Vec::new();
-        let mut values = Vec::new();
-        for at in columns {
-            sets.push(format!("{} = ?", quoted(&self.listed.columns[*at])?));
-            values.push(row[*at].clone());
-        }
-        if let (true, Some(gone)) = (came_back, &self.shape.gone) {
-            sets.push(format!("{} = null", quoted(gone)?));
-        }
-        if sets.is_empty() {
-            return Ok(());
-        }
-        values.extend(self.key.iter().map(|at| row[*at].clone()));
-        let table = quoted(&self.shape.table)?;
-        self.run(format!("update {table} set {} where {}", sets.join(", "), by_key(self.shape)?), values)
-    }
-
-    /// Marks a row the list left out as gone at `now`, or deletes it.
-    fn remove(&self, key: Vec<Value>, now: i64) -> Result<()> {
-        let table = quoted(&self.shape.table)?;
-        let Some(gone) = &self.shape.gone else {
-            return self.run(format!("delete from {table} where {}", by_key(self.shape)?), key);
-        };
-        let gone = quoted(gone)?;
-        let text = format!("update {table} set {gone} = ? where {} and {gone} is null", by_key(self.shape)?);
-        self.run(text, std::iter::once(Value::Integer(now)).chain(key).collect())
-    }
-
-    fn run(&self, text: String, values: Vec<Value>) -> Result<()> {
-        run::exec(self.connection, &Sql::piece(text, values, false)).map(|_| ())
-    }
 }

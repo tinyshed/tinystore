@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use super::super::run;
 use super::Database;
 use crate::pool::Pool;
-use crate::sql::{self, Diff, Found, Mode};
+use crate::sql::{self, Diff, Found, Guard, Mode};
 use crate::{Error, Result};
 
 impl Database {
@@ -68,13 +68,27 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Mirror<T> {
         scope: &[(S, V)],
         rows: &[T],
     ) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
-        let mode = sql::scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: None });
-        self.run(mode, rows)
+        self.write(sql::replace_of(scope, Guard::default()), rows)
+    }
+
+    /// What `replace` would change by now, nothing written, as
+    /// [`sql::Mirror::diff`] answers it.
+    pub fn diff<S: AsRef<str>, V: Serialize>(
+        &self,
+        scope: &[(S, V)],
+        rows: &[T],
+    ) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
+        self.ask(sql::replace_of(scope, Guard::default()), rows)
     }
 
     /// `replace` with its min_kept guard, as [`sql::Mirror::min_kept`] guards it.
     pub fn min_kept(&self, fraction: f64) -> Guarded<'_, T> {
-        Guarded { mirror: self, min_kept: fraction }
+        Guarded { mirror: self, guard: Guard::default() }.min_kept(fraction)
+    }
+
+    /// `replace` of one difference alone, as [`sql::Mirror::if_same`] guards it.
+    pub fn if_same(&self, plan: impl AsRef<str>) -> Guarded<'_, T> {
+        Guarded { mirror: self, guard: Guard::default() }.if_same(plan)
     }
 
     /// A `replace` whose list comes in parts, as [`sql::Mirror::begin`]
@@ -85,10 +99,23 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Mirror<T> {
 
     /// What `rows` adds and changes, as [`sql::Mirror::upsert`] writes it.
     pub fn upsert(&self, rows: &[T]) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
-        self.run(Ok(Mode::Upsert), rows)
+        self.write(Ok(Mode::Upsert { gone: Vec::new() }), rows)
     }
 
-    fn run(&self, mode: Result<Mode>, rows: &[T]) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
+    /// An upsert that marks the rows of `keys` gone in the same write, as
+    /// [`sql::Mirror::gone`] says.
+    pub fn gone<K: Serialize>(&self, keys: &[K]) -> Delta<'_, T> {
+        Delta { mirror: self, mode: sql::keys_of(&self.mirror, keys).map(|gone| Mode::Upsert { gone }) }
+    }
+
+    /// Reads and compares on the store's pool, a dropped future's read
+    /// stopped.
+    fn ask(&self, mode: Result<Mode>, rows: &[T]) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
+        let prepared = self.mirror.prepare(mode, rows);
+        run::read(&self.pool, self.mirror.describe(), move || prepared?.diff().and_then(Diff::of))
+    }
+
+    fn write(&self, mode: Result<Mode>, rows: &[T]) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
         let (prepared, decoding) = (self.mirror.prepare(mode, rows), Arc::clone(&self.pool));
         run::write(&self.pool, self.mirror.describe(), move |answer| {
             let decode = move |found: Result<Found>| {
@@ -107,28 +134,80 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Mirror<T> {
     }
 }
 
-/// An awaited mirror's `replace` with its min_kept guard; [`Mirror::min_kept`]
-/// makes one.
+/// A mirror a transaction of its database takes in, as the blocking one.
+impl<T> crate::TxHandle for Mirror<T> {
+    type InTx<'t>
+        = sql::TxMirror<'t, T>
+    where
+        Self: 't;
+
+    fn in_tx<'t>(&'t self, tx: &'t crate::Transaction<'t>) -> sql::TxMirror<'t, T> {
+        crate::TxHandle::in_tx(&self.mirror, tx)
+    }
+}
+
+impl<T> crate::transaction::sealed::Sealed for Mirror<T> {}
+
+/// An awaited delta that names what the source dropped too, as
+/// [`sql::Delta`]; [`Mirror::gone`] makes one.
+#[derive(Debug)]
+pub struct Delta<'m, T> {
+    mirror: &'m Mirror<T>,
+    mode: Result<Mode>,
+}
+
+impl<T: Serialize + DeserializeOwned + Send + 'static> Delta<'_, T> {
+    /// Writes what `rows` adds and changes and marks the delta's keys gone,
+    /// in one write.
+    pub fn upsert(self, rows: &[T]) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
+        self.mirror.write(self.mode, rows)
+    }
+}
+
+/// An awaited mirror's `replace` with its guards, as [`sql::Guarded`];
+/// [`Mirror::min_kept`] and [`Mirror::if_same`] make one.
 #[derive(Debug)]
 pub struct Guarded<'m, T> {
     mirror: &'m Mirror<T>,
-    min_kept: f64,
+    guard: Guard,
+}
+
+impl<T> Guarded<'_, T> {
+    /// As [`sql::Mirror::min_kept`] guards it.
+    pub fn min_kept(mut self, fraction: f64) -> Self {
+        self.guard.min_kept = Some(fraction);
+        self
+    }
+
+    /// As [`sql::Mirror::if_same`] guards it.
+    pub fn if_same(mut self, plan: impl AsRef<str>) -> Self {
+        self.guard.if_same = Some(plan.as_ref().to_owned());
+        self
+    }
 }
 
 impl<T: Serialize + DeserializeOwned + Send + 'static> Guarded<'_, T> {
-    /// [`Mirror::replace`], which writes nothing when the guard holds it back.
+    /// [`Mirror::replace`], which writes nothing when a guard holds it back.
     pub fn replace<S: AsRef<str>, V: Serialize>(
         &self,
         scope: &[(S, V)],
         rows: &[T],
     ) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
-        let mode = sql::scope_of(scope).map(|scope| Mode::Replace { scope, min_kept: Some(self.min_kept) });
-        self.mirror.run(mode, rows)
+        self.mirror.write(sql::replace_of(scope, self.guard.clone()), rows)
     }
 
-    /// [`Mirror::begin`], whose commit writes nothing when the guard holds it back.
+    /// [`Mirror::diff`], `suspect` when the guard would hold its replace back.
+    pub fn diff<S: AsRef<str>, V: Serialize>(
+        &self,
+        scope: &[(S, V)],
+        rows: &[T],
+    ) -> impl Future<Output = Result<Diff<T>>> + Send + 'static {
+        self.mirror.ask(sql::replace_of(scope, self.guard.clone()), rows)
+    }
+
+    /// [`Mirror::begin`], whose commit writes nothing when a guard holds it back.
     pub fn begin<S: AsRef<str>, V: Serialize>(&self, scope: &[(S, V)]) -> Result<Run<T>> {
-        let run = self.mirror.mirror.min_kept(self.min_kept).begin(scope)?;
+        let run = self.mirror.mirror.begin_in(sql::replace_of(scope, self.guard.clone()))?;
         Ok(Run { run, pool: Arc::clone(&self.mirror.pool) })
     }
 }

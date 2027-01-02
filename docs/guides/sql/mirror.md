@@ -11,7 +11,7 @@ const works = db.mirror<Work>('works', { key: ['course_id', 'id'], gone: 'gone_a
 
 const diff = await works.replace({ course_id: 1 }, fetched)
 for (const { before, after } of diff.changed) notify(after, before.grade, after.grade)
-// diff: { added: Work[], changed: { before, after }[], gone: Work[], same: 41, suspect: false }
+// diff: { added: { before?, after }[], changed: { before, after }[], gone: Work[], same: 41, suspect: false, tag: '9c1e…' }
 ```
 
 ```python
@@ -55,18 +55,21 @@ Every given row must contain the scope's columns with the same values. For
 example, a row of another course in course 1's list is `invalid`, and the
 error names its key. A key that appears twice in the list is `invalid` too.
 
-| The row's key     | In the table                  | What is written                               | Reported in |
-|-------------------|-------------------------------|-----------------------------------------------|-------------|
-| only in the list  |                               | an insert                                     | `added`     |
-| in both           | its `changeOn` columns differ | the given columns that differ                 | `changed`   |
-| in both           | the same                      | nothing                                       | `same`      |
-| in both           | marked gone                   | the columns that differ, and the mark cleared | `added`     |
-| only in the table | live                          | the mark set to now, or a delete              | `gone`      |
-| only in the table | marked gone                   | nothing                                       |             |
+| The row's key     | In the table                  | What is written                               | Reported in            |
+|-------------------|-------------------------------|-----------------------------------------------|------------------------|
+| only in the list  |                               | an insert                                     | `added`                |
+| in both           | its `changeOn` columns differ | the given columns that differ                 | `changed`              |
+| in both           | the same                      | nothing                                       | `same`                 |
+| in both           | marked gone                   | the columns that differ, and the mark cleared | `added`, with `before` |
+| only in the table | live                          | the mark set to now, or a delete              | `gone`                 |
+| only in the table | marked gone                   | nothing                                       |                        |
 
 Rows in the answer contain only the columns that the list's rows contain.
-`added` rows and a changed row's `after` are as the list gave them. A changed
-row's `before` and the `gone` rows are as the table had them. In TypeScript,
+Each item of `added` and `changed` has the row as the list gave it in
+`after`. A changed row's `before` and the `gone` rows are as the table had
+them. An added row has a `before` only if it came back after it was marked
+gone. `tag` is a short text that identifies this difference, as
+[Show the difference first](#show-the-difference-first) explains. In TypeScript,
 a mirror accepts `types` like `db.table` does,
 `{ types: { done: 'bool', due: 'time', tags: 'json' } }`, and writes and
 reads those columns the way a table's handle does. Python and Go read them by
@@ -99,9 +102,9 @@ number of rows with a null in their key, so such a key can't identify one
 row.
 
 A mirror writes through its database's writer, and a copy of a node has no
-writer. So on a copy, every mirror call fails with `unavailable`, even though
-`exec` and `batch` pass their statements on to the file's home. Run the
-mirror on the home node.
+writer. So on a copy, `replace`, `upsert` and a run fail with `unavailable`, even
+though `exec` and `batch` pass their statements on to the file's home. Run
+the mirror on the home node. `diff` only reads, so it works on a copy too.
 
 ## Marking instead of deleting
 
@@ -109,7 +112,38 @@ Without `gone`, the mirror deletes a row that the list leaves out. With
 `gone`, the row stays, and the mirror sets the column to the store's time in
 Unix milliseconds. The mirror doesn't mark a marked row again or report it
 again. If the source lists the row again, the mirror clears its mark and
-reports it in `added`, so your program can announce it as new.
+reports it in `added`. Its `before` is the row as it was when it was marked,
+so your program can tell a row that came back from a new one:
+
+```ts
+for (const { before, after } of diff.added) {
+	before === undefined ? announce(after) : announceReturn(before, after)
+}
+```
+
+```python
+for added in diff.added:
+    announce(added.after) if added.before is None else announce_return(added.before, added.after)
+```
+
+```go
+for _, added := range diff.Added {
+	if added.Before == nil {
+		announce(added.After)
+	} else {
+		announceReturn(*added.Before, added.After)
+	}
+}
+```
+
+```rust
+for added in &diff.added {
+    match &added.before {
+        None => announce(&added.after),
+        Some(before) => announce_return(before, &added.after),
+    }
+}
+```
 
 If your schema keeps times in seconds, give the column with its unit, as a
 table's [deleted column](deleted-and-versions.md#seconds-or-milliseconds)
@@ -155,8 +189,8 @@ changed, the mirror writes every given column that differs, whether
 ## A delta
 
 `upsert(rows)` accepts the rows that changed at the source instead of the
-whole list. It writes what the rows add and change, and marks nothing gone,
-so its `gone` is always empty.
+whole list. It writes what the rows add and change, and marks no other row
+gone.
 
 ```ts
 const diff = await works.upsert(changedSinceYesterday)
@@ -173,6 +207,82 @@ diff, err := works.Upsert(ctx, changedSinceYesterday)
 ```rust
 let diff = works.upsert(&changed_since_yesterday)?;
 ```
+
+Some sources also say what was deleted. Give those keys as `gone`, and the
+mirror marks them in the same write, or deletes them if it has no `gone`
+column (contract SQL-52):
+
+```ts
+const diff = await works.upsert(page.changed, { gone: [{ course_id: 1, id: 'a7' }] })
+```
+
+```python
+diff = await works.upsert(page.changed, gone=[{"course_id": 1, "id": "a7"}])
+```
+
+```go
+diff, err := works.Upsert(ctx, page.Changed, sqldb.Gone([]map[string]any{{"course_id": 1, "id": "a7"}}))
+```
+
+```rust
+let diff = works.gone(&[(1, "a7")]).upsert(&page.changed)?;
+```
+
+- A key is an object, a struct or a map with the key's columns. A whole row
+  works too, because its other columns are ignored. You can also give the
+  values in the key's order: an array in TypeScript, a tuple in Python and
+  Rust, a `[]any` in Go. If the key is one column, give its value.
+- The answer's `gone` contains only the rows that this call marked. A key
+  that the table doesn't have, or that is already marked, is ignored.
+- A key that is also among the rows is `invalid`, and nothing is written.
+
+## Show the difference first
+
+A person uploads a file, you show what it would change, and they confirm.
+`diff` answers what `replace` would change and writes nothing. Then `ifSame`
+makes `replace` write exactly the difference that the person saw:
+
+```ts
+const plan = await works.diff({ course_id: 1 }, uploaded) // the same answer as replace, nothing written
+// show plan.added, plan.changed and plan.gone, and keep plan.tag with the form
+
+await works.replace({ course_id: 1 }, uploaded, { ifSame: tag }) // ConflictError if the difference is another by now
+```
+
+```python
+plan = await works.diff({"course_id": 1}, uploaded)  # the same answer as replace, nothing written
+# show plan.added, plan.changed and plan.gone, and keep plan.tag with the form
+
+await works.replace({"course_id": 1}, uploaded, if_same=tag)  # ConflictError if the difference is another by now
+```
+
+```go
+plan, err := works.Diff(ctx, scope, uploaded) // the same answer as Replace, nothing written
+// show plan.Added, plan.Changed and plan.Gone, and keep plan.Tag with the form
+
+_, err = works.Replace(ctx, scope, uploaded, sqldb.IfSame(tag)) // ErrConflict if the difference is another by now
+```
+
+```rust
+let plan = works.diff(&[("course_id", 1)], &uploaded)?; // the same answer as replace, nothing written
+// show plan.added, plan.changed and plan.gone, and keep plan.tag with the form
+
+works.if_same(&tag).replace(&[("course_id", 1)], &uploaded)?; // Conflict if the difference is another by now
+```
+
+- `tag` is text, so a browser can keep it and send it back. In TypeScript,
+  Python and Rust, `ifSame` also accepts the plan itself.
+- The tag depends only on the rows that are added, changed and gone, with
+  their `before`. It is the same in every language, and the order of the list
+  doesn't matter. A row that is the same on both sides can appear or
+  disappear without changing it (contract SQL-51).
+- If the difference changed, `replace` fails with a conflict and writes
+  nothing. Call `diff` again and show the new plan.
+- `diff` reads the scope in one snapshot and compares after it, so other
+  writes don't wait for it. It accepts `minKept` too, and then says
+  `suspect`.
+- The list for `diff` must fit one message of 64 MiB. A longer one fails with
+  `limit`, and then you ask about a narrower scope.
 
 ## A list in parts
 
@@ -228,7 +338,8 @@ let diff = run.commit()?; // gone: what no page named
   is over.
 - Over the wire, a run belongs to the connection it began on. If that
   connection drops, the run's next call fails, and you start again.
-- A run commits on its own, never inside a transaction.
+- A run commits on its own, never inside a transaction. There, `replace`
+  accepts a list of any size.
 
 You rarely need a run just for size. A list and its answer travel as one
 message of up to 64 MiB, so a scope of 20,000 rows is one call in every SDK.
@@ -276,29 +387,62 @@ if (!diff.suspect) await doubts.delete('works/1')
 
 ## In a transaction
 
-In Rust, a mirror can join its database's transaction with `tx.with(&works)`.
-Its write then commits with the transaction, or not at all. `min_kept` is not
-available there.
+A list often belongs with something else: the cursor for the source's next
+page, the time of the sync, or a job that tells people. Take the mirror into
+the transaction, and all of it commits together or not at all (contract
+SQL-50):
 
-The SDKs don't support a mirror inside a transaction yet. In TypeScript and
-Python, a mirror call inside `db.tx` fails with `invalid`, like any call
-made on `db` rather than on `tx` inside a transaction's function. In Go, call the mirror outside `Tx`,
-because inside it the call would wait for the writer that the transaction
-holds.
+```ts
+await db.tx(async tx => {
+	await tx.with(works).upsert(page.changed, { gone: page.deleted })
+	await tx.exec`update syncs set cursor = ${page.next} where course_id = 1`
+})
+```
+
+```python
+async def sync(tx: tinystore.SqlTx) -> None:
+    await tx.with_(works).upsert(page.changed, gone=page.deleted)
+    await tx.exec("update syncs set cursor = ? where course_id = 1", page.next)
+
+await db.tx(sync)
+```
+
+```go
+err := db.Tx(ctx, func(tx *sqldb.Tx) error {
+	if _, err := works.In(tx).Upsert(ctx, page.Changed, sqldb.Gone(page.Deleted)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `update syncs set cursor = ? where course_id = 1`, page.Next)
+	return err
+})
+```
 
 ```rust
 db.tx(|tx| -> tinystore::Result<()> {
-    let diff = tx.with(&works).replace(&[("course_id", 1)], &fetched)?;
-    tx.exec(sql!("update courses set synced_at = ? where id = ?", now, 1))?;
+    tx.with(&works).gone(&page.deleted).upsert(&page.changed)?;
+    tx.exec(sql!("update syncs set cursor = ? where course_id = 1", &page.next))?;
     Ok(())
 })?;
 ```
+
+Fetch the page before the transaction begins, because a transaction holds the
+database's writer and ends after five seconds. `replace`, `upsert` and `diff`
+work there with the same options, and they see what the transaction wrote. A
+call that fails leaves the transaction as it was before the call. A list
+that is larger than one message goes in parts by itself.
+
+A call on the mirror itself, `works.replace(…)` instead of
+`tx.with(works).replace(…)`, is not part of the transaction. In TypeScript,
+Python and Rust it fails with `invalid`. In Go it waits for the writer that
+the transaction holds, until the transaction passes its five seconds.
 
 ## Limits and defaults
 
 | What                                | Bound                                                                                             |
 |-------------------------------------|---------------------------------------------------------------------------------------------------|
-| rows in one list, or in one run     | 100,000 (`mirror rows`), past it fails with `limit`                                               |
+| rows in one list, or in one run     | 100,000 (`mirror rows`), with an upsert's `gone` keys; past it fails with `limit`                 |
+| a list for `diff`, over the wire    | one message of 64 MiB; its answer can be larger                                                   |
+| a call inside a transaction         | the transaction's five seconds; one row must fit one part, about 1 MiB                            |
 | rows in a scope                     | 100,000 (`mirror rows`)                                                                           |
 | the rows a scope reads into memory  | within the store's memory                                                                         |
 | a list and its answer over the wire | one message of 64 MiB each, 2 MiB to a server of 0.13 or older; `replace` goes as a run past that |
@@ -314,7 +458,9 @@ message, it fails with `limit` before anything is written.
 These are not built yet:
 
 - A saved sync state per scope, such as a cursor that the next call resumes
-  from.
+  from. Keep it in a table of your own and write it
+  [in the same transaction](#in-a-transaction).
+- A `diff` of a list in parts.
 - A hash column that would compare a row by one value.
 - Publishing the diff to a channel, or appending it to a stream, in the same
   commit.
