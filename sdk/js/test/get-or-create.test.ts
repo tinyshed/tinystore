@@ -1,4 +1,4 @@
-// files.getOrCreate as docs/guides/blobs/get-or-create.md has it, through each way a
+// files.getOrCreate as docs/blobs/get-or-create.md has it, through each way a
 // store is reached: a miss made once while every other call of the path
 // waits for it, a failure every waiting call gets, a put that wins over a
 // run, and what a function gives as a stream or a file of this machine.
@@ -158,11 +158,13 @@ for (const way of ways) {
 		test('a signal stops a waiting call, and the run it waited for goes on', async () => {
 			const pages = store.files('aborted')
 			const { opened, open } = gate()
+			const { opened: running, open: started } = gate()
 			const run = pages.getOrCreate('a.pdf', async () => {
+				started()
 				await opened
 				return { data: 'made' }
 			})
-			await sleep(100)
+			await running
 			const controller = new AbortController()
 			const waiting = pages.getOrCreate('a.pdf', () => ({ data: 'never' }), {
 				signal: controller.signal,

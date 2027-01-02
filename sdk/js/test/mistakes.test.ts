@@ -448,7 +448,8 @@ describe('a name an earlier release had', () => {
 			{ encoding: 'utf8' },
 		)
 		expect(printed.stderr).toBe('')
-		expect(printed.stdout.replace(/\s|,/g, '')).toBe('{a:1}')
+		// Bun before 1.5 names the getter, and no runtime may call it
+		expect(printed.stdout.replace(/\s|,/g, '')).toMatch(/^\{a:1(b:\[Getter\])?\}$/)
 	})
 })
 
