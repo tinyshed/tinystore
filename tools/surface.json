@@ -1,0 +1,19 @@
+{
+	"bun": {
+		"calls": 326,
+		"names": 359,
+		"fields": 689
+	},
+	"python": {
+		"calls": 314,
+		"names": 216
+	},
+	"go": {
+		"calls": 491,
+		"names": 376
+	},
+	"rust": {
+		"calls": 1490,
+		"names": 526
+	}
+}
