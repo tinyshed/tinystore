@@ -23,11 +23,14 @@
 
 mod alarm;
 mod alert;
+mod answers;
 mod call;
 mod claim;
 mod cron;
 mod dedupe;
+mod doubt;
 mod engine;
+mod failures;
 #[cfg(test)]
 mod fixture;
 #[cfg(feature = "replication")]
@@ -43,6 +46,7 @@ mod read;
 mod repeat;
 mod rows;
 mod run;
+mod runs;
 mod schedule;
 #[cfg(feature = "client")]
 pub(crate) mod standing;
@@ -54,16 +58,20 @@ mod watch;
 mod work;
 mod write;
 
+pub use crate::clock::When;
 pub use alert::{Alert, AlertBuilder, AlertState, AlertStatus, Notice};
 pub use call::JobCall;
 pub use dedupe::Dedupe;
+pub use doubt::Found;
+pub use failures::Failed;
 pub use gather::{Gather, Gathered};
 pub use maintain::{Maintenance, maintain};
 pub use policy::Concurrency;
 pub use queue::{All, Claimed, Queue, QueueBuilder, Workers};
 pub use quiet::Quiet;
-pub use read::{Counts, Filter, Job, JobRef, LastRun, PAGE_JOBS, Page, State};
-pub use run::{Outcome, Run, When};
+pub use read::{Counts, Filter, Job, JobRef, LastRun, PAGE_JOBS, State};
+pub use run::{Outcome, Run};
+pub use runs::{PastRun, RunFilter, RunOutcome};
 pub use schedule::{Schedule, ScheduleBuilder};
 pub use tx::TxQueue;
 pub use watch::Watch;
@@ -73,14 +81,25 @@ pub use work::Worker;
 // elsewhere, a client's or a future's, its watches, its steps.
 #[cfg(any(feature = "wire", feature = "async"))]
 pub(crate) use {
+    answers::awaited,
     claim::{How, Lease},
+    doubt::Doubt,
+    queue::answer_json,
     steps::kept,
     watch::{Report, Seen, Subscription},
     work::{Answers, Ended, Hand, Remote, RemoteWork, read_value, start_remote},
 };
 
 #[cfg(feature = "wire")]
-pub(crate) use {read::Row, read::named::Which, steps::keep_encoded, watch::Hears};
+pub(crate) use {
+    answers::{Awaited, Waiting},
+    claim::Ended as RunEnded,
+    doubt::{Told, begins},
+    read::Row,
+    read::named::Which,
+    steps::keep_encoded,
+    watch::Hears,
+};
 
 // A schedule's run now without waiting, which the wire and the async API answer through.
 #[cfg(any(feature = "wire", feature = "async"))]
@@ -93,7 +112,7 @@ pub(crate) use {
     queue::{Settling, Took},
     schedule::refuse_on_a_copy,
     steps::{answer_of, cancelled_step, encoded, keep_then},
-    work::{answered, value_or_how},
+    work::{answered, checked, value_or_how},
 };
 
 // What a job's call writes: the wire's calls, the async API's, and a
@@ -122,6 +141,9 @@ pub(crate) use state::Kind;
 #[cfg(test)]
 #[path = "gather_tests.rs"]
 mod gather_tests;
+#[cfg(test)]
+#[path = "outcome_tests.rs"]
+mod outcome_tests;
 #[cfg(test)]
 #[path = "queue_tests.rs"]
 mod queue_tests;

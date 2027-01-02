@@ -12,12 +12,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
 	CancelledError,
 	CorruptError,
+	type Failed,
 	InvalidError,
+	LimitError,
 	NotFoundError,
 	type Notice,
 	open,
 	type StandardSchemaV1,
 	type Store,
+	WaitingError,
 } from '../src/index.ts'
 import { caught, removed, until, ways } from './ways.ts'
 
@@ -274,7 +277,8 @@ for (const way of ways) {
 			await until(async () => (await videos.get('video:3'))?.progress !== undefined)
 			const running = await videos.get('video:3')
 			expect([running?.state, running?.progress]).toEqual(['running', { frames: 120 }])
-			expect(refused).toBeInstanceOf(InvalidError)
+			expect(refused).toBeInstanceOf(LimitError)
+			expect((refused as LimitError).reason).toBe('limit/progress-bytes')
 			release()
 			await worker.stop()
 			expect(await videos.get('video:3')).toBeUndefined()
@@ -295,6 +299,217 @@ for (const way of ways) {
 			expect(reason).toBeInstanceOf(CancelledError)
 			await worker.stop()
 			expect(await exports.get('export:9')).toBeUndefined()
+		})
+
+		// contract: JOB-29
+		test("a done job's result is in get, a watch and a list of done jobs while keepDone keeps it", async () => {
+			const syncs = store.queue<{ account: number }>('syncs', { keepDone: '1h' })
+			await syncs.add({ account: 1 }, { id: 'account-1' })
+			await syncs.runDue((_, run) => run.done({ rows: 812 }))
+			const job = await syncs.get('account-1')
+			expect([job?.state, job?.result]).toEqual(['done', { rows: 812 }])
+			const { items: jobs } = await syncs.list({ state: 'done' })
+			expect(jobs.map(job => job.id)).toEqual(['account-1'])
+			expect((await syncs.list()).items).toEqual([])
+			expect(await syncs.add({ account: 1 }, { id: 'account-1' })).toBe(true) // it holds no id
+			await syncs.runDue((_, run) => {
+				expect(() => run.done('x'.repeat(1 << 20))).toThrow(LimitError)
+			})
+
+			const plain = store.queue<number>('syncs-not-kept', { keepDone: '0s' })
+			await plain.add(1, { id: 'a' })
+			const watch = plain.watch('a')
+			await watch.next()
+			await plain.runDue((_, run) => run.done(42))
+			let last: unknown
+			for await (const job of watch) last = [job.state, job.result]
+			expect(last).toEqual(['done', 42])
+			expect(await plain.get('a')).toBeUndefined()
+		})
+
+		// contract: JOB-29
+		test('a result is kept where the queue says nothing, and a job without one is gone', async () => {
+			const db = await store.database('sums')
+			for (const sums of [store.queue<number>('sums'), db.queue<number>('sums')]) {
+				await sums.add(1, { id: 'sum-1' })
+				await sums.add(2, { id: 'no-result' })
+				await sums.runDue((n, run) => (n === 1 ? run.done(42) : undefined))
+				expect((await sums.get('sum-1'))?.result).toBe(42)
+				expect(await sums.get('no-result')).toBeUndefined()
+				expect(await sums.add(1, { id: 'sum-1' })).toBe(true) // it holds no id
+			}
+		})
+
+		// contract: JOB-30
+		test('a job that failed for good goes to the queue for it, and a queue of its own or another file is refused', async () => {
+			const failed = store.queue<Failed<{ id: number }>>('imports-failed')
+			const imports = store.queue<{ id: number }>('imports', { attempts: 1, failedTo: failed })
+			await imports.add({ id: 1 }, { id: 'import-1' })
+			const lasts: boolean[] = []
+			await imports.runDue((_, run) => {
+				lasts.push(run.lastAttempt)
+				throw new Error('no such file')
+			})
+			expect(lasts).toEqual([true])
+			const told: Failed<{ id: number }>[] = []
+			await failed.runDue(job => void told.push(job))
+			expect(told).toEqual([
+				{ id: 'import-1', queue: 'imports', value: { id: 1 }, error: 'no such file', attempts: 1 },
+			])
+			const db = await store.database('elsewhere')
+			expect(() => db.queue('imports', { failedTo: failed })).toThrow('a queue of its own file')
+			expect(() => store.queue('imports-failed', { failedTo: failed })).toThrow('not to itself')
+		})
+
+		// contract: JOB-30, JOB-33
+		test("a database's queue fails into another of its file, and an answer commits with its rows", async () => {
+			const db = await store.database('approvals', {
+				migrations: [{ name: '0001_approved.sql', sql: 'create table approved (id text)' }],
+			})
+			const failed = db.queue<Failed<number>>('refunds-failed')
+			const refunds = db.queue<number>('refunds', { attempts: 1, failedTo: failed, keepDone: '1h' })
+			await refunds.add(1, { id: '41' })
+			const refund = () =>
+				refunds.runDue(async (_, run) => {
+					const ok = await run.waitFor<boolean>('approval')
+					return ok ? run.done('paid') : run.fail('refused')
+				})
+			await refund()
+			await db.tx(async tx => {
+				await tx.exec`insert into approved values ('41')`
+				expect(await tx.with(refunds).answer('41', 'approval', false)).toBe(true)
+			})
+			await refund()
+			expect((await failed.list()).items.map(job => job.value.error)).toEqual(['refused'])
+		})
+
+		// contract: JOB-31, JOB-32
+		test('a check is asked before a job whose last run threw runs again, and what it cannot say a person settles', async () => {
+			const courses = store.queue<string>('courses', {
+				backoff: { initial: '1ms', max: '1ms' },
+				keepDone: '1h',
+			})
+			const remote: string[] = []
+			const create = (name: string) => {
+				remote.push(name)
+				throw new TypeError('fetch failed: socket closed')
+			}
+			await courses.add('physics', { id: 'physics' })
+			const asked: unknown[] = []
+			const check = (name: string) => {
+				asked.push(name)
+				return remote.includes(name) ? { done: remote.indexOf(name) } : ('not-done' as const)
+			}
+			await until(async () => {
+				await courses.runDue(create, { check })
+				return (await courses.get('physics'))?.state === 'done'
+			})
+			expect([remote, asked, (await courses.get('physics'))?.result]).toEqual([
+				['physics'],
+				['physics'],
+				0,
+			])
+
+			await courses.add('a message', { id: 'sent?' })
+			await courses.runDue(create, { check: 'unknown' })
+			expect((await courses.get('sent?'))?.state).toBe('unknown')
+			expect(await courses.add('a message', { id: 'sent?' })).toBe(false)
+			expect((await courses.counts()).unknown).toBe(1)
+			expect(await courses.settle('sent?', { done: 42 })).toBe(true)
+			expect(await courses.settle('sent?', 'not-done')).toBe(false)
+			const settled = await courses.get('sent?')
+			expect([settled?.state, settled?.result]).toEqual(['done', 42])
+			expect(remote).toEqual(['physics', 'a message'])
+		})
+
+		// contract: JOB-33
+		test('a run that waits for an answer ends, and its job starts again with it, its steps kept', async () => {
+			const refunds = store.queue<{ cents: number }>('refunds', { keepDone: '1h' })
+			await refunds.add({ cents: 100 }, { id: 'refund:41' })
+			let quoted = 0
+			const caughtByAll: unknown[] = []
+			const worker = refunds.work(async (_, run) => {
+				await run.step('quote', () => ++quoted)
+				try {
+					const told = await run.waitFor<{ approved: boolean }>('approval', { timeout: '7d' })
+					return run.done(told)
+				} catch (err) {
+					if (err instanceof WaitingError) throw err
+					caughtByAll.push(err)
+				}
+			})
+			await until(async () => (await refunds.get('refund:41'))?.state === 'blocked')
+			const blocked = await refunds.get('refund:41')
+			expect([blocked?.waitsFor, blocked?.attempt]).toEqual(['approval', 0])
+			expect((await refunds.list({ state: 'blocked' })).items.length).toBe(1)
+			expect(await refunds.answer('refund:41', 'approval', { approved: true })).toBe(true)
+			await until(async () => (await refunds.get('refund:41'))?.state === 'done')
+			await worker.stop()
+			expect((await refunds.get('refund:41'))?.result).toEqual({ approved: true })
+			expect([quoted, caughtByAll]).toEqual([1, []])
+			expect(await caught(refunds.answer('refund:41', 'approval', 1))).toBeInstanceOf(NotFoundError)
+		})
+
+		// contract: JOB-33
+		test('a wait that is over gives undefined, and a handler that swallows its end fails its attempt', async () => {
+			const waits = store.queue<string>('waits', { attempts: 1, keepDone: '1h' })
+			await waits.add('over', { id: 'over' })
+			await waits.add('swallowed', { id: 'swallowed' })
+			await waits.add('wrapped', { id: 'wrapped' })
+			const given: unknown[] = []
+			const handle = () =>
+				waits.runDue(async (how, run) => {
+					if (how === 'over') {
+						given.push(await run.waitFor('approval', { timeout: '1ms' }))
+						return
+					}
+					try {
+						await run.waitFor('approval')
+					} catch (cause) {
+						if (how === 'wrapped') throw new Error('the refund stopped', { cause })
+					}
+				})
+			await until(async () => {
+				await handle()
+				return given.length > 0
+			})
+			expect(given).toEqual([undefined])
+			const swallowed = await waits.get('swallowed')
+			expect(swallowed?.state).toBe('failed')
+			expect(swallowed?.error).toContain('let a WaitingError through')
+			expect((await waits.get('wrapped'))?.state).toBe('blocked')
+		})
+
+		// contract: JOB-34
+		test('a schedule keeps its runs and says when one last went well', async () => {
+			let fails = false
+			const sync = store.schedule(
+				'sync-runs',
+				{ every: '1h' },
+				(run): unknown => {
+					if (fails) throw new Error('the remote is down')
+					return run.done({ rows: 812 })
+				},
+				{ attempts: 1, runs: { keep: '90d' } },
+			)
+			await sync.runNow()
+			await until(async () => (await sync.get())?.lastSuccess !== undefined)
+			fails = true
+			await sync.runNow()
+			await until(async () => (await sync.get())?.error !== undefined)
+			const page = await sync.runs({ limit: 1 })
+			expect(page.items.map(run => [run.outcome, run.error])).toEqual([
+				['failed', 'the remote is down'],
+			])
+			const rest = await sync.runs({ after: page.next })
+			expect(rest.items.map(run => [run.outcome, run.result, run.id])).toEqual([
+				['done', { rows: 812 }, 'sync-runs'],
+			])
+			expect((await sync.get())?.lastSuccess).toEqual({
+				startedAt: rest.items[0]?.startedAt as Date,
+				endedAt: rest.items[0]?.endedAt as Date,
+			})
+			await sync.stop()
 		})
 
 		test('a watch follows its job through its progress to its end, and an id with no job yields nothing', async () => {
@@ -440,9 +655,9 @@ for (const way of ways) {
 			}
 			await chats.add(42, { id: 'chat:42:1', delay: '1h' })
 			const first = await chats.list({ prefix: 'chat:4:', limit: 2 })
-			expect(first.jobs.map(job => job.id)).toEqual(['chat:4:1', 'chat:4:2'])
+			expect(first.items.map(job => job.id)).toEqual(['chat:4:1', 'chat:4:2'])
 			const second = await chats.list({ prefix: 'chat:4:', limit: 2, after: first.next })
-			expect(second.jobs.map(job => job.id)).toEqual(['chat:4:3'])
+			expect(second.items.map(job => job.id)).toEqual(['chat:4:3'])
 			expect(second.next).toBeUndefined()
 			const all: (string | undefined)[] = []
 			for await (const job of chats.all({ prefix: 'chat:' })) {
@@ -489,7 +704,14 @@ for (const way of ways) {
 		// contract: JOB-16
 		test('counts say how many jobs are in each state', async () => {
 			const counted = store.queue<number>('counted')
-			expect(await counted.counts()).toEqual({ scheduled: 0, waiting: 0, running: 0, failed: 0 })
+			expect(await counted.counts()).toEqual({
+				scheduled: 0,
+				waiting: 0,
+				running: 0,
+				failed: 0,
+				blocked: 0,
+				unknown: 0,
+			})
 			await counted.add(1, { delay: '1h' })
 			await counted.add(2)
 			await counted.add(3)
@@ -497,8 +719,22 @@ for (const way of ways) {
 			await counted.runDue(async n => {
 				if (n === 2) seen = await counted.counts()
 			})
-			expect(seen).toEqual({ scheduled: 1, waiting: 1, running: 1, failed: 0 })
-			expect(await counted.counts()).toEqual({ scheduled: 1, waiting: 0, running: 0, failed: 0 })
+			expect(seen).toEqual({
+				scheduled: 1,
+				waiting: 1,
+				running: 1,
+				failed: 0,
+				blocked: 0,
+				unknown: 0,
+			})
+			expect(await counted.counts()).toEqual({
+				scheduled: 1,
+				waiting: 0,
+				running: 0,
+				failed: 0,
+				blocked: 0,
+				unknown: 0,
+			})
 		})
 
 		// contract: JOB-12
@@ -698,7 +934,7 @@ for (const { way, options } of clocked) {
 				return at
 			}
 			const told = async () => {
-				const { jobs } = await notices.list()
+				const { items: jobs } = await notices.list()
 				return jobs.map(({ value }) => ({
 					...value,
 					since: new Date(value.since),

@@ -17,7 +17,7 @@ use tinystore::Store;
 use tinystore::client::NewJob;
 use tinystore::mcp::jobs::{Listing, counted, listed};
 
-use crate::asked::{self, Asked, Done, Verb, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, Verb, wrong};
 use crate::window::{self};
 use crate::{help, reach};
 
@@ -111,16 +111,25 @@ fn counts(asked: Asked) -> Done {
         return Err(wrong("counts takes a queue: counts emails"));
     };
     asked::existing(&dir)?;
-    let store = Store::open_beside(&dir).map_err(failed)?;
-    let counts = counted(&store, queue, asked.value("--database")).map_err(failed)?;
-    let tinystore::jobs::Counts { scheduled, waiting, running, failed } = counts;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
+    let counts = counted(&store, queue, asked.value("--database")).map_err(Refused::from)?;
+    let tinystore::jobs::Counts { scheduled, waiting, running, failed, blocked, unknown } = counts;
     if asked.has("--json") {
         return outln!(
             "{}",
-            json!({ "scheduled": scheduled, "waiting": waiting, "running": running, "failed": failed })
+            json!({
+                "scheduled": scheduled, "waiting": waiting, "running": running, "failed": failed,
+                "blocked": blocked, "unknown": unknown,
+            })
         );
     }
-    outln!("queue {queue}: {scheduled} scheduled, {waiting} waiting, {running} running, {failed} failed")
+    // most queues have neither, and these two wait for a person
+    let aside: String = [(blocked, "blocked"), (unknown, "unknown")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, state)| format!(", {count} {state}"))
+        .collect();
+    outln!("queue {queue}: {scheduled} scheduled, {waiting} waiting, {running} running, {failed} failed{aside}")
 }
 
 fn list(asked: Asked) -> Done {
@@ -129,34 +138,35 @@ fn list(asked: Asked) -> Done {
         return Err(wrong("list takes a queue and an id's prefix at most: list emails welcome-"));
     };
     asked::existing(&dir)?;
-    let store = Store::open_beside(&dir).map_err(failed)?;
+    let store = Store::open_beside(&dir).map_err(Refused::from)?;
     let listing = Listing {
         queue,
         database: asked.value("--database"),
         prefix: prefix.map(String::as_str),
         state: asked.value("--state"),
     };
-    let page = listed(&store, &listing, asked.count("--limit", PAGE)?, asked.value("--after")).map_err(failed)?;
+    let page =
+        listed(&store, &listing, asked.count("--limit", PAGE)?, asked.value("--after")).map_err(Refused::from)?;
     if asked.has("--json") {
-        for job in &page.jobs {
+        for job in &page.items {
             outln!("{}", tinystore::mcp::jobs::json(job))?;
         }
         return page.next.map_or(Ok(()), |next| outln!("{}", json!({ "next": next })));
     }
-    if page.jobs.is_empty() {
+    if page.items.is_empty() {
         let state = listing.state.map_or_else(String::new, |state| format!("{state} "));
         return outln!("queue {queue} holds no {state}job");
     }
-    let width = page.jobs.iter().map(|job| job.id.as_deref().unwrap_or("-").len()).max().unwrap_or(1).min(40);
-    for job in &page.jobs {
+    let width = page.items.iter().map(|job| job.id.as_deref().unwrap_or("-").len()).max().unwrap_or(1).min(40);
+    for job in &page.items {
         let id = job.id.as_deref().unwrap_or("-");
-        let error = job.error.as_deref().map_or_else(String::new, |error| format!("  {error}"));
-        outln!(
-            "{id:width$}  {:9}  {}  attempt {}{error}",
-            job.state.as_str(),
-            window::clock(job.at, true),
-            job.attempt
-        )?;
+        let why = match (&job.waits_for, &job.result, &job.error) {
+            (Some(answer), _, _) => format!("  waits for {answer}"),
+            (_, Some(result), _) => format!("  {result}"),
+            (_, _, Some(error)) => format!("  {error}"),
+            _ => String::new(),
+        };
+        outln!("{id:width$}  {:9}  {}  attempt {}{why}", job.state.as_str(), window::clock(job.at, true), job.attempt)?;
     }
     if let Some(next) = page.next {
         asked::say("jobs list", format!("more jobs; --after {next} reads on"));

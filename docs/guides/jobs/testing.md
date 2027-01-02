@@ -62,35 +62,9 @@ reminders.run_due(remind)?; // 1: it ran
 
 ## A store for each test
 
-`openTemp` (`open_temp` in Python and Rust, `tinystoretest.Open` in Go)
-opens a store in a new, empty directory under the system's temporary one,
-named `tinystore-` and a random part. Its close removes the directory
-(contract STORE-12): `await using` in Bun and Node, `async with` in Python,
-`t.Cleanup` in Go, the drop in Rust. `store.dir` (`store.dir()` in Rust)
-gives the path for a test that looks at its files.
-
-- It opens embedded, with no process and no socket, the fastest way.
-  `{ private: true }` (`tinystore.Private()` in Go) tests a child instead.
-  Every other option of `open` passes through.
-- A file still held a second after the close fails the close, `in use` in
-  Bun, Node and Python, `io` in Rust, and the test in Go: the test leaked a
-  handle. In Rust, a drop says nothing; call `close()` for the error.
-- Rust needs the crate's `testing` feature, in `[dev-dependencies]`.
-
-## A test that starts your program
-
-A program that you start as a child process opens its own store, so
-`openTemp` can't remove it. Its sidecar stays for 30 seconds after the program
-ends, and on Windows it holds the store's files. Stop the sidecar, then remove
-the directory:
-
-```sh
-tinystore stop ./test-data && rm -r ./test-data
-```
-
-`stop` returns once the store is closed, so the directory can go at once
-(contract CLI-03). Run it after every program that uses the directory has
-ended, because a client that still works starts a new sidecar.
+`openTemp` opens a store in a directory of its own and removes it at the
+close. [Testing](../testing.md#a-store-for-each-test) has its rules, the calls
+that a piece of work made, and a test run in many orders.
 
 ## How it behaves
 
@@ -106,5 +80,6 @@ ended, because a client that still works starts a new sidecar.
 ## See also
 
 - [Jobs](README.md): the engine's overview.
+- [Testing](../testing.md): a store for each test, its calls and their order.
 - [Test on a clock you move](../../handbook/chat/keeping-it.md#test-on-a-clock-you-move)
   in the Handbook.

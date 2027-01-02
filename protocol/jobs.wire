@@ -53,6 +53,9 @@ message jobs.QueueOpen {
   11 groupRate: jobs.Rate?           # each group's starts, beside the queue's rate
   12 dedupeCalendar: jobs.Calendar?  # in the place of dedupe: until the local unit a job was done in ends
   13 quiet: jobs.Quiet?              # hours in which the queue's jobs do not run
+  14 failedTo: uint?                 # a queue's handle, one kept in the same file: a job that failed for good is added to it, in that commit
+  15 keepDone: duration?             # how long a done job with an id is kept to be read, its id free: when absent an hour with a result, not at all without; 0 not at all
+  16 keepRuns: duration?             # how long a run is kept, for jobs.runs: not at all when absent
 }
 
 # Opens a schedule: one repeating job the code owns, under its name, whose
@@ -65,6 +68,7 @@ message jobs.ScheduleOpen {
   5 attempts: uint?
   6 backoff: jobs.Backoff?
   7 timeout: duration?
+  8 keepRuns: duration?              # how long a run is kept, for jobs.runs: not at all when absent
 }
 
 # Opens an alert: a schedule whose runs say whether a condition holds, each
@@ -150,8 +154,8 @@ message jobs.Job {
   1 found: bool
   2 id: str?
   3 value: json?
-  4 state: str                       # scheduled, waiting, running, done, failed or cancelled
-  5 at: time?                        # when it runs next; for one done or failed, when its last run was for
+  4 state: str                       # scheduled, waiting, running, blocked, unknown, done, failed or cancelled
+  5 at: time?                        # when it runs next; for one done or failed, when its last run was for; for one blocked, when its wait is over
   6 attempt: uint
   7 ahead: uint                      # the jobs that run before a waiting one: exactly up to 10,000
   8 progress: json?
@@ -164,6 +168,10 @@ message jobs.Job {
   15 failure: Failure?               # a walk's: why the job's value no longer reads, the job left out
   16 expiresAt: time?                # when it leaves its queue unless written again: its ttl's end, or its expiresAt
   17 aheadAtLeast: bool              # ahead stopped counting at 10,000, more being there
+  18 result: json?                   # what a done job's last run answered
+  19 waitsFor: str?                  # the name of the answer a blocked job waits for
+  20 successStartedAt: time?         # the last run of a job that repeats that went well
+  21 successEndedAt: time?
 }
 
 # A page of a queue's jobs: those whose ids start with a prefix, in the byte
@@ -173,7 +181,7 @@ message jobs.Job {
 message jobs.List {
   1 handle: uint
   2 prefix: str?
-  3 state: str?                      # scheduled, waiting, running or failed
+  3 state: str?                      # scheduled, waiting, running, blocked, unknown, done or failed
   4 after: str?                      # the page before's next
   5 limit: uint?                     # 100 when absent, 1000 at most
   6 walk: bool                       # a job whose value no longer reads comes as its failure in its place, not the page's
@@ -191,6 +199,8 @@ message jobs.Counts {
   2 waiting: uint                    # due, and no handler runs it yet
   3 running: uint
   4 failed: uint                     # kept for the queue's keep
+  5 blocked: uint                    # waiting for an answer
+  6 unknown: uint                    # ended without an answer, and not settled yet
 }
 
 # Starts the queue's worker for the client: the server claims its jobs as they
@@ -203,6 +213,7 @@ message jobs.Work {
   1 handle: uint
   2 concurrency: uint?               # the handlers the client runs at once, 1024 at most: the queue's total, or one
   3 untilIdle: bool                  # runDue: the server ends the stream once no job is due and none is held
+  4 check: str?                      # a job whose last run ended without an answer: ask, its held job asks the client's check first; unknown, it is left unknown; run again when absent
 }
 
 # A job the server hands the client's worker. Its run's number names it to the
@@ -216,6 +227,9 @@ message jobs.Held {
   5 attempt: uint                    # the first being 1
   6 group: str?
   7 cancelled: bool
+  8 lastAttempt: bool                # a run that fails now fails its job for good
+  9 ask: bool                        # its last run ended without an answer: ask the check before the handler
+  10 spent: bool                     # with ask: no attempt is left, and the handler does not run
 }
 
 # The client's answer for a held job: how its run ended, or how far it got,
@@ -223,12 +237,16 @@ message jobs.Held {
 # cancel took settles nothing.
 message jobs.Answer {
   1 run: uint
-  2 how: str                         # done, retry, snooze, fail, back, progress or stop
+  2 how: str                         # done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop
   3 at: time?                        # when a retry or a snooze runs again; a retry without one waits its backoff
   4 error: str?                      # why a retry or a failure
   5 progress: json?                  # 4 KiB at most
   6 delay: duration?                 # from now on the server's clock; not beside at
   7 holds: bool?                     # with done, an alert's: whether its condition holds, which an alert's done says and no other's
+  8 result: json?                    # with done: what came of the job, 1 MiB at most
+  9 unanswered: bool                 # with retry: the run ended without an answer, as a throw does, and nobody knows what it did
+  10 name: str?                      # with wait: the answer the job waits for
+  11 timeout: duration?              # with wait: for how long from its first wait; without an end when absent
 }
 
 # A step of a held job's run: jobs.step asks for its kept answer, jobs.keep
@@ -242,6 +260,61 @@ message jobs.Step {
 message jobs.Kept {
   1 found: bool
   2 answer: json?
+}
+
+# Looks for the answer a held job's run waits for.
+message jobs.Await {
+  1 run: uint
+  2 name: str                        # 1 to 256 bytes
+}
+
+# What a run that comes to a wait finds: the answer; or the wait over, without
+# one; or neither, and the client ends the run with how wait.
+message jobs.Awaited {
+  1 found: bool
+  2 answer: json?
+  3 over: bool
+}
+
+# An answer given to the job under an id, which its run waits for by name.
+message jobs.AnswerTo {
+  1 handle: uint
+  2 id: str
+  3 name: str                        # 1 to 256 bytes
+  4 answer: json                     # 1 MiB at most
+}
+
+# What a person says of a job in the state unknown: done, with a result, or
+# not done, after which it runs again or, with no attempt left, fails.
+message jobs.Settle {
+  1 handle: uint
+  2 id: str
+  3 done: bool
+  4 result: json?                    # with done alone
+}
+
+# The runs of a queue or a schedule that keeps them, the last started first.
+message jobs.Runs {
+  1 handle: uint
+  2 id: str?                         # one job's
+  3 after: str?                      # the page before's next
+  4 limit: uint?                     # 100 when absent, 1000 at most
+}
+
+message jobs.PastRun {
+  1 id: str?
+  2 at: time                         # when it was due
+  3 attempt: uint
+  4 startedAt: time
+  5 endedAt: time?                   # absent while it runs
+  6 outcome: str                     # running, done, failed, retried, snoozed, blocked, unknown, died or cancelled
+  7 error: str?
+  8 result: json?
+}
+
+message jobs.RunsPage {
+  1 runs: [jobs.PastRun]
+  2 next: str?
 }
 
 # One write of a transaction: an add, a set or an update with its call, or a
@@ -294,3 +367,11 @@ write 0x0211 jobs.gather(jobs.Gather) -> jobs.Gathered
 # schedule's does.
 write 0x0212 jobs.alert.open(jobs.AlertOpen) -> Handle
 read  0x0213 jobs.alert.get(Handle)          -> jobs.Alert
+
+# A run that waits for an answer, and the answer given to its job: changed is
+# whether this answer is the one the job gets. A job that is gone is not_found.
+read  0x0220 jobs.await(jobs.Await)     -> jobs.Awaited
+write 0x0221 jobs.answer(jobs.AnswerTo) -> jobs.Changed
+# Settles a job in the state unknown: changed is whether it was.
+write 0x0222 jobs.settle(jobs.Settle)   -> jobs.Changed
+read  0x0223 jobs.runs(jobs.Runs)       -> jobs.RunsPage

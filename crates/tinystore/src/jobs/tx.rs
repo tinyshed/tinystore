@@ -8,8 +8,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::call::{Asked, JobCall};
+use super::doubt::Found;
 use super::gather::{Gather, Gathered};
-use super::queue::Queue;
+use super::queue::{Queue, answer_json};
 use super::read::{self, Job, JobRef};
 use crate::transaction::sealed::Sealed;
 use crate::{Result, Transaction, TxHandle};
@@ -72,6 +73,21 @@ where
             Some(which) => self.queue.cancel_in(&which, Some(self.tx)),
             None => Ok(false),
         }
+    }
+
+    /// Gives the job under `id` the answer `name`, as [`Queue::answer`] does,
+    /// with the transaction: the row that says who approved, and the answer
+    /// the job waits for, commit together.
+    pub fn answer(&self, id: impl AsRef<str>, name: &str, answer: &impl Serialize) -> Result<bool> {
+        let encoded = answer_json(answer).map_err(|error| self.queue.fail(Some(id.as_ref()), error))?;
+        self.queue.answer_in((id.as_ref(), name), encoded, Some(self.tx))
+    }
+
+    /// Settles the unknown job under `id`, as [`Queue::settle`] does, with the
+    /// transaction.
+    pub fn settle(&self, id: impl AsRef<str>, found: Found) -> Result<bool> {
+        let told = found.told().map_err(|error| self.queue.fail(Some(id.as_ref()), error))?;
+        self.queue.settle_in(id.as_ref(), told, Some(self.tx))
     }
 
     /// The job under `id` as the transaction sees it, its own writes among it.

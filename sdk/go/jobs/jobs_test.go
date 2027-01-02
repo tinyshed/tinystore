@@ -490,7 +490,7 @@ func (a *clockedAlert) told(want ...jobs.Notice) {
 	a.t.Helper()
 	page := ways.Must(a.notices.List(context.Background()))
 	var got []jobs.Notice
-	for _, job := range page.Jobs {
+	for _, job := range page.Items {
 		got = append(got, job.Value)
 	}
 	same := func(a, b jobs.Notice) bool {
@@ -564,11 +564,11 @@ func TestAPageReadsTheIDsUnderAPrefix(t *testing.T) {
 		}
 		ways.Must(chats.Add(ctx, 42, jobs.ID("chat:42:1"), jobs.Delay(time.Hour)))
 		first := ways.Must(chats.List(ctx, jobs.Prefix("chat:4:"), jobs.Limit(2)))
-		if len(first.Jobs) != 2 || first.Jobs[0].ID != "chat:4:1" {
+		if len(first.Items) != 2 || first.Items[0].ID != "chat:4:1" {
 			t.Fatalf("first %+v", first)
 		}
 		second := ways.Must(chats.List(ctx, jobs.Prefix("chat:4:"), jobs.Limit(2), jobs.After(first.Next)))
-		if len(second.Jobs) != 1 || second.Jobs[0].ID != "chat:4:3" || second.Next != "" {
+		if len(second.Items) != 1 || second.Items[0].ID != "chat:4:3" || second.Next != "" {
 			t.Fatalf("second %+v", second)
 		}
 		var ids []string
@@ -946,11 +946,19 @@ func TestATransactionOfTheStoreMakesItsJobsTogetherOrNone(t *testing.T) {
 		fanout := ways.Must(jobs.OpenQueue[map[string]string](store, "fanout"))
 		ways.Must(0, store.Tx(ctx, func(tx *tinystore.Tx) error {
 			for _, member := range []string{"ann", "bob"} {
-				if _, err := fanout.In(tx).Add(ctx, map[string]string{"member": member}, jobs.ID(member)); err != nil {
-					return err
+				added, err := fanout.In(tx).Add(ctx, map[string]string{"member": member}, jobs.ID(member))
+				if err != nil || added {
+					return fmt.Errorf("an add nobody made yet says %v: %v", added, err)
 				}
 			}
-			_, err := fanout.In(tx).Cancel(ctx, "bob")
+			changed, err := fanout.In(tx).Upsert(ctx, "eva", map[string]string{"member": "eva"})
+			if err != nil || changed {
+				return fmt.Errorf("an upsert nobody made yet says %v: %v", changed, err)
+			}
+			cancelled, err := fanout.In(tx).Cancel(ctx, "bob")
+			if err == nil && cancelled {
+				return errors.New("a cancel nobody made yet says it took the job")
+			}
 			return err
 		}))
 		if ann, _ := ways.Must2(fanout.Get(ctx, "ann")); ann.Value["member"] != "ann" {

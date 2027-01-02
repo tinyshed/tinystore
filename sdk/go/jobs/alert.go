@@ -13,10 +13,7 @@ import (
 // checks it. Once every check has found it for as long as For says, one
 // Notice goes to the queue Notify names, and one more once a check no longer
 // finds it. What the checks found is kept through a restart.
-type Alert struct {
-	// checks are a schedule's runs: only what they answer, and what Get reads, is an alert's own
-	checks Schedule
-}
+type Alert struct{ repeat }
 
 // Notice is what an alert's job says: that its condition has held long
 // enough, or that it no longer holds.
@@ -75,25 +72,25 @@ func OpenAlert(home tinystore.Home, name string, opts ...AlertOption) (*Alert, e
 	for _, opt := range opts {
 		opt.alert(&o)
 	}
-	schedule, repeat, err := openRepeat(home, "alert", name, o)
+	kept, repeats, err := openRepeat(home, "alert", name, o)
 	if err != nil {
 		return nil, err
 	}
-	describe := schedule.describe
+	describe := kept.describe
 	if o.notify == nil {
 		return nil, core.Errorf(core.Invalid, "%s: an alert needs jobs.Notify, the queue it tells", describe)
 	}
-	if o.notify.store.Link != schedule.store.Link {
+	if o.notify.store.Link != kept.store.Link {
 		return nil, core.Errorf(core.Invalid, "%s: it tells a queue of its own store, not another's", describe)
 	}
-	message := wire.JobsAlertOpen{Name: name, Every: repeat.Every, Cron: repeat.Cron, TimeZone: repeat.TimeZone,
-		Attempts: repeat.Attempts, Backoff: repeat.Backoff, Timeout: repeat.Timeout}
+	message := wire.JobsAlertOpen{Name: name, Every: repeats.Every, Cron: repeats.Cron, TimeZone: repeats.TimeZone,
+		Attempts: repeats.Attempts, Backoff: repeats.Backoff, Timeout: repeats.Timeout}
 	if message.For, err = core.MillisOf(o.lasting, describe+": for"); err != nil {
 		return nil, err
 	}
 	told := o.notify.opener
 	// the open names the queue by its handle, which is a connection's own
-	schedule.opener = &core.Opener{Method: wire.MethodJobsAlertOpen, Make: func(ctx context.Context, c *core.Connection) ([]byte, error) {
+	kept.opener = &core.Opener{Method: wire.MethodJobsAlertOpen, Make: func(ctx context.Context, c *core.Connection) ([]byte, error) {
 		handle, err := core.HandleOn(ctx, c, told)
 		if err != nil {
 			return nil, err
@@ -102,7 +99,7 @@ func OpenAlert(home tinystore.Home, name string, opts ...AlertOption) (*Alert, e
 		here.Notify = handle
 		return wire.Encode(&here), nil
 	}}
-	return &Alert{checks: schedule}, nil
+	return &Alert{kept}, nil
 }
 
 // Work runs check at each of the alert's times until ctx ends or the store
@@ -110,12 +107,12 @@ func OpenAlert(home tinystore.Home, name string, opts ...AlertOption) (*Alert, e
 // that returns an error runs again after its backoff, and leaves the alert as
 // it was.
 func (a *Alert) Work(ctx context.Context, check func(ctx context.Context, run *Run) (bool, error)) error {
-	return a.checks.Work(ctx, answering(check))
+	return a.work(ctx, answering(check))
 }
 
 // RunDue checks the condition when a check is due, as a queue's RunDue runs what is due.
 func (a *Alert) RunDue(ctx context.Context, check func(ctx context.Context, run *Run) (bool, error)) error {
-	return a.checks.RunDue(ctx, answering(check))
+	return a.runDue(ctx, answering(check))
 }
 
 // answering is a check as a schedule's handler: what it found ends its run.
@@ -131,7 +128,7 @@ func answering(check func(ctx context.Context, run *Run) (bool, error)) func(ctx
 
 // Get is where the alert stands; tinystore.ErrNotFound once a cancel took it.
 func (a *Alert) Get(ctx context.Context) (AlertStatus, error) {
-	answer, err := a.checks.call(ctx, wire.MethodJobsAlertGet, func(handle uint64) []byte {
+	answer, err := a.call(ctx, wire.MethodJobsAlertGet, func(handle uint64) []byte {
 		return wire.Encode(&wire.Handle{Handle: handle})
 	}, core.Reading)
 	if err != nil {
@@ -142,16 +139,8 @@ func (a *Alert) Get(ctx context.Context) (AlertStatus, error) {
 		return AlertStatus{}, err
 	}
 	if !found.Found {
-		return AlertStatus{}, core.Errorf(core.NotFound, "%s: a cancel took it, until the program opens it again", a.checks.describe)
+		return AlertStatus{}, core.Errorf(core.NotFound, "%s: a cancel took it, until the program opens it again", a.describe)
 	}
 	return AlertStatus{State: AlertState(found.State), Since: core.MomentOf(found.Since),
 		CheckedAt: core.MomentOf(found.CheckedAt), Next: core.MomentOf(found.Next), Error: text(found.Error)}, nil
 }
-
-// Cancel forgets the alert and where it stood, until the program opens it
-// again: one that fires says nothing more. It says whether there was one.
-func (a *Alert) Cancel(ctx context.Context) (bool, error) { return a.checks.Cancel(ctx) }
-
-// RunNow checks once as soon as a worker is free, its later times as they
-// were, as a schedule's RunNow does.
-func (a *Alert) RunNow(ctx context.Context) error { return a.checks.RunNow(ctx) }

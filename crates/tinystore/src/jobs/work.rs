@@ -18,7 +18,9 @@ use serde::de::DeserializeOwned;
 
 use super::alarm::{LONGEST_SLEEP, Read, Wake};
 use super::claim::{self, CLAIM_BATCH, Claimed, Claiming, How, Lease, Settled};
+use super::doubt::{self, Doubt, Found};
 use super::engine::Jobs;
+use super::failures::Added;
 use super::run::{Outcome, Run};
 use super::state::QueueState;
 use super::values;
@@ -187,6 +189,8 @@ struct Loop {
     pending: Vec<(Arc<Lease>, How)>,
     /// Jobs handed to the handlers and not yet finished.
     in_hand: usize,
+    /// What it does with a job whose last run ended without an answer.
+    doubt: Doubt,
     /// Whether it returns once nothing is due and nothing is held: `run_due`.
     until_idle: bool,
     /// Jobs its handlers finished, for `run_due`'s answer.
@@ -201,13 +205,36 @@ struct ClaimResult {
     abandoned: Vec<i64>,
     /// Of the abandoned, those failed for good.
     failed: usize,
+    /// The queue they were added to.
+    told: Option<Added>,
     full: bool,
     next: Option<i64>,
 }
 
+/// The handlers a loop hands its jobs to: how many run at once, and what it
+/// does with a job whose last run ended without an answer.
+#[derive(Clone, Copy)]
+struct Handlers {
+    local: usize,
+    doubt: Doubt,
+}
+
 impl Loop {
-    fn new(jobs: Arc<Jobs>, queue: Arc<QueueState>, local: usize, inbox: Arc<Inbox>, hand: Arc<dyn Hand>) -> Loop {
-        let hold = if queue.policy.bounded() { local } else { local * 2 };
+    /// A worker with a check holds no job ahead of a free handler: a lease
+    /// that ends with its process then means a run that may have begun, and
+    /// not a job nobody started.
+    fn new(
+        jobs: Arc<Jobs>,
+        queue: Arc<QueueState>,
+        Handlers { local, doubt }: Handlers,
+        inbox: Arc<Inbox>,
+        hand: Arc<dyn Hand>,
+    ) -> Loop {
+        if queue.rests {
+            let queue = queue.describe();
+            tracing::warn!(target: "tinystore", "{queue}: a fork's worker takes no job, unless the fork runs them");
+        }
+        let hold = if queue.policy.bounded() || doubt != Doubt::RunAgain { local } else { local * 2 };
         Loop {
             jobs,
             queue,
@@ -217,6 +244,7 @@ impl Loop {
             holding: HashMap::new(),
             pending: Vec::new(),
             in_hand: 0,
+            doubt,
             until_idle: false,
             finished: 0,
         }
@@ -370,7 +398,7 @@ impl Loop {
         }
         let pending = self.pending.clone();
         let seen = pending.iter().any(|(_, how)| !matches!(how, How::Extend { .. }));
-        let queue = Arc::clone(&self.queue);
+        let (queue, doubt) = (Arc::clone(&self.queue), self.doubt);
         let until = now + millis(LEASE);
         let (settled, result) = self.jobs.file().write(0, move |tx| {
             let mut settled = Vec::with_capacity(pending.len());
@@ -380,11 +408,11 @@ impl Loop {
             if want == 0 {
                 return Ok((settled, ClaimResult::default()));
             }
-            let claiming = Claiming { queue: &queue, now, until, limit: want };
-            let Claimed { leases, abandoned, failed, more } = claim::claim(tx, claiming)?;
+            let claiming = Claiming { queue: &queue, now, until, limit: want, doubt };
+            let Claimed { leases, abandoned, failed, told, more } = claim::claim(tx, claiming)?;
             let full = leases.len() + abandoned.len() == want || more;
             let next = if full { None } else { claim::next_claim(tx, &claiming)? };
-            Ok((settled, ClaimResult { leases, abandoned, failed, full, next }))
+            Ok((settled, ClaimResult { leases, abandoned, failed, told, full, next }))
         })?;
         self.settled(settled, now);
         self.jobs.measure_claims(&self.queue.name, &result.leases, now);
@@ -393,6 +421,9 @@ impl Loop {
         }
         for _ in 0..result.failed {
             self.queue.failures.observe(&self.queue.name, "its attempts ended without a settlement");
+        }
+        if let Some((told, due)) = &result.told {
+            told.wake(*due);
         }
         Ok(result)
     }
@@ -484,31 +515,121 @@ fn span(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
+/// What a check says of a job's last run, or the text of its error.
+type Checks<V> = dyn Fn(V, &Run) -> std::result::Result<Found, String> + Send + Sync;
+
+/// What a worker does with a job whose last run ended without an answer: runs
+/// it again, leaves it unknown, or asks the program's check.
+pub(crate) enum Check<V> {
+    None,
+    Unknown,
+    Ask(Box<Checks<V>>),
+}
+
+impl<V> Check<V> {
+    pub(crate) fn doubt(&self) -> Doubt {
+        match self {
+            Check::None => Doubt::RunAgain,
+            Check::Unknown => Doubt::Unknown,
+            Check::Ask(_) => Doubt::Ask,
+        }
+    }
+}
+
+/// A worker's handler, and the check it asks first.
+pub(crate) struct Work<'a, V, F> {
+    pub(crate) handler: &'a F,
+    pub(crate) check: &'a Check<V>,
+}
+
 /// Runs a handler on each job the feed hands over, until it closes.
-fn serve<V, F, R, E>(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, feed: &Feed, inbox: &Inbox, handler: &F)
+fn serve<V, F, R, E>(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, (feed, inbox): (&Feed, &Inbox), work: &Work<'_, V, F>)
 where
-    V: DeserializeOwned,
+    V: DeserializeOwned + 'static,
     F: Fn(V, &Run) -> std::result::Result<R, E>,
     R: Into<Outcome>,
     E: fmt::Display,
 {
     while let Some(lease) = feed.take() {
-        let how = run_one(jobs, queue, &lease, handler);
+        let how = run_one(jobs, queue, &lease, work);
         inbox.finish(lease, how);
     }
 }
 
-/// Reads a job's value, runs the handler on it and says how to settle it;
-/// none when a cancel took the job, which then settles nothing.
-fn run_one<V, F, R, E>(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, lease: &Arc<Lease>, handler: &F) -> Option<How>
+/// Asks a job's check about its last run, and says how to settle the job by
+/// it; none when the job is to run.
+fn ask<V: DeserializeOwned + 'static>(
+    jobs: &Arc<Jobs>,
+    queue: &Arc<QueueState>,
+    lease: &Arc<Lease>,
+    check: &Checks<V>,
+) -> Option<How> {
+    let value = match value_or_how::<V>(jobs, lease) {
+        Ok(value) => value,
+        Err(how) => return Some(how),
+    };
+    let run = Run::new(Arc::clone(lease), Arc::clone(queue), Arc::clone(jobs));
+    let found = catch_unwind(AssertUnwindSafe(|| check(value, &run)));
+    let outcome = checked(jobs, queue, lease, found)?;
+    Some(outcome.settles(lease, jobs.now()))
+}
+
+/// The answer a check gave for a job's last run, a panic's among them; none
+/// when it was not done and the job is to run now.
+pub(crate) fn checked(
+    jobs: &Jobs,
+    queue: &QueueState,
+    lease: &Lease,
+    found: std::thread::Result<std::result::Result<Found, String>>,
+) -> Option<Outcome> {
+    // a wait ends a run, and a check is none
+    lease.take_waiting();
+    match found {
+        Ok(Ok(Found::Done(result))) => Some(match values::encode(&result) {
+            Ok(result) => Outcome::done_before(result),
+            Err(error) => Outcome::unknown(Some(format!("the check's result: {error}"))),
+        }),
+        Ok(Ok(Found::NotDone)) if lease.spent() => Some(Outcome::not_done()),
+        Ok(Ok(Found::NotDone)) => {
+            doubt::begins(jobs, lease, queue.id);
+            None
+        }
+        Ok(Ok(Found::Unknown)) => Some(Outcome::unknown(None)),
+        Ok(Err(cause)) => Some(Outcome::unknown(Some(format!("the check failed: {cause}")))),
+        Err(panic) => {
+            let message = crate::text::panic_message(&*panic);
+            queue.panics.observe(&queue.name, message);
+            Some(Outcome::unknown(Some(format!("the check panicked: {message}"))))
+        }
+    }
+}
+
+/// Asks the check of a job whose last run ended without an answer, then
+/// reads its value, runs the handler on it and says how to settle it; none
+/// when a cancel took the job, which then settles nothing.
+fn run_one<V, F, R, E>(
+    jobs: &Arc<Jobs>,
+    queue: &Arc<QueueState>,
+    lease: &Arc<Lease>,
+    work: &Work<'_, V, F>,
+) -> Option<How>
 where
-    V: DeserializeOwned,
+    V: DeserializeOwned + 'static,
     F: Fn(V, &Run) -> std::result::Result<R, E>,
     R: Into<Outcome>,
     E: fmt::Display,
 {
     if lease.cancelled() {
         return None;
+    }
+    if let (true, Check::Ask(check)) = (lease.asks(), work.check) {
+        if !lease.begin(jobs.now()) {
+            return None;
+        }
+        queue.watchers.changed();
+        if let Some(how) = ask(jobs, queue, lease, check) {
+            return (!lease.cancelled()).then_some(how);
+        }
     }
     let value = match value_or_how::<V>(jobs, lease) {
         Ok(value) => value,
@@ -519,12 +640,13 @@ where
     }
     queue.watchers.changed();
     let run = Run::new(Arc::clone(lease), Arc::clone(queue), Arc::clone(jobs));
-    let ran = catch_unwind(AssertUnwindSafe(|| handler(value, &run)));
+    let ran = catch_unwind(AssertUnwindSafe(|| (work.handler)(value, &run)));
     answered(jobs, queue, lease, ran.map(|ran| ran.map(Into::into).map_err(|error| error.to_string())))
 }
 
 /// How a handler's answer settles its job, a panic's among them: none when a
-/// cancel took the job, whose handler's answer settles nothing.
+/// cancel took the job, whose handler's answer settles nothing. An error that
+/// ends a run which came to a wait is the wait's.
 pub(crate) fn answered(
     jobs: &Jobs,
     queue: &QueueState,
@@ -535,12 +657,12 @@ pub(crate) fn answered(
         return None;
     }
     Some(match ran {
-        Ok(Ok(outcome)) => outcome.how(jobs.now()),
-        Ok(Err(cause)) => How::Retry { at: None, cause },
+        Ok(Ok(outcome)) => outcome.settles(lease, jobs.now()),
+        Ok(Err(cause)) => lease.take_waiting().map_or_else(|| How::unanswered(cause), How::Wait),
         Err(panic) => {
             let message = crate::text::panic_message(&*panic);
             queue.panics.observe(&queue.name, message);
-            How::Retry { at: None, cause: format!("the handler panicked: {message}") }
+            How::unanswered(format!("the handler panicked: {message}"))
         }
     })
 }
@@ -551,7 +673,7 @@ pub(crate) fn answered(
 pub(crate) fn value_or_how<V: DeserializeOwned>(jobs: &Jobs, lease: &Lease) -> std::result::Result<V, How> {
     read_value::<V>(jobs, lease).map_err(|error| match error.kind() {
         ErrorKind::Invalid => How::Fail { cause: error.to_string() },
-        _ => How::Retry { at: None, cause: error.to_string() },
+        _ => How::unstarted(error.to_string()),
     })
 }
 
@@ -663,7 +785,12 @@ impl fmt::Debug for Worker {
 }
 
 /// Starts a worker of `local` handlers on threads of the store's.
-pub(crate) fn start<V, F, R, E>(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, local: usize, handler: F) -> Result<Worker>
+pub(crate) fn start<V, F, R, E>(
+    jobs: &Arc<Jobs>,
+    queue: &Arc<QueueState>,
+    local: usize,
+    (handler, check): (F, Check<V>),
+) -> Result<Worker>
 where
     V: DeserializeOwned + 'static,
     F: Fn(V, &Run) -> std::result::Result<R, E> + Send + Sync + 'static,
@@ -675,7 +802,8 @@ where
     }
     let (inbox, feed) = (Arc::new(Inbox::default()), Arc::new(Feed::default()));
     queue.alarm.subscribe(Arc::downgrade(&inbox) as Weak<dyn Wake>);
-    let handler = Arc::new(handler);
+    let doubt = check.doubt();
+    let handler = Arc::new((handler, check));
     let alive = Arc::new((Mutex::new(0usize), Condvar::new()));
     let mut handlers = Vec::with_capacity(local);
     // the store's close waits for these threads, so a close from one of them would wait for itself
@@ -692,7 +820,8 @@ where
         );
         let name = format!("tinystore-jobs-{}-{at}", queue.name);
         let spawned = thread::Builder::new().name(name).spawn(move || {
-            handling.run(|| serve(&jobs, &queue_of, &fed, &inbox, &*handler));
+            let (handler, check) = &*handler;
+            handling.run(|| serve(&jobs, &queue_of, (&fed, &inbox), &Work { handler, check }));
             let (alive, ended) = &*count;
             *alive.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
             ended.notify_all();
@@ -707,7 +836,7 @@ where
         }
     }
     let hand: Arc<dyn Hand> = feed;
-    let looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), local, inbox, hand);
+    let looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), Handlers { local, doubt }, inbox, hand);
     let running = run_loop(looped, (handlers, alive), None)?;
     Ok(Worker { running })
 }
@@ -775,6 +904,8 @@ pub(crate) struct RemoteWork {
     pub(crate) local: usize,
     /// Whether the loop ends once nothing is due and nothing is held: `runDue`.
     pub(crate) until_idle: bool,
+    /// What it does with a job whose last run ended without an answer.
+    pub(crate) doubt: Doubt,
     pub(crate) answers: Answers,
     pub(crate) hand: Arc<dyn Hand>,
     pub(crate) ended: Ended,
@@ -789,10 +920,10 @@ pub(crate) fn start_remote(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, work: Remo
     if jobs.closed() {
         return Err(Error::closed(queue.describe()));
     }
-    let RemoteWork { local, until_idle, answers, hand, ended } = work;
+    let RemoteWork { local, until_idle, doubt, answers, hand, ended } = work;
     let inbox = Arc::clone(&answers.0);
     queue.alarm.subscribe(Arc::downgrade(&inbox) as Weak<dyn Wake>);
-    let mut looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), local, inbox, hand);
+    let mut looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), Handlers { local, doubt }, inbox, hand);
     looped.until_idle = until_idle;
     let running = run_loop(looped, (Vec::new(), Alive::default()), Some(ended))?;
     Ok(Remote { running })
@@ -847,9 +978,14 @@ fn run_loop(
 
 /// Runs what is due when it starts and what falls due meanwhile on `local`
 /// handlers of this call's own, then returns how many jobs ran.
-pub(crate) fn run_due<V, F, R, E>(jobs: &Arc<Jobs>, queue: &Arc<QueueState>, local: usize, handler: &F) -> Result<usize>
+pub(crate) fn run_due<V, F, R, E>(
+    jobs: &Arc<Jobs>,
+    queue: &Arc<QueueState>,
+    local: usize,
+    work: &Work<'_, V, F>,
+) -> Result<usize>
 where
-    V: DeserializeOwned,
+    V: DeserializeOwned + 'static,
     F: Fn(V, &Run) -> std::result::Result<R, E> + Sync,
     R: Into<Outcome>,
     E: fmt::Display,
@@ -858,10 +994,11 @@ where
     queue.alarm.subscribe(Arc::downgrade(&inbox) as Weak<dyn Wake>);
     thread::scope(|scope| {
         for _ in 0..local {
-            scope.spawn(|| serve(jobs, queue, &feed, &inbox, handler));
+            scope.spawn(|| serve(jobs, queue, (&feed, &inbox), work));
         }
         let hand: Arc<dyn Hand> = Arc::clone(&feed) as Arc<dyn Hand>;
-        let mut looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), local, Arc::clone(&inbox), hand);
+        let handlers = Handlers { local, doubt: work.check.doubt() };
+        let mut looped = Loop::new(Arc::clone(jobs), Arc::clone(queue), handlers, Arc::clone(&inbox), hand);
         looped.until_idle = true;
         let ran = looped.run();
         feed.close();

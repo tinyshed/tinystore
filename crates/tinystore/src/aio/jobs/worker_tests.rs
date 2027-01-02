@@ -403,3 +403,55 @@ async fn a_schedule_runs_reads_and_cancels_as_the_blocking_one_does() {
     f.store.close().await.unwrap();
     worker.await.unwrap().unwrap();
 }
+
+// contract: JOB-31, JOB-33
+#[tokio::test]
+async fn an_awaited_worker_asks_its_check_and_waits_for_an_answer_as_the_blocking_one_does() {
+    let f = fixture();
+    let refunds = f.store.queue::<Draft>("refunds").keep_done(HOUR).open().unwrap();
+    for (id, chat) in [("lost", 1), ("asks", 2)] {
+        refunds.id(id).add(&draft(chat)).await.unwrap();
+    }
+    let work = || {
+        refunds.check(|_: Draft, _run: Run| async { Found::done("found") }).run_due(
+            |draft: Draft, run: Run| async move {
+                if draft.chat == 1 {
+                    return Err(crate::Error::internal("socket closed"));
+                }
+                let told: Option<bool> = run.wait_for("approval", HOUR).await?;
+                run.done_with(&told)
+            },
+        )
+    };
+    work().await.unwrap();
+    let state = async |id: &str| refunds.get(id).await.unwrap().unwrap();
+    assert_eq!((state("lost").await.state, state("asks").await.state), (State::Scheduled, State::Blocked));
+    assert!(refunds.answer("asks", "approval", &true).await.unwrap());
+    f.advance(MINUTE);
+    work().await.unwrap();
+    assert_eq!(state("lost").await.result, Some("found".into()));
+    assert_eq!(state("asks").await.result, Some(true.into()));
+    f.store.close().await.unwrap();
+}
+
+// contract: JOB-32
+#[tokio::test]
+async fn an_awaited_check_that_panics_leaves_its_job_unknown_until_it_is_settled() {
+    let f = fixture();
+    let sends = f.store.queue::<Draft>("sends").keep_done(HOUR).open().unwrap();
+    sends.id("a").add(&draft(1)).await.unwrap();
+    for _ in 0..2 {
+        sends
+            .check(|_: Draft, _run: Run| async { panic!("the check's bug") as std::result::Result<Found, String> })
+            .run_due(|_: Draft, _run: Run| async { Err::<(), _>("lost") })
+            .await
+            .unwrap();
+        f.advance(MINUTE);
+    }
+    let job = sends.get("a").await.unwrap().unwrap();
+    assert_eq!(job.state, State::Unknown);
+    assert!(job.error.unwrap().contains("the check panicked: the check's bug"));
+    assert!(sends.settle("a", Found::NotDone).await.unwrap());
+    assert!(!sends.settle("a", Found::NotDone).await.unwrap());
+    f.store.close().await.unwrap();
+}

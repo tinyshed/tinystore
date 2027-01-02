@@ -57,6 +57,7 @@ hold its id: the next `add` starts a new job in its place.
 | running                       | nothing: `false` | one run more after this one, with this value | nothing: `false`   | tells its handler to stop: `true` |
 | failed, kept for `keep`       | adds it: `true`  | starts it again, its attempts from one       | nothing: `false`   | removes it: `true`                |
 | done, while `dedupe` keeps it | nothing: `false` | adds it again                                | nothing: `false`   | `false`                           |
+| `blocked` or `unknown`        | nothing: `false` | makes it new                                 | changes it         | removes it                        |
 
 `add`, `update` and `cancel` answer rather than throw: a message being sent
 says it is too late to edit, and the program shows that.
@@ -270,7 +271,7 @@ reports.id(&format!("report:{id}")).keep(Duration::from_hours(24 * 30)).add(&rep
 ## Pages of jobs
 
 ```ts
-const page = await later.list({ prefix: `chat:${chatId}:`, limit: 100 }) // { jobs, next }
+const page = await later.list({ prefix: `chat:${chatId}:`, limit: 100 }) // { items, next }
 const failed = await emails.list({ state: 'failed' }) // the latest failures first
 ```
 
@@ -280,7 +281,7 @@ failed = await emails.list(state="failed")
 ```
 
 ```go
-page, err := later.List(ctx, jobs.Prefix(fmt.Sprintf("chat:%d:", chatID)), jobs.Limit(100)) // jobs.Page[Draft]{Jobs, Next}
+page, err := later.List(ctx, jobs.Prefix(fmt.Sprintf("chat:%d:", chatID)), jobs.Limit(100)) // tinystore.Page[jobs.Job[Draft]]{Items, Next}
 failed, err := emails.List(ctx, jobs.Failed)
 ```
 
@@ -290,7 +291,8 @@ separator.
 With no prefix a page lists every job the queue holds: those with ids in the
 order of their ids, then those without in the order they run, then those
 without that failed, the last failed first. A state narrows any of them, and
-`failed` with no prefix lists every failed job, the last failed first. A page
+`failed` with no prefix lists every failed job, the last failed first. Done
+jobs that the queue keeps are listed only by the state `done`. A page
 of one state reads on past the jobs in others, so it holds its `limit` unless
 it is the last, which has no `next` (contract JOB-14).
 
@@ -398,25 +400,27 @@ for job in emails.all(Filter::default().state(State::Scheduled)) {
 ## How many jobs are in each state
 
 ```ts
-const counts = await emails.counts() // { scheduled: 120, waiting: 8, running: 2, failed: 3 }
+const counts = await emails.counts() // { scheduled: 120, waiting: 8, running: 2, failed: 3, blocked: 0, unknown: 1 }
 ```
 
 ```python
-counts = await emails.counts()  # JobCounts(scheduled=120, waiting=8, running=2, failed=3)
+counts = await emails.counts()  # JobCounts(scheduled=120, waiting=8, running=2, failed=3, blocked=0, unknown=1)
 ```
 
 ```go
-counts, err := emails.Counts(ctx) // jobs.Counts{Scheduled: 120, Waiting: 8, Running: 2, Failed: 3}
+counts, err := emails.Counts(ctx) // jobs.Counts{Scheduled: 120, Waiting: 8, Running: 2, Failed: 3, Blocked: 0, Unknown: 1}
 ```
 
 ```rust
-let counts = emails.counts()?; // Counts { scheduled: 120, waiting: 8, running: 2, failed: 3 }
+let counts = emails.counts()?; // Counts { scheduled: 120, waiting: 8, running: 2, failed: 3, blocked: 0, unknown: 1 }
 ```
 
 Every state is read from one snapshot (contract JOB-16). `scheduled` is due
 later, `waiting` is due and no handler has it yet, `running` is in a
-handler's hands, and `failed` waits for the queue's `keep`. A done job has
-left the queue and is not counted. A count reads no value: it walks the rows
+handler's hands, and `failed` waits for the queue's `keep`. `blocked` jobs
+wait for an [answer](answers.md), and `unknown` ones wait to be
+[settled](outcomes.md#settle-a-job-that-is-unknown). A done job has left the
+queue and is not counted. A count reads no value: it walks the rows
 due later and the failed ones, and takes the rest from a total the queue
 keeps, so a million due jobs cost nothing more. From a shell,
 `tinystore jobs ./data counts emails` prints the same.

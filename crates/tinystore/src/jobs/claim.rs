@@ -4,18 +4,23 @@
 //! ended and whose job another claim has taken since changes nothing.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::alert::{self, Checked};
+use super::answers::{self, Waiting};
 use super::call::{LONGEST_SPAN, in_years};
 use super::dedupe::Dedupe;
+use super::doubt::{self, Claims, Doubt, Stands};
+use super::failures::{self, Added, Failure};
 use super::gather;
 use super::policy::Policy;
 use super::quiet::Hours;
 use super::repeat::Repeat;
 use super::rows::{self, PARKED_BY, execute};
+use super::runs::{self, RunOutcome};
 use super::state::QueueState;
 use super::values::Kept;
 use crate::sqlite::{query_cached, sql_error};
@@ -30,7 +35,7 @@ const PARK_AT_MOST: usize = 1000;
 /// A failure as a job keeps it: its text, at most this long.
 const MAX_ERROR: usize = 4096;
 
-const CLAIM_JOBS: &str = "select next, id, key, at, attempt, value, spill, grp, expires, taken, quiet
+const CLAIM_JOBS: &str = "select next, id, key, at, attempt, value, spill, grp, expires, taken, quiet, stands
     from _tinystore_jobs j
     where queue = ?1 and next <= ?2
         and not exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?2)
@@ -69,7 +74,7 @@ const EARLIEST_LEASE: &str = "select min(until) from _tinystore_jobs_leases wher
 const DROP_LEASE: &str = "delete from _tinystore_jobs_leases where id = ?1 and attempt = ?2 and next = ?3";
 const DROP_ANY_LEASE: &str = "delete from _tinystore_jobs_leases where id = ?1";
 const EXTEND_LEASE: &str = "update _tinystore_jobs_leases set until = ?3 where id = ?1 and attempt = ?2 and next = ?4";
-const JOB_HELD: &str = "select again, repeat, error, attempt, dedupe, keep, expires, taken, quiet
+const JOB_HELD: &str = "select again, repeat, error, attempt, dedupe, keep, expires, taken, quiet, coalesce(asked, 0)
     from _tinystore_jobs
     where queue = ?1 and next = ?2 and id = ?3";
 const JOB_SPILL: &str = "select spill from _tinystore_jobs where queue = ?1 and next = ?2 and id = ?3";
@@ -79,10 +84,13 @@ const DONE_SPILL: &str = "select spill, dedupe from _tinystore_jobs where queue 
     and again is null and repeat is null";
 /// A gather's latest time stays only for the list gathered while the job ran,
 /// whose run `again` asked; the run that took the list before ends it, and
-/// the count of the items it took goes with it.
-const MOVE_JOB: &str = "update _tinystore_jobs set next = ?4, at = ?5, attempt = ?6, again = null, error = ?7,
+/// the count of the items it took goes with it. All three stay, ?10, while a
+/// check may still say that the run that took the list did its work.
+const MOVE_JOB: &str = "update _tinystore_jobs set next = ?4, at = ?5, attempt = ?6, error = ?7,
         ran = coalesce(?8, ran), took = coalesce(?9, took),
-        latest = case when again is null then null else latest end, taken = null
+        latest = case when again is null then null else latest end,
+        again = case when ?10 then again end, taken = case when ?10 then taken end,
+        stands = ?11, waits = ?12, asked = ?13, well = coalesce(?14, well), well_took = coalesce(?15, well_took)
     where queue = ?1 and next = ?2 and id = ?3";
 /// A job failed for good, kept until ?9 when it has a keep of its own, and
 /// for its queue's when that is null.
@@ -90,11 +98,10 @@ const FAIL_JOB: &str = "insert into _tinystore_jobs_failed (queue, id, key, at, 
         ran, took, grp, until)
     select queue, id, key, at, ?4, ?5, ?6, value, spill, coalesce(?7, ran), coalesce(?8, took), grp, ?9
     from _tinystore_jobs where queue = ?1 and next = ?2 and id = ?3";
-const DONE_ID_SPILL: &str = "select spill from _tinystore_jobs_done where queue = ?1 and key = ?2";
-const FORGET_DONE: &str = "delete from _tinystore_jobs_done where queue = ?1 and key = ?2";
 const KEEP_DONE: &str =
-    "insert into _tinystore_jobs_done (queue, key, until, at, attempt, value, spill, ran, took, grp)
-    select queue, key, ?4, at, ?5, value, spill, coalesce(?6, ran), coalesce(?7, took), grp
+    "insert into _tinystore_jobs_done (queue, key, until, at, attempt, value, spill, ran, took, grp,
+        holds, result, result_spill)
+    select queue, key, ?4, at, ?5, value, spill, coalesce(?6, ran), coalesce(?7, took), grp, ?8, ?9, ?10
     from _tinystore_jobs where queue = ?1 and next = ?2 and id = ?3";
 const DROP_JOB_ROW: &str = "delete from _tinystore_jobs where queue = ?1 and next = ?2 and id = ?3";
 
@@ -111,6 +118,15 @@ pub(crate) struct Lease {
     pub(crate) group: Option<String>,
     /// The value when the row held it; a spilled one is read outside the writer.
     pub(crate) inline: Option<Vec<u8>>,
+    /// What its row said of its last run as it was claimed.
+    pub(crate) stood: Stands,
+    /// Its last run ended without an answer: nobody knows what it did.
+    unsure: bool,
+    /// What its worker does about that.
+    pub(crate) doubt: Doubt,
+    /// Whether this is its last attempt, or past it: its check's alone.
+    last: bool,
+    spent: bool,
     state: Mutex<LeaseState>,
     on_cancel: CancelHook,
 }
@@ -136,6 +152,8 @@ struct LeaseState {
     lost: bool,
     cancelled: bool,
     progress: Option<serde_json::Value>,
+    /// The answer its run ended to wait for.
+    waiting: Option<Waiting>,
 }
 
 /// Where a job's row lies, its next and its number, and its id, whose row
@@ -143,12 +161,65 @@ struct LeaseState {
 type Place<'a> = (i64, i64, Option<&'a str>);
 
 impl Lease {
+    /// The job of a row no worker holds, as the settlement of a person's word
+    /// on it takes one.
+    pub(super) fn of_row(row: &rows::Row, key: &str) -> Lease {
+        Lease {
+            next: row.next,
+            id: row.id,
+            attempt: row.attempt,
+            at: row.at,
+            key: Some(key.to_owned()),
+            spill: row.spill,
+            group: None,
+            inline: None,
+            stood: row.stands,
+            unsure: false,
+            doubt: Doubt::RunAgain,
+            last: false,
+            spent: false,
+            state: Mutex::default(),
+            on_cancel: CancelHook::default(),
+        }
+    }
+
     pub(crate) fn until(&self) -> i64 {
         self.lock().until
     }
 
-    fn place(&self) -> Place<'_> {
+    pub(super) fn place(&self) -> Place<'_> {
         (self.next, self.id, self.key.as_deref())
+    }
+
+    /// Whether its worker asks its check before it runs the job: its last run
+    /// ended without an answer.
+    pub(crate) fn asks(&self) -> bool {
+        self.unsure && self.doubt == Doubt::Ask
+    }
+
+    /// Whether the job fails for good when this run fails.
+    pub(crate) fn last_attempt(&self) -> bool {
+        self.last
+    }
+
+    /// Whether its attempts are all made, and only its check is left to ask.
+    pub(crate) fn spent(&self) -> bool {
+        self.spent
+    }
+
+    /// Marks that the run ended to wait for an answer.
+    pub(crate) fn wait(&self, waiting: Waiting) {
+        self.lock().waiting = Some(waiting);
+    }
+
+    /// The answer the run ended to wait for.
+    pub(crate) fn waiting(&self) -> Option<Waiting> {
+        self.lock().waiting.clone()
+    }
+
+    /// [`waiting`](Lease::waiting), for the one settlement that reads it.
+    pub(crate) fn take_waiting(&self) -> Option<Waiting> {
+        self.lock().waiting.take()
     }
 
     /// Says a handler began the job at `now`; false when a cancel took it first,
@@ -249,6 +320,8 @@ pub(crate) struct Claiming<'a> {
     pub(crate) now: i64,
     pub(crate) until: i64,
     pub(crate) limit: usize,
+    /// What its worker does with a job whose last run ended without an answer.
+    pub(crate) doubt: Doubt,
 }
 
 /// What a claim leased, the jobs whose attempts had all ended without a
@@ -257,12 +330,14 @@ pub(crate) struct Claiming<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Claimed {
     pub(crate) leases: Vec<Lease>,
-    /// The jobs it ended rather than leased: their attempts all spent, or
-    /// their term come.
+    /// The jobs it ended rather than leased: their attempts all spent, their
+    /// term come, or what their last run did unknown.
     pub(crate) abandoned: Vec<i64>,
     /// Of the abandoned, those failed for good: the others repeat, or a set
     /// asked them to run again, and wait for that time.
     pub(crate) failed: usize,
+    /// The queue the failed ones were added to, and when the last is due.
+    pub(crate) told: Option<Added>,
     pub(crate) more: bool,
 }
 
@@ -276,6 +351,9 @@ pub(crate) struct Claimed {
 /// live leases so that no two claims both see the last place free; one with a
 /// rate no more than the rate lets start.
 pub(crate) fn claim(c: &Connection, claiming: Claiming<'_>) -> Result<Claimed> {
+    if claiming.queue.rests {
+        return Ok(Claimed::default());
+    }
     let room = room(c, &claiming)?;
     let limit = match &claiming.queue.rate {
         Some(rate) => rate.take(claiming.now, room),
@@ -399,12 +477,12 @@ fn running_by_group(c: &Connection, claiming: &Claiming<'_>) -> Result<HashMap<S
 
 /// A due job as a claim reads it.
 #[derive(Debug)]
-struct DueRow {
+pub(super) struct DueRow {
     next: i64,
-    id: i64,
+    pub(super) id: i64,
     key: Option<String>,
-    at: i64,
-    attempt: i64,
+    pub(super) at: i64,
+    pub(super) attempt: i64,
     value: Option<Vec<u8>>,
     spill: Option<i64>,
     group: Option<String>,
@@ -414,6 +492,14 @@ struct DueRow {
     taken: Option<i64>,
     /// Its own quiet hours, as it keeps them.
     quiet: Option<String>,
+    /// What is known of its last run.
+    pub(super) stands: Stands,
+}
+
+impl DueRow {
+    pub(super) fn place(&self) -> Place<'_> {
+        (self.next, self.id, self.key.as_deref())
+    }
 }
 
 /// Up to `limit` due jobs no live lease holds, in the order of their time.
@@ -432,6 +518,7 @@ fn due(c: &Connection, claiming: &Claiming<'_>, limit: usize) -> Result<Vec<DueR
             expires: row.get(8)?,
             taken: row.get(9)?,
             quiet: row.get(10)?,
+            stands: row.get(11)?,
         })
     })
 }
@@ -440,49 +527,66 @@ impl Claimed {
     /// Leases a due row, or fails it for good when this would be an attempt
     /// past the queue's attempts, in which case a job of its group may take the
     /// place it no longer wants. Says whether it leased.
+    ///
+    /// A job whose last run ended without an answer is leased for its worker's
+    /// check, past its attempts too, or stays unknown with no check to ask.
     fn lease(&mut self, c: &Connection, claiming: &Claiming<'_>, row: DueRow) -> Result<bool> {
         let queue = claiming.queue;
-        if row.expires.is_some_and(|expires| expires <= claiming.now) {
-            end_term(c, queue, (row.next, row.id, row.key.as_deref()))?;
-            self.abandoned.push(row.id);
+        if self.passed_over(c, claiming, &row)? {
             return Ok(false);
         }
-        if self.held_quiet(c, claiming, &row)? {
+        let attempt = take_lease(c, claiming, &row)?;
+        // a lease there before ended without a settlement, and counted its attempt
+        let unsure = matches!(row.stands, Stands::Unanswered | Stands::Unknown) || attempt > row.attempt + 1;
+        if unsure && matches!(doubt::claims(c, claiming, &row, attempt)?, Claims::LeftUnknown) {
+            self.let_go(c, queue, &row)?;
             return Ok(false);
         }
-        let lease = params![row.id, queue.id, row.next, row.attempt + 1, claiming.until];
-        execute(c, TAKE_LEASE, lease, "a claim: a job's lease")?;
-        let attempt: i64 = c
-            .prepare_cached(LEASE_ATTEMPT)
-            .and_then(|mut select| select.query_row([row.id], |found| found.get(0)))
-            .map_err(|error| sql_error("a claim: a job's lease", error))?;
-        if attempt > i64::from(queue.policy.attempts) {
-            if abandon(c, claiming, &row, attempt - 1)? {
+        let asks = unsure && claiming.doubt == Doubt::Ask;
+        if attempt > i64::from(queue.policy.attempts) && !asks {
+            if let Abandoned::Failed(told) = abandon(c, claiming, &row, attempt - 1)? {
                 self.failed += 1;
+                self.told = told.or(self.told.take());
             }
-            self.abandoned.push(row.id);
-            if let (Some(group), Some(_)) = (&row.group, queue.policy.concurrency.group) {
-                rows::unpark_one(c, queue.id, group)?;
-            }
+            self.let_go(c, queue, &row)?;
             return Ok(false);
         }
-        if row.taken.is_some() {
+        if row.taken.is_some() && !asks {
             execute(c, FORGET_GATHERED, params![queue.id, row.next, row.id], "a claim: what a gather counted")?;
         }
-        let state = LeaseState { until: claiming.until, ..LeaseState::default() };
-        self.leases.push(Lease {
-            next: row.next,
-            id: row.id,
-            attempt,
-            at: row.at,
-            key: row.key,
-            spill: row.spill,
-            group: row.group,
-            inline: row.value,
-            state: Mutex::new(state),
-            on_cancel: CancelHook::default(),
-        });
+        let lease = leased(claiming, row, (attempt, unsure))?;
+        runs::open(c, queue, &lease, claiming.now)?;
+        self.leases.push(lease);
         Ok(true)
+    }
+
+    /// Whether a due row is not to be leased now: its term came, and it ends;
+    /// its quiet hours hold it; or it is unknown, and this worker has no check.
+    fn passed_over(&mut self, c: &Connection, claiming: &Claiming<'_>, row: &DueRow) -> Result<bool> {
+        if row.expires.is_some_and(|expires| expires <= claiming.now) {
+            end_term(c, claiming.queue, row.place())?;
+            self.abandoned.push(row.id);
+            return Ok(true);
+        }
+        if self.held_quiet(c, claiming, row)? {
+            return Ok(true);
+        }
+        let unknown = row.stands == Stands::Unknown && claiming.doubt != Doubt::Ask;
+        if unknown {
+            doubt::step_over(c, claiming, row)?;
+            self.more = true;
+        }
+        Ok(unknown)
+    }
+
+    /// Counts a due job the claim ended or left unknown, whose group's place
+    /// goes to the next job of it.
+    fn let_go(&mut self, c: &Connection, queue: &QueueState, row: &DueRow) -> Result<()> {
+        self.abandoned.push(row.id);
+        match (&row.group, queue.policy.concurrency.group) {
+            (Some(group), Some(_)) => rows::unpark_one(c, queue.id, group),
+            _ => Ok(()),
+        }
     }
 
     /// Moves a due row whose quiet hours the claim falls in to their end, and
@@ -525,23 +629,71 @@ impl Claimed {
     }
 }
 
+/// Takes a due job's lease, over one that ended without a settlement, whose
+/// run it closes, and answers its attempt.
+fn take_lease(c: &Connection, claiming: &Claiming<'_>, row: &DueRow) -> Result<i64> {
+    runs::close_before(c, claiming.queue, row)?;
+    let lease = params![row.id, claiming.queue.id, row.next, row.attempt + 1, claiming.until];
+    execute(c, TAKE_LEASE, lease, "a claim: a job's lease")?;
+    c.prepare_cached(LEASE_ATTEMPT)
+        .and_then(|mut select| select.query_row([row.id], |found| found.get(0)))
+        .map_err(|error| sql_error("a claim: a job's lease", error))
+}
+
+/// The lease of the due job `row`, whose check is asked of the items the run
+/// it asks about read, and not of those gathered since.
+fn leased(claiming: &Claiming<'_>, row: DueRow, (attempt, unsure): (i64, bool)) -> Result<Lease> {
+    let attempts = i64::from(claiming.queue.policy.attempts);
+    let asks = unsure && claiming.doubt == Doubt::Ask;
+    let inline = match (row.value, row.taken) {
+        (Some(list), Some(taken)) if asks => Some(gather::split(&list, taken.unsigned_abs())?.0),
+        (value, _) => value,
+    };
+    Ok(Lease {
+        next: row.next,
+        id: row.id,
+        attempt,
+        at: row.at,
+        key: row.key,
+        spill: row.spill,
+        group: row.group,
+        inline,
+        stood: row.stands,
+        unsure,
+        doubt: claiming.doubt,
+        last: attempt >= attempts,
+        spent: attempt > attempts,
+        state: Mutex::new(LeaseState { until: claiming.until, ..LeaseState::default() }),
+        on_cancel: CancelHook::default(),
+    })
+}
+
+/// What became of a job whose every attempt ended without a settlement.
+enum Abandoned {
+    /// It repeats, or a set asked it to run again, and waits for that time.
+    GoesOn,
+    /// It failed for good, with the job that tells of it where its queue has
+    /// one.
+    Failed(Option<Added>),
+}
+
 /// Ends a job whose every attempt ended without a settlement, as a run that
 /// failed ends: one that repeats, or that a set asked to run again, waits for
-/// that time, and any other fails for good. Says whether it failed.
-fn abandon(c: &Connection, claiming: &Claiming<'_>, row: &DueRow, attempts: i64) -> Result<bool> {
+/// that time, and any other fails for good.
+fn abandon(c: &Connection, claiming: &Claiming<'_>, row: &DueRow, attempts: i64) -> Result<Abandoned> {
     let cause = format!(
-        "each of its {attempts} attempts ended without a settlement: its process died or its worker vanished while it ran"
+        "each of its {attempts} attempts ended without a settlement: its process died or its worker vanished while \
+         it ran"
     );
-    let (queue, place) = (claiming.queue, (row.next, row.id, row.key.as_deref()));
+    let (queue, place) = (claiming.queue, row.place());
     execute(c, DROP_ANY_LEASE, [row.id], "an abandoned job's lease")?;
     let held = held(c, queue, place)?;
     if let Some(next) = next_run(queue, row.at, &held, claiming.now) {
-        run_again(c, queue, (place, &held), (next, Some(cause)), (None, None))?;
-        return Ok(false);
+        run_again(c, queue, (place, &held), (next, Some(cause), false), (None, None))?;
+        return Ok(Abandoned::GoesOn);
     }
     let ending = Ending { attempts, cause: &cause, ran: (None, None), now: claiming.now, forked: false };
-    failed_for_good(c, queue, (place, &held), &ending)?;
-    Ok(true)
+    failed_for_good(c, queue, (place, &held), &ending).map(Abandoned::Failed)
 }
 
 /// How a job that failed for good ended: its attempts, why, its last run
@@ -557,14 +709,17 @@ struct Ending<'a> {
 
 /// Keeps a job that failed for good for its own keep or its queue's, or,
 /// for a keep of zero, deletes it at once and tells its watchers it failed,
-/// since a watcher that finds a job gone takes it for done otherwise.
+/// since a watcher that finds a job gone takes it for done otherwise. Every
+/// failure goes through here, and adds the job that tells of it to the queue
+/// its own sends them to.
 fn failed_for_good(
     c: &Connection,
     queue: &QueueState,
     (place, held): (Place<'_>, &HeldRow),
     ending: &Ending<'_>,
-) -> Result<()> {
+) -> Result<Option<Added>> {
     let (next, id, key) = place;
+    let told = tell_of_failure(c, queue, place, ending)?;
     let keep = held.keep.unwrap_or_else(|| crate::clock::millis(queue.policy.keep));
     if keep == 0 {
         let spilled: Option<i64> = c
@@ -578,7 +733,7 @@ fn failed_for_good(
         {
             queue.watchers.failed(key, ending.cause);
         }
-        return Ok(());
+        return Ok(told);
     }
     // a failure kept under the id before, that of a job forked from, gives way
     if let Some(key) = key {
@@ -588,7 +743,24 @@ fn failed_for_good(
     let (ran, took) = ending.ran;
     let failed = params![queue.id, next, id, ending.attempts, ending.now, ending.cause, ran, took, until];
     execute(c, FAIL_JOB, failed, "a job failed for good")?;
-    execute(c, DROP_JOB_ROW, params![queue.id, next, id], "a job failed for good").map(drop)
+    execute(c, DROP_JOB_ROW, params![queue.id, next, id], "a job failed for good")?;
+    Ok(told)
+}
+
+/// Adds the job that tells of a failure, its value read before the failed
+/// job's row goes.
+fn tell_of_failure(
+    c: &Connection,
+    queue: &QueueState,
+    (next, id, key): Place<'_>,
+    ending: &Ending<'_>,
+) -> Result<Option<Added>> {
+    if queue.policy.failed_to.is_none() {
+        return Ok(None);
+    }
+    let value = rows::value_of(c, queue.id, (next, id))?;
+    let failure = Failure { key, value: &value, error: ending.cause, attempts: ending.attempts };
+    failures::tell(c, queue, &failure, ending.now)
 }
 
 /// When the queue next needs a claim: its first due job no live lease holds,
@@ -596,6 +768,9 @@ fn failed_for_good(
 /// is taken, the first live lease's end alone, since only that or a
 /// settlement, which wakes the workers itself, makes room.
 pub(crate) fn next_claim(c: &Connection, claiming: &Claiming<'_>) -> Result<Option<i64>> {
+    if claiming.queue.rests {
+        return Ok(None);
+    }
     let full = claiming.queue.policy.concurrency.total.is_some() && room(c, &Claiming { limit: 1, ..*claiming })? == 0;
     let earliest_lease: Option<i64> = c
         .prepare_cached(EARLIEST_LEASE)
@@ -617,7 +792,10 @@ pub(crate) fn next_claim(c: &Connection, claiming: &Claiming<'_>) -> Result<Opti
 /// How a settlement ends a lease.
 #[derive(Clone, Debug)]
 pub(crate) enum How {
-    Done,
+    /// Done, with the result its run answered, as JSON.
+    Done {
+        result: Option<Vec<u8>>,
+    },
     /// An alert's check answered whether its condition holds: done, and what
     /// it found is kept in the same write.
     Checked {
@@ -628,10 +806,19 @@ pub(crate) enum How {
     Retry {
         at: Option<i64>,
         cause: String,
+        ended: Ended,
     },
     Fail {
         cause: String,
     },
+    /// Its check found its last run not done, with no attempt left.
+    NotDone,
+    /// Its check could not say what its last run did, and why when it threw.
+    Unknown {
+        cause: Option<String>,
+    },
+    /// The run ended to wait for an answer, the attempt not counted.
+    Wait(Waiting),
     /// Not yet: again at `at`, the attempt not counted.
     Snooze {
         at: i64,
@@ -644,7 +831,36 @@ pub(crate) enum How {
     },
 }
 
+/// What a failed attempt says of the work it was to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Its handler answered: not done, and again later.
+    Answered,
+    /// It threw, or went away: nobody knows.
+    Unanswered,
+    /// No handler began it: what was known of the run before holds.
+    Unstarted,
+}
+
 impl How {
+    /// An attempt that ended without an answer, again after the backoff.
+    pub(crate) fn unanswered(cause: impl Into<String>) -> How {
+        How::Retry { at: None, cause: cause.into(), ended: Ended::Unanswered }
+    }
+
+    /// An attempt no handler began, again after the backoff.
+    pub(crate) fn unstarted(cause: impl Into<String>) -> How {
+        How::Retry { at: None, cause: cause.into(), ended: Ended::Unstarted }
+    }
+
+    /// Why the run failed, when it did.
+    pub(super) fn cause(&self) -> Option<&str> {
+        match self {
+            How::Retry { cause, .. } | How::Fail { cause } | How::Unknown { cause: Some(cause) } => Some(cause),
+            _ => None,
+        }
+    }
+
     /// The time a retry or a snooze asks for when no job may have it: one
     /// outside the years 1 to 9999, past which a job's time reads as parked.
     pub(crate) fn outside_years(&self) -> Option<i64> {
@@ -664,8 +880,9 @@ pub(crate) struct Settled {
     /// The lease was no longer the settlement's: nothing was written.
     pub(crate) lost: bool,
     pub(crate) until: Option<i64>,
-    /// A job an alert's check added to another queue, and when it is due.
-    pub(crate) added: Option<(Arc<QueueState>, i64)>,
+    /// A job an alert's check, or a failure, added to another queue.
+    pub(crate) added: Option<Added>,
+    pub(crate) outcome: RunOutcome,
 }
 
 /// Writes one settlement. A lease that is no longer this worker's writes
@@ -682,14 +899,23 @@ fn write(c: &Connection, queue: &QueueState, lease: &Lease, how: &How, now: i64)
         changed_one(c, EXTEND_LEASE, params![lease.id, lease.attempt, until, lease.next])?;
         return Ok(Settled { until: Some(*until), ..Settled::default() });
     }
+    let settled = end_run(c, queue, lease, how, now)?;
+    if queue.policy.runs.is_some() {
+        runs::close(c, lease, (how, &settled), now)?;
+    }
+    Ok(settled)
+}
+
+/// Drops the lease and does to its job what its run's end says.
+fn end_run(c: &Connection, queue: &QueueState, lease: &Lease, how: &How, now: i64) -> Result<Settled> {
     changed_one(c, DROP_LEASE, params![lease.id, lease.attempt, lease.next])?;
     if !matches!(how, How::GiveBack)
         && let (Some(group), Some(_)) = (&lease.group, queue.policy.concurrency.group)
     {
         rows::unpark_one(c, queue.id, group)?;
     }
-    if matches!(how, How::Done)
-        && let Some(settled) = done_alone(c, queue, lease)?
+    if let How::Done { result } = how
+        && let Some(settled) = done_alone(c, queue, lease, result.as_deref())?
     {
         return Ok(settled);
     }
@@ -697,38 +923,59 @@ fn write(c: &Connection, queue: &QueueState, lease: &Lease, how: &How, now: i64)
     if let Some(settled) = superseded(c, queue, lease, (&held, how), now)? {
         return Ok(settled);
     }
-    let ran = lease.last_run(now);
     match how {
-        How::Done => done(c, queue, lease, &held, now),
+        How::Done { result } => done(c, queue, lease, &held, (result.as_deref(), now)),
         How::Checked { holds } => match alert::checked(c, queue, lease, *holds, now)? {
-            Checked::Kept(added) => Ok(Settled { added, ..done(c, queue, lease, &held, now)? }),
-            Checked::Full(cause) => retry(c, queue, lease, &held, (None, &cause), now),
+            Checked::Kept(added) => Ok(Settled { added, ..done(c, queue, lease, &held, (None, now))? }),
+            Checked::Full(cause) => retry(c, queue, lease, &held, (None, &cause, Ended::Answered), now),
         },
-        How::Retry { at, cause } => retry(c, queue, lease, &held, (*at, cause), now),
+        How::Retry { at, cause, ended } => retry(c, queue, lease, &held, (*at, cause, *ended), now),
         How::Fail { cause } => fail(c, queue, lease, &held, cause, now),
-        How::Snooze { at } => {
-            let at = hold(queue, held.quiet.as_deref(), *at);
-            if past_term(&held, at) {
-                end_term(c, queue, lease.place())?;
-                return Ok(Settled::default());
-            }
-            let to = Moved { next: at, at: lease.at, attempt: held.attempt, error: held.error.clone(), ran };
-            move_job(c, queue, lease.place(), &to)?;
-            Ok(Settled { due: Some(at), ..Settled::default() })
-        }
-        How::GiveBack => {
-            let to = Moved {
-                next: lease.next,
-                at: lease.at,
-                attempt: held.attempt,
-                error: held.error.clone(),
-                ran: (None, None),
-            };
-            move_job(c, queue, lease.place(), &to)?;
-            Ok(Settled { due: Some(now), ..Settled::default() })
-        }
+        How::NotDone => not_done(c, queue, lease, &held, now),
+        How::Unknown { cause } => doubt::leave_unknown(c, queue, lease, &held, (cause.as_deref(), now)),
+        How::Wait(waiting) => answers::block(c, queue, lease, (&held, waiting), now),
+        How::Snooze { at } => snooze(c, queue, lease, (&held, *at), now),
+        How::GiveBack => give_back(c, queue, lease, &held, now),
         How::Extend { .. } => unreachable!("an extension returned above"),
     }
+}
+
+/// Moves a job to the time its handler asked, its attempt not counted.
+fn snooze(c: &Connection, queue: &QueueState, lease: &Lease, (held, at): (&HeldRow, i64), now: i64) -> Result<Settled> {
+    let at = hold(queue, held.quiet.as_deref(), at);
+    if past_term(held, at) {
+        end_term(c, queue, lease.place())?;
+        return Ok(Settled { outcome: RunOutcome::Snoozed, ..Settled::default() });
+    }
+    let ran = lease.last_run(now);
+    let to =
+        Moved { next: at, at: lease.at, attempt: held.attempt, error: held.error.clone(), ran, ..Moved::default() };
+    move_job(c, queue, lease.place(), &to)?;
+    Ok(Settled { due: Some(at), outcome: RunOutcome::Snoozed, ..Settled::default() })
+}
+
+/// Gives back a job no handler began, due at its own time. What was not known
+/// of its last run is not known still, and a lease that ended before this one
+/// counts the attempt it held.
+fn give_back(c: &Connection, queue: &QueueState, lease: &Lease, held: &HeldRow, now: i64) -> Result<Settled> {
+    let stands = match lease.stood {
+        Stands::Unknown => Stands::Unknown,
+        _ if lease.unsure => Stands::Unanswered,
+        _ => Stands::Known,
+    };
+    let counted = if stands == Stands::Unanswered { lease.attempt - 1 } else { held.attempt };
+    let to = Moved {
+        next: lease.next,
+        at: lease.at,
+        attempt: counted,
+        error: held.error.clone(),
+        stands,
+        asked: held.asked,
+        gathered: stands != Stands::Known,
+        ..Moved::default()
+    };
+    move_job(c, queue, lease.place(), &to)?;
+    Ok(Settled { due: Some(now), ..Settled::default() })
 }
 
 /// Starts the run a set asked for while the job ran, where the run under way
@@ -744,14 +991,25 @@ fn superseded(
     now: i64,
 ) -> Result<Option<Settled>> {
     let error = match how {
-        How::Retry { .. } if held.taken.is_some() => return Ok(None),
+        How::Retry { .. } | How::Unknown { .. } if held.taken.is_some() => return Ok(None),
+        // a check not asked yet is still to be, of what the run before it read
+        How::GiveBack if held.taken.is_some() && lease.asks() => return Ok(None),
         How::Retry { cause, .. } => Some(bounded(cause)),
-        How::Snooze { .. } | How::GiveBack => None,
-        How::Done | How::Checked { .. } | How::Fail { .. } | How::Extend { .. } => return Ok(None),
+        How::Unknown { cause } => cause.as_deref().map(bounded),
+        How::Snooze { .. } | How::GiveBack | How::Wait(_) => None,
+        How::Done { .. } | How::Checked { .. } | How::Fail { .. } | How::NotDone | How::Extend { .. } => {
+            return Ok(None);
+        }
     };
     match (held.again, next_run(queue, lease.at, held, now)) {
         (Some(_), Some(next)) => {
-            run_again(c, queue, (lease.place(), held), (next, error), lease.last_run(now)).map(Some)
+            let outcome = match how {
+                How::Retry { .. } => RunOutcome::Retried,
+                How::Unknown { .. } => RunOutcome::Unknown,
+                _ => RunOutcome::Snoozed,
+            };
+            let again = run_again(c, queue, (lease.place(), held), (next, error, false), lease.last_run(now))?;
+            Ok(Some(Settled { outcome, ..again }))
         }
         _ => Ok(None),
     }
@@ -759,8 +1017,9 @@ fn superseded(
 
 /// Deletes a done job that neither repeats nor was asked to run again,
 /// reading nothing more first; none for a job that moves to its next time
-/// instead, or one whose id its dedupe or its queue's keeps.
-fn done_alone(c: &Connection, queue: &QueueState, lease: &Lease) -> Result<Option<Settled>> {
+/// instead, or one that its dedupe, its queue's, its `keep_done` or its result
+/// may keep.
+fn done_alone(c: &Connection, queue: &QueueState, lease: &Lease, result: Option<&[u8]>) -> Result<Option<Settled>> {
     let place = params![queue.id, lease.next, lease.id];
     let found: Option<(Option<i64>, Option<String>)> = c
         .prepare_cached(DONE_SPILL)
@@ -769,21 +1028,31 @@ fn done_alone(c: &Connection, queue: &QueueState, lease: &Lease) -> Result<Optio
     let Some((spilled, dedupe)) = found else {
         return Ok(None);
     };
-    if lease.key.is_some() && (dedupe.is_some() || queue.policy.dedupe.is_some()) {
+    let spans = dedupe.is_some() || queue.policy.dedupe.is_some() || queue.policy.keep_done.is_some();
+    if lease.key.is_some() && (spans || result.is_some()) {
         return Ok(None);
     }
     execute(c, DROP_JOB_ROW, place, "a done job")?;
     rows::drop_spill(c, spilled)?;
+    gone_done(queue, lease, result);
     Ok(Some(Settled::default()))
+}
+
+/// Tells the watchers of a done job nothing keeps what it answered, inside
+/// the write that deletes it: they find it gone, and its result with it.
+fn gone_done(queue: &QueueState, lease: &Lease, result: Option<&[u8]>) {
+    if let (Some(key), Some(result)) = (&lease.key, result) {
+        queue.watchers.done(key, result);
+    }
 }
 
 /// What a settlement needs of the job's row.
 #[derive(Debug)]
-struct HeldRow {
-    again: Option<i64>,
+pub(super) struct HeldRow {
+    pub(super) again: Option<i64>,
     repeat: Option<String>,
-    error: Option<String>,
-    attempt: i64,
+    pub(super) error: Option<String>,
+    pub(super) attempt: i64,
     /// The job's own dedupe, as it keeps it.
     dedupe: Option<String>,
     /// The job's own keep, in milliseconds.
@@ -791,12 +1060,14 @@ struct HeldRow {
     /// When it leaves its queue unless written again.
     expires: Option<i64>,
     /// The leading items of its list the run read, once a gather came while it ran.
-    taken: Option<i64>,
+    pub(super) taken: Option<i64>,
     /// Its own quiet hours, as it keeps them.
-    quiet: Option<String>,
+    pub(super) quiet: Option<String>,
+    /// How often its check could not say what its last run did.
+    pub(super) asked: i64,
 }
 
-fn held(c: &Connection, queue: &QueueState, (next, id, _): Place<'_>) -> Result<HeldRow> {
+pub(super) fn held(c: &Connection, queue: &QueueState, (next, id, _): Place<'_>) -> Result<HeldRow> {
     c.prepare_cached(JOB_HELD)
         .and_then(|mut select| {
             select
@@ -811,6 +1082,7 @@ fn held(c: &Connection, queue: &QueueState, (next, id, _): Place<'_>) -> Result<
                         expires: row.get(6)?,
                         taken: row.get(7)?,
                         quiet: row.get(8)?,
+                        asked: row.get(9)?,
                     })
                 })
                 .optional()
@@ -820,33 +1092,25 @@ fn held(c: &Connection, queue: &QueueState, (next, id, _): Place<'_>) -> Result<
 }
 
 /// Deletes a done job, or moves one that repeats, or that a set asked to run
-/// again, to its next time; a job whose id its dedupe or its queue's keeps
-/// leaves its value and last run behind with the id.
-fn done(c: &Connection, queue: &QueueState, lease: &Lease, held: &HeldRow, now: i64) -> Result<Settled> {
+/// again, to its next time; a job with an id that [`kept_done`] keeps leaves
+/// its value, its last run and its result behind with its id.
+pub(super) fn done(
+    c: &Connection,
+    queue: &QueueState,
+    lease: &Lease,
+    held: &HeldRow,
+    (result, now): (Option<&[u8]>, i64),
+) -> Result<Settled> {
     if let Some(taken) = held.taken.filter(|taken| *taken > 0) {
         let (_, gathered) = gather::split(&rows::value_of(c, queue.id, (lease.next, lease.id))?, taken as u64)?;
         rows::set_value(c, queue.id, (lease.next, lease.id), &Kept::of(gathered))?;
     }
     if let Some(next) = next_run(queue, lease.at, held, now) {
-        return run_again(c, queue, (lease.place(), held), (next, None), lease.last_run(now));
+        return run_again(c, queue, (lease.place(), held), (next, None, true), lease.last_run(now));
     }
-    let dedupe = match &held.dedupe {
-        Some(text) => Some(Dedupe::parse(text)?),
-        None => queue.policy.dedupe.clone(),
-    };
-    if let (Some(dedupe), Some(key)) = (dedupe, &lease.key) {
-        let forgotten: Option<Option<i64>> = c
-            .prepare_cached(DONE_ID_SPILL)
-            .and_then(|mut select| select.query_row(params![queue.id, key], |row| row.get(0)).optional())
-            .map_err(|error| sql_error("a done job's id", error))?;
-        if forgotten.is_some() {
-            execute(c, FORGET_DONE, params![queue.id, key], "a done job's id")?;
-        }
-        rows::drop_spill(c, forgotten.flatten())?;
-        let until = dedupe.until(now)?;
-        let (ran, took) = lease.last_run(now);
-        let keep = params![queue.id, lease.next, lease.id, until, lease.attempt, ran, took];
-        execute(c, KEEP_DONE, keep, "a done job's id")?;
+    if let (Some(span), Some(key)) = (kept_done(queue, held, (result.is_some(), now))?, &lease.key) {
+        rows::drop_done(c, queue.id, key)?;
+        keep_done(c, queue, lease, &span, (result, now))?;
         execute(c, DROP_JOB_ROW, params![queue.id, lease.next, lease.id], "a done job")?;
         return Ok(Settled::default());
     }
@@ -857,39 +1121,103 @@ fn done(c: &Connection, queue: &QueueState, lease: &Lease, held: &HeldRow, now: 
         .map_err(|error| sql_error("a done job", error))?;
     execute(c, DROP_JOB_ROW, place, "a done job")?;
     rows::drop_spill(c, spilled)?;
+    gone_done(queue, lease, result);
     Ok(Settled::default())
 }
 
+/// How long a done job is kept to be read, and how long its id is taken, when
+/// that is less.
+struct KeptDone {
+    until: i64,
+    holds: Option<i64>,
+}
+
+/// How long a done job that ended with a result is kept when neither its queue
+/// nor its dedupe says: whoever added it reads the result a moment later, and
+/// would find the job gone without a word.
+const RESULT_KEPT: Duration = Duration::from_hours(1);
+
+/// How long a job done at `now` is kept: the longer of its dedupe, its own or
+/// its queue's, which holds its id, and its queue's `keep_done`, which does
+/// not. One that ended with a result and has neither is kept for
+/// [`RESULT_KEPT`], its id free. None for any other, and for a span of zero.
+fn kept_done(queue: &QueueState, held: &HeldRow, (answered, now): (bool, i64)) -> Result<Option<KeptDone>> {
+    let dedupe = match &held.dedupe {
+        Some(text) => Some(Dedupe::parse(text)?),
+        None => queue.policy.dedupe.clone(),
+    };
+    let holds = dedupe.map(|dedupe| dedupe.until(now)).transpose()?.filter(|until| *until > now);
+    let unsaid = (answered && holds.is_none()).then_some(RESULT_KEPT);
+    let shown = queue.policy.keep_done.or(unsaid).map(|span| now.saturating_add(crate::clock::millis(span)));
+    let shown = shown.filter(|until| *until > now);
+    Ok(match (holds, shown) {
+        (None, None) => None,
+        (Some(holds), None) => Some(KeptDone { until: holds, holds: None }),
+        (Some(holds), Some(shown)) if holds >= shown => Some(KeptDone { until: holds, holds: None }),
+        (holds, Some(shown)) => Some(KeptDone { until: shown, holds: Some(holds.unwrap_or(now)) }),
+    })
+}
+
+/// Keeps a done job under its id with its value, its last run and its result.
+fn keep_done(
+    c: &Connection,
+    queue: &QueueState,
+    lease: &Lease,
+    kept: &KeptDone,
+    (result, now): (Option<&[u8]>, i64),
+) -> Result<()> {
+    let (ran, took) = lease.last_run(now);
+    let result = result.map(|result| Kept::of(result.to_vec()));
+    let spilled = match &result {
+        Some(result @ Kept::Spilled(_)) => rows::spill(c, rows::next_id(c)?, result)?,
+        _ => None,
+    };
+    let inline = result.as_ref().and_then(Kept::inline);
+    let place = (queue.id, lease.next, lease.id);
+    let keep = params![place.0, place.1, place.2, kept.until, lease.attempt, ran, took, kept.holds, inline, spilled];
+    execute(c, KEEP_DONE, keep, "a done job's id").map(drop)
+}
+
 /// Moves the job to its next attempt's time, or fails it past its attempts.
+/// One whose run ended without an answer stays unknown with nobody to ask,
+/// and is never failed before its check, when its worker has one: its work
+/// may have been done.
 fn retry(
     c: &Connection,
     queue: &QueueState,
     lease: &Lease,
     held: &HeldRow,
-    (at, cause): (Option<i64>, &str),
+    (at, cause, ended): (Option<i64>, &str, Ended),
     now: i64,
 ) -> Result<Settled> {
-    if lease.attempt >= i64::from(queue.policy.attempts) {
+    let unsure = match ended {
+        Ended::Answered => false,
+        Ended::Unanswered => true,
+        Ended::Unstarted => lease.unsure,
+    };
+    if unsure && lease.doubt == Doubt::Unknown {
+        return doubt::leave_unknown(c, queue, lease, held, (Some(cause), now));
+    }
+    let asked_first = unsure && lease.doubt == Doubt::Ask;
+    if lease.last && !asked_first {
         return fail(c, queue, lease, held, cause, now);
     }
-    let mut due = at.unwrap_or_else(|| now.saturating_add(backoff(&queue.policy, lease.attempt, lease.id)));
-    match (held.taken, held.again) {
+    let waited = at.unwrap_or_else(|| now.saturating_add(backoff(&queue.policy, lease.attempt, lease.id)));
+    let due = match (held.taken, held.again) {
+        // the check is asked of what the run read, and what came since waits for its word
+        (Some(_), _) if asked_first => waited,
         // what a gather appended while it ran is retried with it, no earlier than
         // its settle; the steps answered for the shorter list run again on the whole
         (Some(_), Some(again)) => {
-            due = due.max(again);
             rows::drop_steps(c, lease.id)?;
+            waited.max(again)
         }
-        _ => {
-            if let Some(next) = next_run(queue, lease.at, held, now) {
-                due = due.min(next);
-            }
-        }
-    }
+        _ => next_run(queue, lease.at, held, now).map_or(waited, |next| waited.min(next)),
+    };
     let due = hold(queue, held.quiet.as_deref(), due);
     if past_term(held, due) {
         end_term(c, queue, lease.place())?;
-        return Ok(Settled::default());
+        return Ok(Settled { outcome: RunOutcome::Retried, ..Settled::default() });
     }
     let to = Moved {
         next: due,
@@ -897,9 +1225,23 @@ fn retry(
         attempt: lease.attempt,
         error: Some(bounded(cause)),
         ran: lease.last_run(now),
+        stands: if unsure { Stands::Unanswered } else { Stands::Known },
+        gathered: asked_first,
+        ..Moved::default()
     };
     move_job(c, queue, lease.place(), &to)?;
-    Ok(Settled { due: Some(due), ..Settled::default() })
+    Ok(Settled { due: Some(due), outcome: RunOutcome::Retried, ..Settled::default() })
+}
+
+/// What a job whose last run is known to have done nothing does next: it
+/// runs again at once, or fails for good when no attempt is left.
+pub(super) fn not_done(c: &Connection, queue: &QueueState, lease: &Lease, held: &HeldRow, now: i64) -> Result<Settled> {
+    let made = lease.attempt - i64::from(lease.spent);
+    if made < i64::from(queue.policy.attempts) {
+        return doubt::run_again_now(c, queue, lease, held, now);
+    }
+    let cause = held.error.clone().unwrap_or_else(|| doubt::NO_ANSWER.to_owned());
+    fail(c, queue, lease, held, &cause, now)
 }
 
 /// Keeps the job as failed for good. A job that repeats, or that a set asked
@@ -910,11 +1252,19 @@ fn fail(c: &Connection, queue: &QueueState, lease: &Lease, held: &HeldRow, cause
         return fail_gathered(c, queue, lease, (held, taken, again), (&cause, now));
     }
     if let Some(next) = next_run(queue, lease.at, held, now) {
-        return run_again(c, queue, (lease.place(), held), (next, Some(cause)), lease.last_run(now));
+        let again = run_again(c, queue, (lease.place(), held), (next, Some(cause), false), lease.last_run(now))?;
+        return Ok(Settled { outcome: RunOutcome::Failed, ..again });
     }
-    let ending = Ending { attempts: lease.attempt, cause: &cause, ran: lease.last_run(now), now, forked: false };
-    failed_for_good(c, queue, (lease.place(), held), &ending)?;
-    Ok(Settled { failed: Some(cause), ..Settled::default() })
+    let ending = ending(lease, &cause, now, false);
+    let added = failed_for_good(c, queue, (lease.place(), held), &ending)?;
+    Ok(Settled { failed: Some(cause), added, outcome: RunOutcome::Failed, ..Settled::default() })
+}
+
+/// How a run that failed its job for good ended; a check that found it not
+/// done was no attempt, and made no run.
+fn ending<'a>(lease: &Lease, cause: &'a str, now: i64, forked: bool) -> Ending<'a> {
+    let ran = if lease.spent { (None, None) } else { lease.last_run(now) };
+    Ending { attempts: lease.attempt - i64::from(lease.spent), cause, ran, now, forked }
 }
 
 /// Fails for good a run a gather came during: the failed job keeps the items
@@ -938,11 +1288,12 @@ fn fail_gathered(
         (hold(queue, held.quiet.as_deref(), again), rows::next_id(c)?),
         (&Kept::of(gathered), cause),
     )?;
-    let ending = Ending { attempts: lease.attempt, cause, ran: lease.last_run(now), now, forked: true };
-    failed_for_good(c, queue, (lease.place(), held), &ending)?;
+    let added = failed_for_good(c, queue, (lease.place(), held), &ending(lease, cause, now, true))?;
     Ok(Settled {
         failed: Some(cause.to_owned()),
         due: Some(hold(queue, held.quiet.as_deref(), again)),
+        added,
+        outcome: RunOutcome::Failed,
         ..Settled::default()
     })
 }
@@ -986,17 +1337,47 @@ fn next_run(queue: &QueueState, at: i64, held: &HeldRow, now: i64) -> Option<i64
 /// Where a settlement moves a job's row: its next time and the time it runs
 /// for, the attempts counted, its error, and the run it records, none for a
 /// job given back, which keeps the one before.
-struct Moved {
-    next: i64,
-    at: i64,
-    attempt: i64,
-    error: Option<String>,
-    ran: (Option<i64>, Option<i64>),
+#[derive(Default)]
+pub(super) struct Moved {
+    pub(super) next: i64,
+    pub(super) at: i64,
+    pub(super) attempt: i64,
+    pub(super) error: Option<String>,
+    pub(super) ran: (Option<i64>, Option<i64>),
+    /// What is known of the run that ended.
+    pub(super) stands: Stands,
+    /// The answer it waits for.
+    pub(super) waits: Option<String>,
+    /// How often its check could not say.
+    pub(super) asked: i64,
+    /// Whether the run went well, which a job that repeats remembers.
+    pub(super) well: bool,
+    /// Whether what a gather added since the run read its list stays apart:
+    /// its check may yet say that the run did its work.
+    pub(super) gathered: bool,
 }
 
-fn move_job(c: &Connection, queue: &QueueState, (next, id, key): Place<'_>, to: &Moved) -> Result<()> {
+pub(super) fn move_job(c: &Connection, queue: &QueueState, (next, id, key): Place<'_>, to: &Moved) -> Result<()> {
     let (ran, took) = to.ran;
-    let moved = params![queue.id, next, id, to.next, to.at, to.attempt, to.error, ran, took];
+    let (well, well_took) = if to.well { to.ran } else { (None, None) };
+    let asked = (to.asked > 0).then_some(to.asked);
+    let moved = params![
+        queue.id,
+        next,
+        id,
+        to.next,
+        to.at,
+        to.attempt,
+        to.error,
+        ran,
+        took,
+        to.gathered,
+        to.stands.kept(),
+        to.waits,
+        asked,
+        well,
+        well_took
+    ];
     execute(c, MOVE_JOB, moved, "a settled job")?;
     match key {
         Some(key) => rows::follow(c, queue.id, key, next, to.next),
@@ -1047,14 +1428,14 @@ fn end_term(c: &Connection, queue: &QueueState, (next, id, key): Place<'_>) -> R
 }
 
 /// Moves a job that repeats to its next run: its steps gone, its attempts
-/// from none, and the error its last run ended with, when it failed; `ran` is
-/// the run it records, none for a run no handler began. A next run at or
+/// from none, and the error its last run ended with, when it failed, or that
+/// it went well; `ran` is the run it records, none for a run no handler began. A next run at or
 /// after the job's term ends it instead: a repeat ends at its term.
 fn run_again(
     c: &Connection,
     queue: &QueueState,
     (place, held): (Place<'_>, &HeldRow),
-    (next, error): (i64, Option<String>),
+    (next, error, well): (i64, Option<String>, bool),
     ran: (Option<i64>, Option<i64>),
 ) -> Result<Settled> {
     if past_term(held, next) {
@@ -1062,7 +1443,7 @@ fn run_again(
         return Ok(Settled::default());
     }
     rows::drop_steps(c, place.1)?;
-    let to = Moved { next, at: next, attempt: 0, error, ran };
+    let to = Moved { next, at: next, attempt: 0, error, ran, well, ..Moved::default() };
     move_job(c, queue, place, &to)?;
     Ok(Settled { due: Some(next), ..Settled::default() })
 }
@@ -1074,7 +1455,7 @@ fn mix(id: i64, attempt: i64) -> u64 {
 
 /// A failure as a job keeps it: its first `MAX_ERROR` bytes, cut on a
 /// character, and `…` where more followed.
-fn bounded(cause: &str) -> String {
+pub(super) fn bounded(cause: &str) -> String {
     if cause.len() <= MAX_ERROR {
         return cause.to_owned();
     }

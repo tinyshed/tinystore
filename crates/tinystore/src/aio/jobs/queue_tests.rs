@@ -67,7 +67,7 @@ async fn a_listed_job_without_an_id_is_cancelled_and_counted_as_blocking() {
     assert_eq!((counts.scheduled, counts.waiting, counts.running, counts.failed), (2, 1, 0, 0));
 
     let page = later.list(&Filter::default()).await.unwrap();
-    let first = page.jobs.iter().find(|job| job.value == draft(1)).unwrap();
+    let first = page.items.iter().find(|job| job.value == draft(1)).unwrap();
     assert!(later.cancel(first).await.unwrap());
     assert!(!later.cancel(first).await.unwrap(), "cancelled already");
     let left: Vec<Draft> = blocking.all(Filter::default()).map(|job| job.unwrap().value).collect();

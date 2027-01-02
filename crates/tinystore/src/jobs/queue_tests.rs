@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::fixture::{DAY, HOUR, MINUTE, SECOND, fixture};
-use super::{Concurrency, Filter, Queue, State};
-use crate::{ErrorKind, Result};
+use super::{Concurrency, Filter, Job, Queue, State};
+use crate::{ErrorKind, Page, Result};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Note {
@@ -407,7 +407,13 @@ fn a_jobs_file_the_release_before_wrote_opens_and_its_jobs_run_by_their_queues_o
     let path = f.dir.path().join("jobs.db");
     f.store.close().unwrap();
     // as 0.10 left it: the tables of 0001 alone
-    let back = "drop index _tinystore_jobs_expiring; drop index _tinystore_jobs_failed_by_until;
+    let back = "drop index _tinystore_jobs_aside; drop trigger _tinystore_jobs_answers_go;
+        drop table _tinystore_jobs_answers; drop table _tinystore_jobs_runs;
+        alter table _tinystore_jobs drop column stands; alter table _tinystore_jobs drop column waits;
+        alter table _tinystore_jobs drop column asked; alter table _tinystore_jobs drop column well;
+        alter table _tinystore_jobs drop column well_took; alter table _tinystore_jobs_done drop column holds;
+        alter table _tinystore_jobs_done drop column result; alter table _tinystore_jobs_done drop column result_spill;
+        drop index _tinystore_jobs_expiring; drop index _tinystore_jobs_failed_by_until;
         alter table _tinystore_jobs drop column dedupe; alter table _tinystore_jobs drop column keep;
         alter table _tinystore_jobs drop column expires; alter table _tinystore_jobs_failed drop column until;
         alter table _tinystore_jobs drop column latest; alter table _tinystore_jobs drop column taken;
@@ -677,11 +683,18 @@ fn counts_say_how_many_jobs_are_in_each_state() {
         })
         .unwrap();
     let counts = counted.into_inner().unwrap().unwrap();
-    assert_eq!(counts, super::Counts { scheduled: 2, waiting: 1, running: 1, failed: 1 });
+    assert_eq!(counts, super::Counts { scheduled: 2, waiting: 1, running: 1, failed: 1, ..Default::default() });
     let counts = emails.counts().unwrap();
-    assert_eq!(counts, super::Counts { scheduled: 2, waiting: 0, running: 0, failed: 1 }, "a done job left");
+    assert_eq!(
+        counts,
+        super::Counts { scheduled: 2, waiting: 0, running: 0, failed: 1, ..Default::default() },
+        "a done job left"
+    );
     f.clock.advance(HOUR);
-    assert_eq!(emails.counts().unwrap(), super::Counts { scheduled: 1, waiting: 1, running: 0, failed: 1 });
+    assert_eq!(
+        emails.counts().unwrap(),
+        super::Counts { scheduled: 1, waiting: 1, running: 0, failed: 1, ..Default::default() }
+    );
 }
 
 #[test]
@@ -745,10 +758,10 @@ fn list_reads_the_ids_under_a_prefix_a_page_at_a_time() {
         later.id(id).delay(HOUR).add(&note(id)).unwrap();
     }
     let first = later.list(&Filter::prefix("chat:42:").limit(2)).unwrap();
-    let ids: Vec<_> = first.jobs.iter().map(|job| job.id.clone().unwrap()).collect();
+    let ids: Vec<_> = first.items.iter().map(|job| job.id.clone().unwrap()).collect();
     assert_eq!(ids, ["chat:42:1", "chat:42:2"]);
     let rest = later.list(&Filter::prefix("chat:42:").limit(2).after(first.next.unwrap())).unwrap();
-    assert_eq!(rest.jobs.len(), 1);
+    assert_eq!(rest.items.len(), 1);
     assert_eq!(rest.next, None);
     let all: Vec<_> = later.all(Filter::prefix("chat:4")).map(|job| job.unwrap().id.unwrap()).collect();
     assert_eq!(all.len(), 4, "a prefix is text: chat:4 meets chat 420 too");
@@ -779,9 +792,9 @@ fn a_page_with_no_prefix_lists_the_jobs_without_ids_after_those_with() {
     assert_eq!(texts(Filter::prefix("g")), ["gone"], "a job without an id starts with no prefix");
 
     let first = pushes.list(&Filter::default().limit(4)).unwrap();
-    assert_eq!(first.jobs.last().unwrap().id, None);
+    assert_eq!(first.items.last().unwrap().id, None);
     let rest = pushes.list(&Filter::default().after(first.next.clone().unwrap())).unwrap();
-    let rest: Vec<_> = rest.jobs.iter().map(|job| job.value.text.as_str()).collect();
+    let rest: Vec<_> = rest.items.iter().map(|job| job.value.text.as_str()).collect();
     assert_eq!(rest, ["second", "later", "bounced"]);
     let error = pushes.list(&Filter::prefix("chat:").after(first.next.unwrap())).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Invalid, "a prefix walks ids alone: {error}");
@@ -808,7 +821,7 @@ fn a_page_of_one_state_reads_on_past_the_others_until_it_holds_its_limit() {
     }
     let scheduled = Filter::default().state(State::Scheduled).limit(3);
     let texts =
-        |page: &super::Page<Note>| -> Vec<String> { page.jobs.iter().map(|job| job.value.text.clone()).collect() };
+        |page: &Page<Job<Note>>| -> Vec<String> { page.items.iter().map(|job| job.value.text.clone()).collect() };
 
     let first = notes.list(&scheduled).unwrap();
     assert_eq!(texts(&first), ["later 0", "later 1", "later 2"], "past 300 waiting jobs, a page holds its limit");
@@ -829,7 +842,7 @@ fn the_failed_jobs_list_the_last_failed_first() {
         f.clock.advance(SECOND);
     }
     let failed = emails.list(&Filter::default().state(State::Failed)).unwrap();
-    let texts: Vec<_> = failed.jobs.iter().map(|job| job.value.text.as_str()).collect();
+    let texts: Vec<_> = failed.items.iter().map(|job| job.value.text.as_str()).collect();
     assert_eq!(texts, ["c", "b", "a"]);
 }
 
@@ -849,7 +862,7 @@ fn a_page_that_meets_a_value_that_no_longer_reads_names_its_job() {
     assert!(error.to_string().contains("id \"old\""), "the id a program cancels, or reads as JSON: {error}");
     let raw = f.store.queue::<serde_json::Value>("notes").attempts(1).open().unwrap();
     let failed = raw.list(&Filter::default().state(State::Failed)).unwrap();
-    assert_eq!(failed.jobs[0].value, serde_json::json!({ "text": "from before" }), "kept as it was");
+    assert_eq!(failed.items[0].value, serde_json::json!({ "text": "from before" }), "kept as it was");
 }
 
 // contract: ERR-02, ERR-07, JOB-12

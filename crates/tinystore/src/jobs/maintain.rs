@@ -29,7 +29,7 @@ const EXPIRE_FAILED_OWN: &str = "delete from _tinystore_jobs_failed where (queue
     returning spill";
 const EXPIRE_DONE: &str = "delete from _tinystore_jobs_done where (queue, key) in (
         select queue, key from _tinystore_jobs_done where until <= ?1 order by until limit cast(?2 as integer))
-    returning spill";
+    returning spill, result_spill";
 /// How many ids a slice of a queue's holds, in their order after a place,
 /// and the last of them.
 const KEYS_SLICE: &str = "select count(*), coalesce(max(key), '') from (
@@ -44,8 +44,11 @@ const DROP_KEYS_LEFT: &str = "delete from _tinystore_jobs_keys where queue = ?1 
 pub struct Maintenance {
     /// Failed jobs past their own `keep` or their queue's.
     pub failed: usize,
-    /// Done ids past their queue's `dedupe`.
+    /// Done jobs past the span they were kept for: their `dedupe`, their
+    /// queue's `keep_done`, or a result's hour.
     pub done: usize,
+    /// Runs past the span their queue or schedule keeps them for.
+    pub runs: usize,
     /// Ids that jobs gone from the queue left behind.
     pub ids: usize,
     /// Jobs past their term, `ttl` or `expires_at`, that no run held.
@@ -74,7 +77,8 @@ pub(crate) fn run(jobs: &Jobs) -> Result<Maintenance> {
         done.ids += drop_keys_left(jobs, id, &queue.keys_after)?;
     }
     done.failed += batches(jobs, move |tx| expire(tx, EXPIRE_FAILED_OWN, params![now, BATCH as i64]))?;
-    done.done += batches(jobs, move |tx| expire(tx, EXPIRE_DONE, params![now, BATCH as i64]))?;
+    done.done += batches(jobs, move |tx| expire_done(tx, now))?;
+    done.runs += batches(jobs, move |tx| super::runs::expire(tx, now, BATCH))?;
     jobs.file().sweep();
     Ok(done)
 }
@@ -115,6 +119,18 @@ fn expire(c: &rusqlite::Connection, sql: &str, params: impl rusqlite::Params) ->
     let spilled: Vec<Option<i64>> = crate::sqlite::query_cached(c, (sql, "maintenance"), params, |row| row.get(0))?;
     for spill in &spilled {
         rows::drop_spill(c, *spill)?;
+    }
+    Ok(spilled.len())
+}
+
+/// Deletes one batch of done jobs, and the values and results they spilled.
+fn expire_done(c: &rusqlite::Connection, now: i64) -> Result<usize> {
+    let read = (EXPIRE_DONE, "maintenance: done jobs");
+    let spilled: Vec<(Option<i64>, Option<i64>)> =
+        crate::sqlite::query_cached(c, read, params![now, BATCH as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    for (value, result) in &spilled {
+        rows::drop_spill(c, *value)?;
+        rows::drop_spill(c, *result)?;
     }
     Ok(spilled.len())
 }

@@ -19,6 +19,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
@@ -29,7 +30,7 @@ use serde::de::DeserializeOwned;
 use super::queue::Queue;
 use super::run::Run;
 use crate::aio::handlers::{self, Handlers};
-use crate::jobs::{self, Answers, Ended, Hand, How, Lease, Outcome, Remote, RemoteWork};
+use crate::jobs::{self, Answers, Doubt, Ended, Found, Hand, How, Lease, Outcome, Remote, RemoteWork};
 use crate::{Error, Result};
 
 /// What a job's handler said of it, a panic aside: its outcome, or the text
@@ -42,6 +43,27 @@ type Begin = Box<dyn FnOnce(Run) -> Answering + Send>;
 /// Reads a leased job's value, on the loop's thread, and gives what begins
 /// it; a value that cannot be read says how to settle its job instead.
 type Make = Arc<dyn Fn(&Arc<Lease>) -> std::result::Result<Begin, How> + Send + Sync>;
+
+/// What a check says of a job's last run, or the text of its error.
+type Checking = Pin<Box<dyn Future<Output = std::result::Result<Found, String>> + Send>>;
+
+/// What a worker does with a job whose last run ended without an answer, as
+/// the blocking worker's check.
+enum Check<V> {
+    None,
+    Unknown,
+    Ask(Arc<dyn Fn(V, Run) -> Checking + Send + Sync>),
+}
+
+impl<V> Check<V> {
+    fn doubt(&self) -> Doubt {
+        match self {
+            Check::None => Doubt::RunAgain,
+            Check::Unknown => Doubt::Unknown,
+            Check::Ask(_) => Doubt::Ask,
+        }
+    }
+}
 
 /// A signal that stops a worker gracefully once it is ready.
 type Signal = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -98,8 +120,26 @@ where
         self.workers(handlers)
     }
 
+    /// A worker that asks `check` before it runs a job whose last run ended
+    /// without an answer, whether its work was done all the same; see
+    /// [`jobs::Queue::check`]: `queue.check(find).work(create)`.
+    pub fn check<C, W, E>(&self, check: C) -> Workers<'_, V>
+    where
+        C: Fn(V, Run) -> W + Send + Sync + 'static,
+        W: Future<Output = std::result::Result<Found, E>> + Send + 'static,
+        E: fmt::Display + 'static,
+    {
+        self.workers(self.queue.state.policy.local()).check(check)
+    }
+
+    /// A worker that leaves a job whose last run ended without an answer in
+    /// the state unknown; see [`jobs::Queue::check_unknown`].
+    pub fn check_unknown(&self) -> Workers<'_, V> {
+        self.workers(self.queue.state.policy.local()).check_unknown()
+    }
+
     fn workers(&self, handlers: u32) -> Workers<'_, V> {
-        Workers { queue: self, handlers: usize::try_from(handlers).unwrap_or(1).max(1) }
+        Workers { queue: self, handlers: usize::try_from(handlers).unwrap_or(1).max(1), check: Check::None }
     }
 }
 
@@ -108,12 +148,35 @@ where
 pub struct Workers<'a, V> {
     queue: &'a Queue<V>,
     handlers: usize,
+    check: Check<V>,
 }
 
 impl<V> Workers<'_, V>
 where
     V: Serialize + DeserializeOwned + Send + 'static,
 {
+    /// Asks `check` before a job whose last run ended without an answer runs
+    /// again; see [`Queue::check`].
+    pub fn check<C, W, E>(mut self, check: C) -> Self
+    where
+        C: Fn(V, Run) -> W + Send + Sync + 'static,
+        W: Future<Output = std::result::Result<Found, E>> + Send + 'static,
+        E: fmt::Display + 'static,
+    {
+        self.check = Check::Ask(Arc::new(move |value, run| {
+            let checking = check(value, run);
+            Box::pin(async move { checking.await.map_err(|error| error.to_string()) })
+        }));
+        self
+    }
+
+    /// Leaves such a job unknown, and never runs it again by itself; see
+    /// [`Queue::check_unknown`].
+    pub fn check_unknown(mut self) -> Self {
+        self.check = Check::Unknown;
+        self
+    }
+
     /// The worker; see [`Queue::work`].
     pub fn work<F, W, R, E>(self, handler: F) -> Worker
     where
@@ -122,7 +185,8 @@ where
         R: Into<Outcome> + 'static,
         E: fmt::Display + 'static,
     {
-        Worker { driver: Driver::new(self.queue, self.handlers, false, handler), signals: Vec::new() }
+        let driver = Driver::new(self.queue, self.handlers, false, (handler, self.check));
+        Worker { driver, signals: Vec::new() }
     }
 
     /// Runs what is due; see [`Queue::run_due`].
@@ -133,7 +197,7 @@ where
         R: Into<Outcome> + 'static,
         E: fmt::Display + 'static,
     {
-        Driver::new(self.queue, self.handlers, true, handler)
+        Driver::new(self.queue, self.handlers, true, (handler, self.check))
     }
 }
 
@@ -197,6 +261,7 @@ enum Phase {
     Unstarted {
         make: Make,
         until_idle: bool,
+        doubt: Doubt,
     },
     Running,
     /// Stopped before its first poll: it answers that no job ran.
@@ -220,7 +285,7 @@ struct Driver {
 }
 
 impl Driver {
-    fn new<V, F, W, R, E>(queue: &Queue<V>, local: usize, until_idle: bool, handler: F) -> Driver
+    fn new<V, F, W, R, E>(queue: &Queue<V>, local: usize, until_idle: bool, (handler, check): (F, Check<V>)) -> Driver
     where
         V: Serialize + DeserializeOwned + Send + 'static,
         F: Fn(V, Run) -> W + Send + Sync + 'static,
@@ -228,7 +293,8 @@ impl Driver {
         R: Into<Outcome> + 'static,
         E: fmt::Display + 'static,
     {
-        Driver::of(queue, local, Phase::Unstarted { make: maker(queue, handler), until_idle })
+        let doubt = check.doubt();
+        Driver::of(queue, local, Phase::Unstarted { make: maker(queue, handler, check), until_idle, doubt })
     }
 
     fn of<V>(queue: &Queue<V>, local: usize, phase: Phase) -> Driver
@@ -246,10 +312,10 @@ impl Driver {
     }
 
     /// Starts the loop on a thread of the store's, handing its jobs here.
-    fn start(&mut self, make: Make, until_idle: bool) -> Result<()> {
+    fn start(&mut self, make: Make, (until_idle, doubt): (bool, Doubt)) -> Result<()> {
         let hand: Arc<dyn Hand> = Arc::new(Handing { shared: Arc::downgrade(&self.shared), make });
         let ended = loop_ended(Arc::clone(&self.shared));
-        let work = RemoteWork { local: self.local, until_idle, answers: self.answers.clone(), hand, ended };
+        let work = RemoteWork { local: self.local, until_idle, doubt, answers: self.answers.clone(), hand, ended };
         let blocking = &self.queue.queue;
         let remote =
             jobs::start_remote(&blocking.jobs, &blocking.state, work).map_err(|error| blocking.fail(None, error))?;
@@ -347,8 +413,8 @@ impl Future for Driver {
         let driver = self.get_mut();
         match std::mem::replace(&mut driver.phase, Phase::Running) {
             Phase::Running => {}
-            Phase::Unstarted { make, until_idle } => {
-                if let Err(error) = driver.start(make, until_idle) {
+            Phase::Unstarted { make, until_idle, doubt } => {
+                if let Err(error) = driver.start(make, (until_idle, doubt)) {
                     driver.phase = Phase::Ended;
                     return Poll::Ready(Err(error));
                 }
@@ -384,7 +450,7 @@ impl Drop for Driver {
         }
         self.shared.halt();
         for lease in self.running.stop(|_| true) {
-            let how = (!lease.cancelled()).then(|| How::Retry { at: None, cause: DROPPED.to_owned() });
+            let how = (!lease.cancelled()).then(|| How::unanswered(DROPPED));
             self.answers.answer(lease, how);
         }
     }
@@ -477,8 +543,9 @@ impl Hand for Handing {
 
 /// What reads a job's value on the loop's thread and gives what begins it:
 /// `handler` called on the value with the job's run, its answer erased of
-/// its types.
-fn maker<V, F, W, R, E>(queue: &Queue<V>, handler: F) -> Make
+/// its types, once its check, where the job's last run ended without an
+/// answer, found that run not done.
+fn maker<V, F, W, R, E>(queue: &Queue<V>, handler: F, check: Check<V>) -> Make
 where
     V: Serialize + DeserializeOwned + Send + 'static,
     F: Fn(V, Run) -> W + Send + Sync + 'static,
@@ -488,14 +555,52 @@ where
 {
     let (engine, handler) = (Arc::clone(&queue.queue.jobs), Arc::new(handler));
     Arc::new(move |lease: &Arc<Lease>| {
+        let asked = match &check {
+            Check::Ask(check) if lease.asks() => Some((Arc::clone(check), jobs::value_or_how::<V>(&engine, lease)?)),
+            _ => None,
+        };
         let value = jobs::value_or_how::<V>(&engine, lease)?;
         let handler = Arc::clone(&handler);
         let begin: Begin = Box::new(move |run: Run| -> Answering {
-            let answering = handler(value, run);
-            Box::pin(async move { answering.await.map(Into::into).map_err(|error| error.to_string()) })
+            let Some((check, of)) = asked else {
+                let answering = handler(value, run);
+                return Box::pin(async move { answering.await.map(Into::into).map_err(|error| error.to_string()) });
+            };
+            Box::pin(async move {
+                if let Some(outcome) = ask(&*check, of, run.again()).await {
+                    return Ok(outcome);
+                }
+                handler(value, run.again()).await.map(Into::into).map_err(|error| error.to_string())
+            })
         });
         Ok(begin)
     })
+}
+
+/// Asks a job's check about its last run, and gives the answer that ends the
+/// job by it; none when the job is to run. A check that panics is one that
+/// could not say.
+async fn ask<V>(check: &(dyn Fn(V, Run) -> Checking + Send + Sync), value: V, run: Run) -> Option<Outcome> {
+    let (engine, queue, lease) = (Arc::clone(&run.run.jobs), Arc::clone(&run.run.queue), Arc::clone(&run.run.lease));
+    let found = match catch_unwind(AssertUnwindSafe(|| check(value, run))) {
+        Ok(checking) => Caught(checking).await,
+        Err(panic) => Err(panic),
+    };
+    jobs::checked(&engine, &queue, &lease, found)
+}
+
+/// A check's future, a panic in a poll of it its answer.
+struct Caught(Checking);
+
+impl Future for Caught {
+    type Output = std::thread::Result<std::result::Result<Found, String>>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        match catch_unwind(AssertUnwindSafe(|| self.0.as_mut().poll(context))) {
+            Ok(polled) => polled.map(Ok),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
 }
 
 #[cfg(test)]

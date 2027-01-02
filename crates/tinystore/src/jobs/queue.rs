@@ -7,19 +7,23 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::answers;
 use super::call::{Asked, JobCall};
 use super::claim::{self, Claiming, Lease};
 use super::dedupe::Dedupe;
+use super::doubt::{self, Doubt, Found, Told};
 use super::engine::Jobs;
+use super::failures::Failed;
 use super::gather::{self, Gather, Gathered};
 use super::policy::{Concurrency, Policy};
 use super::quiet::Quiet;
 use super::read::named::Which;
-use super::read::{self, Counts, Filter, Job, JobRef, Page};
+use super::read::{self, Counts, Filter, Job, JobRef};
 use super::run::{Outcome, Run};
 use super::state::{Kind, QueueState};
-use super::work::{self, Worker};
+use super::work::{self, Check, Work, Worker};
 use super::write::{self, Cancelled, Prepared};
+use super::{steps, values};
 use crate::clock::millis;
 use crate::engine::Home;
 #[cfg(any(feature = "sql", feature = "wire"))]
@@ -27,7 +31,7 @@ use crate::engine::SharedFile;
 #[cfg(feature = "sql")]
 use crate::engine::{LentWrite, Wrote};
 use crate::sqlite::Tx as SqlTx;
-use crate::{Error, ErrorKind, Result, Store, Transaction};
+use crate::{Error, ErrorKind, Page, Result, Store, Transaction};
 
 /// A queue being opened: its name, its type, and how it treats its jobs.
 #[must_use = "a queue opens with open()"]
@@ -35,6 +39,9 @@ pub struct QueueBuilder<V> {
     home: Home,
     name: String,
     policy: Policy,
+    /// The queue its jobs that failed for good go to, and the engine whose
+    /// file keeps that one.
+    failed_to: Option<(Arc<Jobs>, Arc<QueueState>)>,
     _value: PhantomData<fn() -> V>,
 }
 
@@ -60,7 +67,7 @@ where
     V: Serialize + DeserializeOwned + Send + 'static,
 {
     fn new(home: Home, name: &str) -> Self {
-        QueueBuilder { home, name: name.to_owned(), policy: Policy::default(), _value: PhantomData }
+        QueueBuilder { home, name: name.to_owned(), policy: Policy::default(), failed_to: None, _value: PhantomData }
     }
 
     /// A queue kept in a file another engine lends, a database's.
@@ -129,6 +136,52 @@ where
         self
     }
 
+    /// The queue a job that failed for good is added to, in the very commit
+    /// that fails it and whichever way it failed: an error past its attempts,
+    /// `run.fail`, a run whose process died, a check that found it not done.
+    /// Its jobs are [`Failed`]: the id, the queue, the value, the error and
+    /// the attempts.
+    ///
+    /// ```no_run
+    /// # use tinystore::jobs::Failed;
+    /// # #[derive(serde::Serialize, serde::Deserialize)]
+    /// # struct Import { file: String }
+    /// # fn tell(_: &str, _: &str) -> tinystore::Result<()> { Ok(()) }
+    /// # fn main() -> tinystore::Result<()> {
+    /// # let store = tinystore::Store::open("data", Default::default())?;
+    /// let failed = store.queue::<Failed<Import>>("imports-failed").open()?;
+    /// let imports = store.queue::<Import>("imports").attempts(5).failed_to(&failed).open()?;
+    /// failed.work(|job: Failed<Import>, _run| tell(&job.value.file, &job.error))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The queue lies in the same file, the store's or the database's, and is
+    /// not this one: another is `invalid`. Its `max_waiting` refuses no
+    /// failure. A repeating job whose run failed goes on, and is not added.
+    pub fn failed_to(mut self, queue: &Queue<Failed<V>>) -> Self {
+        self.policy.failed_to = Some(queue.state.name.clone());
+        self.failed_to = Some((Arc::clone(&queue.jobs), Arc::clone(&queue.state)));
+        self
+    }
+
+    /// How long a done job with an id is kept to be read, with its result: by
+    /// `get`, and by a list of the done ones. It holds no id, as `dedupe`
+    /// does: adding the id again adds a job in its place. Without either a
+    /// done job with a result is kept for an hour, and one without is gone at
+    /// once. `Duration::ZERO` keeps neither.
+    pub fn keep_done(mut self, span: Duration) -> Self {
+        self.policy.keep_done = Some(span);
+        self
+    }
+
+    /// Keeps each run of the queue's jobs for `span`, which [`Queue::runs`]
+    /// reads: when it started and ended, and how, one whose process died too.
+    pub fn keep_runs(mut self, span: Duration) -> Self {
+        self.policy.runs = Some(span);
+        self
+    }
+
     /// The hours in which the queue's jobs do not run: a time the store gives
     /// a job inside them, its first or a retry's, a repeat's or a gather's,
     /// becomes their end. A job's own, given to its call, wins over it.
@@ -144,7 +197,24 @@ where
     }
 
     pub fn open(self) -> Result<Queue<V>> {
-        Queue::open(&self.home, &self.name, Kind::Queue, self.policy)
+        let Some((of, told)) = &self.failed_to else {
+            return Queue::open(&self.home, &self.name, Kind::Queue, self.policy);
+        };
+        let jobs = Jobs::at(&self.home)?;
+        let refused = if !Arc::ptr_eq(&jobs, of) {
+            let other = told.describe();
+            Some(format!("its failed jobs go to a queue of its own file, {}, and not to {other}", jobs.place()))
+        } else if told.name == self.name {
+            Some("its failed jobs go to another queue, and not to itself".to_owned())
+        } else {
+            (told.kind != Kind::Queue).then(|| format!("its failed jobs go to a queue, and not to {}", told.describe()))
+        };
+        if let Some(why) = refused {
+            return Err(Error::invalid(why).within(jobs.describe_queue(&self.name)));
+        }
+        let queue = Queue::open(&self.home, &self.name, Kind::Queue, self.policy)?;
+        queue.state.tell(told);
+        Ok(queue)
     }
 }
 
@@ -350,30 +420,32 @@ where
     /// The write that cancels the job `which` names, which tells the queue's
     /// watchers inside it.
     fn cancel_work(&self, which: &Which) -> impl FnOnce(&SqlTx<'_>) -> Result<Cancelled> + Send + 'static {
-        let (queue, which) = (Arc::clone(&self.state), which.clone());
+        let (queue, which, now) = (Arc::clone(&self.state), which.clone(), self.jobs.now());
         move |c: &SqlTx<'_>| match &which {
             Which::Id(key) => {
-                let cancelled = write::cancel(c, &queue, key)?;
+                let cancelled = write::cancel(c, &queue, key, now)?;
                 queue.watchers.cancelled(key, !matches!(cancelled, Cancelled::Nothing));
                 Ok(cancelled)
             }
-            Which::Row(row) => write::cancel_row(c, &queue, *row),
+            Which::Row(row) => write::cancel_row(c, &queue, *row, now),
         }
     }
 
     /// Where the job under `id` is: scheduled, waiting and how many jobs are
-    /// ahead of it, running and its progress, failed and why, or done while the
-    /// queue's dedupe keeps its id; none for an id with no job.
+    /// ahead of it, running and its progress, failed and why, or done while it
+    /// is kept; none for an id with no job.
     pub fn get(&self, id: impl AsRef<str>) -> Result<Option<Job<V>>> {
         let (id, now) = (id.as_ref(), self.jobs.now());
         self.jobs.file().read(|c| read::get(c, &self.state, id, now)).map_err(|error| self.fail(Some(id), error))
     }
 
-    /// A page of the queue's jobs; see [`Filter`].
-    pub fn list(&self, filter: &Filter) -> Result<Page<V>> {
+    /// A page of the queue's jobs, from one snapshot; see [`Filter`]. A page
+    /// of one state may read several, one for each window of rows it reads
+    /// past the other states'.
+    pub fn list(&self, filter: &Filter) -> Result<Page<Job<V>>> {
         let page = self.read_page(filter)?;
         let jobs = page.jobs.into_iter().collect::<Result<Vec<Job<V>>>>()?;
-        Ok(Page { jobs, next: page.next })
+        Ok(Page { items: jobs, next: page.next })
     }
 
     /// A page with each job whose value no longer reads as its error, which
@@ -428,6 +500,185 @@ where
         self.workers(self.state.policy.local()).work(handler)
     }
 
+    /// A worker that asks `check` before it runs a job whose last run ended
+    /// without an answer, by an error, a panic or a process that died: whether
+    /// its work was done all the same. `store.queue…check(find).work(create)`.
+    ///
+    /// ```no_run
+    /// # use tinystore::jobs::{Found, Queue, Run};
+    /// # fn find(_: &str) -> tinystore::Result<Option<i64>> { Ok(None) }
+    /// # fn create(_: &str) -> tinystore::Result<()> { Ok(()) }
+    /// # fn example(courses: Queue<String>) -> tinystore::Result<()> {
+    /// courses
+    ///     .check(|name: String, _run: &Run| -> tinystore::Result<Found> {
+    ///         match find(&name)? {
+    ///             Some(id) => Found::done(id), // done: the job's result is the id
+    ///             None => Ok(Found::NotDone),  // the handler runs
+    ///         }
+    ///     })
+    ///     .work(|name: String, _run| create(&name))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// `Found::Unknown`, or an error, leaves the job in the state unknown: it
+    /// runs no more, holds its id, and is asked about again after a backoff
+    /// that grows up to the queue's most, until the check knows or
+    /// [`settle`](Queue::settle) says. An answer the handler returned,
+    /// `run.fail`, `run.retry` and `run.snooze`, is a clear no and asks
+    /// nothing. A job past its last attempt is asked about too, and fails only
+    /// when the check finds it not done. Give every worker of the queue the
+    /// same check: one without runs the job again.
+    pub fn check<C, E>(&self, check: C) -> Workers<'_, V>
+    where
+        C: Fn(V, &Run) -> std::result::Result<Found, E> + Send + Sync + 'static,
+        E: fmt::Display,
+    {
+        self.workers(self.state.policy.local()).check(check)
+    }
+
+    /// A worker that leaves a job whose last run ended without an answer in
+    /// the state unknown, and never runs it a second time: for a remote that
+    /// cannot be asked, a messenger. [`settle`](Queue::settle) ends it.
+    pub fn check_unknown(&self) -> Workers<'_, V> {
+        self.workers(self.state.policy.local()).check_unknown()
+    }
+
+    /// Settles the job under `id` whose state is unknown, as a person who
+    /// looked says: `Found::done(42)?`, done with this result, or
+    /// `Found::NotDone`, after which it runs again, or fails for good when no
+    /// attempt is left. Says whether it did: false for a job that is not
+    /// unknown, one settled or asked about meanwhile among them.
+    pub fn settle(&self, id: impl AsRef<str>, found: Found) -> Result<bool> {
+        let told = found.told().map_err(|error| self.fail(Some(id.as_ref()), error))?;
+        self.settle_in(id.as_ref(), told, None)
+    }
+
+    /// Gives the job under `id` the answer `name`, JSON, which its run waits
+    /// for with [`Run::wait_for`]: a job that waits for it runs at once, and
+    /// one that has not come to its wait yet finds it there. The first answer
+    /// counts: says whether this one did, and not one before it or the end of
+    /// the wait. A job that is gone, done or failed, is `not_found`.
+    pub fn answer(&self, id: impl AsRef<str>, name: &str, answer: &impl Serialize) -> Result<bool> {
+        let (id, encoded) = (id.as_ref(), answer_json(answer));
+        self.answer_in((id, name), encoded.map_err(|error| self.fail(Some(id), error))?, None)
+    }
+
+    /// A settlement of an unknown job, in `tx` when there is one.
+    pub(crate) fn settle_in(&self, id: &str, told: Told, tx: Option<&Transaction<'_>>) -> Result<bool> {
+        #[cfg(feature = "replication")]
+        if tx.is_none() && self.jobs.file().is_copy() {
+            let store = self.jobs.store().map_err(|error| self.fail(Some(id), error))?;
+            return super::forward::pass_on_settle(&store, self.passed_as(), id, &told)
+                .map_err(|error| self.fail(Some(id), error));
+        }
+        let work = self.settle_work(id, told);
+        let written = match tx {
+            None => self.jobs.file().write(0, work),
+            Some(tx) => self.run_in(tx, work),
+        };
+        let settled = written.map_err(|error| self.fail(Some(id), error))?;
+        let (found, state) = (settled.is_some(), Arc::clone(&self.state));
+        let follow = move |committed: bool| settled.iter().filter(|_| committed).for_each(|s| follow(&state, s));
+        match tx {
+            None => follow(true),
+            Some(tx) => tx.after(follow),
+        }
+        Ok(found)
+    }
+
+    /// `settle` without waiting, as [`Queue::cancel_then`] cancels.
+    #[cfg(any(feature = "wire", feature = "async"))]
+    pub(crate) fn settle_then(&self, id: String, told: Told, done: impl FnOnce(Result<bool>) + Send + 'static) {
+        #[cfg(feature = "replication")]
+        if self.jobs.file().is_copy() {
+            let queue = self.clone();
+            std::thread::spawn(move || done(queue.settle_in(&id, told, None)));
+            return;
+        }
+        let (work, named, state) = (self.settle_work(&id, told), self.named(Some(&id)), Arc::clone(&self.state));
+        self.jobs.file().submit(0, work, move |written| {
+            if let Ok(Some(settled)) = &written {
+                follow(&state, settled);
+            }
+            done(written.map(|settled| settled.is_some()).map_err(|error| error.within(named)));
+        });
+    }
+
+    fn settle_work(
+        &self,
+        id: &str,
+        told: Told,
+    ) -> impl FnOnce(&SqlTx<'_>) -> Result<Option<claim::Settled>> + Send + 'static + use<V> {
+        let (queue, id, now) = (Arc::clone(&self.state), id.to_owned(), self.jobs.now());
+        move |c: &SqlTx<'_>| doubt::settle(c, &queue, &id, (&told, now))
+    }
+
+    /// An answer's JSON kept for the job under an id, in `tx` when there is one.
+    pub(crate) fn answer_in(
+        &self,
+        (id, name): (&str, &str),
+        answer: Vec<u8>,
+        tx: Option<&Transaction<'_>>,
+    ) -> Result<bool> {
+        steps::check_name(name, "an answer's").map_err(|error| self.fail(Some(id), error))?;
+        #[cfg(feature = "replication")]
+        if tx.is_none() && self.jobs.file().is_copy() {
+            let store = self.jobs.store().map_err(|error| self.fail(Some(id), error))?;
+            return super::forward::pass_on_answer(&store, self.passed_as(), (id, name), &answer)
+                .map_err(|error| self.fail(Some(id), error));
+        }
+        let (bytes, work) = (answer.len(), self.answer_work(id, name, answer));
+        let written = match tx {
+            None => self.jobs.file().write(bytes, work),
+            Some(tx) => self.run_in(tx, work),
+        };
+        let answered = written.map_err(|error| self.fail(Some(id), error))?;
+        if let Some(due) = answered.due {
+            self.wake(due, tx);
+        }
+        Ok(answered.taken)
+    }
+
+    /// `answer` without waiting, as [`Queue::cancel_then`] cancels.
+    #[cfg(any(feature = "wire", feature = "async"))]
+    pub(crate) fn answer_then(
+        &self,
+        (id, name): (String, String),
+        answer: Result<Vec<u8>>,
+        done: impl FnOnce(Result<bool>) + Send + 'static,
+    ) {
+        let checked = steps::check_name(&name, "an answer's").and(answer);
+        let answer = match checked {
+            Ok(answer) => answer,
+            Err(error) => return done(Err(self.fail(Some(&id), error))),
+        };
+        #[cfg(feature = "replication")]
+        if self.jobs.file().is_copy() {
+            let queue = self.clone();
+            std::thread::spawn(move || done(queue.answer_in((&id, &name), answer, None)));
+            return;
+        }
+        let (bytes, work) = (answer.len(), self.answer_work(&id, &name, answer));
+        let (named, state) = (self.named(Some(&id)), Arc::clone(&self.state));
+        self.jobs.file().submit(bytes, work, move |written| {
+            if let Ok(Some(due)) = written.as_ref().map(|answered| answered.due) {
+                state.wake(due);
+            }
+            done(written.map(|answered| answered.taken).map_err(|error| error.within(named)));
+        });
+    }
+
+    fn answer_work(
+        &self,
+        id: &str,
+        name: &str,
+        answer: Vec<u8>,
+    ) -> impl FnOnce(&SqlTx<'_>) -> Result<answers::Answered> + Send + 'static + use<V> {
+        let (queue, id, name, now) = (Arc::clone(&self.state), id.to_owned(), name.to_owned(), self.jobs.now());
+        move |c: &SqlTx<'_>| answers::answer(c, &queue, (&id, &name), (&answer, now))
+    }
+
     /// Runs what is due when it starts and what falls due meanwhile, then
     /// returns how many jobs ran; it never waits for a later job. Tests,
     /// scripts and commands use it.
@@ -447,7 +698,7 @@ where
     }
 
     fn workers(&self, handlers: u32) -> Workers<'_, V> {
-        Workers { queue: self, handlers: usize::try_from(handlers).unwrap_or(1) }
+        Workers { queue: self, handlers: usize::try_from(handlers).unwrap_or(1), check: Check::None }
     }
 
     /// Takes the next due job for a loop of the program's own, which settles
@@ -498,7 +749,9 @@ where
         let now = self.jobs.now();
         let until = now.saturating_add(millis(self.state.policy.timeout));
         let queue = Arc::clone(&self.state);
-        (now, move |tx: &SqlTx<'_>| claim::claim(tx, Claiming { queue: &queue, now, until, limit: 1 }))
+        (now, move |tx: &SqlTx<'_>| {
+            claim::claim(tx, Claiming { queue: &queue, now, until, limit: 1, doubt: Doubt::RunAgain })
+        })
     }
 
     /// One claim of `claim` without waiting: the write is queued, and `done`
@@ -728,6 +981,29 @@ where
     }
 }
 
+/// An answer as it is kept: JSON, 1 MiB at most.
+pub(crate) fn answer_json(answer: &impl Serialize) -> Result<Vec<u8>> {
+    let encoded =
+        serde_json::to_vec(answer).map_err(|error| Error::invalid("an answer JSON cannot write").with_source(error))?;
+    values::check_size(encoded.len(), "an answer")?;
+    Ok(encoded)
+}
+
+/// Follows in memory what a settlement no worker made wrote: the queue's
+/// workers and watchers woken, and the queue its failure went to.
+fn follow(state: &QueueState, settled: &claim::Settled) {
+    if let Some(due) = settled.due {
+        state.alarm.lower(due);
+    }
+    if let Some((told, due)) = &settled.added {
+        told.wake(*due);
+    }
+    if let Some(failed) = &settled.failed {
+        state.failures.observe(&state.name, failed);
+    }
+    state.watchers.changed();
+}
+
 /// What a job's call writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
@@ -864,6 +1140,9 @@ fn took(jobs: &Jobs, state: &QueueState, claimed: claim::Claimed, now: i64) -> T
     for _ in 0..claimed.failed {
         state.failures.observe(&state.name, "its attempts ended without a settlement");
     }
+    if let Some((told, due)) = &claimed.told {
+        told.wake(*due);
+    }
     jobs.measure_claims(&state.name, &claimed.leases, now);
     if let Some(lease) = claimed.leases.into_iter().next() {
         let lease = Arc::new(lease);
@@ -905,12 +1184,31 @@ fn untold(state: &QueueState, which: &Which) {
 pub struct Workers<'a, V> {
     queue: &'a Queue<V>,
     handlers: usize,
+    check: Check<V>,
 }
 
 impl<V> Workers<'_, V>
 where
     V: Serialize + DeserializeOwned + Send + 'static,
 {
+    /// Asks `check` before a job whose last run ended without an answer runs
+    /// again; see [`Queue::check`].
+    pub fn check<C, E>(mut self, check: C) -> Self
+    where
+        C: Fn(V, &Run) -> std::result::Result<Found, E> + Send + Sync + 'static,
+        E: fmt::Display,
+    {
+        self.check = Check::Ask(Box::new(move |value, run: &Run| check(value, run).map_err(|error| error.to_string())));
+        self
+    }
+
+    /// Leaves such a job unknown, and never runs it again by itself; see
+    /// [`Queue::check_unknown`].
+    pub fn check_unknown(mut self) -> Self {
+        self.check = Check::Unknown;
+        self
+    }
+
     /// Starts the worker; see [`Queue::work`].
     pub fn work<F, R, E>(self, handler: F) -> Result<Worker>
     where
@@ -919,7 +1217,8 @@ where
         E: fmt::Display,
     {
         let queue = self.queue;
-        work::start(&queue.jobs, &queue.state, self.handlers.max(1), handler).map_err(|error| queue.fail(None, error))
+        work::start(&queue.jobs, &queue.state, self.handlers.max(1), (handler, self.check))
+            .map_err(|error| queue.fail(None, error))
     }
 
     /// Runs what is due; see [`Queue::run_due`].
@@ -930,14 +1229,14 @@ where
         E: fmt::Display,
     {
         let queue = self.queue;
-        work::run_due(&queue.jobs, &queue.state, self.handlers.max(1), &handler)
-            .map_err(|error| queue.fail(None, error))
+        let work = Work { handler: &handler, check: &self.check };
+        work::run_due(&queue.jobs, &queue.state, self.handlers.max(1), &work).map_err(|error| queue.fail(None, error))
     }
 }
 
 impl<V> fmt::Debug for Workers<'_, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Workers").field("handlers", &self.handlers).finish()
+        f.debug_struct("Workers").field("handlers", &self.handlers).field("check", &self.check.doubt()).finish()
     }
 }
 
@@ -978,7 +1277,8 @@ impl Settling {
     pub(crate) fn of(run: &Run, outcome: Outcome) -> Settling {
         let now = run.jobs.now();
         let (lease, queue, jobs) = (Arc::clone(&run.lease), Arc::clone(&run.queue), Arc::clone(&run.jobs));
-        Settling { lease, queue, jobs, how: outcome.how(now), now }
+        let how = outcome.settles(&lease, now);
+        Settling { lease, queue, jobs, how, now }
     }
 
     /// A claimed job given back before anything began it, as a stopping

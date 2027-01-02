@@ -18,9 +18,10 @@ use serde_json::value::RawValue;
 use super::Link;
 use super::codec::Message;
 use super::protocol::{
-    Empty, Failure, Handle, JobsAlert, JobsAlertOpen, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts,
-    JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen,
-    JobsQuiet, JobsScheduleOpen, JobsStep, JobsTx, JobsTxResults, JobsWork, method,
+    Empty, Failure, Handle, JobsAlert, JobsAlertOpen, JobsAnswer, JobsAnswerTo, JobsAwait, JobsAwaited, JobsCalendar,
+    JobsCall, JobsChanged, JobsCounts, JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp,
+    JobsPage, JobsPastRun, JobsQueueOpen, JobsQuiet, JobsRuns, JobsRunsPage, JobsScheduleOpen, JobsSettle, JobsStep,
+    JobsTx, JobsTxResults, JobsWork, method,
 };
 use super::{Lent, Route};
 #[cfg(feature = "sql")]
@@ -28,9 +29,10 @@ use crate::TxHandle;
 use crate::clock::from_unix_millis;
 use crate::engine::Home;
 use crate::jobs::{
-    Answers, Change, Concurrency, Counts, Dedupe, Ended, Filter, Gather, Gathered, Hand, Hears, How, Job, JobCall,
-    Kind, Lease, Queue, QueueBuilder, Quiet, Remote, RemoteWork, Report, Row, Seen, State, Subscription, Which,
-    keep_encoded, kept, read_value, run_now_then, start_remote, status_of,
+    Answers, Awaited, Change, Concurrency, Counts, Dedupe, Doubt, Ended, Filter, Gather, Gathered, Hand, Hears, How,
+    Job, JobCall, Kind, Lease, PastRun, Queue, QueueBuilder, Quiet, Remote, RemoteWork, Report, Row, RunEnded,
+    RunFilter, Seen, State, Subscription, Told, Waiting, Which, answer_json, awaited, begins, keep_encoded, kept,
+    read_value, run_now_then, start_remote, status_of,
 };
 use crate::limits::{ANSWER_BYTES, PROGRESS_BYTES};
 use crate::{Calendar, Error, ErrorKind, Store, Transaction, unix_millis};
@@ -62,6 +64,8 @@ pub(crate) fn route(called: u16) -> Route {
         | method::JOBS_UPSERT
         | method::JOBS_GATHER
         | method::JOBS_CANCEL
+        | method::JOBS_ANSWER
+        | method::JOBS_SETTLE
         | method::JOBS_RUN_NOW => Route::Submit,
         _ => Route::Worker,
     }
@@ -99,7 +103,8 @@ pub(crate) fn call(
     match called {
         method::JOBS_QUEUE_OPEN => {
             let open = JobsQueueOpen::decode(body)?;
-            let queue = if read_only { queue_as_it_is(store, lent, &open)? } else { open_queue(store, lent, open)? };
+            let queue =
+                if read_only { queue_as_it_is(store, lent, &open)? } else { open_queue(store, handles, lent, open)? };
             handles.open(queue, Kind::Queue)
         }
         method::JOBS_SCHEDULE_OPEN => {
@@ -115,9 +120,11 @@ pub(crate) fn call(
         method::JOBS_LIST => list(handles, JobsList::decode(body)?, max_body),
         method::JOBS_COUNTS => {
             let counts = handles.opened(Handle::decode(body)?.handle)?.queue.counts()?;
-            let Counts { scheduled, waiting, running, failed } = counts;
-            Ok(JobsCounts { scheduled, waiting, running, failed }.encode())
+            let Counts { scheduled, waiting, running, failed, blocked, unknown } = counts;
+            Ok(JobsCounts { scheduled, waiting, running, failed, blocked, unknown }.encode())
         }
+        method::JOBS_RUNS => runs(handles, JobsRuns::decode(body)?, max_body),
+        method::JOBS_AWAIT => await_answer(handles, &JobsAwait::decode(body)?, max_body),
         method::JOBS_TX => tx(store, handles, &JobsTx::decode(body)?),
         method::JOBS_STEP => step(handles, JobsStep::decode(body)?, max_body),
         method::JOBS_KEEP => keep(handles, JobsStep::decode(body)?),
@@ -129,30 +136,12 @@ pub(crate) fn call(
 /// that commits it, so that no thread of the session waits for a commit and
 /// the writes in flight share one.
 pub(crate) fn submit(handles: &Handles, called: u16, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
-    if called == method::JOBS_RUN_NOW {
-        return match Handle::decode(body).and_then(|asked| handles.opened(asked.handle)) {
-            Ok(Opened { queue, kind: Kind::Schedule | Kind::Alert }) => {
-                run_now_then(&queue, move |ran| done(ran.map(|()| Empty {}.encode()).map_err(Failure::from)));
-            }
-            Ok(_) => done(Err(Failure::invalid(
-                "a run now is a schedule's or an alert's; a queue's job runs now with an update of delay 0",
-            ))),
-            Err(failure) => done(Err(failure)),
-        };
-    }
-    if called == method::JOBS_CANCEL {
-        let asked = JobsId::decode(body).and_then(|id| Ok((handles.opened(id.handle)?.queue, which_of(&id)?)));
-        return match asked {
-            Ok((queue, which)) => queue.cancel_then(which, move |found| {
-                done(found.map(|changed| JobsChanged { changed }.encode()).map_err(Failure::from));
-            }),
-            Err(failure) => done(Err(failure)),
-        };
-    }
-    if called == method::JOBS_GATHER {
-        return gather_then(handles, body, done);
-    }
     let change = match called {
+        method::JOBS_RUN_NOW => return run_now(handles, body, done),
+        method::JOBS_CANCEL => return cancel_then(handles, body, done),
+        method::JOBS_GATHER => return gather_then(handles, body, done),
+        method::JOBS_ANSWER => return answer_then(handles, body, done),
+        method::JOBS_SETTLE => return settle_then(handles, body, done),
         method::JOBS_ADD => Change::Add,
         method::JOBS_SET => Change::Set,
         method::JOBS_UPSERT => Change::Upsert,
@@ -174,6 +163,26 @@ pub(crate) fn submit(handles: &Handles, called: u16, body: &[u8], done: impl FnO
     });
     if let (Err(failure), Some(done)) = (queued, done) {
         done(Err(failure));
+    }
+}
+
+fn run_now(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
+    match Handle::decode(body).and_then(|asked| handles.opened(asked.handle)) {
+        Ok(Opened { queue, kind: Kind::Schedule | Kind::Alert }) => {
+            run_now_then(&queue, move |ran| done(ran.map(|()| Empty {}.encode()).map_err(Failure::from)));
+        }
+        Ok(_) => done(Err(Failure::invalid(
+            "a run now is a schedule's or an alert's; a queue's job runs now with an update of delay 0",
+        ))),
+        Err(failure) => done(Err(failure)),
+    }
+}
+
+fn cancel_then(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
+    let asked = JobsId::decode(body).and_then(|id| Ok((handles.opened(id.handle)?.queue, which_of(&id)?)));
+    match asked {
+        Ok((queue, which)) => queue.cancel_then(which, move |found| done(changed_of(found))),
+        Err(failure) => done(Err(failure)),
     }
 }
 
@@ -200,6 +209,18 @@ pub(crate) fn call_in(handles: &Handles, tx: &Transaction<'_>, called: u16, body
             let changed = handles.opened(id.handle)?.queue.cancel_in(&which_of(&id)?, Some(tx))?;
             Ok(JobsChanged { changed }.encode())
         }
+        method::JOBS_ANSWER => {
+            let asked = JobsAnswerTo::decode(body)?;
+            let (queue, answer) = (handles.queue(asked.handle)?, given_answer(asked.answer)?);
+            let changed = queue.answer_in((&asked.id, &asked.name), answer, Some(tx))?;
+            Ok(JobsChanged { changed }.encode())
+        }
+        method::JOBS_SETTLE => {
+            let asked = JobsSettle::decode(body)?;
+            let queue = handles.queue(asked.handle)?;
+            let changed = queue.settle_in(&asked.id, told_of(asked.done, asked.result)?, Some(tx))?;
+            Ok(JobsChanged { changed }.encode())
+        }
         method::JOBS_GET => {
             let id = by_id(JobsId::decode(body)?, "a get")?;
             let job = handles.opened(id.handle)?.queue.in_tx(tx).get(&id.id)?;
@@ -224,6 +245,109 @@ fn gather_then(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Sen
     });
     if let (Err(failure), Some(done)) = (queued, done) {
         done(Err(failure));
+    }
+}
+
+/// Queues an answer given to a job and returns; `done` gets whether it is the
+/// one the job gets, on the thread that commits it.
+fn answer_then(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
+    let asked = JobsAnswerTo::decode(body).and_then(|asked| Ok((handles.queue(asked.handle)?, asked)));
+    match asked {
+        Ok((queue, asked)) => {
+            let answer = json_text(&asked.answer, "an answer").and_then(|answer| answer_json(&answer));
+            queue.answer_then((asked.id, asked.name), answer, move |taken| done(changed_of(taken)));
+        }
+        Err(failure) => done(Err(failure)),
+    }
+}
+
+/// Queues what a person says of an unknown job and returns; `done` gets
+/// whether the job was unknown.
+fn settle_then(handles: &Handles, body: &[u8], done: impl FnOnce(Answered) + Send + 'static) {
+    let asked = JobsSettle::decode(body).and_then(|asked| {
+        let queue = handles.queue(asked.handle)?;
+        Ok((queue, asked.id, told_of(asked.done, asked.result)?))
+    });
+    match asked {
+        Ok((queue, id, told)) => queue.settle_then(id, told, move |settled| done(changed_of(settled))),
+        Err(failure) => done(Err(failure)),
+    }
+}
+
+fn changed_of(changed: crate::Result<bool>) -> Answered {
+    changed.map(|changed| JobsChanged { changed }.encode()).map_err(Failure::from)
+}
+
+/// What a message says of an unknown job.
+fn told_of(done: bool, result: Option<String>) -> Result<Told, Failure> {
+    match (done, result) {
+        (true, result) => Ok(Told::Done(Some(given_result(result.unwrap_or_else(|| "null".to_owned()))?))),
+        (false, None) => Ok(Told::NotDone),
+        (false, Some(_)) => Err(Failure::invalid("a job that is not done has no result")),
+    }
+}
+
+/// A result's JSON, checked and kept as it came.
+fn given_result(result: String) -> Result<Vec<u8>, Failure> {
+    Ok(json_text(&result, "a result").and_then(|result| answer_json(&result))?)
+}
+
+#[cfg(feature = "sql")]
+fn given_answer(answer: String) -> Result<Vec<u8>, Failure> {
+    Ok(json_text(&answer, "an answer").and_then(|answer| answer_json(&answer))?)
+}
+
+fn json_text(text: &str, what: &str) -> crate::Result<Raw> {
+    RawValue::from_string(text.to_owned()).map_err(|error| Error::invalid(format!("{what} that is not JSON: {error}")))
+}
+
+/// What a held job's run that comes to a wait finds.
+fn await_answer(handles: &Handles, asked: &JobsAwait, max_body: usize) -> Answered {
+    let (lease, queue) = handles.held(asked.run)?;
+    let named = |error: Error| queue.fail(lease.key.as_deref(), error.within(format!("answer {:?}", asked.name)));
+    let found = match awaited(&queue.jobs, &lease, &asked.name).map_err(named)? {
+        Awaited::NotYet => JobsAwaited::default(),
+        Awaited::Over => JobsAwaited { over: true, ..JobsAwaited::default() },
+        Awaited::Came(answer) => {
+            let answer = String::from_utf8(answer)
+                .map_err(|_| named(Error::new(ErrorKind::Corrupt, "a kept answer that is not UTF-8")))?;
+            JobsAwaited { found: true, answer: Some(answer), over: false }
+        }
+    };
+    within(found.encode(), max_body)
+}
+
+/// A page of a queue's or a schedule's runs within the body agreed, as `list`
+/// halves one past it.
+fn runs(handles: &Handles, asked: JobsRuns, max_body: usize) -> Answered {
+    let queue = handles.opened(asked.handle)?.queue;
+    let mut filter = asked.id.map_or_else(RunFilter::default, RunFilter::id);
+    if let Some(after) = asked.after {
+        filter = filter.after(after);
+    }
+    let mut limit = asked.limit.map_or(100, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    loop {
+        let page = queue.runs(&filter.clone().limit(limit))?;
+        let shown = page.items.len();
+        let encoded =
+            JobsRunsPage { runs: page.items.into_iter().map(past_run_of).collect(), next: page.next }.encode();
+        if encoded.len() <= max_body || shown <= 1 {
+            return within(encoded, max_body);
+        }
+        limit = shown / 2;
+    }
+}
+
+fn past_run_of(run: PastRun) -> JobsPastRun {
+    JobsPastRun {
+        id: run.id,
+        at: unix_millis(run.at),
+        attempt: u64::from(run.attempt),
+        started_at: unix_millis(run.started_at),
+        ended_at: run.ended_at.map(unix_millis),
+        outcome: run.outcome.as_str().to_owned(),
+        error: run.error,
+        result: run.result.map(|result| result.to_string()),
     }
 }
 
@@ -311,7 +435,7 @@ fn queue_as_it_is(store: &Store, lent: Lent<'_>, open: &JobsQueueOpen) -> Result
     Ok(Queue::<Raw>::open_as_it_is(&home, &open.name)?)
 }
 
-fn open_queue(store: &Store, lent: Lent<'_>, open: JobsQueueOpen) -> Result<Queue<Raw>, Failure> {
+fn open_queue(store: &Store, handles: &Handles, lent: Lent<'_>, open: JobsQueueOpen) -> Result<Queue<Raw>, Failure> {
     let mut builder = match open.database {
         Some(database) => QueueBuilder::<Raw>::in_file(lent(database)?, &open.name),
         None => store.queue::<Raw>(&open.name),
@@ -353,6 +477,15 @@ fn open_queue(store: &Store, lent: Lent<'_>, open: JobsQueueOpen) -> Result<Queu
     if let Some(quiet) = &open.quiet {
         builder = builder.quiet(quiet_of(quiet));
     }
+    if let Some(failed_to) = open.failed_to {
+        builder = builder.failed_to(&handles.queue(failed_to)?.retyped());
+    }
+    if let Some(span_of) = open.keep_done {
+        builder = builder.keep_done(span(span_of));
+    }
+    if let Some(span_of) = open.keep_runs {
+        builder = builder.keep_runs(span(span_of));
+    }
     Ok(builder.open()?)
 }
 
@@ -370,6 +503,9 @@ fn open_schedule(store: &Store, open: JobsScheduleOpen) -> Result<Queue<Raw>, Fa
     }
     if let Some(timeout) = open.timeout {
         builder = builder.timeout(span(timeout));
+    }
+    if let Some(span_of) = open.keep_runs {
+        builder = builder.keep_runs(span(span_of));
     }
     Ok(builder.open()?.queue().retyped())
 }
@@ -578,6 +714,10 @@ fn job_of(job: Job<Raw>) -> JobsJob {
         row: job.row.map(|row| row.to_string()),
         failure: None,
         expires_at: job.expires_at.map(unix_millis),
+        result: job.result.map(|result| result.to_string()),
+        waits_for: job.waits_for,
+        success_started_at: job.last_success.map(|run| unix_millis(run.started_at)),
+        success_ended_at: job.last_success.map(|run| unix_millis(run.ended_at)),
     }
 }
 
@@ -606,6 +746,12 @@ pub(crate) fn work(handles: &Handles, number: u32, body: &[u8], link: Link) -> R
         Some(handlers) => handlers,
     };
     let local = usize::try_from(local).unwrap_or(1);
+    let doubt = match asked.check.as_deref() {
+        None => Doubt::RunAgain,
+        Some("ask") => Doubt::Ask,
+        Some("unknown") => Doubt::Unknown,
+        Some(other) => return Err(Failure::invalid(format!("a worker's check of {other:?}, not ask or unknown"))),
+    };
     let answers = Answers::default();
     let stream = Arc::new_cyclic(|me| Stream {
         me: me.clone(),
@@ -623,6 +769,7 @@ pub(crate) fn work(handles: &Handles, number: u32, body: &[u8], link: Link) -> R
         RemoteWork {
             local,
             until_idle: asked.until_idle,
+            doubt,
             answers,
             hand: Arc::clone(&stream) as Arc<dyn Hand>,
             ended: on_loop_end(Arc::downgrade(&stream), Weak::clone(&works), number),
@@ -682,6 +829,7 @@ impl Work {
         match answer.how.as_str() {
             "stop" => self.halt(),
             "progress" => self.stream.progress(answer.run, answer.progress)?,
+            "not-done" => self.stream.not_done(answer.run),
             _ => {
                 let run = answer.run;
                 let how = how_of(answer, self.stream.queue.state.kind, self.stream.queue.jobs.now())?;
@@ -711,7 +859,7 @@ impl Work {
     pub(crate) fn end(&self) {
         for lease in self.stream.end() {
             let cause = "the client's worker ended with the job in hand".to_owned();
-            self.stream.answers.answer(lease, Some(How::Retry { at: None, cause }));
+            self.stream.answers.answer(lease, Some(How::unanswered(cause)));
         }
         self.remote.stop();
     }
@@ -744,15 +892,24 @@ fn how_of(answer: JobsAnswer, kind: Kind, now: i64) -> Result<How, Failure> {
             (Kind::Alert, None) => {
                 return Err(Failure::invalid("an alert's check answers holds, whether its condition holds"));
             }
-            (_, None) => How::Done,
+            (_, None) => How::Done { result: answer.result.map(given_result).transpose()? },
             (_, Some(_)) => return Err(Failure::invalid("holds is the answer of an alert's check alone")),
         },
-        "retry" => How::Retry { at, cause: answer.error.unwrap_or_else(|| "its handler asked for a retry".to_owned()) },
+        "retry" => How::Retry {
+            at,
+            cause: answer.error.unwrap_or_else(|| "its handler asked for a retry".to_owned()),
+            ended: if answer.unanswered { RunEnded::Unanswered } else { RunEnded::Answered },
+        },
         "snooze" => How::Snooze { at: at.ok_or_else(|| Failure::invalid("a snooze without its time"))? },
         "fail" => How::Fail { cause: answer.error.unwrap_or_else(|| "its handler failed it".to_owned()) },
+        "wait" => How::Wait(Waiting {
+            name: answer.name.ok_or_else(|| Failure::invalid("a wait without the name of its answer"))?,
+            timeout: answer.timeout.map(|timeout| i64::try_from(timeout).unwrap_or(i64::MAX)),
+        }),
+        "unknown" => How::Unknown { cause: answer.error },
         "back" => How::GiveBack,
         other => {
-            let known = "done, retry, snooze, fail, back, progress or stop";
+            let known = "done, retry, snooze, fail, wait, not-done, unknown, back, progress or stop";
             return Err(Failure::invalid(format!("an answer of {other:?}, not {known}")));
         }
     };
@@ -872,7 +1029,7 @@ impl Stream {
         let value = match read_value::<Raw>(&self.queue.jobs, lease) {
             Ok(value) => value,
             Err(error) if error.kind() == ErrorKind::Invalid => return Err(How::Fail { cause: error.to_string() }),
-            Err(error) => return Err(How::Retry { at: None, cause: error.to_string() }),
+            Err(error) => return Err(How::unstarted(error.to_string())),
         };
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let held = JobsHeld {
@@ -883,12 +1040,15 @@ impl Stream {
             attempt: u64::try_from(lease.attempt).unwrap_or(0),
             group: lease.group.clone(),
             cancelled: false,
+            last_attempt: lease.last_attempt(),
+            ask: lease.asks(),
+            spent: lease.spent(),
         };
         let body = held.encode();
         if body.len() > self.link.max_body {
             // another worker, whose client takes larger bodies, may run it
             let cause = format!("a job of {} bytes, past the {} its client takes", body.len(), self.link.max_body);
-            return Err(How::Retry { at: None, cause });
+            return Err(How::unstarted(cause));
         }
         Ok((run, body))
     }
@@ -967,6 +1127,19 @@ impl Stream {
         self.flush();
     }
 
+    /// The client's check found the last run of a job it was sent not done:
+    /// with no attempt left the job fails, and else its handler runs now, the
+    /// job still held.
+    fn not_done(&self, run: u64) {
+        let Some(lease) = self.held(run) else {
+            return;
+        };
+        if lease.spent() {
+            return self.answer(run, How::NotDone);
+        }
+        begins(&self.queue.jobs, &lease, self.queue.state.id);
+    }
+
     /// What the handler of a job the client was sent reports of it; one that
     /// is not JSON, or past 4 KiB, fails the stream.
     fn progress(&self, run: u64, report: Option<String>) -> Result<(), Failure> {
@@ -1030,6 +1203,14 @@ impl Handles {
     fn opened(&self, handle: u64) -> Result<Opened, Failure> {
         let opened = self.open.get(handle, || format!("handle {handle} names no queue this connection opened"))?;
         Ok(Opened { queue: opened.queue.as_open_now(), ..opened })
+    }
+
+    /// A queue alone, neither a schedule nor an alert.
+    fn queue(&self, handle: u64) -> Result<Queue<Raw>, Failure> {
+        match self.opened(handle)? {
+            Opened { queue, kind: Kind::Queue } => Ok(queue),
+            _ => Err(Failure::invalid(format!("handle {handle} names a schedule or an alert, not a queue"))),
+        }
     }
 
     /// The job a run of this connection's workers holds, and its queue.

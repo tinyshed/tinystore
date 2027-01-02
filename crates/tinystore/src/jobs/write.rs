@@ -8,6 +8,11 @@
 //! | running              | false   | one run more after this one | false                 | next run takes what differs | its next run takes what comes        | tells its handler to stop |
 //! | failed               | adds it | starts it again             | false                 | adds it                     | adds it                              | removes it                |
 //! | done, kept by dedupe | false   | adds it again               | false                 | false                       | nothing                              | false                     |
+//! | unknown              | false   | makes it new                | changes what it names | changes what differs        | its next run takes what comes        | removes it                |
+//! | blocked              | false   | makes it new                | changes what it names | changes what differs        | appends, due when it settles         | removes it                |
+//!
+//! A done job its queue's `keep_done` or its result alone keeps holds no id,
+//! and gives way as a failed one does.
 //!
 //! A done job holds its id while its own dedupe or its queue's lasts, and a
 //! failed one is kept for its own keep or its queue's; a write that names
@@ -15,6 +20,7 @@
 
 use rusqlite::Connection;
 
+use super::doubt::Stands;
 use super::gather::{self, Gathering, Wrote};
 use super::quiet::Hours;
 use super::read::Row;
@@ -104,11 +110,15 @@ impl Prepared {
 /// job past it that no run holds is gone, and its id free, and the write
 /// that finds it deletes it, as maintenance would.
 fn there(c: &Connection, queue: &QueueState, call: &Prepared) -> Result<Option<rows::Row>> {
-    let key = call.key.as_deref().unwrap_or_default();
+    living(c, queue, call.key.as_deref().unwrap_or_default(), call.now)
+}
+
+/// The job under `key` at `now`, as [`there`] finds a call's.
+pub(super) fn living(c: &Connection, queue: &QueueState, key: &str, now: i64) -> Result<Option<rows::Row>> {
     let Some(there) = rows::job_by_key(c, queue.id, key)? else {
         return Ok(None);
     };
-    if there.expires.is_none_or(|expires| expires > call.now) || rows::lease_held(c, there.id, call.now)? {
+    if there.expires.is_none_or(|expires| expires > now) || rows::lease_held(c, there.id, now)? {
         return Ok(Some(there));
     }
     rows::end_term(c, queue.id, &there)?;
@@ -134,6 +144,7 @@ fn add_free(c: &Connection, queue: &QueueState, call: &Prepared) -> Result<bool>
         if rows::done_key(c, queue.id, key, call.now)? {
             return Ok(false);
         }
+        rows::drop_done(c, queue.id, key)?;
         failed = rows::drop_failed(c, queue.id, key)?;
     }
     rows::check_room(c, queue.id, queue.policy.max_waiting)?;
@@ -161,6 +172,7 @@ pub(crate) fn set(c: &Connection, queue: &QueueState, call: &Prepared) -> Result
         rows::renew(c, queue.id, key, &there, &call.change(at))?;
         return Ok(Set { due: at });
     }
+    rows::drop_done(c, queue.id, key)?;
     // a set starts a failed job anew, its error gone with the rest of it
     let failed = rows::drop_failed(c, queue.id, key)?.map(|failed| Failed { error: None, ..failed });
     rows::check_room(c, queue.id, queue.policy.max_waiting)?;
@@ -257,10 +269,14 @@ pub(crate) fn gather(c: &Connection, queue: &QueueState, call: &Prepared) -> Res
         return Err(crate::Error::invalid("a job that repeats gathers nothing: its list would run each time"));
     }
     let (joined, before, count) = gather::appended(&kept.value, call.value.bytes())?;
+    // a run that ended without an answer may have done its work, so that what
+    // it read stays apart from what comes after it, as while it ran
+    let read = kept.held || matches!(there.stands, Stands::Unanswered | Stands::Unknown);
     // the first gather since the claim counts what the run read: the whole
     // list, unless a set since gave the job a value the run never saw
-    let first_since_claim = kept.held && kept.taken.is_none();
-    let taken = match (kept.held, kept.taken) {
+    let apart = kept.held || there.stands == Stands::Unknown;
+    let first_since_claim = apart && kept.taken.is_none();
+    let taken = match (read, kept.taken) {
         (false, _) => None,
         (true, Some(taken)) => Some(taken),
         (true, None) if there.again.is_none() => Some(i64::try_from(before).unwrap_or(i64::MAX)),
@@ -269,13 +285,14 @@ pub(crate) fn gather(c: &Connection, queue: &QueueState, call: &Prepared) -> Res
     let latest = if first_since_claim { asked.latest } else { kept.latest.or(asked.latest) };
     let settles = latest.map_or(asked.settled, |latest| latest.min(asked.settled));
     // a job waiting for a retry keeps its backoff: it runs at the later of the two
-    let waits_for_retry = !kept.held && kept.attempt > 0;
+    let waits_for_retry = !kept.held && there.attempt > 0 && there.stands != Stands::Blocked;
     let settles = if waits_for_retry { settles.max(rows::due_of(there.next)) } else { settles };
     let due = call.held_for(there.quiet.as_deref(), settles)?;
     let value = Kept::of(joined);
     let change = Change { next: due, repeat: None, group: call.group.as_deref(), own: call.own(), value: &value };
-    rows::gather(c, (queue.id, key), &there, (latest, taken, kept.held), &change)?;
-    let count = count - taken.map_or(0, |taken| u64::try_from(taken).unwrap_or(0));
+    // an unknown job keeps its time, its check's, as a running one does
+    rows::gather(c, (queue.id, key), &there, (latest, taken, apart), &change)?;
+    let count = count - taken.filter(|_| apart).map_or(0, |taken| u64::try_from(taken).unwrap_or(0));
     Ok(Wrote { added: first_since_claim, count, due })
 }
 
@@ -313,8 +330,8 @@ pub(crate) enum Cancelled {
 /// Takes the job under an id, whatever its state. A job of a group that held
 /// or was due to take its group's place gives it to the group's first parked
 /// job.
-pub(crate) fn cancel(c: &Connection, queue: &QueueState, key: &str) -> Result<Cancelled> {
-    if let Some(taken) = rows::cancel(c, queue.id, key)? {
+pub(crate) fn cancel(c: &Connection, queue: &QueueState, key: &str, now: i64) -> Result<Cancelled> {
+    if let Some(taken) = rows::cancel(c, queue.id, key, now)? {
         return took(c, queue, &taken);
     }
     Ok(if rows::drop_failed(c, queue.id, key)?.is_some() { Cancelled::Failed } else { Cancelled::Nothing })
@@ -322,9 +339,9 @@ pub(crate) fn cancel(c: &Connection, queue: &QueueState, key: &str) -> Result<Ca
 
 /// Takes the job without an id that lies in `row`, as `cancel` takes one by
 /// its id; a job no longer there is nothing, never another (JOB-15).
-pub(crate) fn cancel_row(c: &Connection, queue: &QueueState, row: Row) -> Result<Cancelled> {
+pub(crate) fn cancel_row(c: &Connection, queue: &QueueState, row: Row, now: i64) -> Result<Cancelled> {
     match row {
-        Row::Queued { next, number } => match rows::cancel_row(c, queue.id, rows::due_of(next), number)? {
+        Row::Queued { next, number } => match rows::cancel_row(c, queue.id, (rows::due_of(next), number), now)? {
             Some(taken) => took(c, queue, &taken),
             None => Ok(Cancelled::Nothing),
         },

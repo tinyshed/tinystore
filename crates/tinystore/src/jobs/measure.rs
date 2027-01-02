@@ -6,6 +6,7 @@ use rusqlite::Connection;
 
 use super::claim::{How, Lease, Settled};
 use super::engine::Jobs;
+use super::runs::RunOutcome;
 use crate::probe::{Probe, Sample};
 use crate::sqlite::sql_error;
 
@@ -29,10 +30,12 @@ impl Jobs {
         }
         let labels = [("queue", queue)];
         let ended = match how {
-            How::Done | How::Checked { .. } => "tinystore_jobs_completed_total",
+            How::Done { .. } | How::Checked { .. } => "tinystore_jobs_completed_total",
+            // a run that ended without an answer, and that nobody can be asked about
+            How::Retry { .. } if settled.outcome == RunOutcome::Unknown => return,
             How::Retry { .. } if settled.failed.is_none() => "tinystore_jobs_retried_total",
-            How::Retry { .. } | How::Fail { .. } => "tinystore_jobs_failed_total",
-            How::Snooze { .. } | How::GiveBack | How::Extend { .. } => return,
+            How::Retry { .. } | How::Fail { .. } | How::NotDone => "tinystore_jobs_failed_total",
+            How::Snooze { .. } | How::Unknown { .. } | How::Wait(_) | How::GiveBack | How::Extend { .. } => return,
         };
         self.probe().count(ended, &labels, 1.0);
         if let (_, Some(took)) = lease.last_run(now) {

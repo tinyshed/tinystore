@@ -132,6 +132,77 @@ await polls.upsert(`group:${g}:day`, { group: g }, { cron: '*/3 7-21 * * *', tim
 await polls.upsert(`group:${g}:night`, { group: g }, { cron: '*/30 22-23,0-6 * * *', timeZone: 'Europe/Moscow', ttl: '14d' })
 ```
 
+## The runs of a schedule
+
+A page of schedules asks when each one last went well. `lastSuccess` says so,
+however many runs failed since. To show each run, open the schedule with
+`runs: { keep: '90d' }`.
+
+```ts
+const sync = store.schedule('sync', { every: '1h' }, async run => run.done({ rows: await syncAll() }), { runs: { keep: '90d' } })
+
+const last = (await sync.get())?.lastSuccess // { startedAt, endedAt } | undefined
+const { items, next } = await sync.runs({ limit: 20 }) // the last started first
+for (const run of items) show(run.startedAt, run.endedAt, run.outcome, run.error, run.result)
+```
+
+```python
+async def sync_all(run: tinystore.Run) -> tinystore.Outcome:
+    return run.done({"rows": await sync_accounts()})
+
+
+sync = store.schedule("sync", sync_all, every="1h", keep_runs="90d")
+
+job = await sync.get()  # job.last_success: when it last went well
+page = await sync.runs(limit=20)  # Page(items, next), the last started first
+for run in page.items:
+    show(run.started_at, run.ended_at, run.outcome, run.error, run.result)
+```
+
+```go
+sync, err := jobs.OpenSchedule(store, "sync", jobs.Every(time.Hour), jobs.KeepRuns(90*24*time.Hour))
+
+job, err := sync.Get(ctx)                     // job.LastSuccess: when it last went well
+page, err := sync.Runs(ctx, jobs.Limit(20)) // tinystore.Page[jobs.PastRun], the last started first
+for _, run := range page.Items {
+	show(run.StartedAt, run.EndedAt, run.Outcome, run.Error, run.Result)
+}
+```
+
+```rust
+let days = Duration::from_hours(24 * 90);
+let sync = store.schedule("sync").every(Duration::from_hours(1)).keep_runs(days).work(sync_all)?;
+
+let last = sync.get()?.and_then(|job| job.last_success); // when it last went well
+let page = sync.runs(&RunFilter::default().limit(20))?; // Page<PastRun> { items, next }, the last started first
+for run in &page.items {
+    show(run.started_at, run.ended_at, run.outcome, &run.error, &run.result);
+}
+```
+
+| `outcome`   | The run                                                             |
+|-------------|---------------------------------------------------------------------|
+| `running`   | has not ended                                                       |
+| `done`      | went well                                                           |
+| `failed`    | failed on its last attempt, or answered `run.fail`                  |
+| `retried`   | failed, and runs again                                              |
+| `snoozed`   | asked for a later time                                              |
+| `blocked`   | waits for an [answer](answers.md)                                   |
+| `unknown`   | ended without an answer, and no [check](outcomes.md) could say more |
+| `died`      | lost its process or its worker                                      |
+| `cancelled` | was cancelled                                                       |
+
+- The store writes a run's row when a worker takes the job, so a run whose
+  process died is in the list too (contract JOB-34). An event that your
+  handler writes would miss it.
+- A page holds 100 runs unless `limit` says, and 1,000 at most. Pass `next` as
+  `after` to read on.
+- Runs are kept from the moment you open the schedule with the option.
+  Without it, the store writes nothing.
+- A queue takes the same option, and `runs({ id })` reads one job's runs. Each
+  job then writes one row more, so turn it on for imports, not for a million
+  pushes.
+
 ## Run a schedule now
 
 `runNow` runs a schedule once as soon as a worker is free: after a first
@@ -175,6 +246,7 @@ night.run_now()?;
 ## See also
 
 - [Jobs](README.md): the engine's overview.
+- [How a job ended](outcomes.md): results, and a queue for the failures.
 - [Alerts](alerts.md): a condition checked on a repeat, and a job when it has
   held for long enough.
 - [Every night](../../handbook/chat/keeping-it.md#every-night): a nightly

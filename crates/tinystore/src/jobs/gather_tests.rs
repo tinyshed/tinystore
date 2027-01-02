@@ -265,7 +265,7 @@ fn a_run_that_fails_for_good_after_a_gather_keeps_its_items_and_the_gathered_one
         let batch = f.store.queue::<Vec<String>>("notify-batch").attempts(1).open().unwrap();
         gathered_two(&f, &batch, spilled);
         assert_eq!(run_with_a_gather_during(&batch, spilled, |_| Err("push service 503".into())), [vec![1, 2]]);
-        let failed = batch.list(&Filter::default().state(State::Failed)).unwrap().jobs;
+        let failed = batch.list(&Filter::default().state(State::Failed)).unwrap().items;
         let failed: Vec<_> = failed.iter().map(|job| (numbers(&job.value), job.error.clone())).collect();
         assert_eq!(failed, [(vec![1, 2], Some("push service 503".to_owned()))], "spilled {spilled}");
         let next = batch.get("grades:7").unwrap().unwrap();
@@ -273,7 +273,7 @@ fn a_run_that_fails_for_good_after_a_gather_keeps_its_items_and_the_gathered_one
         assert_eq!(shown, (State::Scheduled, vec![3], f.now() + 5 * MINUTE, Some("push service 503")));
         f.advance(5 * MINUTE);
         assert_eq!(run_with_a_gather_during(&batch, spilled, |_| Err("down again".into())), [vec![3]]);
-        let failed = batch.list(&Filter::default().state(State::Failed)).unwrap().jobs;
+        let failed = batch.list(&Filter::default().state(State::Failed)).unwrap().items;
         assert_eq!(failed.iter().map(|job| numbers(&job.value)).collect::<Vec<_>>(), [vec![3]], "the id's one failure");
     }
 }

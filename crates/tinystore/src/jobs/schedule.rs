@@ -13,11 +13,12 @@ use super::read::Job;
 use super::repeat::{Asked, Repeat};
 use super::rows::{self, Change, NewJob, Own};
 use super::run::{Outcome, Run};
+use super::runs::{PastRun, RunFilter};
 use super::state::{Kind, QueueState};
 use super::values::{self, Kept};
 use super::work::Worker;
 use crate::engine::Home;
-use crate::{Error, ErrorKind, Result, Store};
+use crate::{Error, ErrorKind, Page, Result, Store};
 
 /// A schedule being opened: its name and its repeat.
 #[must_use = "a schedule opens with work() or open()"]
@@ -73,6 +74,13 @@ impl ScheduleBuilder {
         self
     }
 
+    /// Keeps each run of the schedule for `span`, which [`Schedule::runs`]
+    /// reads: when it started and ended, and how, one whose process died too.
+    pub fn keep_runs(mut self, span: Duration) -> Self {
+        self.policy.runs = Some(span);
+        self
+    }
+
     /// Opens the schedule and runs `handler` at each time on a worker of the
     /// store's, as `Queue::work` does; the handler gets the run alone.
     pub fn work<F, R, E>(self, handler: F) -> Result<Schedule>
@@ -118,15 +126,21 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    #[cfg(any(feature = "wire", feature = "async"))]
+    #[cfg(any(feature = "wire", feature = "async", test))]
     pub(crate) fn queue(&self) -> &Queue<()> {
         &self.queue
     }
 
-    /// When it runs next and how its last run went: what a page of cron jobs
-    /// shows.
+    /// When it runs next, how its last run went, and in `last_success` when
+    /// one last went well: what a page of cron jobs shows.
     pub fn get(&self) -> Result<Option<Job<()>>> {
         self.queue.get(&self.queue.state.name)
+    }
+
+    /// The schedule's runs, the last started first, a page at a time; see
+    /// [`Queue::runs`]. One opened without `keep_runs` keeps none.
+    pub fn runs(&self, filter: &RunFilter) -> Result<Page<PastRun>> {
+        self.queue.runs(filter)
     }
 
     /// Runs what is due, as `Queue::run_due` does.

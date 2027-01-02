@@ -64,8 +64,10 @@ welcome-43  scheduled  26 Oct 14:40:00  attempt 0
 - It lists the jobs that have ids, in the order of their ids, then those
   without, `-` in the id's column, in the order they run, then those without
   that failed. A second word narrows them to the ids that start with it.
-- `--state` lists one state alone: `scheduled`, `waiting`, `running`, `done`
-  or `failed`.
+- `--state` lists one state alone: `scheduled`, `waiting`, `running`,
+  `blocked`, `unknown`, `done` or `failed`. A blocked job's line says which
+  [answer](../jobs/answers.md) it waits for, and a done one's shows its
+  result. Done jobs that the queue keeps are listed by `done` alone.
 - A page holds 100 jobs unless `--limit` says, 1000 at most, and `--after`
   reads the next, as [Pages](README.md#pages) says.
 - `--json` gives a line per job, its time whole and UTC.
@@ -83,9 +85,10 @@ queue emails: 120 scheduled, 8 waiting, 2 running, 3 failed
 - Every state is read from one snapshot. `scheduled` is due later, `waiting`
   is due and no handler has it yet, `running` is in a handler's hands, and
   `failed` waits for the queue's `keep`. A job done has left the queue and is
-  not counted.
+  not counted. Jobs that are `blocked` or `unknown` are added to the line when
+  there are any.
 - `--json` gives one line, `{"scheduled": 120, "waiting": 8, "running": 2,
-  "failed": 3}`, and `--database app` counts a queue a program opened from a
+  "failed": 3, "blocked": 0, "unknown": 0}`, and `--database app` counts a queue a program opened from a
   database.
 
 ## Cancel a job

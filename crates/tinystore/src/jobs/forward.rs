@@ -4,11 +4,14 @@
 //!
 //! ```text
 //! name         the queue's
-//! u8 call      0 add, 1 set, 2 update, 3 cancel, 4 open, 5 schedule, 6 cancel by row, 7 upsert, 8 run now
+//! u8 call      0 add, 1 set, 2 update, 3 cancel, 4 open, 5 schedule, 6 cancel by row, 7 upsert, 8 run now,
+//!              9 answer, 10 settle
 //! add, set, update and upsert: what was asked, the job's JSON, then its own options
 //! cancel:      the id
 //! by row:      the row of a job without an id, as a page's cursor writes it
 //! run now:     nothing more: the schedule is the queue
+//! answer:      the id, the answer's name and its JSON
+//! settle:      the id, then 0 not done, or 1 done and its result's JSON, `null` for none
 //! ```
 
 use serde::Serialize;
@@ -16,6 +19,7 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use super::call::Asked;
+use super::doubt::Told;
 use super::engine::Jobs;
 use super::queue::{Change, Queue};
 use super::read::Row;
@@ -89,6 +93,31 @@ pub(crate) fn pass_on_run_now(store: &Store, name: &str) -> Result<()> {
     answered(store, head((name, None), 8)).map(drop)
 }
 
+/// Passes an answer to the home, whose workers run the job that waits for
+/// it, and says whether it is the one the job gets.
+pub(crate) fn pass_on_answer(
+    store: &Store,
+    queue: (&str, Option<&str>),
+    (id, name): (&str, &str),
+    answer: &[u8],
+) -> Result<bool> {
+    let mut out = head(queue, 9);
+    out.text(id).text(name).bytes(answer);
+    answered(store, out)
+}
+
+/// Passes a person's word on an unknown job to the home, and says whether the
+/// job was unknown there.
+pub(crate) fn pass_on_settle(store: &Store, queue: (&str, Option<&str>), id: &str, told: &Told) -> Result<bool> {
+    let mut out = head(queue, 10);
+    out.text(id);
+    match told {
+        Told::NotDone => out.byte(0),
+        Told::Done(result) => out.byte(1).bytes(result.as_deref().unwrap_or(b"null")),
+    };
+    answered(store, out)
+}
+
 /// Asks the home to register the queue `name`, which a copy found missing.
 pub(crate) fn pass_on_open(store: &Store, queue: (&str, Option<&str>)) -> Result<()> {
     answered(store, head(queue, 4)).map(drop)
@@ -146,6 +175,19 @@ pub(crate) fn run(store: &Store, lenders: crate::replication::Lenders<'_>, bytes
         8 => {
             super::schedule::run_now(&queue)?;
             true
+        }
+        9 => {
+            let (id, name, answer) = (at.text()?, at.text()?, at.bytes()?.to_vec());
+            queue.answer_in((&id, &name), answer, None)?
+        }
+        10 => {
+            let id = at.text()?;
+            let told = match at.byte()? {
+                0 => Told::NotDone,
+                1 => Told::Done(Some(at.bytes()?.to_vec())),
+                _ => return Err(corrupt("what an unknown job is told")),
+            };
+            queue.settle_in(&id, told, None)?
         }
         _ => return Err(corrupt("a call")),
     };

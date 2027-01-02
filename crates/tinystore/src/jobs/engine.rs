@@ -19,6 +19,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     Migration::of(2, "0002_own_options.sql", include_str!("migrations/0002_own_options.sql")),
     Migration::of(3, "0003_gather.sql", include_str!("migrations/0003_gather.sql")),
     Migration::of(4, "0004_quiet.sql", include_str!("migrations/0004_quiet.sql")),
+    Migration::of(5, "0005_outcomes.sql", include_str!("migrations/0005_outcomes.sql")),
 ];
 
 /// jobs' own file in the store's directory.
@@ -34,6 +35,8 @@ pub(crate) struct Jobs {
     file: Arc<File>,
     /// The engine whose file jobs are kept in, when it is not jobs.db: `sql app`.
     lent_by: Option<String>,
+    /// Whether the file is a fork whose jobs are left as they lie.
+    rests: bool,
     clock: Arc<dyn Clock>,
     /// The store, for the writes a copy passes to its home, and the pool an
     /// awaited handle made from a blocking one runs on.
@@ -56,6 +59,14 @@ pub(crate) struct Jobs {
     _claim: Option<Claim>,
 }
 
+/// Where a jobs engine is kept: its file, whose it is, and whether the jobs
+/// there rest.
+struct Kept {
+    file: Arc<File>,
+    lent_by: Option<String>,
+    rests: bool,
+}
+
 impl Jobs {
     /// The store's jobs engine, in jobs.db, opened by the first queue.
     pub(crate) fn of(store: &Store) -> Result<Arc<Jobs>> {
@@ -63,7 +74,7 @@ impl Jobs {
             let claim = store.claim(FILE)?;
             let file = Arc::new(store.open_file(claim.name(), Config::committing(store.durability()))?);
             store.keep_file(&file);
-            Jobs::start(store, file, None, Some(claim))
+            Jobs::start(store, Kept { file, lent_by: None, rests: false }, Some(claim))
         })
     }
 
@@ -74,14 +85,16 @@ impl Jobs {
             Home::Store(store) => Jobs::of(store),
             Home::Shared(shared) => shared.engine(|store| {
                 let lent_by = Some(shared.owner().to_owned());
-                Jobs::start(store, Arc::clone(shared.file()), lent_by, None)
+                let kept = Kept { file: Arc::clone(shared.file()), lent_by, rests: shared.jobs_rest() };
+                Jobs::start(store, kept, None)
             }),
         }
     }
 
     /// Makes the tables of jobs in `file` when it has none, and starts
     /// maintenance on the store's background thread.
-    fn start(store: &Store, file: Arc<File>, lent_by: Option<String>, claim: Option<Claim>) -> Result<Arc<Jobs>> {
+    fn start(store: &Store, kept: Kept, claim: Option<Claim>) -> Result<Arc<Jobs>> {
+        let Kept { file, lent_by, rests } = kept;
         crate::engine::migrate_in(store, &file, "jobs", MIGRATIONS, lent_by.as_deref())?;
         // A copy's leases are its home's workers', and its home ends them.
         let leases_ended = Mutex::new(file.is_copy());
@@ -89,6 +102,7 @@ impl Jobs {
         let jobs = Arc::new(Jobs {
             file,
             lent_by,
+            rests,
             clock: store.clock(),
             #[cfg(any(feature = "replication", feature = "async"))]
             store: store.downgrade(),
@@ -107,7 +121,7 @@ impl Jobs {
         // A copy's maintenance is its home's, and reaches it as pages: each turn
         // asks, since a file's home may move while it is open.
         store.every(&format!("{task}: maintenance"), MAINTENANCE, move || {
-            weak.upgrade().filter(|jobs| !jobs.file.is_copy()).map_or(Ok(()), |jobs| maintain::run(&jobs).map(drop))
+            weak.upgrade().filter(|jobs| jobs.file.takes_upkeep()).map_or(Ok(()), |jobs| maintain::run(&jobs).map(drop))
         })?;
         Ok(jobs)
     }
@@ -115,7 +129,7 @@ impl Jobs {
     /// The store jobs opened in, while it is open.
     #[cfg(any(feature = "replication", feature = "async"))]
     pub(crate) fn store(&self) -> Result<Store> {
-        self.store.upgrade().ok_or_else(|| Error::closed("the store"))
+        self.store.upgrade().ok_or_else(|| crate::reasons::STORE_CLOSED.error("the store"))
     }
 
     /// The queue `name` as this process holds it open, or as a queue opens
@@ -148,6 +162,11 @@ impl Jobs {
     /// The file as an error names it: `jobs.db`, or `sql app`.
     pub(crate) fn place(&self) -> &str {
         self.lent_by.as_deref().unwrap_or(FILE)
+    }
+
+    /// The queue `name` of this file as an error says it first.
+    pub(crate) fn describe_queue(&self, name: &str) -> String {
+        QueueState::described(self.lent_by.as_deref(), Kind::Queue, name)
     }
 
     pub(crate) fn probe(&self) -> &crate::probe::Probe {
@@ -192,7 +211,8 @@ impl Jobs {
             if stored != kind.as_str() {
                 return Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe()));
             }
-            let state = Arc::new(QueueState::new(id, name, kind, policy.clone(), self.lent_by.clone()));
+            let state = QueueState::new(id, name, kind, policy.clone(), self.lent_by.clone());
+            let state = Arc::new(state.resting(self.rests));
             let mut queues = lock(&self.queues);
             let kept = queues.entry(name.to_owned()).or_insert(state);
             // Another open may have kept one while the home answered.
@@ -216,7 +236,8 @@ impl Jobs {
         if stored != kind.as_str() {
             return Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe()));
         }
-        let state = Arc::new(QueueState::new(id, name, kind, policy, self.lent_by.clone()));
+        let state = QueueState::new(id, name, kind, policy, self.lent_by.clone());
+        let state = Arc::new(state.resting(self.rests));
         queues.insert(name.to_owned(), Arc::clone(&state));
         Ok(state)
     }
@@ -227,7 +248,8 @@ impl Jobs {
     fn end_dead_leases(&self) -> Result<()> {
         let mut ended = lock(&self.leases_ended);
         if !*ended {
-            crate::sqlite::own_work(|| self.file.transaction(|tx| rows::end_dead_leases(tx)))?;
+            let now = self.now();
+            crate::sqlite::own_work(|| self.file.transaction(|tx| rows::end_dead_leases(tx, now)))?;
             *ended = true;
         }
         Ok(())
@@ -248,7 +270,7 @@ impl Jobs {
         match self.file.read(|c| rows::find_queue(c, name)).map_err(|error| error.within(describe()))? {
             Some((id, stored)) if stored == Kind::Queue.as_str() => {
                 let state = QueueState::new(id, name, Kind::Queue, Policy::default(), self.lent_by.clone());
-                Ok(Arc::new(state))
+                Ok(Arc::new(state.resting(self.rests)))
             }
             Some((_, stored)) => Err(Error::invalid(format!("the name is {}", a_kind(&stored))).within(describe())),
             None => Err(crate::engine::not_held("queue").within(describe())),
@@ -448,8 +470,10 @@ const SELECT_HELD: &str = "select
     + (select coalesce(sum(coalesce(octet_length(f.key), 0) + octet_length(f.error)
             + coalesce(length(s.value), length(f.value), 0)), 0)
         from _tinystore_jobs_failed as f left join _tinystore_jobs_spilled as s on s.id = f.spill where f.queue = ?1)
-    + (select coalesce(sum(octet_length(d.key) + coalesce(length(s.value), length(d.value), 0)), 0)
+    + (select coalesce(sum(octet_length(d.key) + coalesce(length(s.value), length(d.value), 0)
+            + coalesce(length(r.value), length(d.result), 0)), 0)
         from _tinystore_jobs_done as d left join _tinystore_jobs_spilled as s on s.id = d.spill
+            left join _tinystore_jobs_spilled as r on r.id = d.result_spill
         where d.queue = ?1 and d.until > ?2)
     + (select coalesce(sum(length(t.answer)), 0) from _tinystore_jobs_steps as t
         where t.job in (select id from _tinystore_jobs where queue = ?1))";

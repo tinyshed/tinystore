@@ -66,10 +66,14 @@ its options and what each way costs.
 
 - A job added in a transaction or a batch commits with its rows, or not at
   all, and a worker never sees it before the commit (contract JOB-02).
-- A transaction takes a queue's `add`, `set`, `update`, `cancel` and `get`,
+- A transaction takes a queue's `add`, `set`, `update`, `cancel`, `get`,
+  [`answer`](answers.md) and [`settle`](outcomes.md#settle-a-job-that-is-unknown),
   and a batch takes its `adding`. `work`, `runDue`, `watch` and pages work
   outside them.
 - The queue's handle and its calls are the same as a queue of the store.
+  A queue that it sends its failures to with
+  [`failedTo`](outcomes.md#tell-somebody-that-a-job-failed-for-good) is opened
+  from the same database.
   Where its tables live and whose writer it shares is in [The same handle,
   another file](../sql/buckets-and-queues.md#the-same-handle-another-file).
 

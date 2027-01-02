@@ -22,7 +22,7 @@ const MAX_ID: usize = 1024;
 /// The times a job may have: the years 1 to 9999, well before where parked
 /// jobs begin.
 const EARLIEST: i64 = -62_135_596_800_000;
-const LATEST: i64 = 253_402_300_799_999;
+pub(super) const LATEST: i64 = 253_402_300_799_999;
 
 /// Whether a job may have time `at`, in unix milliseconds.
 pub(crate) fn in_years(at: i64) -> bool {

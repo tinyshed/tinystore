@@ -210,12 +210,12 @@ async def test_what_a_handler_reports_shows_while_its_job_runs(store: tinystore.
     videos = store.queue("videos", dict[str, int])
     await videos.add({"video": 3}, id="video:3")
     released = asyncio.Event()
-    refused: list[BaseException] = []
+    refused: list[tinystore.LimitError] = []
 
     async def convert(_: dict[str, int], run: tinystore.Run) -> None:
         try:
             run.set_progress("x" * 5000)
-        except tinystore.InvalidError as err:
+        except tinystore.LimitError as err:
             refused.append(err)
         run.set_progress({"frames": 120})
         await released.wait()
@@ -228,7 +228,8 @@ async def test_what_a_handler_reports_shows_while_its_job_runs(store: tinystore.
         await asyncio.sleep(0.02)
     running = await videos.get("video:3")
     assert running is not None and (running.state, running.progress) == ("running", {"frames": 120})
-    assert len(refused) == 1
+    # contract: ERR-05
+    assert [(each.limit, each.wanted, each.bound) for each in refused] == [("progress bytes", 5002, 4096)]
     released.set()
     await worker.stop()
     assert await videos.get("video:3") is None
@@ -412,7 +413,7 @@ async def test_an_alert_tells_its_queues_worker_when_it_fires_and_clears_and_a_c
 async def test_an_alert_without_a_queue_it_can_tell_is_refused(store: tinystore.Store) -> None:
     check = Finding(False).check
     with pytest.raises(tinystore.InvalidError, match="notify"):
-        store.alert("untold", check, every="1m", notify=None)  # pyright: ignore[reportArgumentType]
+        store.alert("untold", check, every="1m", notify=None)  # pyright: ignore[reportCallIssue, reportArgumentType]
     with pytest.raises(tinystore.InvalidError, match="one of them"):
         store.alert("never", check, notify=store.queue("notices", tinystore.Notice))
     db = await store.database("alerted")
@@ -466,7 +467,7 @@ async def test_an_alert_fires_once_its_condition_held_for_long_enough_and_clears
         slow, notices, check = await _five_minutes(store)
 
         async def told() -> list[tinystore.Notice]:
-            return [job.value for job in (await notices.list()).jobs]
+            return [job.value for job in (await notices.list()).items]
 
         await check(False)
         status = await slow.get()
@@ -504,7 +505,7 @@ async def test_a_check_that_raises_or_answers_no_bool_leaves_its_alert_as_it_was
         await check(True)
         status = await slow.get()
         assert status is not None and (status.state, status.error) == ("firing", None)
-        assert len((await notices.list()).jobs) == 1
+        assert len((await notices.list()).items) == 1
 
 
 async def test_a_page_reads_the_ids_under_a_prefix(store: tinystore.Store) -> None:
@@ -513,9 +514,9 @@ async def test_a_page_reads_the_ids_under_a_prefix(store: tinystore.Store) -> No
         await chats.add(n, id=f"chat:4:{n}", delay="1h")
     await chats.add(42, id="chat:42:1", delay="1h")
     first = await chats.list(prefix="chat:4:", limit=2)
-    assert [job.id for job in first.jobs] == ["chat:4:1", "chat:4:2"]
+    assert [job.id for job in first.items] == ["chat:4:1", "chat:4:2"]
     second = await chats.list(prefix="chat:4:", limit=2, after=first.next)
-    assert [job.id for job in second.jobs] == ["chat:4:3"]
+    assert [job.id for job in second.items] == ["chat:4:3"]
     assert second.next is None
     # byte order: "2" is 0x32, before ":" at 0x3a
     assert [job.id async for job in chats.all(prefix="chat:")] == ["chat:42:1", "chat:4:1", "chat:4:2", "chat:4:3"]

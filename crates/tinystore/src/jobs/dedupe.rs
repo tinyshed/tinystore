@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use super::call::LONGEST_SPAN;
-use crate::calendar::{Calendar, Zoned};
+use crate::calendar::{Calendar, LocalUnit};
 use crate::clock::millis;
 use crate::{Error, Result};
 
@@ -27,14 +27,14 @@ pub struct Dedupe(Held);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Held {
     Span(Duration),
-    Calendar { unit: Calendar, zone: String },
+    Calendar(LocalUnit),
 }
 
 impl Dedupe {
     /// Until the end of the local `unit` the job was done in, in `zone`, an
     /// IANA name, `"UTC"` among them.
     pub fn calendar(unit: Calendar, zone: &str) -> Dedupe {
-        Dedupe(Held::Calendar { unit, zone: zone.to_owned() })
+        Dedupe(Held::Calendar(LocalUnit::new(unit, zone)))
     }
 
     /// Refuses a span past the years a job may have, or a zone no one has.
@@ -49,7 +49,7 @@ impl Dedupe {
                 Err(Error::invalid(format!("a dedupe of {span:?}, longer than the years 1 to 9999")))
             }
             Held::Span(_) => Ok(()),
-            Held::Calendar { unit, zone } => Zoned::of(*unit, zone).map(drop),
+            Held::Calendar(local) => local.check(),
         }
     }
 
@@ -57,7 +57,7 @@ impl Dedupe {
     pub(crate) fn text(&self) -> String {
         match &self.0 {
             Held::Span(span) => millis(*span).to_string(),
-            Held::Calendar { unit, zone } => format!("{} {zone}", unit.as_str()),
+            Held::Calendar(local) => local.text(),
         }
     }
 
@@ -66,22 +66,15 @@ impl Dedupe {
         if let Ok(ms) = text.parse::<u64>() {
             return Ok(Dedupe(Held::Span(Duration::from_millis(ms))));
         }
-        let units = [Calendar::Day, Calendar::Week, Calendar::Month];
-        let parsed = text.split_once(' ').and_then(|(unit, zone)| {
-            let unit = units.into_iter().find(|known| known.as_str() == unit)?;
-            Some(Dedupe::calendar(unit, zone))
-        });
-        parsed.ok_or_else(|| Error::corrupt(format!("a kept dedupe {text:?}: neither a span nor a calendar")))
+        let local = LocalUnit::parse(text).map(|local| Dedupe(Held::Calendar(local)));
+        local.ok_or_else(|| Error::corrupt(format!("a kept dedupe {text:?}: neither a span nor a calendar")))
     }
 
     /// Until when a job done at `done`, unix milliseconds, holds its id.
     pub(crate) fn until(&self, done: i64) -> Result<i64> {
         match &self.0 {
             Held::Span(span) => Ok(done.saturating_add(millis(*span))),
-            Held::Calendar { unit, zone } => {
-                let zoned = Zoned::of(*unit, zone)?;
-                Ok(zoned.end_millis(zoned.start_millis(done)))
-            }
+            Held::Calendar(local) => local.end_of(done),
         }
     }
 }

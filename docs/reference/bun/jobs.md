@@ -28,7 +28,7 @@ The wait before a retry: initial, doubling each time up to max, a tenth longer o
 ## QueueOptions
 
 ```ts
-interface QueueOptions {
+interface QueueOptions<T = unknown> {
     /** runs a job gets before it fails for good, the first counted: 10 */
     attempts?: number | undefined
     /** 1s doubling up to 1h */
@@ -49,8 +49,48 @@ interface QueueOptions {
     maxWaiting?: number | undefined
     /** hours in which the queue's jobs do not run: a time inside them, a retry's or a repeat's too, becomes their end */
     quiet?: Quiet | undefined
+    /**
+     * the queue a job that failed for good is added to, in the commit that fails it and whichever way it
+     * failed, a run whose process died too: another queue of the same store or database, `queue<Failed<Import>>(…)`
+     */
+    failedTo?: Queue<Failed<T>> | undefined
+    /**
+     * how long a done job with an id is kept to be read, with its result; it holds no id, as dedupe does.
+     * Without either, an hour for a job with a result, and not at all for one without; '0s' keeps neither
+     */
+    keepDone?: Duration | undefined
+    /** keeps each run of the queue's jobs this long, for `queue.runs`: `{ keep: '90d' }`; not at all unless given */
+    runs?: KeepRuns | undefined
 }
 ```
+
+## KeepRuns
+
+```ts
+interface KeepRuns {
+    keep: Duration
+}
+```
+
+How long each run is kept, which `runs` then reads.
+
+## Failed
+
+```ts
+interface Failed<T> {
+    /** the job's id, null for one added without */
+    id: string | null
+    /** the queue it failed in: one queue may take the failures of many */
+    queue: string
+    value: T
+    /** why its last run failed */
+    error: string
+    /** the attempts it had */
+    attempts: number
+}
+```
+
+What a `failedTo` queue's job says of the job that failed for good.
 
 ## Quiet
 
@@ -160,10 +200,14 @@ What a gather did: whether it started the job, the items it holds now, and when 
 ## JobState
 
 ```ts
-type JobState = 'scheduled' | 'waiting' | 'running' | 'done' | 'failed' | 'cancelled'
+type JobState = 'scheduled' | 'waiting' | 'running' | 'blocked' | 'unknown' | 'done' | 'failed' | 'cancelled'
 ```
 
-done while dedupe keeps its id; cancelled only a watcher sees
+blocked: its run ended to wait for an answer, which `waitsFor` names;
+unknown: its last run ended without an answer, and nobody could say yet
+whether its work was done; done: while dedupe or keepDone keeps
+it, or for an hour with a result;
+cancelled only a watcher sees.
 
 ## Job
 
@@ -172,7 +216,10 @@ interface Job<T> {
     id: string | undefined
     value: T
     state: JobState
-    /** when it runs next; for one done or failed, when its last run was for */
+    /**
+     * when it runs next; for one done or failed, when its last run was for; for one blocked, when its
+     * wait is over, the end of 9999 without a timeout; for one unknown, when its check is asked again
+     */
     at: Date
     /** its attempts, a running one included */
     attempt: number
@@ -192,6 +239,15 @@ interface Job<T> {
         startedAt: Date
         endedAt: Date
     } | undefined
+    /** the last run of a schedule, or of a job that repeats, that went well, however many failed since */
+    lastSuccess: {
+        startedAt: Date
+        endedAt: Date
+    } | undefined
+    /** what a done job answered with `run.done(result)`, or its check or `settle` said; kept an hour unless the queue says */
+    result: unknown
+    /** the name of the answer a blocked job waits for */
+    waitsFor: string | undefined
     /** when it leaves its queue unless written again: its ttl's end, or its expiresAt */
     expiresAt: Date | undefined
 }
@@ -205,8 +261,8 @@ A job as its queue holds it.
 interface ListOptions {
     /** ids that start with it, in their byte order: end it with a separator, 'chat:4:' */
     prefix?: string | undefined
-    /** the jobs in this state alone; 'failed' with no prefix lists the last failed first */
-    state?: 'scheduled' | 'waiting' | 'running' | 'failed' | undefined
+    /** the jobs in this state alone; 'failed' with no prefix lists the last failed first; done ones are listed by it alone */
+    state?: Exclude<JobState, 'cancelled'> | undefined
     /** where the page before ended: its next */
     after?: string | undefined
     /** jobs a page holds at most: 100, 1000 at most */
@@ -225,30 +281,90 @@ interface JobCounts {
     running: number
     /** kept for the queue's keep */
     failed: number
+    /** waiting for an answer */
+    blocked: number
+    /** ended without an answer, and not settled yet */
+    unknown: number
 }
 ```
 
 How many jobs a queue holds in each state, from one snapshot; a done job has left it.
 
-## JobPage
+## RunOutcome
 
 ```ts
-interface JobPage<T> {
-    jobs: Job<T>[]
-    next: string | undefined
+type RunOutcome = 'running' | 'done' | 'failed' | 'retried' | 'snoozed' | 'blocked' | 'unknown' | 'died' | 'cancelled'
+```
+
+How a run ended; died: its process did, or its worker vanished.
+
+## PastRun
+
+```ts
+interface PastRun {
+    /** the job's id; a schedule's is its name */
+    id: string | undefined
+    /** when it was due */
+    at: Date
+    /** its number among its job's attempts, the first being 1 */
+    attempt: number
+    startedAt: Date
+    /** undefined while it runs; for one whose process died, up to half a minute after */
+    endedAt: Date | undefined
+    outcome: RunOutcome
+    error: string | undefined
+    /** what `run.done(result)` answered */
+    result: unknown
 }
 ```
 
-A page of a queue's jobs, and where the next starts when there is one.
+One run of a job, as its queue or its schedule keeps it.
+
+## RunsOptions
+
+```ts
+interface RunsOptions {
+    /** runs a page holds at most: 100, 1000 at most */
+    limit?: number | undefined
+    /** where the page before ended: its next */
+    after?: string | undefined
+}
+```
 
 ## WorkOptions
 
 ```ts
-interface WorkOptions {
+interface WorkOptions<T = unknown> {
     /** the handlers this worker runs at once, under the queue's bound: its total, or one */
     concurrency?: number | undefined
+    /**
+     * Asked before a job whose last run ended without an answer runs again, a throw, a lost worker or a
+     * process that died: whether its work was done all the same. 'unknown' in its place, for a remote
+     * that cannot be asked, leaves such a job unknown until `settle`. Give every worker of the queue the same.
+     */
+    check?: Check<T> | 'unknown' | undefined
 }
 ```
+
+## Found
+
+```ts
+type Found = {
+    done: unknown
+} | 'not-done' | 'unknown'
+```
+
+What a check found of the run that ended without an answer, or a person
+says to `settle`: done, with the job's result; not done, after which it
+runs, or fails with no attempt left; or unknown, which leaves it so.
+
+## Check
+
+```ts
+type Check<T> = (value: T, run: Run) => Found | Promise<Found>
+```
+
+Says whether a job's last run did its work; one that throws could not say, as 'unknown'.
 
 ## Handler
 
@@ -258,7 +374,7 @@ type Handler<T> = (value: T, run: Run) => unknown
 
 What runs a job: it gets the job's value and its run. Returning ends the
 job done, throwing runs it again after its backoff, and returning what
-run.retry, run.snooze or run.fail made ends it so.
+run.done, run.retry, run.snooze or run.fail made ends it so.
 
 ## ScheduleWhen
 
@@ -282,13 +398,15 @@ interface ScheduleOptions {
     backoff?: Backoff | undefined
     /** how long one run may take before its signal aborts: a minute */
     timeout?: Duration | undefined
+    /** keeps each run this long, for `schedule.runs`: `{ keep: '90d' }`; not at all unless given */
+    runs?: KeepRuns | undefined
 }
 ```
 
 ## AlertOptions
 
 ```ts
-type AlertOptions = ScheduleWhen & ScheduleOptions & {
+type AlertOptions = ScheduleWhen & Omit<ScheduleOptions, 'runs'> & {
     /** how long every check finds the condition before the alert fires: the first that finds it fires without one */
     for?: Duration | undefined
     /** the queue its notices go to, `store.queue<Notice>(…)`, which may take many alerts'; one kept in a database is refused */
@@ -345,13 +463,32 @@ interface AlertStatus {
 
 Where an alert stands, as its last check left it.
 
+## WaitingError
+
+```ts
+class WaitingError extends Error {
+    readonly fix: string
+    readonly reason: string
+    readonly answer: string
+}
+```
+
+Ends the run that waits for an answer, `run.waitFor`'s: the job starts again
+once the answer comes. A catch-all in a handler must let it through, and a
+run that catches it and goes on has failed its attempt:
+
+    catch (err) {
+      if (err instanceof WaitingError) throw err
+      …
+    }
+
 ## Answer
 
 ```ts
 class Answer {}
 ```
 
-How a run ends otherwise than done, made by run.retry, run.snooze or run.fail: its handler returns it.
+How a run ends, made by run.done, run.retry, run.snooze or run.fail: its handler returns it.
 
 ### Answer.toString
 
@@ -366,6 +503,7 @@ class Run {
     readonly id: string | undefined
     readonly at: Date
     readonly attempt: number
+    readonly lastAttempt: boolean
     readonly group: string | undefined
     readonly signal: AbortSignal
 }
@@ -397,6 +535,41 @@ setProgress(progress: unknown): void
 Shows how far the job got, any JSON within 4 KiB, to get: the latest
 goes, ten a second at most, and nothing waits for the server.
 
+### Run.waitFor
+
+```ts
+waitFor<R>(name: string, options?: {
+        timeout?: Duration | undefined
+    }): Promise<R | undefined>
+```
+
+The answer `queue.answer` gave the job under `name`, or undefined once
+`timeout` passed without one. While there is neither, the run ends here
+with a WaitingError, which a catch-all must let through: nothing is held
+and no attempt counted, and the job starts again from its beginning when
+the answer comes or the wait is over, its steps kept. So what comes
+before the wait runs twice unless it is a step.
+
+    const ok = await run.waitFor<Decision>('approval', { timeout: '7d' })
+    if (!ok?.approved) return // refused, or nobody answered in a week
+
+The timeout counts from the first time the job came to this wait; without
+one it waits for as long as it takes. An answer that came before the
+wait is given at once.
+
+### Run.done
+
+```ts
+done(result?: unknown): Answer
+```
+
+Ends the job done with what came of it, JSON within 1 MiB, which `get`,
+a watch and a list of done jobs show as its `result`: return it. A job
+with an id is kept with its result for an hour, or as long as the
+queue's `keepDone` or `dedupe` says. One without an id is gone at once.
+
+    return run.done({ rows: 812 })
+
 ### Run.retry
 
 ```ts
@@ -421,12 +594,147 @@ fail(reason: string | Error): Answer
 
 Fails the job for good now, its reason kept as its error: return it.
 
+## TxQueue
+
+```ts
+class TxQueue<T> {
+    readonly name: string
+}
+```
+
+The calls of a queue that a database's transaction takes in, from
+`tx.with(queue)`: a job it adds is there only if the transaction commits,
+and the queue's workers find it once it has. A `Queue` has them too; its
+worker, its watch and its pages work outside a transaction.
+
+### TxQueue.add
+
+```ts
+add(value: T, options?: AddOptions): Promise<boolean>
+```
+
+Adds a job unless its id is taken: by a job scheduled, waiting or
+running, or done while the queue's dedupe keeps it. A job failed for
+good holds no id: the new job takes its place. It returns once the job
+is on disk, and says whether it added one; a job without an id is
+always added.
+
+    await reminders.add({ userId: 42, text: 'Call mom' }, { delay: '1h' })
+
+### TxQueue.set
+
+```ts
+set(id: string, value: T, options?: JobOptions): Promise<void>
+```
+
+Makes the id's job this value at this time, whatever it was: one waiting
+is made new, a failed one starts again, and a running one runs once more
+after this run, with this value.
+
+    await checks.set(`check:${check.id}`, check, { delay: '25h' })
+
+### TxQueue.update
+
+```ts
+update(id: string, value: T, options?: JobOptions): Promise<boolean>
+```
+
+Changes the id's job when it is not running: its value, the steps kept
+for the old one dropped with it, and its time, group or repeat when the
+options give them. It says whether it did: a job that runs, is done or
+failed, or never was answers false.
+
+### TxQueue.upsert
+
+```ts
+upsert(id: string, value: T, options?: JobOptions): Promise<boolean>
+```
+
+Adds the job under `id` when it is free, as `add` does, or brings the
+one there to this call: its value, group, repeat and options of its own
+where they differ, its time, attempts and steps as they were. A changed
+value drops the steps kept for the old one; a changed repeat moves a job
+not yet due to the repeat's next time. It says whether it added or
+changed anything: a job that already was so is not written, so it is
+cheap to call on every request. `at` and `delay` count only when it adds.
+
+    const changed = await polls.upsert(`group:${g}`, { group: g }, { every: '3m' })
+
+### TxQueue.gather
+
+```ts
+gather<I>(this: TxQueue<I[]>, id: string, items: I[], options: GatherOptions): Promise<Gathered>
+```
+
+Gathers items into the job under id, whose value is a list: a job
+scheduled or waiting takes them after its own, in the order they came,
+and is due settle after this gather, never later than max after the
+gather that started it. With no job there it adds one of these items;
+a running one runs on with what it read, and its next run takes only
+what is gathered meanwhile, at its settle time, once it ends well; a
+retry takes both, and a failure for good leaves the gathered ones a job
+of their own. A done job its dedupe holds keeps the id, count 0; a
+failed one gives it up, as to add. A
+value that is no list, there or here, or a job that repeats, is
+InvalidError. It compiles only for a queue whose value is a list.
+
+    const batch = store.queue<Notice[]>('notify-batch')
+    const { added, count, at } = await batch.gather('grades:7', [{ course: 1 }], { settle: '5m', max: '1h' })
+
+### TxQueue.cancel
+
+```ts
+cancel(job: Job<T> | string): Promise<boolean>
+```
+
+Takes a job, whatever its state, and says whether it was there: the job
+under an id, or a job a list gave, by its id or, for one without, by the
+row it was listed from. A job retried, run again for its repeat or
+cancelled since is in no row, and its cancel takes nothing, never another
+job. A running one's handler sees its signal abort, and what it returns
+then settles nothing; a repeating one stops.
+
+    for await (const job of emails.all({ state: 'scheduled' })) if (job.value.to === bounced) await emails.cancel(job)
+
+### TxQueue.answer
+
+```ts
+answer(id: string, name: string, answer: unknown): Promise<boolean>
+```
+
+Gives the job under id the answer `name`, any JSON, which its run waits
+for with `run.waitFor`: a job that waits for it starts again at once, and
+one that has not come to its wait yet finds it there. The first answer
+counts: it says whether this one did, and not one before it or the end
+of the wait. A job that is gone, done or failed, is NotFoundError.
+
+    await refunds.answer('refund:41', 'approval', { approved: true })
+
+### TxQueue.settle
+
+```ts
+settle(id: string, found: Exclude<Found, 'unknown'>): Promise<boolean>
+```
+
+Settles the job under id whose state is unknown, as somebody who looked
+says: `{ done: 42 }`, done with this result, or 'not-done', after which it
+runs again, or fails for good with no attempt left. It says whether it
+did: false for a job that is not unknown, one settled meanwhile among them.
+
+### TxQueue.get
+
+```ts
+get(id: string): Promise<Job<T> | undefined>
+```
+
+Where the job under id is: scheduled, waiting and how many jobs are
+ahead of it, running and its progress, failed and why, or done while
+it is kept; undefined for an id with no job.
+
 ## Queue
 
 ```ts
-class Queue<T> {
-    readonly name: string
-}
+class Queue<T> extends TxQueue<T> {}
 ```
 
 A queue of jobs of one type, run in the order of their time: open it with `store.queue(name)`.
@@ -444,21 +752,6 @@ is on disk, and says whether it added one; a job without an id is
 always added.
 
     await reminders.add({ userId: 42, text: 'Call mom' }, { delay: '1h' })
-
-### Queue.adding
-
-```ts
-adding(value: T, options?: AddOptions): Adding
-```
-
-A job's add for a batch of the database the queue was opened from:
-`db.batch` writes it with the batch's statements, so the job commits
-with the rows or not at all, and shares the commit with every other
-write of the file, where `db.tx` holds the writer and pays a sync of
-its own. It adds as `add` does, unless its id is taken: its `Done` in
-the batch's answer changed 1 job, or 0.
-
-    await db.batch([sql`update notes set body = ${body} where id = ${id}`, indexing.adding({ noteId: id })])
 
 ### Queue.set
 
@@ -502,7 +795,7 @@ cheap to call on every request. `at` and `delay` count only when it adds.
 ### Queue.gather
 
 ```ts
-gather<I>(this: Queue<I[]>, id: string, items: I[], options: GatherOptions): Promise<Gathered>
+gather<I>(this: TxQueue<I[]>, id: string, items: I[], options: GatherOptions): Promise<Gathered>
 ```
 
 Gathers items into the job under id, whose value is a list: a job
@@ -535,13 +828,30 @@ then settles nothing; a repeating one stops.
 
     for await (const job of emails.all({ state: 'scheduled' })) if (job.value.to === bounced) await emails.cancel(job)
 
-### Queue.counts
+### Queue.answer
 
 ```ts
-counts(): Promise<JobCounts>
+answer(id: string, name: string, answer: unknown): Promise<boolean>
 ```
 
-How many jobs the queue holds in each state, from one snapshot; it reads no value.
+Gives the job under id the answer `name`, any JSON, which its run waits
+for with `run.waitFor`: a job that waits for it starts again at once, and
+one that has not come to its wait yet finds it there. The first answer
+counts: it says whether this one did, and not one before it or the end
+of the wait. A job that is gone, done or failed, is NotFoundError.
+
+    await refunds.answer('refund:41', 'approval', { approved: true })
+
+### Queue.settle
+
+```ts
+settle(id: string, found: Exclude<Found, 'unknown'>): Promise<boolean>
+```
+
+Settles the job under id whose state is unknown, as somebody who looked
+says: `{ done: 42 }`, done with this result, or 'not-done', after which it
+runs again, or fails for good with no attempt left. It says whether it
+did: false for a job that is not unknown, one settled meanwhile among them.
 
 ### Queue.get
 
@@ -551,7 +861,42 @@ get(id: string): Promise<Job<T> | undefined>
 
 Where the job under id is: scheduled, waiting and how many jobs are
 ahead of it, running and its progress, failed and why, or done while
-the queue's dedupe keeps its id; undefined for an id with no job.
+it is kept; undefined for an id with no job.
+
+### Queue.adding
+
+```ts
+adding(value: T, options?: AddOptions): Adding
+```
+
+A job's add for a batch of the database the queue was opened from:
+`db.batch` writes it with the batch's statements, so the job commits
+with the rows or not at all, and shares the commit with every other
+write of the file, where `db.tx` holds the writer and pays a sync of
+its own. It adds as `add` does, unless its id is taken: its `Done` in
+the batch's answer changed 1 job, or 0.
+
+    await db.batch([sql`update notes set body = ${body} where id = ${id}`, indexing.adding({ noteId: id })])
+
+### Queue.runs
+
+```ts
+runs(options?: RunsOptions & {
+        id?: string | undefined
+    }): Promise<Page<PastRun>>
+```
+
+The runs the queue's jobs made, or those of the job under id alone, the
+last started first: when each started and ended, how, and why it failed,
+one whose process died among them. A queue opened without `runs` keeps none.
+
+### Queue.counts
+
+```ts
+counts(): Promise<JobCounts>
+```
+
+How many jobs the queue holds in each state, from one snapshot; it reads no value.
 
 ### Queue.watch
 
@@ -570,7 +915,7 @@ next; a job that ended meanwhile ends it without its last state.
 ### Queue.list
 
 ```ts
-list(options?: ListOptions): Promise<JobPage<T>>
+list(options?: ListOptions): Promise<Page<Job<T>>>
 ```
 
 A page of the queue's jobs: with no prefix every job, those with ids by id,
@@ -589,7 +934,7 @@ naming it, and iterating the same walk again goes on past it.
 ### Queue.work
 
 ```ts
-work(handler: Handler<T>, options?: WorkOptions): Worker
+work(handler: Handler<T>, options?: WorkOptions<T>): Worker
 ```
 
 Runs handler on each job as it falls due, as many at once as the
@@ -600,75 +945,24 @@ running again as a dead worker's would.
 
     const worker = reminders.work(async ({ userId, text }) => push(userId, text))
 
+For work a second call would do twice, a payment or a message, give it a
+`check`: it is asked before a job whose last run ended without an answer
+runs again, past its last attempt too.
+
+    courses.work(create, { check: async job => {
+      const found = await remote.find(job.name)
+      return found ? { done: found.id } : 'not-done'
+    } })
+
 ### Queue.runDue
 
 ```ts
-runDue(handler: Handler<T>, options?: WorkOptions): Promise<number>
+runDue(handler: Handler<T>, options?: WorkOptions<T>): Promise<number>
 ```
 
 Runs what is due when it starts and what falls due meanwhile, then says
 how many jobs ran; it never waits for a later job. Tests, scripts and
 commands use it.
-
-## TxQueue
-
-```ts
-class TxQueue<T> {
-    readonly name: string
-}
-```
-
-A queue's calls inside a database's transaction, from `tx.with(queue)`: a
-job it adds is there only if the transaction commits, and the queue's
-workers find it once it has. A worker, a watch and a page work outside.
-
-### TxQueue.add
-
-```ts
-add(value: T, options?: AddOptions): Promise<boolean>
-```
-
-Adds a job unless its id is taken, as `queue.add` does, with the transaction.
-
-### TxQueue.set
-
-```ts
-set(id: string, value: T, options?: JobOptions): Promise<void>
-```
-
-### TxQueue.update
-
-```ts
-update(id: string, value: T, options?: JobOptions): Promise<boolean>
-```
-
-### TxQueue.upsert
-
-```ts
-upsert(id: string, value: T, options?: JobOptions): Promise<boolean>
-```
-
-### TxQueue.gather
-
-```ts
-gather<I>(this: TxQueue<I[]>, id: string, items: I[], options: GatherOptions): Promise<Gathered>
-```
-
-Gathers items into the job under id, as `queue.gather` does, with the transaction.
-
-### TxQueue.cancel
-
-```ts
-cancel(job: Job<T> | string): Promise<boolean>
-```
-
-### TxQueue.get
-
-```ts
-get(id: string): Promise<Job<T> | undefined>
-```
-
-The job under id as the transaction sees it, its own writes among it.
 
 ## Adding
 
@@ -744,37 +1038,13 @@ class Schedule {
 
 A repeat the code owns: one repeating job under its name, and the worker that runs it.
 
-### Schedule.get
-
-```ts
-get(): Promise<Job<null> | undefined>
-```
-
-When it runs next and how its last run went: what a page of cron jobs shows.
-
 ### Schedule.runDue
 
 ```ts
 runDue(): Promise<number>
 ```
 
-Runs the schedule's job when it is due, as a queue's runDue does.
-
-### Schedule.stop
-
-```ts
-stop(): Promise<void>
-```
-
-Stops the schedule's worker, as a worker's stop does.
-
-### Schedule.cancel
-
-```ts
-cancel(): Promise<boolean>
-```
-
-Removes the schedule's job, until the program opens it again.
+Runs it when it is due, as a queue's runDue runs what is due, and says how many ran.
 
 ### Schedule.runNow
 
@@ -782,13 +1052,48 @@ Removes the schedule's job, until the program opens it again.
 runNow(): Promise<void>
 ```
 
-Runs the schedule once as soon as a worker is free, under its own
-rules, and leaves its later times as they were: run at 03:29, a
-schedule of 03:30 runs again at 03:30. A run under way is followed by
-one more right after it, never beside it. A schedule whose job a cancel
-took is `NotFoundError` until the program opens it again.
+Runs it once as soon as a worker is free, under its own rules, and
+leaves its later times as they were: run at 03:29, a schedule of 03:30
+runs again at 03:30. A run under way is followed by one more right after
+it, never beside it. One that a cancel took is `NotFoundError` until the
+program opens it again.
 
     if (!(await night.get())?.lastRun) await night.runNow() // the first deploy: run once if it never ran
+
+### Schedule.stop
+
+```ts
+stop(): Promise<void>
+```
+
+Stops its worker, as a worker's stop does; what the store keeps of it stays.
+
+### Schedule.cancel
+
+```ts
+cancel(): Promise<boolean>
+```
+
+Removes it until the program opens it again: a schedule's job, or an
+alert and where it stood, which says nothing more though it fires.
+
+### Schedule.get
+
+```ts
+get(): Promise<Job<null> | undefined>
+```
+
+When it runs next, how its last run went, and in lastSuccess when one last went well: what a page of cron jobs shows.
+
+### Schedule.runs
+
+```ts
+runs(options?: RunsOptions): Promise<Page<PastRun>>
+```
+
+The schedule's runs, the last started first, one whose process died among
+them: `const { items, next } = await sync.runs({ limit: 20 })`. A schedule
+opened without `runs` keeps none.
 
 ## Alert
 
@@ -800,21 +1105,13 @@ class Alert {
 
 A condition the program checks on a repeat, and the worker that checks it.
 
-### Alert.get
-
-```ts
-get(): Promise<AlertStatus | undefined>
-```
-
-Where the alert stands; undefined once a cancel took it.
-
 ### Alert.runDue
 
 ```ts
 runDue(): Promise<number>
 ```
 
-Checks the condition when a check is due, as a queue's runDue runs what is due.
+Runs it when it is due, as a queue's runDue runs what is due, and says how many ran.
 
 ### Alert.runNow
 
@@ -822,7 +1119,13 @@ Checks the condition when a check is due, as a queue's runDue runs what is due.
 runNow(): Promise<void>
 ```
 
-Checks once as soon as a worker is free, its later times as they were, as a schedule's runNow does.
+Runs it once as soon as a worker is free, under its own rules, and
+leaves its later times as they were: run at 03:29, a schedule of 03:30
+runs again at 03:30. A run under way is followed by one more right after
+it, never beside it. One that a cancel took is `NotFoundError` until the
+program opens it again.
+
+    if (!(await night.get())?.lastRun) await night.runNow() // the first deploy: run once if it never ran
 
 ### Alert.stop
 
@@ -830,7 +1133,7 @@ Checks once as soon as a worker is free, its later times as they were, as a sche
 stop(): Promise<void>
 ```
 
-Stops the alert's worker, as a worker's stop does; where the alert stands is kept.
+Stops its worker, as a worker's stop does; what the store keeps of it stays.
 
 ### Alert.cancel
 
@@ -838,7 +1141,16 @@ Stops the alert's worker, as a worker's stop does; where the alert stands is kep
 cancel(): Promise<boolean>
 ```
 
-Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more.
+Removes it until the program opens it again: a schedule's job, or an
+alert and where it stood, which says nothing more though it fires.
+
+### Alert.get
+
+```ts
+get(): Promise<AlertStatus | undefined>
+```
+
+Where the alert stands; undefined once a cancel took it.
 
 ## Worker
 

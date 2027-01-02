@@ -6,9 +6,9 @@ use std::time::Duration;
 use super::queue::Queue;
 use super::run::Run;
 use super::worker::Worker;
-use crate::Result;
-use crate::jobs::{self, Job, Outcome};
+use crate::jobs::{self, Job, Outcome, PastRun, RunFilter};
 use crate::pool::Pool;
+use crate::{Page, Result};
 
 /// A schedule being opened, as [`jobs::ScheduleBuilder`]: its name and its
 /// repeat.
@@ -56,6 +56,12 @@ impl ScheduleBuilder {
 
     pub fn timeout(self, timeout: Duration) -> Self {
         self.with(|builder| builder.timeout(timeout))
+    }
+
+    /// Keeps each run of the schedule for `span`, which [`Schedule::runs`]
+    /// reads; see [`jobs::ScheduleBuilder::keep_runs`].
+    pub fn keep_runs(self, span: Duration) -> Self {
+        self.with(|builder| builder.keep_runs(span))
     }
 
     /// Opens the schedule without running it, a plain call made once at
@@ -115,6 +121,12 @@ impl Schedule {
     /// When it runs next and how its last run went, read on the store's pool.
     pub fn get(&self) -> impl Future<Output = Result<Option<Job<()>>>> + Send + 'static {
         self.queue.get(self.name())
+    }
+
+    /// The schedule's runs, the last started first, read on the store's pool;
+    /// see [`jobs::Queue::runs`].
+    pub fn runs(&self, filter: &RunFilter) -> impl Future<Output = Result<Page<PastRun>>> + Send + 'static {
+        self.queue.runs(filter)
     }
 
     /// The worker that runs `handler` at each time, as a queue's worker does

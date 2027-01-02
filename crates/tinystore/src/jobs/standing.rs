@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, params};
 
+use super::doubt;
 use super::engine::Jobs;
 use super::read::LastRun;
 use super::rows::{PARKED_FROM, due_of};
@@ -50,6 +51,10 @@ pub struct QueueStanding {
     pub waiting: Counted,
     pub scheduled: Counted,
     pub failed: Counted,
+    /// Jobs that wait for an answer.
+    pub blocked: u64,
+    /// Jobs whose last run ended without an answer, and not settled yet.
+    pub unknown: u64,
     /// Jobs a live lease gives a worker.
     pub taken: u64,
     /// When the job that has waited longest was due.
@@ -66,6 +71,8 @@ pub struct ScheduleStanding {
     /// A worker runs it now.
     pub taken: bool,
     pub last_run: Option<LastRun>,
+    /// The last run that went well, however many failed since.
+    pub last_success: Option<LastRun>,
     pub error: Option<String>,
 }
 
@@ -86,13 +93,14 @@ const DUE: &str = "select count(*) from (
     union all select 1 from _tinystore_jobs where queue = ?1 and next >= ?3 limit cast(?4 as integer))";
 const FAILED: &str = "select count(*) from (select 1 from _tinystore_jobs_failed
     where queue = ?1 and (until is null or until > ?2) limit cast(?3 as integer))";
-const OLDEST_DUE: &str = "select next from _tinystore_jobs j where queue = ?1 and next <= ?2
+const OLDEST_DUE: &str = "select next from _tinystore_jobs j where queue = ?1 and next <= ?2 and stands is not 2
     and not exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?2)
     order by next limit 1";
 const LAST_FAILURE: &str = "select failed, error from _tinystore_jobs_failed
     where queue = ?1 and (until is null or until > ?2) order by failed desc, id desc limit 1";
 const SCHEDULES: &str = "select q.name, j.repeat, j.next, j.ran, j.took, j.error,
-        exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?1), count(*) over ()
+        exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?1), count(*) over (),
+        j.well, j.well_took
     from _tinystore_jobs_queues q left join _tinystore_jobs j on j.queue = q.id
     where q.kind = 'schedule'
     order by j.error is null, j.next is null, j.next, q.name limit cast(?2 as integer)";
@@ -135,20 +143,23 @@ fn read(c: &Connection, now: i64) -> Result<Standings> {
     let mut schedules_held = 0;
     let schedules = query_cached(c, (SCHEDULES, WHAT), params![now, SHOWN as i64], |row| {
         schedules_held = row.get::<_, i64>(7)?.unsigned_abs();
-        let (ran, took): (Option<i64>, Option<i64>) = (row.get(3)?, row.get(4)?);
         Ok(ScheduleStanding {
             name: row.get(0)?,
             repeat: row.get(1)?,
             next: row.get::<_, Option<i64>>(2)?.map(|next| from_unix_millis(due_of(next))),
             taken: row.get(6)?,
-            last_run: ran.map(from_unix_millis).map(|started_at| LastRun {
-                started_at,
-                ended_at: started_at + Duration::from_millis(took.unwrap_or(0).unsigned_abs()),
-            }),
+            last_run: run_of(row.get(3)?, row.get(4)?),
+            last_success: run_of(row.get(8)?, row.get(9)?),
             error: row.get(5)?,
         })
     })?;
     Ok(Standings { queues, queues_with_jobs, schedules, schedules_held })
+}
+
+/// A run from when it began and how long it took, in unix milliseconds.
+fn run_of(ran: Option<i64>, took: Option<i64>) -> Option<LastRun> {
+    let started_at = from_unix_millis(ran?);
+    Some(LastRun { started_at, ended_at: started_at + Duration::from_millis(took.unwrap_or(0).unsigned_abs()) })
 }
 
 const WHAT: &str = "how the queues stand";
@@ -163,6 +174,8 @@ fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str, given: impl rusql
 fn queue(c: &Connection, now: i64, (id, name): (i64, String), (jobs, taken): (u64, u64)) -> Result<QueueStanding> {
     let most = COUNTED as i64 + 1;
     let count = |sql: &str, given: &[&dyn rusqlite::ToSql]| one::<i64>(c, sql, given).map(i64::unsigned_abs);
+    let aside = doubt::aside(c, id, now)?;
+    let set_aside = aside.unknown_later + aside.blocked;
     let later = count(LATER, params![id, now, PARKED_FROM, most])?;
     let due = |c| one::<i64>(c, DUE, params![id, now, PARKED_FROM, most]).map(i64::unsigned_abs);
     let (due, scheduled) = split(jobs, later, || due(c))?;
@@ -171,9 +184,11 @@ fn queue(c: &Connection, now: i64, (id, name): (i64, String), (jobs, taken): (u6
     let oldest: Vec<i64> = query_cached(c, (OLDEST_DUE, WHAT), params![id, now], |row| row.get(0))?;
     Ok(QueueStanding {
         name,
-        waiting: Counted { count: due.count.saturating_sub(taken), ..due },
-        scheduled,
+        waiting: Counted { count: due.count.saturating_sub(taken + aside.unknown_due), ..due },
+        scheduled: Counted { count: scheduled.count.saturating_sub(set_aside), ..scheduled },
         failed: counted(count(FAILED, params![id, now, most])?),
+        blocked: aside.blocked,
+        unknown: aside.unknown_later + aside.unknown_due,
         taken,
         oldest_due: oldest.first().copied().map(from_unix_millis),
         last_failure: failure.into_iter().next().map(|(at, error)| (from_unix_millis(at), error)),

@@ -4,10 +4,12 @@
 
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
+use super::doubt::Stands;
+use super::runs;
 use super::values::Kept;
 use crate::Result;
 use crate::limits::WAITING_JOBS;
-use crate::sqlite::sql_error;
+use crate::sqlite::{query_cached, sql_error};
 
 /// A due job whose group has no room is parked: its next moves `PARKED_BY`
 /// later, past every time a job may have, so that the next claim does not meet
@@ -44,20 +46,36 @@ const NEXT_ID: &str = "update _tinystore_jobs_meta set value = value + 1 where n
 /// which costs every add a microsecond more.
 const IDS: &str = "select value from _tinystore_jobs_meta where name = 'ids'";
 /// A lease the file still holds at open belongs to a process that died: its
-/// attempt counts, and its job is due again at once.
-const COUNT_DEAD_ATTEMPTS: &str = "update _tinystore_jobs set attempt = l.attempt from _tinystore_jobs_leases l
-    where _tinystore_jobs.queue = l.queue and _tinystore_jobs.next = l.next and _tinystore_jobs.id = l.id";
+/// attempt counts, its job is due again at once, and nobody knows what the
+/// run did. An unknown job's lease was its check's, which counts no attempt.
+const COUNT_DEAD_ATTEMPTS: &str = "update _tinystore_jobs set attempt = l.attempt, stands = 1
+    from _tinystore_jobs_leases l
+    where _tinystore_jobs.queue = l.queue and _tinystore_jobs.next = l.next and _tinystore_jobs.id = l.id
+        and _tinystore_jobs.stands is not 2";
+/// The unknown jobs whose check a process died in.
+const DEAD_CHECKS: &str = "select j.queue, j.next, j.id, j.key from _tinystore_jobs_leases l
+    join _tinystore_jobs j on j.queue = l.queue and j.next = l.next and j.id = l.id where j.stands = 2";
+/// How long after a check its process died in the job is asked again, so that
+/// a check that kills its process does not kill it at each start.
+const AFTER_A_DEAD_CHECK: i64 = 60 * 60 * 1000;
 const DROP_DEAD_LEASES: &str = "delete from _tinystore_jobs_leases";
 /// A lease that ended without a settlement, of a job a write changes: its
 /// attempt counts as a dead process's does.
-const COUNT_ENDED_ATTEMPT: &str = "update _tinystore_jobs set attempt = l.attempt from _tinystore_jobs_leases l
-    where l.id = ?1 and _tinystore_jobs.queue = l.queue and _tinystore_jobs.next = l.next and _tinystore_jobs.id = l.id";
+const COUNT_ENDED_ATTEMPT: &str = "update _tinystore_jobs
+    set attempt = case when stands is 2 then _tinystore_jobs.attempt else l.attempt end,
+        stands = case when stands is 2 then 2 else 1 end
+    from _tinystore_jobs_leases l
+    where l.id = ?1 and _tinystore_jobs.queue = l.queue and _tinystore_jobs.next = l.next
+        and _tinystore_jobs.id = l.id";
 
-const JOB_BY_KEY: &str = "select j.next, j.id, j.again, j.repeat, j.spill, j.expires, j.quiet
+const JOB_BY_KEY: &str = "select j.next, j.id, j.again, j.repeat, j.spill, j.expires, j.quiet,
+        j.stands, j.waits, j.attempt, j.at
     from _tinystore_jobs_keys k join _tinystore_jobs j on j.queue = k.queue and j.next = k.next and j.id = k.id
     where k.queue = ?1 and k.key = ?2";
 const LEASE_HELD: &str = "select 1 from _tinystore_jobs_leases where id = ?1 and until > ?2";
-const DONE_KEY: &str = "select 1 from _tinystore_jobs_done where queue = ?1 and key = ?2 and until > ?3";
+const DONE_KEY: &str =
+    "select 1 from _tinystore_jobs_done where queue = ?1 and key = ?2 and coalesce(holds, until) > ?3";
+const DROP_DONE: &str = "delete from _tinystore_jobs_done where queue = ?1 and key = ?2 returning spill, result_spill";
 
 const INSERT_JOB: &str =
     "insert into _tinystore_jobs (queue, next, id, key, at, attempt, repeat, value, spill, grp, error, dedupe, keep,
@@ -71,11 +89,11 @@ const INSERT_KEY: &str = "insert into _tinystore_jobs_keys (queue, key, next, id
 const MOVE_KEY: &str = "update _tinystore_jobs_keys set next = ?3 where queue = ?1 and key = ?2";
 const DROP_KEY: &str = "delete from _tinystore_jobs_keys where queue = ?1 and key = ?2";
 /// A set's job made new: its value and time, its attempts from one, its
-/// retry and error gone; the times of its last run stay, and so does a repeat,
+/// retry, its error and what was known of its last run gone; the times of its last run stay, and so does a repeat,
 /// a group or an option of its own the set does not name.
 const RENEW_JOB: &str = "update _tinystore_jobs
     set next = ?4, at = ?4, attempt = 0, again = null, error = null, value = ?5, spill = ?6,
-        latest = null, taken = null,
+        latest = null, taken = null, stands = null, waits = null, asked = null,
         repeat = coalesce(?7, repeat), grp = coalesce(?8, grp),
         dedupe = coalesce(?9, dedupe), keep = coalesce(?10, keep), expires = coalesce(?11, expires),
         quiet = coalesce(?12, quiet)
@@ -146,17 +164,22 @@ const DUE_NOW: &str = "update _tinystore_jobs set next = ?4, at = case when atte
 const GATHERING: &str = "select j.next, j.id, j.again, j.repeat, j.spill, j.expires,
         coalesce(j.value, (select s.value from _tinystore_jobs_spilled s where s.id = j.spill)),
         j.latest, j.taken, j.quiet,
-        exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?3), j.attempt
+        exists (select 1 from _tinystore_jobs_leases l where l.id = j.id and l.until > ?3), j.attempt,
+        j.stands, j.waits, j.at
     from _tinystore_jobs_keys k join _tinystore_jobs j on j.queue = k.queue and j.next = k.next and j.id = k.id
     where k.queue = ?1 and k.key = ?2";
 /// A gather's waiting job: its list, its time, and what else it named; an
 /// `again` a gather left while a run whose lease ended held it goes, since
-/// the next run reads the whole list. A job waiting for a retry keeps the
-/// time its run is for, as a run now leaves it.
+/// the next run reads the whole list, unless a check may still say that the
+/// run that read the first `taken` items did its work. A job waiting for a
+/// retry keeps the time its run is for, as a run now leaves it; one that
+/// waited for an answer runs with the list's new items.
 const GATHER_JOB: &str = "update _tinystore_jobs
-    set next = ?4, at = case when attempt = 0 then ?4 else at end, again = null, value = ?5, spill = ?6, grp = coalesce(?7, grp),
+    set next = ?4, at = case when attempt = 0 then ?4 else at end, again = case when ?12 is null then null else ?4 end,
+        value = ?5, spill = ?6, grp = coalesce(?7, grp),
         dedupe = coalesce(?8, dedupe), keep = coalesce(?9, keep), expires = coalesce(?10, expires), latest = ?11,
-        taken = ?12, quiet = coalesce(?13, quiet)
+        taken = ?12, quiet = coalesce(?13, quiet),
+        stands = case when stands is 3 then null else stands end, waits = null
     where queue = ?1 and next = ?2 and id = ?3";
 /// A gather while the job runs: the whole list, its run's items first, which
 /// `taken` counts, and when the job runs again, which the settlement reads
@@ -193,12 +216,18 @@ const DROP_FAILED_ROW: &str = "delete from _tinystore_jobs_failed
     returning spill";
 const DROP_LEASE: &str = "delete from _tinystore_jobs_leases where id = ?1";
 const DROP_STEPS: &str = "delete from _tinystore_jobs_steps where job = ?1";
+const DROP_ANSWERS: &str = "delete from _tinystore_jobs_answers where job = ?1";
 const FIRST_PARKED: &str = concat!(
     "select next, id, key from _tinystore_jobs indexed by _tinystore_jobs_parked
     where queue = ?1 and grp = ?2 and next >= ",
     parked_from!(),
     " order by next, id limit 1"
 );
+/// A job whose answer came is due now, as one waiting for a retry is, for the
+/// time its run was for.
+const UNBLOCK: &str = "update _tinystore_jobs
+    set next = ?4, stands = case when stands is 3 then null else stands end, waits = null
+    where queue = ?1 and next = ?2 and id = ?3";
 const MOVE_ROW: &str = "update _tinystore_jobs set next = ?4 where queue = ?1 and next = ?2 and id = ?3";
 const MOVE_LEASE: &str = "update _tinystore_jobs_leases set next = ?2 where id = ?1";
 
@@ -214,6 +243,14 @@ pub(crate) struct Row {
     pub(crate) expires: Option<i64>,
     /// Its own quiet hours, as it keeps them, which hold a call's time that gives none.
     pub(crate) quiet: Option<String>,
+    /// What is known of its last run.
+    pub(crate) stands: Stands,
+    /// The answer a blocked job waits for.
+    pub(crate) waits: Option<String>,
+    /// The attempts its runs made.
+    pub(crate) attempt: i64,
+    /// The time its run is for.
+    pub(crate) at: i64,
 }
 
 /// A job a write adds.
@@ -242,8 +279,6 @@ pub(crate) struct Gathered {
     pub(crate) taken: Option<i64>,
     /// Whether a live lease holds it: it runs.
     pub(crate) held: bool,
-    /// The attempts its runs failed since its last time: past none, it waits for a retry.
-    pub(crate) attempt: i64,
 }
 
 /// The options a job may have of its own beside its queue's, as a write gives
@@ -338,9 +373,19 @@ pub(crate) fn next_id(c: &Connection) -> Result<i64> {
         .map_err(|error| sql_error("the next job id", error))
 }
 
-pub(crate) fn end_dead_leases(c: &Connection) -> Result<()> {
+/// Gives back the leases a process that died held, each run it kept closed
+/// at its lease's end or `now`, the earlier.
+pub(crate) fn end_dead_leases(c: &Connection, now: i64) -> Result<()> {
+    runs::close_dead(c, now)?;
     execute(c, COUNT_DEAD_ATTEMPTS, [], "the leases of a process that died")?;
-    execute(c, DROP_DEAD_LEASES, [], "the leases of a process that died").map(drop)
+    let read = (DEAD_CHECKS, "the checks a process died in");
+    let asked: Vec<(i64, i64, i64, Option<String>)> =
+        query_cached(c, read, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+    execute(c, DROP_DEAD_LEASES, [], "the leases of a process that died")?;
+    for (queue, next, id, key) in asked {
+        move_to(c, queue, (next, id, key.as_deref()), now.saturating_add(AFTER_A_DEAD_CHECK))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn job_by_key(c: &Connection, queue: i64, key: &str) -> Result<Option<Row>> {
@@ -356,6 +401,10 @@ pub(crate) fn job_by_key(c: &Connection, queue: i64, key: &str) -> Result<Option
                         spill: row.get(4)?,
                         expires: row.get(5)?,
                         quiet: row.get(6)?,
+                        stands: row.get(7)?,
+                        waits: row.get(8)?,
+                        attempt: row.get(9)?,
+                        at: row.get(10)?,
                     })
                 })
                 .optional()
@@ -371,15 +420,11 @@ pub(crate) fn gathering(c: &Connection, queue: i64, key: &str, now: i64) -> Resu
                 .query_row(params![queue, key, now], |row| {
                     let (next, id, again, repeat, spill, expires) =
                         (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
-                    let kept = Gathered {
-                        value: row.get(6)?,
-                        latest: row.get(7)?,
-                        taken: row.get(8)?,
-                        held: row.get(10)?,
-                        attempt: row.get(11)?,
-                    };
-                    let quiet = row.get(9)?;
-                    Ok((Row { next, id, again, repeat, spill, expires, quiet }, kept))
+                    let kept =
+                        Gathered { value: row.get(6)?, latest: row.get(7)?, taken: row.get(8)?, held: row.get(10)? };
+                    let (quiet, attempt, stands) = (row.get(9)?, row.get(11)?, row.get(12)?);
+                    let (waits, at) = (row.get(13)?, row.get(14)?);
+                    Ok((Row { next, id, again, repeat, spill, expires, quiet, stands, waits, attempt, at }, kept))
                 })
                 .optional()
         })
@@ -422,7 +467,7 @@ pub(crate) fn gather(
         return execute(c, GATHER_AGAIN, params, "a gather into a running job").map(drop);
     }
     execute(c, GATHER_JOB, params, "a gather's job")?;
-    execute(c, DROP_STEPS, [there.id], "a gather's job: the steps kept for its old list")?;
+    drop_steps(c, there.id)?;
     follow(c, queue, key, there.next, change.next)
 }
 
@@ -522,7 +567,7 @@ pub(crate) fn insert(c: &Connection, job: &NewJob<'_>) -> Result<()> {
 pub(crate) fn renew(c: &Connection, queue: i64, key: &str, there: &Row, change: &Change<'_>) -> Result<()> {
     end_lease(c, there.id)?;
     rewrite(c, queue, there, (Some(change.next), change), (RENEW_JOB, "a set's job"))?;
-    execute(c, DROP_STEPS, [there.id], "a set's job: the steps of its last run")?;
+    drop_steps(c, there.id)?;
     follow(c, queue, key, there.next, change.next)
 }
 
@@ -532,7 +577,7 @@ pub(crate) fn renew(c: &Connection, queue: i64, key: &str, there: &Row, change: 
 pub(crate) fn update(c: &Connection, queue: i64, key: &str, there: &Row, change: &Change<'_>) -> Result<()> {
     end_lease(c, there.id)?;
     rewrite(c, queue, there, (Some(change.next), change), (UPDATE_JOB, "an update's job"))?;
-    execute(c, DROP_STEPS, [there.id], "an update's job: the steps kept for its old value")?;
+    drop_steps(c, there.id)?;
     follow(c, queue, key, there.next, change.next)
 }
 
@@ -562,7 +607,7 @@ pub(crate) fn reshape(
     end_lease(c, there.id)?;
     rewrite(c, queue, there, (Some(change.next), change), (RESHAPE_JOB, "an upsert's job"))?;
     if value_changed {
-        execute(c, DROP_STEPS, [there.id], "an upsert's job: the steps kept for its old value")?;
+        drop_steps(c, there.id)?;
     }
     follow(c, queue, key, there.next, change.next)
 }
@@ -571,7 +616,9 @@ pub(crate) fn reshape(
 /// attempt counted: its holder may still settle, and would settle the job as
 /// the write left it, deleting a change it was never given.
 fn end_lease(c: &Connection, id: i64) -> Result<()> {
-    execute(c, COUNT_ENDED_ATTEMPT, [id], "the lease a changed job outlived")?;
+    if execute(c, COUNT_ENDED_ATTEMPT, [id], "the lease a changed job outlived")? > 0 {
+        runs::close_lost(c, id)?;
+    }
     execute(c, DROP_LEASE, [id], "the lease a changed job outlived").map(drop)
 }
 
@@ -639,6 +686,18 @@ pub(crate) fn due_now(c: &Connection, queue: i64, key: &str, there: &Row, now: i
     follow(c, queue, key, there.next, now)
 }
 
+/// Makes a job that waited for an answer due at `due`, no live lease holding it.
+pub(crate) fn unblock(c: &Connection, queue: i64, key: &str, there: &Row, due: i64) -> Result<()> {
+    end_lease(c, there.id)?;
+    execute(c, UNBLOCK, params![queue, there.next, there.id, due], "a job whose answer came")?;
+    follow(c, queue, key, there.next, due)
+}
+
+/// Drops the lease of a job, which ended without a settlement.
+pub(crate) fn drop_lease(c: &Connection, id: i64) -> Result<()> {
+    execute(c, DROP_LEASE, [id], "the lease of a job whose last run is not known").map(drop)
+}
+
 /// Deletes the failed job under a key and its spilled value, and answers
 /// its group and its error when there was one.
 pub(crate) fn drop_failed(c: &Connection, queue: i64, key: &str) -> Result<Option<Failed>> {
@@ -656,6 +715,20 @@ pub(crate) fn drop_failed(c: &Connection, queue: i64, key: &str) -> Result<Optio
     Ok(Some(failed))
 }
 
+/// Deletes the done job kept under a key with what it spilled: a job added in
+/// its place, or done after it, is the id's now.
+pub(crate) fn drop_done(c: &Connection, queue: i64, key: &str) -> Result<()> {
+    let spilled: Option<(Option<i64>, Option<i64>)> = c
+        .prepare_cached(DROP_DONE)
+        .and_then(|mut delete| delete.query_row(params![queue, key], |row| Ok((row.get(0)?, row.get(1)?))).optional())
+        .map_err(|error| sql_error("a done job's id", error))?;
+    let Some((value, result)) = spilled else {
+        return Ok(());
+    };
+    drop_spill(c, value)?;
+    drop_spill(c, result)
+}
+
 /// A job a cancel took from the queue's rows.
 #[derive(Debug)]
 pub(crate) struct Taken {
@@ -667,8 +740,8 @@ pub(crate) struct Taken {
 
 /// Deletes the job under a key, waiting or running, with its lease, its
 /// spilled value and its key.
-pub(crate) fn cancel(c: &Connection, queue: i64, key: &str) -> Result<Option<Taken>> {
-    let Some(taken) = take(c, CANCEL_JOB, params![queue, key])? else {
+pub(crate) fn cancel(c: &Connection, queue: i64, key: &str, now: i64) -> Result<Option<Taken>> {
+    let Some(taken) = take(c, CANCEL_JOB, params![queue, key], now)? else {
         return Ok(None);
     };
     execute(c, DROP_KEY, params![queue, key], "a cancel: the job's id")?;
@@ -677,12 +750,13 @@ pub(crate) fn cancel(c: &Connection, queue: i64, key: &str) -> Result<Option<Tak
 
 /// Deletes the job without an id numbered `number` that is due at `due`,
 /// waiting, parked or running, with its lease and its spilled value.
-pub(crate) fn cancel_row(c: &Connection, queue: i64, due: i64, number: i64) -> Result<Option<Taken>> {
-    take(c, CANCEL_ROW, params![queue, due, due.saturating_add(PARKED_BY), number])
+pub(crate) fn cancel_row(c: &Connection, queue: i64, (due, number): (i64, i64), now: i64) -> Result<Option<Taken>> {
+    take(c, CANCEL_ROW, params![queue, due, due.saturating_add(PARKED_BY), number], now)
 }
 
-/// Deletes the job row `delete` finds, then its lease and its spilled value.
-fn take(c: &Connection, delete: &str, params: impl Params) -> Result<Option<Taken>> {
+/// Deletes the job row `delete` finds, then its lease and its spilled value,
+/// the run it was in kept as cancelled.
+fn take(c: &Connection, delete: &str, params: impl Params, now: i64) -> Result<Option<Taken>> {
     let taken: Option<(i64, Option<i64>, i64, Option<String>)> = c
         .prepare_cached(delete)
         .and_then(|mut delete| {
@@ -692,7 +766,9 @@ fn take(c: &Connection, delete: &str, params: impl Params) -> Result<Option<Take
     let Some((id, spilled, next, group)) = taken else {
         return Ok(None);
     };
-    execute(c, DROP_LEASE, [id], "a cancel: the job's lease")?;
+    if execute(c, DROP_LEASE, [id], "a cancel: the job's lease")? > 0 {
+        runs::close_cancelled(c, id, now)?;
+    }
     drop_spill(c, spilled)?;
     Ok(Some(Taken { id, group, placed: next < PARKED_FROM }))
 }
@@ -751,13 +827,17 @@ pub(crate) fn drop_spill(c: &Connection, spilled: Option<i64>) -> Result<()> {
     }
 }
 
+/// Drops what a job's run kept for its later attempts, its steps and the
+/// answers it was given: they were for that run and its value, and a yes to
+/// the old value is no yes to a new one.
 pub(crate) fn drop_steps(c: &Connection, job: i64) -> Result<()> {
-    execute(c, DROP_STEPS, [job], "the steps of a run that ended").map(drop)
+    execute(c, DROP_STEPS, [job], "the steps of a run that ended")?;
+    execute(c, DROP_ANSWERS, [job], "the answers of a run that ended").map(drop)
 }
 
 /// Writes a value past the inline bound to a row of its own under the job's
 /// id, and answers that id.
-fn spill(c: &Connection, id: i64, value: &Kept) -> Result<Option<i64>> {
+pub(crate) fn spill(c: &Connection, id: i64, value: &Kept) -> Result<Option<i64>> {
     match value {
         Kept::Inline(_) => Ok(None),
         Kept::Spilled(bytes) => {

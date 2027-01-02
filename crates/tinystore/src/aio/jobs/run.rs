@@ -1,7 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -39,6 +39,12 @@ impl Run {
     /// This run's number among the job's attempts, the first being 1.
     pub fn attempt(&self) -> u32 {
         self.run.attempt()
+    }
+
+    /// Whether this is the job's last attempt: a run that fails now fails its
+    /// job for good.
+    pub fn last_attempt(&self) -> bool {
+        self.run.last_attempt()
     }
 
     pub fn group(&self) -> Option<&str> {
@@ -85,6 +91,38 @@ impl Run {
         let encoded = jobs::encoded(&answer).map_err(|error| error.within(describe()))?;
         self.keep(name, encoded).await.map_err(|error| error.within(describe()))?;
         Ok(answer)
+    }
+
+    /// The answer given to the job under `name`, or `None` once `timeout`
+    /// passed without one, as [`jobs::Run::wait_for`] says. While there is
+    /// neither, it ends the run with an error the handler returns with `?`:
+    /// the job runs from its start again, its steps kept, when the answer
+    /// comes or the wait is over. Read as a step's kept answer is.
+    pub async fn wait_for<T>(&self, name: &str, timeout: impl Into<Option<Duration>> + Send) -> Result<Option<T>>
+    where
+        T: DeserializeOwned,
+    {
+        let describe = || format!("{}: answer {name:?}", self.run.describe());
+        let (engine, lease, asked) = (Arc::clone(&self.run.jobs), Arc::clone(&self.run.lease), name.to_owned());
+        let timeout = timeout.into();
+        let what = "the answer it waits for".to_owned();
+        let found = crate::aio::run::point(&self.pool, what, move || jobs::awaited(&engine, &lease, &asked)).await;
+        found.and_then(|found| self.run.awaited(name, timeout, found)).map_err(|error| error.within(describe()))
+    }
+
+    /// The answer that ends the run to wait, once [`wait_for`](Run::wait_for)
+    /// said the run ends, for a loop of the program's own that settles what it
+    /// claims.
+    pub fn waiting(&self) -> Option<Outcome> {
+        self.run.waiting()
+    }
+
+    /// The same call on the job again, its timeout from now: its handler's,
+    /// after its check's.
+    pub(super) fn again(&self) -> Run {
+        let (lease, queue, jobs) =
+            (Arc::clone(&self.run.lease), Arc::clone(&self.run.queue), Arc::clone(&self.run.jobs));
+        Run { run: jobs::Run::new(lease, queue, jobs), pool: Arc::clone(&self.pool) }
     }
 
     /// The answer a step kept, a point read.
@@ -136,6 +174,14 @@ impl Run {
     #[must_use = "an answer does nothing unless the handler returns it"]
     pub fn done(&self) -> Outcome {
         self.run.done()
+    }
+
+    /// The answer that says the job is done, and what came of it: its
+    /// `result`, kept with a job that has an id for an hour, or as long as the
+    /// queue says; see [`jobs::Run::done_with`].
+    #[must_use = "an answer does nothing unless the handler returns it"]
+    pub fn done_with(&self, result: &impl Serialize) -> Result<Outcome> {
+        self.run.done_with(result)
     }
 
     /// Runs the job again at `when`, the run counted as an attempt; past the

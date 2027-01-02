@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use rusqlite::Connection;
-use serde::de::DeserializeOwned;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 use super::claim::{self, Lease};
+use super::failures::{Added, field};
 use super::queue::Queue;
 use super::repeat::Repeat;
 use super::rows::{self, NewJob, Own};
@@ -86,12 +86,6 @@ fn utc<E: ser::Error>(at: SystemTime) -> Result<String, E> {
 
 fn time<E: de::Error>(text: &str) -> Result<SystemTime, E> {
     text.parse::<Timestamp>().map(SystemTime::from).map_err(E::custom)
-}
-
-/// A field of an object read whole; one it does not have reads as null.
-fn field<T: DeserializeOwned, E: de::Error>(fields: &mut Map<String, Value>, name: &'static str) -> Result<T, E> {
-    let value = fields.remove(name).unwrap_or_default();
-    serde_json::from_value(value).map_err(|error| E::custom(format_args!("{name}: {error}")))
 }
 
 /// Where an alert stands.
@@ -508,7 +502,7 @@ fn keep_alert(queue: &Queue<Watched>, repeat: &Repeat, lasting: i64, notify: &Ar
 /// What a check that ended wrote of its alert.
 pub(super) enum Checked {
     /// The state it found, and the queue and time of the job it added.
-    Kept(Option<(Arc<QueueState>, i64)>),
+    Kept(Option<Added>),
     /// Nothing: the queue it would tell takes no job now, as the text says.
     Full(String),
 }

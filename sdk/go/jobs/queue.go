@@ -25,8 +25,11 @@ import (
 	"tinyshed.org/tinystore/sqldb"
 )
 
-// State is where a job stands: done while its queue's dedupe keeps its id,
-// cancelled only a watcher sees.
+// State is where a job stands. StateBlocked: its run ended to wait for an
+// answer, which WaitsFor names. StateUnknown: its last run ended without an
+// answer, and nobody could say yet whether its work was done. StateDone: while
+// its queue's Dedupe or KeepDone keeps it, or for an hour with a Result.
+// StateCancelled only a watcher sees.
 type State string
 
 // A job's states.
@@ -34,6 +37,8 @@ const (
 	StateScheduled State = "scheduled"
 	StateWaiting   State = "waiting"
 	StateRunning   State = "running"
+	StateBlocked   State = "blocked"
+	StateUnknown   State = "unknown"
 	StateDone      State = "done"
 	StateFailed    State = "failed"
 	StateCancelled State = "cancelled"
@@ -45,7 +50,9 @@ type Job[T any] struct {
 	ID    string
 	Value T
 	State State
-	// At is when it runs next; for one done or failed, when its last run was for.
+	// At is when it runs next; for one done or failed, when its last run was
+	// for; for one blocked, when its wait is over, the end of 9999 without a
+	// timeout; for one unknown, when its check is asked again.
 	At time.Time
 	// Attempt counts its attempts, a running one included.
 	Attempt int
@@ -63,6 +70,14 @@ type Job[T any] struct {
 	Repeat string
 	// LastRun is when the last run a handler finished started and ended; nil before one.
 	LastRun *LastRun
+	// LastSuccess is the last run of a schedule, or of a job that repeats, that
+	// went well, however many failed since; nil before one.
+	LastSuccess *LastRun
+	// Result is what a done job answered with run.Done, or its check or Settle
+	// said, as JSON; nil without one. It is kept for an hour unless the queue says.
+	Result json.RawMessage
+	// WaitsFor is the name of the answer a blocked job waits for.
+	WaitsFor string
 	// ExpiresAt is when it leaves its queue unless written again, its TTL's
 	// end or its ExpiresAt; zero for a job without a term.
 	ExpiresAt time.Time
@@ -80,17 +95,15 @@ type Counts struct {
 	Running int
 	// Failed jobs are kept for the queue's Keep.
 	Failed int
+	// Blocked jobs wait for an answer.
+	Blocked int
+	// Unknown jobs ended without an answer, and are not settled yet.
+	Unknown int
 }
 
 // LastRun is when a run started and ended.
 type LastRun struct {
 	StartedAt, EndedAt time.Time
-}
-
-// Page is a page of a queue's jobs, and where the next starts: "" on the last.
-type Page[T any] struct {
-	Jobs []Job[T]
-	Next string
 }
 
 // source is what the calls and workers of a queue, a schedule or an alert need of it.
@@ -114,11 +127,23 @@ func (s *source) call(ctx context.Context, method uint16, body func(handle uint6
 	return s.via.Call(ctx, s.opener, method, body, idempotence)
 }
 
-// Queue is a queue of jobs of one type, run in the order of their time.
-type Queue[T any] struct {
+// TxQueue is what a queue can do inside a transaction too, from In: its
+// writes, and a read of one job. Every Queue has them.
+//
+// In a database's transaction they answer as they do outside one. The store's
+// transaction keeps a write for its commit, which alone finds out what it
+// does: there Add, Update, Upsert, Cancel and CancelJob say false, whatever
+// the commit then makes of them; Gather, Answer and Settle are Invalid; and Get
+// reads the queue without the transaction's own writes.
+type TxQueue[T any] struct {
 	source
 	name string
 }
+
+// Queue is a queue of jobs of one type, run in the order of their time. What
+// it can do inside a transaction too is TxQueue's; its work, its lists and its
+// counts are made outside one.
+type Queue[T any] struct{ TxQueue[T] }
 
 // OpenQueue opens a queue of jobs of type T, kept as JSON, on a store or on a
 // database whose file then keeps it. It opens at its first call; its error
@@ -130,7 +155,7 @@ func OpenQueue[T any](home tinystore.Home, name string, opts ...QueueOption) (*Q
 	for _, opt := range opts {
 		opt.queue(&o)
 	}
-	of := home.CoreHome()
+	of := core.HomeIn(home)
 	describe := "jobs queue " + name
 	if of.Database != nil {
 		describe = of.Database.Describe() + ": " + describe
@@ -152,15 +177,20 @@ func OpenQueue[T any](home tinystore.Home, name string, opts ...QueueOption) (*Q
 	if message.Keep, err = core.MillisOf(o.keep, describe+": keep"); err != nil {
 		return nil, err
 	}
-	opener := of.Opener(wire.MethodJobsQueueOpen, func(database *uint64) []byte {
-		kept := message
-		kept.Database = database
-		return wire.Encode(&kept)
-	})
-	q := &Queue[T]{name: name, source: source{
+	if message.KeepDone, err = core.MillisOf(o.keepDone, describe+": keep done"); err != nil {
+		return nil, err
+	}
+	if message.KeepRuns, err = core.MillisOf(o.keepRuns, describe+": keep runs"); err != nil {
+		return nil, err
+	}
+	opener, err := openerOf(of, message, o.failedTo, describe)
+	if err != nil {
+		return nil, err
+	}
+	q := &Queue[T]{TxQueue[T]{name: name, source: source{
 		store: of.Store, describe: describe, timeout: time.Minute,
 		opener: opener, home: of.Database, via: of.Via(),
-	}}
+	}}}
 	if o.timeout != nil {
 		q.timeout = *o.timeout
 	}
@@ -168,23 +198,21 @@ func OpenQueue[T any](home tinystore.Home, name string, opts ...QueueOption) (*Q
 }
 
 // Name is the queue's name.
-func (q *Queue[T]) Name() string { return q.name }
+func (q *TxQueue[T]) Name() string { return q.name }
 
 // In is the queue inside a transaction: the store's, whose commit makes its
 // writes with the others, all or none, or a database's, whose writes commit
 // with its rows.
-func (q *Queue[T]) In(tx tinystore.InTx) *Queue[T] {
-	in := *q
-	of := tx.CoreTx()
+func (q *Queue[T]) In(tx tinystore.InTx) *TxQueue[T] {
+	in := q.TxQueue
+	of := core.TxIn(tx)
 	switch {
 	case of.Store != nil:
 		in.tx = of.Store
-		if in.err == nil {
-			in.err = of.Store.Takes(q.store.Link, q.home, "jobs.db", q.describe)
-		}
+		in.err = of.Store.Takes(q.store.Link, q.home, "jobs.db", q.describe)
 	case of.Database != nil:
 		if q.home == nil || q.home != of.Database.Database() {
-			in.err = core.Errorf(core.Invalid, "%s: kept outside the database, in a transaction of %s: open it from the database",
+			in.err = core.Mistake(core.ReasonTxOtherFile, "%s: kept outside the database, in a transaction of %s",
 				q.describe, of.Database.Database().Describe())
 		}
 		in.via = of.Database.Via()
@@ -196,9 +224,9 @@ func (q *Queue[T]) In(tx tinystore.InTx) *Queue[T] {
 // id is taken by a job scheduled, waiting or running, or done while the
 // queue's dedupe keeps it; a job failed for good holds no id, and the new
 // job takes its place. It returns once the job is on disk; a job without an
-// id is always added. Inside the store's transaction it is kept
-// for the commit, and says true.
-func (q *Queue[T]) Add(ctx context.Context, value T, opts ...AddOption) (bool, error) {
+// id is always added. Inside the store's transaction it is kept for the
+// commit, and says false: nobody knows yet whether it adds the job.
+func (q *TxQueue[T]) Add(ctx context.Context, value T, opts ...AddOption) (bool, error) {
 	var o jobOptions
 	for _, opt := range opts {
 		opt.add(&o)
@@ -219,24 +247,18 @@ func (q *Queue[T]) Adding(value T, opts ...AddOption) sqldb.Statement {
 		opt.add(&o)
 	}
 	call, err := q.callOf(value, o)
-	switch {
-	case q.err != nil:
-		err = q.err
-	case q.tx != nil:
-		err = core.Errorf(core.Invalid, "%s: a queue taken into a transaction adds there, not in a batch", q.describe)
-	}
 	body := func(handle uint64) []byte {
 		c := call
 		c.Handle = handle
 		return wire.Encode(&c)
 	}
-	return sqldb.CoreLent(core.Lent{Home: q.home, File: "jobs.db", What: "jobs queue " + q.name, Opener: q.opener, Method: wire.MethodJobsAdd, Body: body, Err: err})
+	return core.Statements.Lent(core.Lent{Home: q.home, File: "jobs.db", What: "jobs queue " + q.name, Opener: q.opener, Method: wire.MethodJobsAdd, Body: body, Err: err}).(sqldb.Statement)
 }
 
 // Set makes the id's job this value at this time, whatever it was: one
 // waiting is made new, a failed one starts again, and a running one runs
 // once more after this run, with this value.
-func (q *Queue[T]) Set(ctx context.Context, id string, value T, opts ...SetOption) error {
+func (q *TxQueue[T]) Set(ctx context.Context, id string, value T, opts ...SetOption) error {
 	o := jobOptions{id: &id}
 	for _, opt := range opts {
 		opt.set(&o)
@@ -247,7 +269,7 @@ func (q *Queue[T]) Set(ctx context.Context, id string, value T, opts ...SetOptio
 
 // Update changes the id's job when it is not running, the steps kept for the
 // old value dropped with it, and says whether it did.
-func (q *Queue[T]) Update(ctx context.Context, id string, value T, opts ...SetOption) (bool, error) {
+func (q *TxQueue[T]) Update(ctx context.Context, id string, value T, opts ...SetOption) (bool, error) {
 	o := jobOptions{id: &id}
 	for _, opt := range opts {
 		opt.set(&o)
@@ -262,10 +284,10 @@ func (q *Queue[T]) Update(ctx context.Context, id string, value T, opts ...SetOp
 // not yet due to the repeat's next time. It says whether it added or changed
 // anything: a job that already was so is not written, so it is cheap to call
 // on every request. At and Delay count only when it adds. Inside the store's
-// transaction it is kept for the commit, and says true.
+// transaction it is kept for the commit, and says false.
 //
 //	changed, err := polls.Upsert(ctx, "group:"+g, Poll{Group: g}, jobs.Every(3*time.Minute))
-func (q *Queue[T]) Upsert(ctx context.Context, id string, value T, opts ...SetOption) (bool, error) {
+func (q *TxQueue[T]) Upsert(ctx context.Context, id string, value T, opts ...SetOption) (bool, error) {
 	o := jobOptions{id: &id}
 	for _, opt := range opts {
 		opt.set(&o)
@@ -308,7 +330,7 @@ type Gathered struct {
 // its commit: inside one it is refused.
 //
 //	gathered, err := batch.Gather(ctx, "grades:7", []Notice{{Course: 1}}, jobs.Settle(5*time.Minute).Max(time.Hour))
-func (q *Queue[T]) Gather(ctx context.Context, id string, items T, settling Settling, opts ...SetOption) (Gathered, error) {
+func (q *TxQueue[T]) Gather(ctx context.Context, id string, items T, settling Settling, opts ...SetOption) (Gathered, error) {
 	if q.err != nil {
 		return Gathered{}, q.err
 	}
@@ -346,16 +368,13 @@ func (q *Queue[T]) Gather(ctx context.Context, id string, items T, settling Sett
 	return Gathered{Added: gathered.Added, Count: int(gathered.Count), At: core.Moment(gathered.At)}, nil
 }
 
-func (q *Queue[T]) changed(ctx context.Context, method uint16, value T, o jobOptions) (bool, error) {
+func (q *TxQueue[T]) changed(ctx context.Context, method uint16, value T, o jobOptions) (bool, error) {
 	call, err := q.callOf(value, o)
 	if err != nil {
 		return false, err
 	}
-	if q.tx != nil || q.err != nil {
-		if q.err != nil {
-			return false, q.err
-		}
-		return true, q.tx.KeepJob(core.JobOp{Opener: q.opener, Method: method, Call: &call})
+	if q.tx != nil {
+		return q.staged(core.JobOp{Opener: q.opener, Method: method, Call: &call})
 	}
 	answer, err := q.call(ctx, method, func(handle uint64) []byte {
 		c := call
@@ -363,6 +382,16 @@ func (q *Queue[T]) changed(ctx context.Context, method uint16, value T, o jobOpt
 		return wire.Encode(&c)
 	}, core.Writing)
 	return changedOf(answer, err)
+}
+
+// staged keeps a write for the store's transaction to make at its commit. It
+// says false: a program that tells somebody of a job only when one was added
+// tells nobody before one is.
+func (q *TxQueue[T]) staged(op core.JobOp) (bool, error) {
+	if q.err != nil {
+		return false, q.err
+	}
+	return false, q.tx.KeepJob(op)
 }
 
 func changedOf(answer []byte, err error) (bool, error) {
@@ -376,7 +405,7 @@ func changedOf(answer []byte, err error) (bool, error) {
 	return changed.Changed, nil
 }
 
-func (q *Queue[T]) callOf(value T, o jobOptions) (wire.JobsCall, error) {
+func (q *TxQueue[T]) callOf(value T, o jobOptions) (wire.JobsCall, error) {
 	text, err := json.Marshal(value)
 	if err != nil {
 		return wire.JobsCall{}, core.Wrap(core.Invalid, err, "%s: a value JSON cannot write", q.describe)
@@ -416,12 +445,9 @@ func (q *Queue[T]) callOf(value T, o jobOptions) (wire.JobsCall, error) {
 // Cancel takes the job under id, whatever its state, and says whether there
 // was one: a running one's ctx ends, and what its handler returns then
 // settles nothing; a repeating one stops.
-func (q *Queue[T]) Cancel(ctx context.Context, id string) (bool, error) {
-	if q.tx != nil || q.err != nil {
-		if q.err != nil {
-			return false, q.err
-		}
-		return true, q.tx.KeepJob(core.JobOp{Opener: q.opener, Method: wire.MethodJobsCancel, ID: id})
+func (q *TxQueue[T]) Cancel(ctx context.Context, id string) (bool, error) {
+	if q.tx != nil {
+		return q.staged(core.JobOp{Opener: q.opener, Method: wire.MethodJobsCancel, ID: id})
 	}
 	return cancel(ctx, &q.source, id)
 }
@@ -437,18 +463,15 @@ func (q *Queue[T]) Cancel(ctx context.Context, id string) (bool, error) {
 //			_, err = emails.CancelJob(ctx, job)
 //		}
 //	}
-func (q *Queue[T]) CancelJob(ctx context.Context, job Job[T]) (bool, error) {
+func (q *TxQueue[T]) CancelJob(ctx context.Context, job Job[T]) (bool, error) {
 	if job.ID != "" {
 		return q.Cancel(ctx, job.ID)
 	}
 	if job.row == "" {
 		return false, core.Errorf(core.Invalid, "%s: a job without an id names no row: cancel the job a list gave", q.describe)
 	}
-	if q.tx != nil || q.err != nil {
-		if q.err != nil {
-			return false, q.err
-		}
-		return true, q.tx.KeepJob(core.JobOp{Opener: q.opener, Method: wire.MethodJobsCancel, Row: job.row})
+	if q.tx != nil {
+		return q.staged(core.JobOp{Opener: q.opener, Method: wire.MethodJobsCancel, Row: job.row})
 	}
 	return changedOf(q.call(ctx, wire.MethodJobsCancel, func(handle uint64) []byte {
 		return wire.Encode(&wire.JobsId{Handle: handle, Row: &job.row})
@@ -468,7 +491,8 @@ func (q *Queue[T]) Counts(ctx context.Context) (Counts, error) {
 	if err := core.Decode(answer, &counts); err != nil {
 		return Counts{}, err
 	}
-	return Counts{int(counts.Scheduled), int(counts.Waiting), int(counts.Running), int(counts.Failed)}, nil
+	return Counts{int(counts.Scheduled), int(counts.Waiting), int(counts.Running), int(counts.Failed),
+		int(counts.Blocked), int(counts.Unknown)}, nil
 }
 
 func cancel(ctx context.Context, s *source, id string) (bool, error) {
@@ -478,7 +502,7 @@ func cancel(ctx context.Context, s *source, id string) (bool, error) {
 }
 
 // Get is where the job under id is, and whether there is one.
-func (q *Queue[T]) Get(ctx context.Context, id string) (Job[T], bool, error) {
+func (q *TxQueue[T]) Get(ctx context.Context, id string) (Job[T], bool, error) {
 	return get[T](ctx, &q.source, id)
 }
 
@@ -517,17 +541,27 @@ func jobOf[T any](s *source, found wire.JobsJob) (Job[T], error) {
 	if found.Progress != nil {
 		job.Progress = json.RawMessage(*found.Progress)
 	}
-	if found.StartedAt != nil {
-		ended := found.StartedAt
-		if found.EndedAt != nil {
-			ended = found.EndedAt
-		}
-		job.LastRun = &LastRun{core.Moment(*found.StartedAt), core.Moment(*ended)}
+	job.LastRun = runBetween(found.StartedAt, found.EndedAt)
+	job.LastSuccess = runBetween(found.SuccessStartedAt, found.SuccessEndedAt)
+	job.WaitsFor = text(found.WaitsFor)
+	if found.Result != nil {
+		job.Result = json.RawMessage(*found.Result)
 	}
 	if found.ExpiresAt != nil {
 		job.ExpiresAt = core.Moment(*found.ExpiresAt)
 	}
 	return job, nil
+}
+
+// runBetween is a run from when it started and ended; nil before one.
+func runBetween(started, ended *int64) *LastRun {
+	if started == nil {
+		return nil
+	}
+	if ended == nil {
+		ended = started
+	}
+	return &LastRun{core.Moment(*started), core.Moment(*ended)}
 }
 
 func text(s *string) string {
@@ -539,18 +573,18 @@ func text(s *string) string {
 
 // List is a page of the queue's jobs: with no prefix every job, those with
 // ids by id, then those without as they run, then those without that failed.
-func (q *Queue[T]) List(ctx context.Context, opts ...ListOption) (Page[T], error) {
+func (q *Queue[T]) List(ctx context.Context, opts ...ListOption) (tinystore.Page[Job[T]], error) {
 	page, err := q.page(ctx, opts, false)
 	if err != nil {
-		return Page[T]{}, err
+		return tinystore.Page[Job[T]]{}, err
 	}
-	out := Page[T]{Next: text(page.Next)}
+	out := tinystore.Page[Job[T]]{Next: text(page.Next)}
 	for _, found := range page.Jobs {
 		job, err := jobOf[T](&q.source, found)
 		if err != nil {
-			return Page[T]{}, err
+			return tinystore.Page[Job[T]]{}, err
 		}
-		out.Jobs = append(out.Jobs, job)
+		out.Items = append(out.Items, job)
 	}
 	return out, nil
 }
@@ -683,11 +717,11 @@ func (q *Queue[T]) watching(ctx context.Context, stream *core.Stream, last **wir
 }
 
 // showsTheSame says whether two reports show a watcher the same: the job's
-// state, place, attempt, time, progress and error.
+// state, place, attempt, time, progress, error and what it waits for.
 func showsTheSame(a, b wire.JobsJob) bool {
 	return a.State == b.State && a.Ahead == b.Ahead && a.AheadAtLeast == b.AheadAtLeast && a.Attempt == b.Attempt &&
 		same(a.At, b.At) &&
-		text(a.Progress) == text(b.Progress) && text(a.Error) == text(b.Error)
+		text(a.Progress) == text(b.Progress) && text(a.Error) == text(b.Error) && text(a.WaitsFor) == text(b.WaitsFor)
 }
 
 func same(a, b *int64) bool {

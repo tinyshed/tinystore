@@ -7,10 +7,29 @@
 
 import { FailureLog, messageOf } from './background.ts'
 import type { Connection, Idempotence, Link } from './connection.ts'
-import { CancelledError, CorruptError, errorOf, InvalidError, UnavailableError } from './errors.ts'
-import { checkName, type Home, handleOn, type Open, type Via, viaLink } from './handles.ts'
+import {
+	CancelledError,
+	CorruptError,
+	errorOf,
+	InvalidError,
+	LimitError,
+	limits,
+	mistake,
+	UnavailableError,
+} from './errors.ts'
+import {
+	checkName,
+	type Home,
+	handleOn,
+	type Open,
+	type Page,
+	paged,
+	type Via,
+	viaLink,
+} from './handles.ts'
 import { type Rate, rateOf } from './limits.ts'
 import { sayOwn } from './logger.ts'
+import { checkOptions, named } from './options.ts'
 import { check, type StandardSchemaV1 } from './schema.ts'
 import { ConnectionLostError, type Stream } from './session.ts'
 import { type Calendar, type Duration, ms, type Time, unixMs } from './time.ts'
@@ -20,6 +39,9 @@ import {
 	JobsAlert,
 	JobsAlertOpen,
 	JobsAnswer,
+	JobsAnswerTo,
+	JobsAwait,
+	JobsAwaited,
 	JobsCall,
 	JobsChanged,
 	JobsCounts,
@@ -32,12 +54,16 @@ import {
 	JobsList,
 	JobsPage,
 	JobsQueueOpen,
+	JobsRuns,
+	JobsRunsPage,
 	JobsScheduleOpen,
+	JobsSettle,
 	JobsStep,
 	JobsTx,
 	JobsWork,
 	methods,
 } from './wire/protocol.ts'
+import { reasons } from './wire/reasons.ts'
 
 /** How many jobs of a queue run at once: in all, across every worker of the store, and in each group. */
 export interface Concurrency {
@@ -46,13 +72,17 @@ export interface Concurrency {
 	group?: number | undefined
 }
 
+const concurrencyNames = named<Concurrency>({ total: true, group: true })
+
 /** The wait before a retry: initial, doubling each time up to max, a tenth longer or shorter at random. */
 export interface Backoff {
 	initial: Duration
 	max: Duration
 }
 
-export interface QueueOptions {
+const backoffNames = named<Backoff>({ initial: true, max: true })
+
+export interface QueueOptions<T = unknown> {
 	/** runs a job gets before it fails for good, the first counted: 10 */
 	attempts?: number | undefined
 	/** 1s doubling up to 1h */
@@ -73,6 +103,38 @@ export interface QueueOptions {
 	maxWaiting?: number | undefined
 	/** hours in which the queue's jobs do not run: a time inside them, a retry's or a repeat's too, becomes their end */
 	quiet?: Quiet | undefined
+	/**
+	 * the queue a job that failed for good is added to, in the commit that fails it and whichever way it
+	 * failed, a run whose process died too: another queue of the same store or database, `queue<Failed<Import>>(…)`
+	 */
+	failedTo?: Queue<Failed<T>> | undefined
+	/**
+	 * how long a done job with an id is kept to be read, with its result; it holds no id, as dedupe does.
+	 * Without either, an hour for a job with a result, and not at all for one without; '0s' keeps neither
+	 */
+	keepDone?: Duration | undefined
+	/** keeps each run of the queue's jobs this long, for `queue.runs`: `{ keep: '90d' }`; not at all unless given */
+	runs?: KeepRuns | undefined
+}
+
+/** How long each run is kept, which `runs` then reads. */
+export interface KeepRuns {
+	keep: Duration
+}
+
+const keepRunsNames = named<KeepRuns>({ keep: true })
+
+/** What a `failedTo` queue's job says of the job that failed for good. */
+export interface Failed<T> {
+	/** the job's id, null for one added without */
+	id: string | null
+	/** the queue it failed in: one queue may take the failures of many */
+	queue: string
+	value: T
+	/** why its last run failed */
+	error: string
+	/** the attempts it had */
+	attempts: number
 }
 
 /**
@@ -86,12 +148,32 @@ export interface Quiet {
 	timeZone: string
 }
 
+const quietNames = named<Quiet>({ from: true, to: true, timeZone: true })
+
 /**
  * How long a done job holds its id: a span from when it was done, '10m', or
  * until the local day, week or month it was done in ends, in its zone:
  * `{ calendar: 'day', timeZone: 'Europe/Moscow' }`.
  */
 export type Dedupe = Duration | { calendar: Calendar; timeZone: string }
+const dedupeNames = named<Exclude<Dedupe, Duration>>({ calendar: true, timeZone: true })
+
+const queueNames = named<QueueOptions & { schema?: StandardSchemaV1 }>({
+	attempts: true,
+	timeout: true,
+	rate: true,
+	groupRate: true,
+	keep: true,
+	maxWaiting: true,
+	failedTo: true,
+	keepDone: true,
+	schema: true,
+	backoff: backoffNames,
+	concurrency: concurrencyNames,
+	dedupe: dedupeNames,
+	quiet: quietNames,
+	runs: keepRunsNames,
+})
 
 /** A job's time, group, repeat and options of its own, as an add, a set and an update take them. */
 export interface JobOptions {
@@ -119,10 +201,39 @@ export interface JobOptions {
 	quiet?: Quiet | false | undefined
 }
 
+const jobNames = named<JobOptions>({
+	at: true,
+	delay: true,
+	group: true,
+	every: true,
+	cron: true,
+	timeZone: true,
+	keep: true,
+	ttl: true,
+	expiresAt: true,
+	dedupe: dedupeNames,
+	quiet: quietNames,
+})
+
 export interface AddOptions extends JobOptions {
 	/** the job's id, 1 to 1024 bytes: what finds it again, and adds it once */
 	id?: string | undefined
 }
+
+const addNames = named<AddOptions>({
+	id: true,
+	at: true,
+	delay: true,
+	group: true,
+	every: true,
+	cron: true,
+	timeZone: true,
+	keep: true,
+	ttl: true,
+	expiresAt: true,
+	dedupe: dedupeNames,
+	quiet: quietNames,
+})
 
 /** How a gather waits, and the options of its own a job it adds or changes takes. */
 export interface GatherOptions {
@@ -144,6 +255,17 @@ export interface GatherOptions {
 	quiet?: Quiet | false | undefined
 }
 
+const gatherNames = named<GatherOptions>({
+	settle: true,
+	max: true,
+	group: true,
+	keep: true,
+	ttl: true,
+	expiresAt: true,
+	dedupe: dedupeNames,
+	quiet: quietNames,
+})
+
 /** What a gather did: whether it started the job, the items it holds now, and when it is due. */
 export interface Gathered {
 	added: boolean
@@ -152,15 +274,32 @@ export interface Gathered {
 	at: Date
 }
 
-/** done while dedupe keeps its id; cancelled only a watcher sees */
-export type JobState = 'scheduled' | 'waiting' | 'running' | 'done' | 'failed' | 'cancelled'
+/**
+ * blocked: its run ended to wait for an answer, which `waitsFor` names;
+ * unknown: its last run ended without an answer, and nobody could say yet
+ * whether its work was done; done: while dedupe or keepDone keeps
+ * it, or for an hour with a result;
+ * cancelled only a watcher sees.
+ */
+export type JobState =
+	| 'scheduled'
+	| 'waiting'
+	| 'running'
+	| 'blocked'
+	| 'unknown'
+	| 'done'
+	| 'failed'
+	| 'cancelled'
 
 /** A job as its queue holds it. */
 export interface Job<T> {
 	id: string | undefined
 	value: T
 	state: JobState
-	/** when it runs next; for one done or failed, when its last run was for */
+	/**
+	 * when it runs next; for one done or failed, when its last run was for; for one blocked, when its
+	 * wait is over, the end of 9999 without a timeout; for one unknown, when its check is asked again
+	 */
 	at: Date
 	/** its attempts, a running one included */
 	attempt: number
@@ -177,6 +316,12 @@ export interface Job<T> {
 	repeat: string | undefined
 	/** when the last run a handler finished started and ended */
 	lastRun: { startedAt: Date; endedAt: Date } | undefined
+	/** the last run of a schedule, or of a job that repeats, that went well, however many failed since */
+	lastSuccess: { startedAt: Date; endedAt: Date } | undefined
+	/** what a done job answered with `run.done(result)`, or its check or `settle` said; kept an hour unless the queue says */
+	result: unknown
+	/** the name of the answer a blocked job waits for */
+	waitsFor: string | undefined
 	/** when it leaves its queue unless written again: its ttl's end, or its expiresAt */
 	expiresAt: Date | undefined
 }
@@ -184,13 +329,15 @@ export interface Job<T> {
 export interface ListOptions {
 	/** ids that start with it, in their byte order: end it with a separator, 'chat:4:' */
 	prefix?: string | undefined
-	/** the jobs in this state alone; 'failed' with no prefix lists the last failed first */
-	state?: 'scheduled' | 'waiting' | 'running' | 'failed' | undefined
+	/** the jobs in this state alone; 'failed' with no prefix lists the last failed first; done ones are listed by it alone */
+	state?: Exclude<JobState, 'cancelled'> | undefined
 	/** where the page before ended: its next */
 	after?: string | undefined
 	/** jobs a page holds at most: 100, 1000 at most */
 	limit?: number | undefined
 }
+
+const listNames = named<ListOptions>({ prefix: true, state: true, after: true, limit: true })
 
 /** How many jobs a queue holds in each state, from one snapshot; a done job has left it. */
 export interface JobCounts {
@@ -201,7 +348,53 @@ export interface JobCounts {
 	running: number
 	/** kept for the queue's keep */
 	failed: number
+	/** waiting for an answer */
+	blocked: number
+	/** ended without an answer, and not settled yet */
+	unknown: number
 }
+
+/** How a run ended; died: its process did, or its worker vanished. */
+export type RunOutcome =
+	| 'running'
+	| 'done'
+	| 'failed'
+	| 'retried'
+	| 'snoozed'
+	| 'blocked'
+	| 'unknown'
+	| 'died'
+	| 'cancelled'
+
+/** One run of a job, as its queue or its schedule keeps it. */
+export interface PastRun {
+	/** the job's id; a schedule's is its name */
+	id: string | undefined
+	/** when it was due */
+	at: Date
+	/** its number among its job's attempts, the first being 1 */
+	attempt: number
+	startedAt: Date
+	/** undefined while it runs; for one whose process died, up to half a minute after */
+	endedAt: Date | undefined
+	outcome: RunOutcome
+	error: string | undefined
+	/** what `run.done(result)` answered */
+	result: unknown
+}
+
+export interface RunsOptions {
+	/** runs a page holds at most: 100, 1000 at most */
+	limit?: number | undefined
+	/** where the page before ended: its next */
+	after?: string | undefined
+}
+
+const runsNames = named<RunsOptions & { id?: string | undefined }>({
+	id: true,
+	limit: true,
+	after: true,
+})
 
 /**
  * Where a job without an id lies, which a cancel names it by: kept on the job
@@ -226,21 +419,33 @@ function namedBy(job: Job<unknown> | string, describe: string): { id?: string; r
 	return { row }
 }
 
-/** A page of a queue's jobs, and where the next starts when there is one. */
-export interface JobPage<T> {
-	jobs: Job<T>[]
-	next: string | undefined
-}
-
-export interface WorkOptions {
+export interface WorkOptions<T = unknown> {
 	/** the handlers this worker runs at once, under the queue's bound: its total, or one */
 	concurrency?: number | undefined
+	/**
+	 * Asked before a job whose last run ended without an answer runs again, a throw, a lost worker or a
+	 * process that died: whether its work was done all the same. 'unknown' in its place, for a remote
+	 * that cannot be asked, leaves such a job unknown until `settle`. Give every worker of the queue the same.
+	 */
+	check?: Check<T> | 'unknown' | undefined
 }
+
+const workNames = named<WorkOptions>({ concurrency: true, check: true })
+
+/**
+ * What a check found of the run that ended without an answer, or a person
+ * says to `settle`: done, with the job's result; not done, after which it
+ * runs, or fails with no attempt left; or unknown, which leaves it so.
+ */
+export type Found = { done: unknown } | 'not-done' | 'unknown'
+
+/** Says whether a job's last run did its work; one that throws could not say, as 'unknown'. */
+export type Check<T> = (value: T, run: Run) => Found | Promise<Found>
 
 /**
  * What runs a job: it gets the job's value and its run. Returning ends the
  * job done, throwing runs it again after its backoff, and returning what
- * run.retry, run.snooze or run.fail made ends it so.
+ * run.done, run.retry, run.snooze or run.fail made ends it so.
  */
 export type Handler<T> = (value: T, run: Run) => unknown
 
@@ -253,7 +458,17 @@ export interface ScheduleOptions {
 	backoff?: Backoff | undefined
 	/** how long one run may take before its signal aborts: a minute */
 	timeout?: Duration | undefined
+	/** keeps each run this long, for `schedule.runs`: `{ keep: '90d' }`; not at all unless given */
+	runs?: KeepRuns | undefined
 }
+
+const scheduleNames = named<ScheduleOptions>({
+	attempts: true,
+	timeout: true,
+	backoff: backoffNames,
+	runs: keepRunsNames,
+})
+const whenNames = named<ScheduleWhen>({ every: true, cron: true, timeZone: true })
 
 /**
  * How an alert opens: when it is checked, as a schedule runs, by `every` or
@@ -261,7 +476,7 @@ export interface ScheduleOptions {
  * fires, the queue it tells and the check.
  */
 export type AlertOptions = ScheduleWhen &
-	ScheduleOptions & {
+	Omit<ScheduleOptions, 'runs'> & {
 		/** how long every check finds the condition before the alert fires: the first that finds it fires without one */
 		for?: Duration | undefined
 		/** the queue its notices go to, `store.queue<Notice>(…)`, which may take many alerts'; one kept in a database is refused */
@@ -269,6 +484,18 @@ export type AlertOptions = ScheduleWhen &
 		/** whether the condition holds now: one that throws, or answers no boolean, runs again and leaves the alert as it was */
 		check: (run: Run) => boolean | Promise<boolean>
 	}
+
+const alertNames = named<AlertOptions>({
+	every: true,
+	cron: true,
+	timeZone: true,
+	attempts: true,
+	timeout: true,
+	for: true,
+	notify: true,
+	check: true,
+	backoff: backoffNames,
+})
 
 /** What an alert's job says: that its condition has held long enough, or that it no longer holds. */
 export interface Notice {
@@ -308,7 +535,34 @@ const mostHandlers = 1024
 const firstPause = 100
 const lastPause = 30_000
 
-/** How a run ends otherwise than done, made by run.retry, run.snooze or run.fail: its handler returns it. */
+/**
+ * Ends the run that waits for an answer, `run.waitFor`'s: the job starts again
+ * once the answer comes. A catch-all in a handler must let it through, and a
+ * run that catches it and goes on has failed its attempt:
+ *
+ *     catch (err) {
+ *       if (err instanceof WaitingError) throw err
+ *       …
+ *     }
+ */
+export class WaitingError extends Error {
+	/** what to write where a handler caught it, as a TinystoreError's */
+	readonly fix: string = reasons['jobs/caught-wait'].fix
+	readonly reason: string = 'jobs/caught-wait'
+	/** the name of the answer the job waits for */
+	readonly answer: string
+
+	/** Comes from `run.waitFor`. */
+	constructor(answer: string) {
+		super(
+			`the run ends here and its job waits for the answer ${JSON.stringify(answer)}: let this through`,
+		)
+		this.name = 'WaitingError'
+		this.answer = answer
+	}
+}
+
+/** How a run ends, made by run.done, run.retry, run.snooze or run.fail: its handler returns it. */
 export class Answer {
 	readonly #how: string
 
@@ -329,7 +583,13 @@ interface RunParts {
 	steps: Steps
 	reporter: Reporter
 	/** the answers the run made, which the worker reads what the handler returned against */
-	made: Map<Answer, AnswerFields>
+	made: Made
+}
+
+/** What a run made that may end it: its answers, and the wait it came to. */
+class Made {
+	readonly answers = new Map<Answer, AnswerFields>()
+	waits: { error: WaitingError; fields: AnswerFields } | undefined
 }
 
 // ends an alert's run with what its check found, which only this module does
@@ -343,6 +603,8 @@ export class Run {
 	readonly at: Date
 	/** this run's number among the job's attempts, the first being 1 */
 	readonly attempt: number
+	/** whether this is the job's last attempt: a run that fails now fails its job for good */
+	readonly lastAttempt: boolean
 	readonly group: string | undefined
 	/**
 	 * aborts when the run passes its timeout, or when a cancel takes the job,
@@ -351,13 +613,14 @@ export class Run {
 	readonly signal: AbortSignal
 	readonly #steps: Steps
 	readonly #reporter: Reporter
-	readonly #made: Map<Answer, AnswerFields>
+	readonly #made: Made
 
 	/** Runs come to a handler from its worker. */
 	constructor(parts: RunParts) {
 		this.id = parts.held.id
 		this.at = new Date(parts.held.at ?? 0)
 		this.attempt = parts.held.attempt ?? 0
+		this.lastAttempt = parts.held.lastAttempt === true
 		this.group = parts.held.group
 		this.signal = parts.signal
 		this.#steps = parts.steps
@@ -387,6 +650,54 @@ export class Run {
 		this.#reporter.report(progressText(progress))
 	}
 
+	/**
+	 * The answer `queue.answer` gave the job under `name`, or undefined once
+	 * `timeout` passed without one. While there is neither, the run ends here
+	 * with a WaitingError, which a catch-all must let through: nothing is held
+	 * and no attempt counted, and the job starts again from its beginning when
+	 * the answer comes or the wait is over, its steps kept. So what comes
+	 * before the wait runs twice unless it is a step.
+	 *
+	 *     const ok = await run.waitFor<Decision>('approval', { timeout: '7d' })
+	 *     if (!ok?.approved) return // refused, or nobody answered in a week
+	 *
+	 * The timeout counts from the first time the job came to this wait; without
+	 * one it waits for as long as it takes. An answer that came before the
+	 * wait is given at once.
+	 */
+	async waitFor<R>(
+		name: string,
+		options: { timeout?: Duration | undefined } = {},
+	): Promise<R | undefined> {
+		checkOptions(`run.waitFor ${name}`, options, named<{ timeout: Duration }>({ timeout: true }))
+		if (this.#made.waits !== undefined) {
+			throw this.#made.waits.error
+		}
+		const timeout = msOf(options.timeout)
+		const { found, answer, over } = await this.#steps.awaited(name)
+		if (found === true) {
+			return JSON.parse(answer ?? 'null') as R
+		}
+		if (over === true) {
+			return undefined
+		}
+		const error = new WaitingError(name)
+		this.#made.waits = { error, fields: { how: 'wait', name, timeout } }
+		throw error
+	}
+
+	/**
+	 * Ends the job done with what came of it, JSON within 1 MiB, which `get`,
+	 * a watch and a list of done jobs show as its `result`: return it. A job
+	 * with an id is kept with its result for an hour, or as long as the
+	 * queue's `keepDone` or `dedupe` says. One without an id is gone at once.
+	 *
+	 *     return run.done({ rows: 812 })
+	 */
+	done(result?: unknown): Answer {
+		return this.#make('done', { result: result === undefined ? undefined : resultText(result) })
+	}
+
 	/** Runs the job again after its backoff, or at the time given, the run counted as an attempt: return it. */
 	retry(when?: Duration | Date): Answer {
 		return this.#make('retry', when === undefined ? {} : timing(when))
@@ -404,7 +715,7 @@ export class Run {
 
 	#make(how: 'done' | 'retry' | 'snooze' | 'fail', fields: AnswerFields): Answer {
 		const answer = new Answer(how)
-		this.#made.set(answer, { ...fields, how })
+		this.#made.answers.set(answer, { ...fields, how })
 		return answer
 	}
 
@@ -418,33 +729,84 @@ function timing(when: Duration | Date): AnswerFields {
 	return when instanceof Date ? { at: unixMs(when) } : { delay: ms(when) }
 }
 
-/** How a handler's return ends its run: an answer it made, done for anything else, and a failed run for an answer made and not returned. */
-function answerOf(returned: unknown, made: Map<Answer, AnswerFields>): AnswerFields {
-	if (returned instanceof Answer) {
-		return (
-			made.get(returned) ?? {
-				how: 'retry',
-				error: 'the handler returned an answer another run made',
-			}
-		)
+/**
+ * How a handler's return ends its run: an answer it made, done for anything
+ * else, and a failed run for an answer made and not returned, or for a wait
+ * whose end it caught.
+ */
+function answerOf(returned: unknown, made: Made): AnswerFields {
+	if (made.waits !== undefined) {
+		return lost(swallowed(made.waits.error))
 	}
-	const [unreturned] = made.keys()
+	if (returned instanceof Answer) {
+		return made.answers.get(returned) ?? lost('the handler returned an answer another run made')
+	}
+	const [unreturned] = made.answers.keys()
 	if (unreturned !== undefined) {
-		return {
-			how: 'retry',
-			error: `the handler made ${unreturned} and returned something else: return the answer that ends the run`,
-		}
+		return lost(
+			`the handler made ${unreturned} and returned something else: return the answer that ends the run`,
+		)
 	}
 	return { how: 'done' }
 }
 
-/** The JSON a handler reports of its job, 4 KiB of it at most. */
-function progressText(progress: unknown): string {
-	const text = jsonText(progress, "a job's progress")
-	if (new TextEncoder().encode(text).length > 4096) {
-		throw new InvalidError("a job's progress past 4 KiB of JSON")
+/** How a handler's throw ends its run: a wait, when what ended it came through, in a cause too; a failed run else. */
+function thrown(err: unknown, made: Made): AnswerFields {
+	if (made.waits === undefined) {
+		return lost(messageOf(err))
+	}
+	for (let at = err, depth = 0; at instanceof Error && depth < 16; at = at.cause, depth++) {
+		if (at === made.waits.error) {
+			return made.waits.fields
+		}
+	}
+	return lost(`${swallowed(made.waits.error)}; it then threw: ${messageOf(err)}`)
+}
+
+function swallowed(error: WaitingError): string {
+	return `the handler caught what its wait for the answer ${JSON.stringify(error.answer)} ended it with, and went on: let a WaitingError through`
+}
+
+/** A run that ended without an answer: whether its work was done is not known. */
+function lost(error: string): AnswerFields {
+	return { how: 'retry', error, unanswered: true }
+}
+
+/** What a check found, as the stream carries it; undefined when its job is to run. */
+function foundOf(found: unknown, spent: boolean): AnswerFields | undefined {
+	if (found === 'not-done') {
+		return spent ? { how: 'not-done' } : undefined
+	}
+	if (found === 'unknown') {
+		return { how: 'unknown' }
+	}
+	if (typeof found === 'object' && found !== null && 'done' in found) {
+		return { how: 'done', result: found.done === undefined ? undefined : resultText(found.done) }
+	}
+	return { how: 'unknown', error: "the check answered neither { done }, 'not-done' nor 'unknown'" }
+}
+
+/** The JSON of a job's result or an answer to it, 1 MiB of it at most, or of what has a bound of its own. */
+function boundedText(value: unknown, what: string, most = limits.jobBytes): string {
+	const text = jsonText(value, what)
+	const size = new TextEncoder().encode(text).length
+	if (size > most.bound) {
+		throw new LimitError(`${what} of ${size} bytes, past ${most.bound}`, {
+			limit: most.name,
+			wanted: String(size),
+			bound: String(most.bound),
+		})
 	}
 	return text
+}
+
+function resultText(result: unknown): string {
+	return boundedText(result, "a job's result")
+}
+
+/** The JSON a handler reports of its job, 4 KiB of it at most. */
+function progressText(progress: unknown): string {
+	return boundedText(progress, "a job's progress", limits.progressBytes)
 }
 
 /**
@@ -513,6 +875,13 @@ class Steps {
 		this.#call = call
 		this.#run = run
 		this.#cancelled = cancelled
+	}
+
+	/** What the server has of the answer `name` the job's run waits for. */
+	async awaited(name: string): Promise<Read<typeof JobsAwaited.fields>> {
+		this.#cancelled.throwIfAborted()
+		const asked = JobsAwait.encode({ run: this.#run, name })
+		return JobsAwaited.decode(await this.#call(methods['jobs.await'], asked))
 	}
 
 	async run<R>(name: string, fn: () => R | Promise<R>): Promise<R> {
@@ -612,6 +981,7 @@ async function gatherInto<T>(
 	items: T,
 	options: GatherOptions,
 ): Promise<Gathered> {
+	checkOptions(`${source.describe}: gather`, options, gatherNames)
 	const { settle, max, ...own } = options
 	const call = { ...jobFields(own), id, value: source.values.encode(items) }
 	const body = await callOf(
@@ -654,7 +1024,7 @@ async function pageOf<T>(
 	source: Source<T>,
 	options: ListOptions,
 	walk: boolean,
-): Promise<{ jobs: (Job<T> | Error)[]; next: string | undefined }> {
+): Promise<Page<Job<T> | Error>> {
 	const body = await callOf(
 		source,
 		methods['jobs.list'],
@@ -672,7 +1042,7 @@ async function pageOf<T>(
 		const job = jobOf(source, found)
 		jobs.push(walk ? await job.catch((err: Error) => err) : await job)
 	}
-	return { jobs, next: page.next }
+	return paged(jobs, page.next, 'JobPage')
 }
 
 /**
@@ -696,7 +1066,7 @@ class Walk<T> implements AsyncGenerator<Job<T>, void, unknown> {
 	async next(): Promise<IteratorResult<Job<T>, void>> {
 		while (this.#jobs.length === 0 && !this.#ended) {
 			const page = await pageOf(this.#source, { ...this.#options, after: this.#after }, true)
-			this.#jobs = page.jobs
+			this.#jobs = page.items
 			this.#after = page.next
 			this.#ended = page.next === undefined
 		}
@@ -755,19 +1125,57 @@ async function jobOf<T>(source: Source<T>, found: Read<typeof JobsJob.fields>): 
 		error: found.error,
 		group: found.group,
 		repeat: found.repeat,
-		lastRun:
-			found.startedAt === undefined
-				? undefined
-				: {
-						startedAt: new Date(found.startedAt),
-						endedAt: new Date(found.endedAt ?? found.startedAt),
-					},
+		lastRun: runBetween(found.startedAt, found.endedAt),
+		lastSuccess: runBetween(found.successStartedAt, found.successEndedAt),
+		result: found.result === undefined ? undefined : JSON.parse(found.result),
+		waitsFor: found.waitsFor,
 		expiresAt: found.expiresAt === undefined ? undefined : new Date(found.expiresAt),
 	}
 	if (found.row !== undefined) {
 		Object.defineProperty(job, ROW, { value: found.row })
 	}
 	return job
+}
+
+function runBetween(startedAt: number | undefined, endedAt: number | undefined) {
+	return startedAt === undefined
+		? undefined
+		: { startedAt: new Date(startedAt), endedAt: new Date(endedAt ?? startedAt) }
+}
+
+/** A page of the runs a queue or a schedule keeps. */
+async function runsOf<T>(
+	source: Source<T>,
+	options: RunsOptions & { id?: string | undefined },
+): Promise<Page<PastRun>> {
+	checkOptions(`${source.describe}: runs`, options, runsNames)
+	const body = await callOf(
+		source,
+		methods['jobs.runs'],
+		handle => JobsRuns.encode({ handle, ...options }),
+		'read',
+	)
+	const page = JobsRunsPage.decode(body)
+	const runs = (page.runs ?? []).map(run => ({
+		id: run.id,
+		at: new Date(run.at ?? 0),
+		attempt: run.attempt ?? 0,
+		startedAt: new Date(run.startedAt ?? 0),
+		endedAt: run.endedAt === undefined ? undefined : new Date(run.endedAt),
+		outcome: (run.outcome ?? 'done') as RunOutcome,
+		error: run.error,
+		result: run.result === undefined ? undefined : JSON.parse(run.result),
+	}))
+	return paged(runs, page.next)
+}
+
+/** A call that says whether it changed its job, as an answer and a settlement do. */
+async function changes<T>(
+	source: Source<T>,
+	method: number,
+	body: (handle: number) => Uint8Array,
+): Promise<boolean> {
+	return JobsChanged.decode(await callOf(source, method, body, 'write')).changed === true
 }
 
 /**
@@ -820,7 +1228,7 @@ async function openWatch<T>(
 	return stream
 }
 
-/** Whether two reports show a watcher the same: the job's state, place, attempt, time, progress and error. */
+/** Whether two reports show a watcher the same: its state, place, attempt, time, progress, error and what it waits for. */
 function showsTheSame(a: Read<typeof JobsJob.fields>, b: Read<typeof JobsJob.fields>): boolean {
 	return (
 		a.state === b.state &&
@@ -829,7 +1237,8 @@ function showsTheSame(a: Read<typeof JobsJob.fields>, b: Read<typeof JobsJob.fie
 		a.attempt === b.attempt &&
 		a.at === b.at &&
 		a.progress === b.progress &&
-		a.error === b.error
+		a.error === b.error &&
+		a.waitsFor === b.waitsFor
 	)
 }
 
@@ -842,16 +1251,20 @@ export interface QueueParts {
 	readonly source: Source<unknown>
 }
 
-/** A queue of jobs of one type, run in the order of their time: open it with `store.queue(name)`. */
-export class Queue<T> {
+/**
+ * The calls of a queue that a database's transaction takes in, from
+ * `tx.with(queue)`: a job it adds is there only if the transaction commits,
+ * and the queue's workers find it once it has. A `Queue` has them too; its
+ * worker, its watch and its pages work outside a transaction.
+ */
+export class TxQueue<T> {
 	readonly name: string
 	readonly #source: Source<T>
 
-	/** Queues come from `store.queue` and `db.queue`. */
+	/** Comes from `tx.with(queue)`. */
 	constructor(source: Source<T>, name: string) {
 		this.#source = source
 		this.name = name
-		queues.set(this, { name, source: source as Source<unknown> })
 	}
 
 	/**
@@ -864,27 +1277,13 @@ export class Queue<T> {
 	 *     await reminders.add({ userId: 42, text: 'Call mom' }, { delay: '1h' })
 	 */
 	async add(value: T, options: AddOptions = {}): Promise<boolean> {
+		checkOptions(`${this.#source.describe}: add`, options, addNames)
 		const fields = {
 			...jobFields(options),
 			id: options.id,
 			value: this.#source.values.encode(value),
 		}
 		return (await this.#changed(methods['jobs.add'], fields)) === true
-	}
-
-	/**
-	 * A job's add for a batch of the database the queue was opened from:
-	 * `db.batch` writes it with the batch's statements, so the job commits
-	 * with the rows or not at all, and shares the commit with every other
-	 * write of the file, where `db.tx` holds the writer and pays a sync of
-	 * its own. It adds as `add` does, unless its id is taken: its `Done` in
-	 * the batch's answer changed 1 job, or 0.
-	 *
-	 *     await db.batch([sql`update notes set body = ${body} where id = ${id}`, indexing.adding({ noteId: id })])
-	 */
-	adding(value: T, options: AddOptions = {}): Adding {
-		const call = { ...jobFields(options), id: options.id, value: this.#source.values.encode(value) }
-		return new Adding({ name: this.name, source: this.#source as Source<unknown>, call })
 	}
 
 	/**
@@ -895,6 +1294,7 @@ export class Queue<T> {
 	 *     await checks.set(`check:${check.id}`, check, { delay: '25h' })
 	 */
 	async set(id: string, value: T, options: JobOptions = {}): Promise<void> {
+		checkOptions(`${this.#source.describe}: set`, options, jobNames)
 		const fields = { ...jobFields(options), id, value: this.#source.values.encode(value) }
 		await callOf(
 			this.#source,
@@ -911,6 +1311,7 @@ export class Queue<T> {
 	 * failed, or never was answers false.
 	 */
 	async update(id: string, value: T, options: JobOptions = {}): Promise<boolean> {
+		checkOptions(`${this.#source.describe}: update`, options, jobNames)
 		const fields = { ...jobFields(options), id, value: this.#source.values.encode(value) }
 		return (await this.#changed(methods['jobs.update'], fields)) === true
 	}
@@ -927,6 +1328,7 @@ export class Queue<T> {
 	 *     const changed = await polls.upsert(`group:${g}`, { group: g }, { every: '3m' })
 	 */
 	async upsert(id: string, value: T, options: JobOptions = {}): Promise<boolean> {
+		checkOptions(`${this.#source.describe}: upsert`, options, jobNames)
 		const fields = { ...jobFields(options), id, value: this.#source.values.encode(value) }
 		return (await this.#changed(methods['jobs.upsert'], fields)) === true
 	}
@@ -948,7 +1350,7 @@ export class Queue<T> {
 	 *     const { added, count, at } = await batch.gather('grades:7', [{ course: 1 }], { settle: '5m', max: '1h' })
 	 */
 	async gather<I>(
-		this: Queue<I[]>,
+		this: TxQueue<I[]>,
 		id: string,
 		items: I[],
 		options: GatherOptions,
@@ -970,6 +1372,100 @@ export class Queue<T> {
 		return cancelJob(this.#source, job)
 	}
 
+	/**
+	 * Gives the job under id the answer `name`, any JSON, which its run waits
+	 * for with `run.waitFor`: a job that waits for it starts again at once, and
+	 * one that has not come to its wait yet finds it there. The first answer
+	 * counts: it says whether this one did, and not one before it or the end
+	 * of the wait. A job that is gone, done or failed, is NotFoundError.
+	 *
+	 *     await refunds.answer('refund:41', 'approval', { approved: true })
+	 */
+	async answer(id: string, name: string, answer: unknown): Promise<boolean> {
+		const text = boundedText(answer, 'an answer')
+		return changes(this.#source, methods['jobs.answer'], handle =>
+			JobsAnswerTo.encode({ handle, id, name, answer: text }),
+		)
+	}
+
+	/**
+	 * Settles the job under id whose state is unknown, as somebody who looked
+	 * says: `{ done: 42 }`, done with this result, or 'not-done', after which it
+	 * runs again, or fails for good with no attempt left. It says whether it
+	 * did: false for a job that is not unknown, one settled meanwhile among them.
+	 */
+	async settle(id: string, found: Exclude<Found, 'unknown'>): Promise<boolean> {
+		const said = foundOf(found, true)
+		if (said?.how !== 'done' && said?.how !== 'not-done') {
+			throw new InvalidError(
+				`${this.#source.describe}: a job is settled as { done } or as 'not-done'`,
+			)
+		}
+		const done = said.how === 'done'
+		return changes(this.#source, methods['jobs.settle'], handle =>
+			JobsSettle.encode({ handle, id, done, result: said.result }),
+		)
+	}
+
+	/**
+	 * Where the job under id is: scheduled, waiting and how many jobs are
+	 * ahead of it, running and its progress, failed and why, or done while
+	 * it is kept; undefined for an id with no job.
+	 */
+	get(id: string): Promise<Job<T> | undefined> {
+		return getJob(this.#source, id)
+	}
+
+	async #changed(
+		method: number,
+		fields: Omit<Written<typeof JobsCall.fields>, 'handle'>,
+	): Promise<boolean | undefined> {
+		const body = await callOf(
+			this.#source,
+			method,
+			handle => JobsCall.encode({ ...fields, handle }),
+			'write',
+		)
+		return JobsChanged.decode(body).changed
+	}
+}
+
+/** A queue of jobs of one type, run in the order of their time: open it with `store.queue(name)`. */
+export class Queue<T> extends TxQueue<T> {
+	readonly #source: Source<T>
+
+	/** Queues come from `store.queue` and `db.queue`. */
+	constructor(source: Source<T>, name: string) {
+		super(source, name)
+		this.#source = source
+		queues.set(this, { name, source: source as Source<unknown> })
+	}
+
+	/**
+	 * A job's add for a batch of the database the queue was opened from:
+	 * `db.batch` writes it with the batch's statements, so the job commits
+	 * with the rows or not at all, and shares the commit with every other
+	 * write of the file, where `db.tx` holds the writer and pays a sync of
+	 * its own. It adds as `add` does, unless its id is taken: its `Done` in
+	 * the batch's answer changed 1 job, or 0.
+	 *
+	 *     await db.batch([sql`update notes set body = ${body} where id = ${id}`, indexing.adding({ noteId: id })])
+	 */
+	adding(value: T, options: AddOptions = {}): Adding {
+		checkOptions(`${this.#source.describe}: adding`, options, addNames)
+		const call = { ...jobFields(options), id: options.id, value: this.#source.values.encode(value) }
+		return new Adding({ name: this.name, source: this.#source as Source<unknown>, call })
+	}
+
+	/**
+	 * The runs the queue's jobs made, or those of the job under id alone, the
+	 * last started first: when each started and ended, how, and why it failed,
+	 * one whose process died among them. A queue opened without `runs` keeps none.
+	 */
+	runs(options: RunsOptions & { id?: string | undefined } = {}): Promise<Page<PastRun>> {
+		return runsOf(this.#source, options)
+	}
+
 	/** How many jobs the queue holds in each state, from one snapshot; it reads no value. */
 	async counts(): Promise<JobCounts> {
 		const body = await callOf(
@@ -978,22 +1474,15 @@ export class Queue<T> {
 			handle => Handle.encode({ handle }),
 			'read',
 		)
-		const { scheduled, waiting, running, failed } = JobsCounts.decode(body)
+		const { scheduled, waiting, running, failed, blocked, unknown } = JobsCounts.decode(body)
 		return {
 			scheduled: scheduled ?? 0,
 			waiting: waiting ?? 0,
 			running: running ?? 0,
 			failed: failed ?? 0,
+			blocked: blocked ?? 0,
+			unknown: unknown ?? 0,
 		}
-	}
-
-	/**
-	 * Where the job under id is: scheduled, waiting and how many jobs are
-	 * ahead of it, running and its progress, failed and why, or done while
-	 * the queue's dedupe keeps its id; undefined for an id with no job.
-	 */
-	get(id: string): Promise<Job<T> | undefined> {
-		return getJob(this.#source, id)
 	}
 
 	/**
@@ -1013,9 +1502,10 @@ export class Queue<T> {
 	 * A page of the queue's jobs: with no prefix every job, those with ids by id,
 	 * then those without as they run, then those without that failed.
 	 */
-	async list(options: ListOptions = {}): Promise<JobPage<T>> {
-		const page = await pageOf(this.#source, options, false)
-		return { jobs: page.jobs as Job<T>[], next: page.next }
+	async list(options: ListOptions = {}): Promise<Page<Job<T>>> {
+		checkOptions(`${this.#source.describe}: list`, options, listNames)
+		// only a walk's page holds an error in a job's place
+		return (await pageOf(this.#source, options, false)) as Page<Job<T>>
 	}
 
 	/**
@@ -1024,6 +1514,8 @@ export class Queue<T> {
 	 * naming it, and iterating the same walk again goes on past it.
 	 */
 	all(options: Omit<ListOptions, 'after'> = {}): AsyncGenerator<Job<T>> {
+		const known = named<Omit<ListOptions, 'after'>>({ prefix: true, state: true, limit: true })
+		checkOptions(`${this.#source.describe}: all`, options, known)
 		return new Walk(this.#source, options)
 	}
 
@@ -1035,11 +1527,22 @@ export class Queue<T> {
 	 * running again as a dead worker's would.
 	 *
 	 *     const worker = reminders.work(async ({ userId, text }) => push(userId, text))
+	 *
+	 * For work a second call would do twice, a payment or a message, give it a
+	 * `check`: it is asked before a job whose last run ended without an answer
+	 * runs again, past its last attempt too.
+	 *
+	 *     courses.work(create, { check: async job => {
+	 *       const found = await remote.find(job.name)
+	 *       return found ? { done: found.id } : 'not-done'
+	 *     } })
 	 */
-	work(handler: Handler<T>, options: WorkOptions = {}): Worker {
+	work(handler: Handler<T>, options: WorkOptions<T> = {}): Worker {
+		checkOptions(`${this.#source.describe}: work`, options, workNames)
 		const concurrency = handlersOf(options, this.#source.describe)
+		const check = checkOf(options, this.#source.describe)
 		return new Worker(
-			working => keepWorking({ source: this.#source, handler, concurrency, working }),
+			working => keepWorking({ source: this.#source, handler, concurrency, check, working }),
 			this.#source.workers,
 		)
 	}
@@ -1049,68 +1552,11 @@ export class Queue<T> {
 	 * how many jobs ran; it never waits for a later job. Tests, scripts and
 	 * commands use it.
 	 */
-	runDue(handler: Handler<T>, options: WorkOptions = {}): Promise<number> {
-		return runDue(this.#source, handler, handlersOf(options, this.#source.describe))
-	}
-
-	async #changed(
-		method: number,
-		fields: Omit<Written<typeof JobsCall.fields>, 'handle'>,
-	): Promise<boolean | undefined> {
-		const body = await callOf(
-			this.#source,
-			method,
-			handle => JobsCall.encode({ ...fields, handle }),
-			'write',
-		)
-		return JobsChanged.decode(body).changed
-	}
-}
-
-/**
- * A queue's calls inside a database's transaction, from `tx.with(queue)`: a
- * job it adds is there only if the transaction commits, and the queue's
- * workers find it once it has. A worker, a watch and a page work outside.
- */
-export class TxQueue<T> {
-	readonly name: string
-	readonly #queue: Queue<T>
-
-	/** Comes from `tx.with(queue)`. */
-	constructor(queue: Queue<T>) {
-		this.#queue = queue
-		this.name = queue.name
-	}
-
-	/** Adds a job unless its id is taken, as `queue.add` does, with the transaction. */
-	add(value: T, options: AddOptions = {}): Promise<boolean> {
-		return this.#queue.add(value, options)
-	}
-
-	set(id: string, value: T, options: JobOptions = {}): Promise<void> {
-		return this.#queue.set(id, value, options)
-	}
-
-	update(id: string, value: T, options: JobOptions = {}): Promise<boolean> {
-		return this.#queue.update(id, value, options)
-	}
-
-	upsert(id: string, value: T, options: JobOptions = {}): Promise<boolean> {
-		return this.#queue.upsert(id, value, options)
-	}
-
-	/** Gathers items into the job under id, as `queue.gather` does, with the transaction. */
-	gather<I>(this: TxQueue<I[]>, id: string, items: I[], options: GatherOptions): Promise<Gathered> {
-		return this.#queue.gather(id, items, options)
-	}
-
-	cancel(job: Job<T> | string): Promise<boolean> {
-		return this.#queue.cancel(job)
-	}
-
-	/** The job under id as the transaction sees it, its own writes among it. */
-	get(id: string): Promise<Job<T> | undefined> {
-		return this.#queue.get(id)
+	runDue(handler: Handler<T>, options: WorkOptions<T> = {}): Promise<number> {
+		checkOptions(`${this.#source.describe}: runDue`, options, workNames)
+		const concurrency = handlersOf(options, this.#source.describe)
+		const check = checkOf(options, this.#source.describe)
+		return runDue({ source: this.#source, handler, concurrency, check })
 	}
 }
 
@@ -1150,7 +1596,8 @@ export function addingIn(
 	const { name, source, call } = partsOf(adding)
 	if (source.home !== home) {
 		const kept = source.home === undefined ? 'jobs.db' : source.home.label
-		throw new InvalidError(
+		throw mistake(
+			'tx/other-file',
 			`${home.label}: jobs queue ${name}: kept in ${kept}, outside this batch of ${home.label}`,
 		)
 	}
@@ -1191,21 +1638,25 @@ export class StoreTxQueue<T> {
 
 	/** Adds a job unless its id is taken, with the commit. */
 	async add(value: T, options: AddOptions = {}): Promise<void> {
+		checkOptions(`${this.#source.describe}: add`, options, addNames)
 		this.#write('jobs.add', { ...jobFields(options), id: options.id }, value)
 	}
 
 	/** Makes the id's job this value at this time, whatever it was, with the commit. */
 	async set(id: string, value: T, options: JobOptions = {}): Promise<void> {
+		checkOptions(`${this.#source.describe}: set`, options, jobNames)
 		this.#write('jobs.set', { ...jobFields(options), id }, value)
 	}
 
 	/** Changes the id's job when it is not running, its old value's steps dropped, with the commit. */
 	async update(id: string, value: T, options: JobOptions = {}): Promise<void> {
+		checkOptions(`${this.#source.describe}: update`, options, jobNames)
 		this.#write('jobs.update', { ...jobFields(options), id }, value)
 	}
 
 	/** Adds the job under id, or brings the one there to this call, its time kept, with the commit. */
 	async upsert(id: string, value: T, options: JobOptions = {}): Promise<void> {
+		checkOptions(`${this.#source.describe}: upsert`, options, jobNames)
 		this.#write('jobs.upsert', { ...jobFields(options), id }, value)
 	}
 
@@ -1248,83 +1699,94 @@ export function queueParts(handle: object): QueueParts | undefined {
 
 /** The queue's calls inside a transaction, going through its stream. */
 export function queueVia(parts: QueueParts, via: Via): TxQueue<unknown> {
-	return new TxQueue(new Queue({ ...parts.source, via }, parts.name))
+	return new TxQueue({ ...parts.source, via }, parts.name)
 }
 
-/** A repeat the code owns: one repeating job under its name, and the worker that runs it. */
-export class Schedule {
+/** What a schedule and an alert are alike: a job that repeats under its name, and the worker that runs it. */
+abstract class Repeating {
 	readonly name: string
 	readonly #source: Source<null>
 	readonly #handler: Handler<null>
 	readonly #worker: Worker
 
-	/** Schedules come from `store.schedule`, started. */
 	constructor(source: Source<null>, name: string, handler: (run: Run) => unknown) {
 		this.#source = source
 		this.name = name
 		this.#handler = (_, run) => handler(run)
-		const worked = { source, handler: this.#handler, concurrency: undefined }
+		const worked = { source, handler: this.#handler, concurrency: undefined, check: undefined }
 		this.#worker = new Worker(working => keepWorking({ ...worked, working }), source.workers)
 	}
 
-	/** When it runs next and how its last run went: what a page of cron jobs shows. */
-	get(): Promise<Job<null> | undefined> {
-		return getJob(this.#source, this.name)
-	}
-
-	/** Runs the schedule's job when it is due, as a queue's runDue does. */
+	/** Runs it when it is due, as a queue's runDue runs what is due, and says how many ran. */
 	runDue(): Promise<number> {
-		return runDue(this.#source, this.#handler, undefined)
-	}
-
-	/** Stops the schedule's worker, as a worker's stop does. */
-	stop(): Promise<void> {
-		return this.#worker.stop()
-	}
-
-	/** Removes the schedule's job, until the program opens it again. */
-	cancel(): Promise<boolean> {
-		return cancelJob(this.#source, this.name)
+		return runDue({
+			source: this.#source,
+			handler: this.#handler,
+			concurrency: undefined,
+			check: undefined,
+		})
 	}
 
 	/**
-	 * Runs the schedule once as soon as a worker is free, under its own
-	 * rules, and leaves its later times as they were: run at 03:29, a
-	 * schedule of 03:30 runs again at 03:30. A run under way is followed by
-	 * one more right after it, never beside it. A schedule whose job a cancel
-	 * took is `NotFoundError` until the program opens it again.
+	 * Runs it once as soon as a worker is free, under its own rules, and
+	 * leaves its later times as they were: run at 03:29, a schedule of 03:30
+	 * runs again at 03:30. A run under way is followed by one more right after
+	 * it, never beside it. One that a cancel took is `NotFoundError` until the
+	 * program opens it again.
 	 *
 	 *     if (!(await night.get())?.lastRun) await night.runNow() // the first deploy: run once if it never ran
 	 */
 	async runNow(): Promise<void> {
 		await callOf(this.#source, methods['jobs.runNow'], handle => Handle.encode({ handle }), 'write')
 	}
+
+	/** Stops its worker, as a worker's stop does; what the store keeps of it stays. */
+	stop(): Promise<void> {
+		return this.#worker.stop()
+	}
+
+	/**
+	 * Removes it until the program opens it again: a schedule's job, or an
+	 * alert and where it stood, which says nothing more though it fires.
+	 */
+	cancel(): Promise<boolean> {
+		return cancelJob(this.#source, this.name)
+	}
+}
+
+/** A repeat the code owns: one repeating job under its name, and the worker that runs it. */
+export class Schedule extends Repeating {
+	readonly #source: Source<null>
+
+	/** Schedules come from `store.schedule`, started. */
+	constructor(source: Source<null>, name: string, handler: (run: Run) => unknown) {
+		super(source, name, handler)
+		this.#source = source
+	}
+
+	/** When it runs next, how its last run went, and in lastSuccess when one last went well: what a page of cron jobs shows. */
+	get(): Promise<Job<null> | undefined> {
+		return getJob(this.#source, this.name)
+	}
+
+	/**
+	 * The schedule's runs, the last started first, one whose process died among
+	 * them: `const { items, next } = await sync.runs({ limit: 20 })`. A schedule
+	 * opened without `runs` keeps none.
+	 */
+	runs(options: RunsOptions = {}): Promise<Page<PastRun>> {
+		return runsOf(this.#source, options)
+	}
 }
 
 /** A condition the program checks on a repeat, and the worker that checks it. */
-export class Alert {
-	readonly name: string
+export class Alert extends Repeating {
 	readonly #source: Source<null>
-	/** the checks are a schedule's runs: only what they answer, and what get reads, is an alert's own */
-	readonly #checks: Schedule
 
 	/** Alerts come from `store.alert`, started. */
 	constructor(source: Source<null>, name: string, check: (run: Run) => unknown) {
+		super(source, name, run => answered(run, check))
 		this.#source = source
-		this.name = name
-		this.#checks = new Schedule(source, name, async run => {
-			const found = await check(run)
-			if (found instanceof Answer) {
-				return found
-			}
-			if (typeof found !== 'boolean') {
-				const kind = found === null ? 'null' : typeof found
-				throw new InvalidError(
-					`the check answered ${kind}, not a boolean: it says whether the condition holds`,
-				)
-			}
-			return checked(run, found)
-		})
 	}
 
 	/** Where the alert stands; undefined once a cancel took it. */
@@ -1347,26 +1809,21 @@ export class Alert {
 			error,
 		}
 	}
+}
 
-	/** Checks the condition when a check is due, as a queue's runDue runs what is due. */
-	runDue(): Promise<number> {
-		return this.#checks.runDue()
+/** Runs an alert's check, whose answer says whether the condition holds and nothing else. */
+async function answered(run: Run, check: (run: Run) => unknown): Promise<unknown> {
+	const found = await check(run)
+	if (found instanceof Answer) {
+		return found
 	}
-
-	/** Checks once as soon as a worker is free, its later times as they were, as a schedule's runNow does. */
-	runNow(): Promise<void> {
-		return this.#checks.runNow()
+	if (typeof found !== 'boolean') {
+		const kind = found === null ? 'null' : typeof found
+		throw new InvalidError(
+			`the check answered ${kind}, not a boolean: it says whether the condition holds`,
+		)
 	}
-
-	/** Stops the alert's worker, as a worker's stop does; where the alert stands is kept. */
-	stop(): Promise<void> {
-		return this.#checks.stop()
-	}
-
-	/** Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more. */
-	cancel(): Promise<boolean> {
-		return this.#checks.cancel()
-	}
+	return checked(run, found)
 }
 
 /**
@@ -1378,11 +1835,12 @@ export function openQueue<T>(
 	link: Link,
 	workers: Set<Worker>,
 	name: string,
-	options: QueueOptions & { schema?: StandardSchemaV1 | undefined },
+	options: QueueOptions<T> & { schema?: StandardSchemaV1 | undefined },
 	home?: Home,
 ): Queue<T> {
 	checkName(name, 'queue')
 	const describe = home === undefined ? `jobs queue ${name}` : `${home.label}: jobs queue ${name}`
+	checkOptions(describe, options, queueNames)
 	const concurrency =
 		typeof options.concurrency === 'number' ? { total: options.concurrency } : options.concurrency
 	const fields = {
@@ -1403,14 +1861,23 @@ export function openQueue<T>(
 		keep: msOf(options.keep),
 		maxWaiting: whole(options.maxWaiting, describe, 'a maxWaiting'),
 		quiet: options.quiet,
+		keepDone: msOf(options.keepDone),
+		keepRuns: msOf(options.runs?.keep),
 	}
 	const bytes = JobsQueueOpen.encode(fields)
-	const open: Open =
-		home === undefined
-			? bytes
-			: home.keep(methods['jobs.queue.open'], bytes, async connection =>
-					JobsQueueOpen.encode({ ...fields, database: await home.handle(connection) }),
-				)
+	const told = options.failedTo && failuresIn(options.failedTo, { link, home, name, describe })
+	const made = async (connection: Connection) =>
+		JobsQueueOpen.encode({
+			...fields,
+			database: await home?.handle(connection),
+			failedTo: told && (await handleOn(connection, told.openMethod, told.open)),
+		})
+	let open: Open = bytes
+	if (home !== undefined) {
+		open = home.keep(methods['jobs.queue.open'], bytes, made)
+	} else if (told !== undefined) {
+		open = made
+	}
 	const source: Source<T> = {
 		link,
 		describe,
@@ -1425,6 +1892,26 @@ export function openQueue<T>(
 	return new Queue<T>(source, name)
 }
 
+/** The queue `failed` as its jobs' failures go to it: another queue, kept in the same file. */
+function failuresIn<T>(
+	failed: Queue<Failed<T>>,
+	of: { link: Link; home: Home | undefined; name: string; describe: string },
+): Source<unknown> {
+	const told = queues.get(failed)
+	if (told === undefined) {
+		throw new InvalidError(`${of.describe}: failedTo is the queue its failed jobs go to`)
+	}
+	if (told.source.link !== of.link || told.source.home !== of.home) {
+		throw new InvalidError(
+			`${of.describe}: its failed jobs go to a queue of its own file, and not to ${told.source.describe}`,
+		)
+	}
+	if (told.name === of.name) {
+		throw new InvalidError(`${of.describe}: its failed jobs go to another queue, and not to itself`)
+	}
+	return told.source
+}
+
 /** A schedule, its open checked before anything leaves, and its worker started. */
 export function openSchedule(
 	link: Link,
@@ -1436,7 +1923,10 @@ export function openSchedule(
 ): Schedule {
 	checkName(name, 'schedule')
 	const describe = `jobs schedule ${name}`
-	const open = JobsScheduleOpen.encode({ name, ...repeatOf(when, options, describe) })
+	checkOptions(describe, when, whenNames)
+	checkOptions(describe, options, scheduleNames)
+	const keepRuns = msOf(options.runs?.keep)
+	const open = JobsScheduleOpen.encode({ name, ...repeatOf(when, options, describe), keepRuns })
 	const source = repeating(link, workers, describe, options)
 	return new Schedule({ ...source, openMethod: methods['jobs.schedule.open'], open }, name, handler)
 }
@@ -1454,6 +1944,7 @@ export function openAlert(
 ): Alert {
 	checkName(name, 'alert')
 	const describe = `jobs alert ${name}`
+	checkOptions(describe, options, alertNames)
 	const told = queues.get(options.notify)?.source
 	if (told === undefined) {
 		throw new InvalidError(`${describe}: an alert needs notify, the queue it tells`)
@@ -1560,7 +2051,15 @@ function whole(n: number | undefined, describe: string, what: string): number | 
 	return n
 }
 
-function handlersOf(options: WorkOptions, describe: string): number | undefined {
+function checkOf<T>(options: WorkOptions<T>, describe: string): Worked<T>['check'] {
+	const check = options.check
+	if (check !== undefined && check !== 'unknown' && typeof check !== 'function') {
+		throw new InvalidError(`${describe}: a check is a function, or 'unknown'`)
+	}
+	return check
+}
+
+function handlersOf<T>(options: WorkOptions<T>, describe: string): number | undefined {
 	const n = options.concurrency
 	if (n !== undefined && (!Number.isSafeInteger(n) || n < 1 || n > mostHandlers)) {
 		throw new InvalidError(`${describe}: a worker of ${n} handlers, not 1 to ${mostHandlers}`)
@@ -1613,6 +2112,8 @@ interface Worked<T> {
 	source: Source<T>
 	handler: Handler<T>
 	concurrency: number | undefined
+	/** asked before a job whose last run ended without an answer runs again */
+	check: Check<T> | 'unknown' | undefined
 	working: Working
 }
 
@@ -1643,15 +2144,11 @@ async function keepWorking<T>(worked: Worked<T>): Promise<void> {
 }
 
 /** Runs a stream that ends once nothing is due, and says how many jobs its handlers finished. */
-async function runDue<T>(
-	source: Source<T>,
-	handler: Handler<T>,
-	concurrency: number | undefined,
-): Promise<number> {
+async function runDue<T>(worked: Omit<Worked<T>, 'working'>): Promise<number> {
 	const working: Working = { stopping: false, stream: undefined, wake: undefined }
 	let finished = 0
-	await source.link.run('read', async connection => {
-		finished += await WorkStream.serve(connection, { source, handler, concurrency, working }, true)
+	await worked.source.link.run('read', async connection => {
+		finished += await WorkStream.serve(connection, { ...worked, working }, true)
 	})
 	return finished
 }
@@ -1703,6 +2200,7 @@ class WorkStream<T> {
 			handle,
 			concurrency: worked.concurrency,
 			untilIdle: untilIdle || undefined,
+			check: typeof worked.check === 'function' ? 'ask' : worked.check,
 		})
 		const stream = await connection.session.open(methods['jobs.work'], asked, false)
 		const { working } = worked
@@ -1752,33 +2250,39 @@ class WorkStream<T> {
 		void this.#run(held, cancel).finally(() => this.#runs.delete(run))
 	}
 
-	/** Runs one job's handler and sends the answer it ended with; a job a cancel took is the server's, and gets none. */
+	/**
+	 * Asks one job's check, when its last run ended without an answer, runs its
+	 * handler and sends the answer it ended with; a job a cancel took is the
+	 * server's, and gets none.
+	 */
 	async #run(held: Read<typeof JobsHeld.fields>, cancel: AbortController): Promise<void> {
-		const { source, handler } = this.#worked
+		const { source } = this.#worked
 		const run = held.run ?? 0
-		const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(source.timeout)])
 		const reporter = new Reporter(progress =>
 			this.#stream.send(JobsAnswer.encode({ run, how: 'progress', progress }), false),
 		)
+		const steps = new Steps(
+			(method, body) => this.#connection.session.call(method, body),
+			run,
+			cancel.signal,
+		)
+		// a check and the handler after it each have the whole timeout
+		const begin = (): RunParts => {
+			const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(source.timeout)])
+			return { held, signal, steps, reporter, made: new Made() }
+		}
 		let answer: AnswerFields
 		try {
-			const value = await source.values.decode(held.value ?? 'null')
-			const made = new Map<Answer, AnswerFields>()
-			const steps = new Steps(
-				(method, body) => this.#connection.session.call(method, body),
-				run,
-				cancel.signal,
-			)
-			try {
-				answer = answerOf(
-					await handler(value, new Run({ held, signal, steps, reporter, made })),
-					made,
-				)
-			} catch (err) {
-				answer = { how: 'retry', error: messageOf(err) }
-			}
+			// decoded for each: a handler never gets a value its check changed
+			const value = () => source.values.decode(held.value ?? 'null')
+			answer =
+				(await this.#asked(held, value, begin)) ?? (await this.#handled(await value(), begin()))
 		} catch (err) {
 			answer = { how: 'fail', error: `its value no longer reads: ${messageOf(err)}` }
+		}
+		// only a worker with a check is asked what it knows of a run, and an older server knows no such field
+		if (this.#worked.check === undefined) {
+			answer = { ...answer, unanswered: undefined }
 		}
 		await reporter.stop()
 		if (cancel.signal.aborted) {
@@ -1786,5 +2290,41 @@ class WorkStream<T> {
 		}
 		this.#finished++
 		await this.#stream.send(JobsAnswer.encode({ run, ...answer }), false).catch(() => {})
+	}
+
+	async #handled(value: T, parts: RunParts): Promise<AnswerFields> {
+		try {
+			return answerOf(await this.#worked.handler(value, new Run(parts)), parts.made)
+		} catch (err) {
+			return thrown(err, parts.made)
+		}
+	}
+
+	/**
+	 * What the check says of a job whose last run ended without an answer, as
+	 * the job's answer; undefined for any other job, and for one that was not
+	 * done and runs now, which the server hears before the handler begins.
+	 */
+	async #asked(
+		held: Read<typeof JobsHeld.fields>,
+		value: () => Promise<T>,
+		begin: () => RunParts,
+	): Promise<AnswerFields | undefined> {
+		const { check } = this.#worked
+		if (held.ask !== true || typeof check !== 'function') {
+			return undefined
+		}
+		const of = await value()
+		let answer: AnswerFields | undefined
+		try {
+			answer = foundOf(await check(of, new Run(begin())), held.spent === true)
+		} catch (err) {
+			answer = { how: 'unknown', error: `the check failed: ${messageOf(err)}` }
+		}
+		if (answer === undefined) {
+			const runs = JobsAnswer.encode({ run: held.run ?? 0, how: 'not-done' })
+			await this.#stream.send(runs, false).catch(() => {})
+		}
+		return answer
 	}
 }

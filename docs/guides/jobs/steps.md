@@ -58,6 +58,8 @@ let worker = agents.work(|question: Question, run| -> Result<(), AppError> {
   [event appended again with its id](../records/events.md#an-append-sent-again).
 - A name is a step's within its job; number steps in a loop, `tool:1`,
   `tool:2`.
+- A job that waits for an [answer](answers.md) keeps its steps, and gets them
+  back when it starts again.
 - A job that ends, done, failed or cancelled, takes its steps with it, and a
   repeat's next time starts without them. A job that a `set` or an `update`
   gives a new value while it waits for a retry loses them too. So does a
@@ -73,10 +75,17 @@ A handler's answer decides what happens to the job:
 | The handler                 | The job                                                          |
 |-----------------------------|------------------------------------------------------------------|
 | returns                     | is done                                                          |
+| returns `run.done(result)`  | is done, with a [result](outcomes.md#keep-a-result)              |
 | throws, or returns an error | runs again after its backoff; after `attempts` it fails for good |
 | returns `run.retry('10m')`  | runs again in ten minutes, counted as an attempt                 |
 | returns `run.snooze('10m')` | runs again in ten minutes, not counted                           |
 | returns `run.fail(reason)`  | fails for good now, with the reason as its error                 |
+| reaches `run.waitFor(name)` | stops until an [answer](answers.md) comes, not counted           |
+
+`run.retry`, `run.snooze` and `run.fail` tell the store that the work was not
+done. An error doesn't: the work may have been done before it. If a second
+call would do harm, give the worker a
+[check](outcomes.md#ask-before-doing-it-twice).
 
 The time of a retry or a snooze lies in the years 1 to 9999, as an `add`'s
 does. A Rust handler that answers one outside them has failed its attempt,
@@ -139,5 +148,7 @@ let worker = pushes.work(|push: Push, run| -> Result<Outcome, AppError> {
 ## See also
 
 - [Jobs](README.md): the engine's overview.
+- [How a job ended](outcomes.md): results, failures, and a check before a
+  second call.
 - [What a crash does](../../handbook/chat/replies.md#what-a-crash-does) in
   the Handbook, with a scene.

@@ -31,7 +31,7 @@
 //! ```
 //!
 //! What the calls answer is the blocking module's data: a
-//! [`Job`](crate::jobs::Job), a [`Page`](crate::jobs::Page), and the
+//! [`Job`](crate::jobs::Job), a [`Page`](crate::Page), and the
 //! [`Filter`](crate::jobs::Filter) and [`Outcome`](crate::jobs::Outcome)
 //! they take stay in [`tinystore::jobs`](crate::jobs).
 //!

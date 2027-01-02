@@ -22,21 +22,28 @@ import contextlib
 import inspect
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, TypedDict, cast, overload
 
 from ._background import FailureLog, message_of
 from ._connection import check_name
-from ._handles import Home, Opener, Via, handle_on, via_link
+from ._fields import keys_of, refuse_unknown
+from ._handles import Home, Opener, Place, TakenIn, Via, handle_on, via_link
+from ._page import Page, page_of
 from ._session import ConnectionLostError, Stream
+from ._threads import awaited
 from ._time import Calendar, Duration, date_of, moment, ms, unix_ms
+from ._unawaited import noted
 from ._values import from_json, to_json
 from ._wire.protocol import (
     Handle,
     JobsAlert,
     JobsAlertOpen,
     JobsAnswer,
+    JobsAnswerTo,
+    JobsAwait,
+    JobsAwaited,
     JobsCall,
     JobsChanged,
     JobsCounts,
@@ -49,13 +56,18 @@ from ._wire.protocol import (
     JobsList,
     JobsPage,
     JobsQueueOpen,
+    JobsRuns,
+    JobsRunsPage,
     JobsScheduleOpen,
+    JobsSettle,
     JobsStep,
     JobsTx,
     JobsWork,
     methods,
 )
-from .errors import CorruptError, InvalidError, TinystoreError, UnavailableError, error_of
+from ._wire.reasons import reasons
+from .bounds import JOB_BYTES, PROGRESS_BYTES, Limit
+from .errors import CorruptError, InvalidError, LimitError, TinystoreError, UnavailableError, error_of, mistake
 from .limits import rate_of
 
 if TYPE_CHECKING:
@@ -63,9 +75,29 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from ._connection import Connection, Idempotence, Link
+    from .sync.jobs import Run as SyncRun
 
-JobState = Literal["scheduled", "waiting", "running", "done", "failed", "cancelled"]
-"""done while dedupe keeps its id; cancelled only a watcher sees"""
+JobState = Literal["scheduled", "waiting", "running", "blocked", "unknown", "done", "failed", "cancelled"]
+"""blocked: its run ended to wait for an answer, which ``waits_for`` names; unknown: its last run ended
+without an answer, and nobody could say yet whether its work was done; done while dedupe or keep_done
+keeps it, or for an hour with a result; cancelled only a watcher sees"""
+
+ListedState = Literal["scheduled", "waiting", "running", "blocked", "unknown", "done", "failed"]
+"""The states a page may list alone; done jobs are listed by theirs alone."""
+
+RunOutcome = Literal["running", "done", "failed", "retried", "snoozed", "blocked", "unknown", "died", "cancelled"]
+"""How a run ended; died: its process did, or its worker vanished."""
+
+
+class FoundDone(TypedDict):
+    """The work was done, with the job's result."""
+
+    done: Any
+
+
+Found = FoundDone | Literal["not-done", "unknown"]
+"""What a check found of a run that ended without an answer: ``{"done": 42}``, done with this result;
+"not-done", after which the job runs, or fails with no attempt left; or "unknown", which leaves it so"""
 
 AlertState = Literal["clear", "pending", "firing"]
 """clear when the last check found nothing; pending while the condition has not held for long enough"""
@@ -75,6 +107,9 @@ _MOST_HANDLERS = 1024
 
 _FIRST_PAUSE, _LAST_PAUSE = 0.1, 30.0
 """The pause before a worker dials again after a failure, doubling up to the last."""
+
+_GRACE = 10.0
+"""How long a worker waits for a plain handler once it told it to stop, in seconds, as long as the store waits."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +145,8 @@ class Job[T]:
     value: T
     state: JobState
     at: datetime
-    """when it runs next; for one done or failed, when its last run was for"""
+    """when it runs next; for one done or failed, when its last run was for; for one blocked, when its
+    wait is over, the end of 9999 without a timeout; for one unknown, when its check is asked again"""
     attempt: int
     """its attempts, a running one included"""
     ahead: int
@@ -123,6 +159,13 @@ class Job[T]:
     repeat: str | None
     """a repeating job's repeat as it keeps it: '@every 30s +6178ms', '10 3 * * * Europe/Berlin'"""
     last_run: LastRun | None
+    last_success: LastRun | None = None
+    """the last run of a schedule, or of a job that repeats, that went well, however many failed since"""
+    result: Any = None
+    """what a done job answered with ``run.done(result)``, or its check or ``settle`` said; kept an hour
+    unless the queue says"""
+    waits_for: str | None = None
+    """the name of the answer a blocked job waits for"""
     expires_at: datetime | None = None
     """when it leaves its queue unless written again: its ttl's end, or its expires_at"""
     ahead_at_least: bool = False
@@ -142,18 +185,64 @@ class JobCounts:
     running: int
     failed: int
     """kept for the queue's keep"""
+    blocked: int = 0
+    """waiting for an answer"""
+    unknown: int = 0
+    """ended without an answer, and not settled yet"""
 
 
 @dataclass(frozen=True, slots=True)
-class JobPage[T]:
-    """A page of a queue's jobs, and where the next starts when there is one."""
+class PastRun:
+    """One run of a job, as its queue or its schedule keeps it."""
 
-    jobs: list[Job[T]]
-    next: str | None
+    id: str | None
+    """the job's id; a schedule's is its name"""
+    at: datetime
+    """when it was due"""
+    attempt: int
+    """its number among its job's attempts, the first being 1"""
+    started_at: datetime
+    ended_at: datetime | None
+    """None while it runs; for one whose process died, up to half a minute after"""
+    outcome: RunOutcome
+    error: str | None
+    result: Any
+    """what ``run.done(result)`` answered"""
+
+
+@dataclass(frozen=True, slots=True)
+class Failed[T]:
+    """What a ``failed_to`` queue's job says of the job that failed for good."""
+
+    id: str | None
+    """the job's id, None for one added without"""
+    queue: str
+    """the queue it failed in: one queue may take the failures of many"""
+    value: T
+    error: str
+    """why its last run failed"""
+    attempts: int
+    """the attempts it had"""
+
+
+class WaitingError(BaseException):
+    """Ends the run that waits for an answer, ``run.wait_for``'s: the job starts again once the answer comes.
+
+    It is no Exception, so that a handler's ``except Exception`` lets it
+    through, as it does a task's cancel. A bare ``except:`` must raise it again:
+    a run that catches it and goes on has failed its attempt.
+    """
+
+    def __init__(self, answer: str) -> None:
+        super().__init__(f"the run ends here and its job waits for the answer {answer!r}: let this through")
+        self.answer = answer
+        """the name of the answer the job waits for"""
+        # it is no TinystoreError, which a handler would catch, so its lines of a traceback are its own
+        self.__notes__ = [reasons["jobs/caught-wait"].fix, "(reason jobs/caught-wait)"]
 
 
 class Outcome:
-    """How a run ends otherwise than done, made by run.retry, run.snooze or run.fail: its handler returns it."""
+    """How a run ends, made by run.done, run.retry, run.snooze or run.fail: its handler returns it."""
 
     __slots__ = ("_how",)
 
@@ -170,6 +259,8 @@ class _RunState:
 
     stopped: bool = False
     made: dict[int, tuple[Outcome, dict[str, Any]]] = field(default_factory=dict[int, tuple[Outcome, dict[str, Any]]])
+    waits: tuple[WaitingError, dict[str, Any]] | None = None
+    """what ended the run to wait for an answer, and the run's answer then"""
 
 
 class Run:
@@ -186,6 +277,8 @@ class Run:
         """when the run was due, which "thirty days ago" counts from even when it starts late"""
         self.attempt: int = held.get("attempt", 0)
         """this run's number among the job's attempts, the first being 1"""
+        self.last_attempt: bool = held.get("last_attempt", False)
+        """whether a run that fails now fails its job for good"""
         self.group: str | None = held.get("group")
         self._steps = steps
         self._reporter = reporter
@@ -211,6 +304,49 @@ class Run:
         """Shows how far the job got, any JSON within 4 KiB: the latest goes, ten a second at most."""
         self._reporter.report(_progress_text(progress))
 
+    @overload
+    async def wait_for[R](self, name: str, of: type[R], *, timeout: Duration | None = None) -> R | None: ...
+    @overload
+    async def wait_for(self, name: str, of: None = None, *, timeout: Duration | None = None) -> Any: ...
+    async def wait_for(self, name: str, of: Any = None, *, timeout: Duration | None = None) -> Any:
+        """The answer ``queue.answer`` gave the job under name, or None once timeout passed without one.
+
+        While there is neither, the run ends here with a WaitingError, which
+        ``except Exception`` lets through: nothing is held and no attempt
+        counted, and the job starts again from its beginning when the answer
+        comes or the wait is over, its steps kept. So what comes before the
+        wait runs twice unless it is a step::
+
+            decision = await run.wait_for("approval", Decision, timeout="7d")
+            if decision is None or not decision.approved:
+                return  # refused, or nobody answered in a week
+
+        The timeout counts from the first time the job came to this wait;
+        without one it waits for as long as it takes. An answer that came
+        before the wait is given at once.
+        """
+        if self._state.waits is not None:
+            raise self._state.waits[0]
+        wait = None if timeout is None else ms(timeout, "a wait's timeout")
+        found = await self._steps.awaited(name)
+        if found.get("found"):
+            return from_json(found.get("answer", "null"), of)
+        if found.get("over"):
+            return None
+        error = WaitingError(name)
+        self._state.waits = (error, {"how": "wait", "name": name, "timeout": wait})
+        raise error
+
+    def done(self, result: Any = None) -> Outcome:
+        """Ends the job done with what came of it, JSON within 1 MiB: return it.
+
+        ``get``, a watch and a list of done jobs show it as the job's
+        ``result``. A job with an id is kept with its result for an hour, or as
+        long as the queue's keep_done or dedupe says. One without an id is gone
+        at once.
+        """
+        return self._make("done", {} if result is None else {"result": _bounded(result, "a job's result")})
+
     def retry(self, when: Duration | datetime | None = None) -> Outcome:
         """Runs the job again after its backoff, or at the time given, the run counted as an attempt: return it."""
         return self._make("retry", {} if when is None else _timing(when))
@@ -233,19 +369,72 @@ def _answer_of(returned: object, state: _RunState) -> dict[str, Any]:
     """How a handler's return ends its run: an answer it made, done for anything else.
 
     An answer made and not returned fails the run, since a snooze lost for a
-    missing return would otherwise mark the job done.
+    missing return would otherwise mark the job done, and so does a wait
+    whose end the handler caught.
     """
+    if state.waits is not None:
+        return _lost(_swallowed(state.waits[0]))
     if isinstance(returned, Outcome):
         made = state.made.get(id(returned))
         if made is None or made[0] is not returned:
-            return {"how": "retry", "error": "the handler returned an answer another run made"}
+            return _lost("the handler returned an answer another run made")
         return made[1]
     for outcome, _ in state.made.values():
-        return {
-            "how": "retry",
-            "error": f"the handler made {outcome!r} and returned something else: return the answer that ends the run",
-        }
+        return _lost(f"the handler made {outcome!r} and returned something else: return the answer that ends the run")
     return {"how": "done"}
+
+
+def _raised(err: BaseException, state: _RunState) -> dict[str, Any]:
+    """How what a handler raised ends its run: a wait, when what ended it came through, as a cause too; else failed."""
+    if state.waits is None:
+        return _lost(message_of(err))
+    at: BaseException | None = err
+    for _ in range(16):
+        if at is state.waits[0]:
+            return state.waits[1]
+        at = None if at is None else at.__cause__
+    return _lost(f"{_swallowed(state.waits[0])}; it then raised: {message_of(err)}")
+
+
+def _swallowed(error: WaitingError) -> str:
+    return (
+        f"the handler caught what its wait for the answer {error.answer!r} ended it with, and went on: "
+        "let a WaitingError through"
+    )
+
+
+def _lost(error: str) -> dict[str, Any]:
+    """A run that ended without an answer: whether its work was done is not known."""
+    return {"how": "retry", "error": error, "unanswered": True}
+
+
+_DONE = keys_of(FoundDone)
+
+
+def _found(found: object, spent: bool) -> dict[str, Any] | None:
+    """What a check found, as the stream carries it; None when its job is to run."""
+    if found == "not-done":
+        return {"how": "not-done"} if spent else None
+    if found == "unknown":
+        return {"how": "unknown"}
+    if isinstance(found, dict) and "done" in found:
+        result = cast("dict[str, Any]", found)["done"]
+        return {"how": "done", **({} if result is None else {"result": _bounded(result, "a job's result")})}
+    return {"how": "unknown", "error": 'the check answered neither {"done": …}, "not-done" nor "unknown"'}
+
+
+def _bounded(value: Any, what: str) -> str:
+    """The JSON of a job's result or of an answer to it, 1 MiB of it at most."""
+    text = _json_text(value, what)
+    size = len(text.encode())
+    if size > JOB_BYTES.bound:
+        raise _past(JOB_BYTES, f"{what} of {size} bytes, past {JOB_BYTES.bound}", size)
+    return text
+
+
+def _past(limit: Limit, message: str, wanted: int) -> LimitError:
+    """A bound met before the store heard of the call, with the facts the store's own errors give."""
+    return LimitError(message, {"limit": limit.name, "wanted": str(wanted), "bound": str(limit.bound)})
 
 
 def _timing(when: Duration | datetime) -> dict[str, Any]:
@@ -264,8 +453,9 @@ def _json_text(value: Any, what: str) -> str:
 
 def _progress_text(progress: Any) -> str:
     text = _json_text(progress, "a job's progress")
-    if len(text.encode()) > 4096:
-        raise InvalidError("a job's progress past 4 KiB of JSON")
+    size = len(text.encode())
+    if size > PROGRESS_BYTES.bound:
+        raise _past(PROGRESS_BYTES, f"a job's progress of {size} bytes, past {PROGRESS_BYTES.bound}", size)
     return text
 
 
@@ -322,6 +512,11 @@ class _Steps:
         self._connection = connection
         self._run = run
 
+    async def awaited(self, name: str) -> dict[str, Any]:
+        """What the store has of the answer the job's run waits for."""
+        asked = JobsAwait.encode(run=self._run, name=name)
+        return JobsAwaited.decode(await self._connection.session.call(methods["jobs.await"], asked))
+
     async def run[R](self, name: str, fn: Callable[[], Awaitable[R] | R]) -> R:
         asked = JobsStep.encode(run=self._run, name=name)
         kept = JobsKept.decode(await self._connection.session.call(methods["jobs.step"], asked))
@@ -372,7 +567,6 @@ def _job_of[T](source: Source[T], found: dict[str, Any]) -> Job[T]:
     except CorruptError as err:
         named = "a job without an id" if found.get("id") is None else f"id {found['id']!r}"
         raise CorruptError(f"{source.describe}: {named}: {err}") from None
-    started = found.get("started_at")
     progress = found.get("progress")
     return Job(
         id=found.get("id"),
@@ -386,10 +580,36 @@ def _job_of[T](source: Source[T], found: dict[str, Any]) -> Job[T]:
         error=found.get("error"),
         group=found.get("group"),
         repeat=found.get("repeat"),
-        last_run=None if started is None else LastRun(moment(started), moment(found.get("ended_at", started))),
+        last_run=_run_between(found.get("started_at"), found.get("ended_at")),
+        last_success=_run_between(found.get("success_started_at"), found.get("success_ended_at")),
+        result=json.loads(found.get("result", "null")),
+        waits_for=found.get("waits_for"),
         expires_at=None if found.get("expires_at") is None else moment(found["expires_at"]),
         _row=found.get("row"),
     )
+
+
+def _run_between(started: int | None, ended: int | None) -> LastRun | None:
+    return None if started is None else LastRun(moment(started), moment(started if ended is None else ended))
+
+
+async def _runs(source: Source[Any], **asked: Any) -> Page[PastRun]:
+    """A page of the runs a queue or a schedule keeps."""
+    page = JobsRunsPage.decode(await source.call("jobs.runs", lambda h: JobsRuns.encode(handle=h, **asked), "read"))
+    runs = [
+        PastRun(
+            id=run.get("id"),
+            at=moment(run.get("at", 0)),
+            attempt=run.get("attempt", 0),
+            started_at=moment(run.get("started_at", 0)),
+            ended_at=date_of(run.get("ended_at")),
+            outcome=run.get("outcome", "done"),
+            error=run.get("error"),
+            result=json.loads(run.get("result", "null")),
+        )
+        for run in page.get("runs", [])
+    ]
+    return Page(runs, page.get("next"))
 
 
 async def _get[T](source: Source[T], job_id: str) -> Job[T] | None:
@@ -467,8 +687,9 @@ class _Walk[T]:
 
 
 def _shows_the_same(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """Whether two reports show a watcher the same: the job's state, place, attempt, time, progress and error."""
-    return all(a.get(k) == b.get(k) for k in ("state", "ahead", "ahead_at_least", "attempt", "at", "progress", "error"))
+    """Whether two reports show a watcher the same: all of its job but its value and its last run."""
+    shown = ("state", "ahead", "ahead_at_least", "attempt", "at", "progress", "error", "waits_for")
+    return all(a.get(k) == b.get(k) for k in shown)
 
 
 def job_fields(
@@ -555,16 +776,18 @@ def dedupe_fields(dedupe: Duration | Dedupe | None, what: str) -> dict[str, Any]
     return {"dedupe": None if dedupe is None else ms(dedupe, what), "dedupe_calendar": None}
 
 
-class Queue[T]:
-    """A queue of jobs of one type, run in the order of their time: open it with ``store.queue(name, type)``."""
+@noted
+class TxQueue[T]:
+    """A queue's calls that a transaction of its database takes too, from ``tx.with_(queue)``.
+
+    There a job it adds is there only if the transaction commits, and the
+    queue's workers find it once it has, and ``get`` sees what the transaction
+    wrote. A worker, a watch and a page work outside.
+    """
 
     def __init__(self, source: Source[T], name: str) -> None:
         self.name = name
         self._source = source
-
-    @property
-    def source(self) -> Source[T]:
-        return self._source
 
     async def add(
         self,
@@ -605,48 +828,6 @@ class Queue[T]:
         )
         fields = {**timing, "id": id, "value": self._source.encode(value)}
         return await self._changed("jobs.add", fields)
-
-    def adding(
-        self,
-        value: T,
-        *,
-        id: str | None = None,
-        at: datetime | None = None,
-        delay: Duration | None = None,
-        group: str | None = None,
-        every: Duration | None = None,
-        cron: str | None = None,
-        time_zone: str | None = None,
-        dedupe: Duration | Dedupe | None = None,
-        keep: Duration | None = None,
-        ttl: Duration | None = None,
-        expires_at: datetime | None = None,
-        quiet: Quiet | Literal[False] | None = None,
-    ) -> Adding:
-        """A job's add for a batch of the database the queue was opened from.
-
-        ``db.batch`` writes it with the batch's statements, so the job commits
-        with the rows or not at all, and shares the commit with every other
-        write of the file, where ``db.tx`` holds the writer and pays a sync of
-        its own. It adds as ``add`` does, unless its id is taken: its ``Done``
-        in the batch's answer changed 1 job, or 0.
-
-            await db.batch([sql("update notes set body = ? where id = ?", body, id), indexing.adding(Index(id))])
-        """
-        timing = job_fields(
-            at=at,
-            delay=delay,
-            group=group,
-            every=every,
-            cron=cron,
-            time_zone=time_zone,
-            dedupe=dedupe,
-            keep=keep,
-            ttl=ttl,
-            expires_at=expires_at,
-            quiet=quiet,
-        )
-        return Adding(self.name, self._source, {**timing, "id": id, "value": self._source.encode(value)})
 
     async def set(
         self,
@@ -820,6 +1001,110 @@ class Queue[T]:
         """
         return await _cancel(self._source, id)
 
+    async def answer(self, id: str, name: str, answer: Any) -> bool:
+        """Gives the job under id the answer name, any JSON, which its run waits for with ``run.wait_for``.
+
+        A job that waits for it starts again at once, and one that has not come
+        to its wait yet finds it there. The first answer counts: it says
+        whether this one did, and not one before it or the end of the wait. A
+        job that is gone, done or failed, is NotFoundError::
+
+            await refunds.answer("refund:41", "approval", Decision(approved=True))
+        """
+        text = _bounded(answer, "an answer")
+        return await self._changes(
+            "jobs.answer", lambda h: JobsAnswerTo.encode(handle=h, id=id, name=name, answer=text)
+        )
+
+    async def settle(self, id: str, found: FoundDone | Literal["not-done"]) -> bool:
+        """Settles the job under id whose state is unknown, as somebody who looked says, and says whether it did.
+
+        ``{"done": 42}`` is done with this result; "not-done" runs the job
+        again, or fails it for good with no attempt left. It is False for a job
+        that is not unknown, one settled meanwhile among them.
+        """
+        if isinstance(found, dict):
+            refuse_unknown(f"{self._source.describe}: a settle", found, _DONE)
+        said = _found(found, True) or {}
+        if said.get("how") not in ("done", "not-done"):
+            raise InvalidError(f'{self._source.describe}: a job is settled as {{"done": …}} or as "not-done"')
+        done, result = said["how"] == "done", said.get("result")
+        return await self._changes(
+            "jobs.settle", lambda h: JobsSettle.encode(handle=h, id=id, done=done, result=result)
+        )
+
+    async def _changes(self, method: str, body: Callable[[int], bytes]) -> bool:
+        """A call that says whether it changed its job."""
+        return JobsChanged.decode(await self._source.call(method, body, "write")).get("changed", False)
+
+    async def get(self, id: str) -> Job[T] | None:
+        """Where the job under id is; None for an id with no job."""
+        return await _get(self._source, id)
+
+    async def _changed(self, method: str, fields: dict[str, Any]) -> bool:
+        body = await self._source.call(method, lambda h: JobsCall.encode(fields, handle=h), "write")
+        return JobsChanged.decode(body).get("changed", False)
+
+
+class Queue[T](TxQueue[T], TakenIn):
+    """A queue of jobs of one type, run in the order of their time: open it with ``store.queue(name, type)``."""
+
+    def _place(self) -> Place:
+        return Place(self._source.link, self._source.home, self._source.opener, f"jobs queue {self.name}")
+
+    def _inside(self, via: Via) -> TxQueue[T]:
+        return TxQueue(replace(self._source, via=via), self.name)
+
+    def adding(
+        self,
+        value: T,
+        *,
+        id: str | None = None,
+        at: datetime | None = None,
+        delay: Duration | None = None,
+        group: str | None = None,
+        every: Duration | None = None,
+        cron: str | None = None,
+        time_zone: str | None = None,
+        dedupe: Duration | Dedupe | None = None,
+        keep: Duration | None = None,
+        ttl: Duration | None = None,
+        expires_at: datetime | None = None,
+        quiet: Quiet | Literal[False] | None = None,
+    ) -> Adding:
+        """A job's add for a batch of the database the queue was opened from.
+
+        ``db.batch`` writes it with the batch's statements, so the job commits
+        with the rows or not at all, and shares the commit with every other
+        write of the file, where ``db.tx`` holds the writer and pays a sync of
+        its own. It adds as ``add`` does, unless its id is taken: its ``Done``
+        in the batch's answer changed 1 job, or 0.
+
+            await db.batch([sql("update notes set body = ? where id = ?", body, id), indexing.adding(Index(id))])
+        """
+        timing = job_fields(
+            at=at,
+            delay=delay,
+            group=group,
+            every=every,
+            cron=cron,
+            time_zone=time_zone,
+            dedupe=dedupe,
+            keep=keep,
+            ttl=ttl,
+            expires_at=expires_at,
+            quiet=quiet,
+        )
+        return Adding(self.name, self._source, {**timing, "id": id, "value": self._source.encode(value)})
+
+    async def runs(self, *, id: str | None = None, limit: int | None = None, after: str | None = None) -> Page[PastRun]:
+        """The runs the queue's jobs made, or those of the job under id alone, the last started first.
+
+        When each started and ended, how, and why it failed, one whose process
+        died among them. A queue opened without ``keep_runs`` keeps none.
+        """
+        return await _runs(self._source, id=id, limit=limit, after=after)
+
     async def counts(self) -> JobCounts:
         """How many jobs the queue holds in each state, from one snapshot; it reads no value."""
         body = await self._source.call("jobs.counts", lambda h: Handle.encode(handle=h), "read")
@@ -829,11 +1114,9 @@ class Queue[T]:
             waiting=counts.get("waiting", 0),
             running=counts.get("running", 0),
             failed=counts.get("failed", 0),
+            blocked=counts.get("blocked", 0),
+            unknown=counts.get("unknown", 0),
         )
-
-    async def get(self, id: str) -> Job[T] | None:
-        """Where the job under id is; None for an id with no job."""
-        return await _get(self._source, id)
 
     async def watch(self, id: str) -> AsyncIterator[Job[T]]:
         """The job under id as it is, then again each time it changes; it ends with the job.
@@ -868,21 +1151,21 @@ class Queue[T]:
         self,
         *,
         prefix: str | None = None,
-        state: Literal["scheduled", "waiting", "running", "failed"] | None = None,
+        state: ListedState | None = None,
         after: str | None = None,
         limit: int | None = None,
-    ) -> JobPage[T]:
+    ) -> Page[Job[T]]:
         """A page of the queue's jobs: with no prefix every job, those with ids by id,
         then those without as they run, then those without that failed."""
         fields = {"prefix": prefix, "state": state, "after": after, "limit": limit}
         jobs, next_page = await _page(self._source, fields, False)
-        return JobPage(cast("list[Job[T]]", jobs), next_page)
+        return page_of("JobPage", cast("list[Job[T]]", jobs), next_page)
 
     def all(
         self,
         *,
         prefix: str | None = None,
-        state: Literal["scheduled", "waiting", "running", "failed"] | None = None,
+        state: ListedState | None = None,
         limit: int | None = None,
     ) -> AsyncIterator[Job[T]]:
         """Every job the options name, a page at a time, holding nothing between pages.
@@ -892,29 +1175,131 @@ class Queue[T]:
         """
         return _Walk(self._source, {"prefix": prefix, "state": state, "limit": limit})
 
-    def work(self, handler: Callable[[T, Run], Awaitable[Outcome | None]], *, concurrency: int | None = None) -> Worker:
+    @overload
+    def work(
+        self,
+        handler: Callable[[T, Run], Awaitable[Outcome | None]] | Callable[[T, SyncRun], Outcome | None],
+        *,
+        concurrency: int | None = None,
+        check: Callable[[T, Run], Awaitable[Found]]
+        | Callable[[T, SyncRun], Found]
+        | Callable[[T], Awaitable[Found]]
+        | Callable[[T], Found]
+        | Literal["unknown"]
+        | None = None,
+    ) -> Worker: ...
+    @overload
+    def work(
+        self,
+        handler: Callable[[T], Awaitable[Outcome | None]] | Callable[[T], Outcome | None],
+        *,
+        concurrency: int | None = None,
+        check: Callable[[T, Run], Awaitable[Found]]
+        | Callable[[T, SyncRun], Found]
+        | Callable[[T], Awaitable[Found]]
+        | Callable[[T], Found]
+        | Literal["unknown"]
+        | None = None,
+    ) -> Worker: ...
+    def work(
+        self,
+        handler: Callable[..., Any],
+        *,
+        concurrency: int | None = None,
+        check: Callable[..., Any] | Literal["unknown"] | None = None,
+    ) -> Worker:
         """Runs handler on each job as it falls due, and returns the running worker at once.
+
+        A plain function runs in a thread, so that one that blocks holds up
+        neither the loop nor another handler. Its ``run`` is that of
+        ``tinystore.sync``: ``run.step(...)`` without await. Nothing stops a
+        thread, so a long one looks at ``run.stopped``: past its timeout, or
+        once a cancel took its job, the next call of the store it makes is
+        CallCancelledError, and ten seconds later the worker waits for it no
+        more::
+
+            def refresh(account: int, run: tinystore.sync.Run) -> None:
+                profile = run.step("fetch", lambda: requests.get(url_of(account)).json())
+                Account.objects.filter(id=account).update(profile=profile)
+
+            syncs.work(refresh, concurrency=4)
+
+        A handler that has no use for its run leaves the parameter out, and so
+        may a check: ``def refresh(account: int) -> None``. A second parameter
+        with a default, as in ``lambda account, url=url: ...``, keeps its
+        default, unless its name is ``run``.
 
         As many run at once as the queue's concurrency lets, one when it sets
         none, or concurrency under it. Stop it at shutdown, as store.close()
         does. A worker whose connection is lost reaches the store again, the
         jobs it held running again as a dead worker's would.
-        """
-        n = _handlers(concurrency, self._source.describe)
-        return Worker(lambda working: _keep_working(self._source, handler, n, working), self._source.workers)
 
+        For work a second call would do twice, a payment or a message, give it
+        a ``check``, which gets what the handler gets: it is asked before a job
+        whose last run ended without an answer, by an error or a process that
+        died, runs again, and past its last attempt too. "unknown" in its
+        place, for a remote that cannot be asked, leaves such a job unknown
+        until ``settle``. Give every worker of the queue the same::
+
+            async def check(course: Course, run: tinystore.Run) -> tinystore.Found:
+                found = await remote.find(course.name)
+                return {"done": found.id} if found else "not-done"
+
+            courses.work(create, check=check)
+        """
+        work = self._work_of(handler, concurrency, check)
+        return Worker(lambda working: _keep_working(self._source, work, working), self._source.workers)
+
+    def _work_of(self, handler: Callable[..., Any], concurrency: int | None, check: object) -> _Work:
+        describe = self._source.describe
+        asks: Callable[..., Awaitable[Any]] | Literal["unknown"] | None = None
+        if check == "unknown":
+            asks = "unknown"
+        elif callable(check):
+            asks = _handler_of(check, describe, before_run=1)
+        elif check is not None:
+            raise InvalidError(f'{describe}: a check is a function, or "unknown"')
+        return _Work(_handler_of(handler, describe, before_run=1), _handlers(concurrency, describe), asks)
+
+    @overload
     async def run_due(
-        self, handler: Callable[[T, Run], Awaitable[Outcome | None]], *, concurrency: int | None = None
+        self,
+        handler: Callable[[T, Run], Awaitable[Outcome | None]] | Callable[[T, SyncRun], Outcome | None],
+        *,
+        concurrency: int | None = None,
+        check: Callable[[T, Run], Awaitable[Found]]
+        | Callable[[T, SyncRun], Found]
+        | Callable[[T], Awaitable[Found]]
+        | Callable[[T], Found]
+        | Literal["unknown"]
+        | None = None,
+    ) -> int: ...
+    @overload
+    async def run_due(
+        self,
+        handler: Callable[[T], Awaitable[Outcome | None]] | Callable[[T], Outcome | None],
+        *,
+        concurrency: int | None = None,
+        check: Callable[[T, Run], Awaitable[Found]]
+        | Callable[[T, SyncRun], Found]
+        | Callable[[T], Awaitable[Found]]
+        | Callable[[T], Found]
+        | Literal["unknown"]
+        | None = None,
+    ) -> int: ...
+    async def run_due(
+        self,
+        handler: Callable[..., Any],
+        *,
+        concurrency: int | None = None,
+        check: Callable[..., Any] | Literal["unknown"] | None = None,
     ) -> int:
         """Runs what is due when it starts and what falls due meanwhile, then says how many jobs ran.
 
-        It never waits for a later job. Tests, scripts and commands use it.
+        It never waits for a later job. Tests, scripts and commands use it. A
+        plain handler runs in a thread, as one of ``work`` does.
         """
-        return await _run_due(self._source, handler, _handlers(concurrency, self._source.describe))
-
-    async def _changed(self, method: str, fields: dict[str, Any]) -> bool:
-        body = await self._source.call(method, lambda h: JobsCall.encode(fields, handle=h), "write")
-        return JobsChanged.decode(body).get("changed", False)
+        return await _run_due(self._source, self._work_of(handler, concurrency, check))
 
 
 async def _open_watch(connection: Connection, source: Source[Any], job_id: str) -> Stream:
@@ -922,6 +1307,10 @@ async def _open_watch(connection: Connection, source: Source[Any], job_id: str) 
     stream = await connection.session.open(methods["jobs.watch"], JobsId.encode(handle=handle, id=job_id), True)
     await stream.next()
     return stream
+
+
+def source_of[T](queue: Queue[T]) -> Source[T]:
+    return queue._source  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True, slots=True)
@@ -944,8 +1333,9 @@ def adding_in(adding: Adding, home: Home) -> Callable[[Connection], Awaitable[di
     source, call = adding.source, adding.call
     if source.home is not home:
         kept = "jobs.db" if source.home is None else source.home.label
-        raise InvalidError(
-            f"{home.label}: jobs queue {adding.queue}: kept in {kept}, outside this batch of {home.label}"
+        raise mistake(
+            "tx/other-file",
+            f"{home.label}: jobs queue {adding.queue}: kept in {kept}, outside this batch of {home.label}",
         )
 
     async def sent(connection: Connection) -> dict[str, Any]:
@@ -965,6 +1355,7 @@ class JobOp:
     id: dict[str, str] | None = None
 
 
+@noted
 class StoreTxQueue[T]:
     """A queue's writes inside the store's transaction, from ``tx.with_(queue)`` in ``store.tx``.
 
@@ -974,7 +1365,7 @@ class StoreTxQueue[T]:
 
     def __init__(self, queue: Queue[T], keep: Callable[[JobOp], None]) -> None:
         self.name = queue.name
-        self._source = queue.source
+        self._source = source_of(queue)
         self._keep = keep
 
     async def add(
@@ -1136,44 +1527,60 @@ async def commit_jobs(link: Link, ops: list[JobOp]) -> None:
     await link.run("write", attempt)
 
 
-class Schedule:
-    """A repeat the code owns: one repeating job under its name, and the worker that runs it."""
+class Repeating:
+    """What a schedule and an alert both are: a job that repeats under its name, and the worker that runs it."""
 
-    def __init__(self, source: Source[None], name: str, handler: Callable[[Run], Awaitable[Outcome | None]]) -> None:
+    def __init__(self, source: Source[None], name: str, run: Callable[[Run], Awaitable[Outcome | None]]) -> None:
         self.name = name
         self._source = source
 
-        async def each(_: None, run: Run) -> Outcome | None:
-            return await handler(run)
+        async def each(_: None, its: Run) -> Outcome | None:
+            return await run(its)
 
-        self._handler = each
-        self._worker = Worker(lambda working: _keep_working(source, each, None, working), source.workers)
-
-    async def get(self) -> Job[None] | None:
-        """When it runs next and how its last run went: what a page of cron jobs shows."""
-        return await _get(self._source, self.name)
+        self._work = _Work(each)
+        self._worker = Worker(lambda working: _keep_working(source, self._work, working), source.workers)
 
     async def run_due(self) -> int:
-        """Runs the schedule's job when it is due, as a queue's run_due does."""
-        return await _run_due(self._source, self._handler, None)
+        """Runs the job when it is due, as a queue's run_due does; an alert's job is its check."""
+        return await _run_due(self._source, self._work)
+
+    async def run_now(self) -> None:
+        """Runs the job once as soon as a worker is free, its later times as they were.
+
+        Run at 03:29, a schedule of 03:30 runs again at 03:30. A run under way
+        is followed by one more right after it, never beside it. One whose job
+        a cancel took is ``NotFoundError`` until the program opens it again.
+        """
+        await self._source.call("jobs.runNow", lambda h: Handle.encode(handle=h), "write")
 
     async def stop(self) -> None:
-        """Stops the schedule's worker, as a worker's stop does."""
+        """Stops the worker, as a worker's stop does; where an alert stands is kept."""
         await self._worker.stop()
 
     async def cancel(self) -> bool:
-        """Removes the schedule's job, until the program opens it again."""
+        """Removes the job until the program opens it again, and says whether it was there.
+
+        An alert forgets where it stood, and one that fires says nothing more.
+        """
         return await _cancel(self._source, self.name)
 
-    async def run_now(self) -> None:
-        """Runs the schedule once as soon as a worker is free, its later times as they were.
 
-        Run at 03:29, a schedule of 03:30 runs again at 03:30. A run under way
-        is followed by one more right after it, never beside it. A schedule
-        whose job a cancel took is ``NotFoundError`` until the program opens it
-        again.
+class Schedule(Repeating):
+    """A repeat the code owns: one repeating job under its name, and the worker that runs it."""
+
+    def __init__(self, source: Source[None], name: str, handler: Callable[[Any], Any]) -> None:
+        super().__init__(source, name, _handler_of(handler, source.describe, before_run=0))
+
+    async def get(self) -> Job[None] | None:
+        """When it runs next, how its last run went, and in last_success when one last went well."""
+        return await _get(self._source, self.name)
+
+    async def runs(self, *, limit: int | None = None, after: str | None = None) -> Page[PastRun]:
+        """The schedule's runs, the last started first, one whose process died among them.
+
+        A schedule opened without ``keep_runs`` keeps none.
         """
-        await self._source.call("jobs.runNow", lambda h: Handle.encode(handle=h), "write")
+        return await _runs(self._source, limit=limit, after=after)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1216,15 +1623,14 @@ class AlertStatus:
     """why the last check failed, when it did: the state is of the check before it"""
 
 
-class Alert:
+class Alert(Repeating):
     """A condition the program checks on a repeat, and the worker that checks it."""
 
-    def __init__(self, source: Source[None], name: str, check: Callable[[Run], Awaitable[bool]]) -> None:
-        self.name = name
-        self._source = source
+    def __init__(self, source: Source[None], name: str, check: Callable[[Any], Any]) -> None:
+        called = _handler_of(check, source.describe, before_run=0)
 
         async def checked(run: Run) -> Outcome:
-            found = cast("object", await check(run))
+            found = cast("object", await called(run))
             if isinstance(found, Outcome):
                 return found
             if not isinstance(found, bool):
@@ -1232,8 +1638,7 @@ class Alert:
                 raise InvalidError(f"the check answered {kind}, not a bool: it says whether the condition holds")
             return run._make("done", {"holds": found})  # pyright: ignore[reportPrivateUsage]
 
-        # the checks are a schedule's runs: only what they answer, and what get reads, is an alert's own
-        self._checks = Schedule(source, name, checked)
+        super().__init__(source, name, checked)
 
     async def get(self) -> AlertStatus | None:
         """Where the alert stands; None once a cancel took it."""
@@ -1249,21 +1654,41 @@ class Alert:
             error=found.get("error"),
         )
 
-    async def run_due(self) -> int:
-        """Checks the condition when a check is due, as a queue's run_due runs what is due."""
-        return await self._checks.run_due()
 
-    async def run_now(self) -> None:
-        """Checks once as soon as a worker is free, its later times as they were, as a schedule's run_now does."""
-        await self._checks.run_now()
+def _handler_of(handler: Callable[..., Any], describe: str, *, before_run: int) -> Callable[..., Awaitable[Any]]:
+    """A handler as the worker awaits it, with its run always: a plain one's each run in a thread.
 
-    async def stop(self) -> None:
-        """Stops the alert's worker, as a worker's stop does; where the alert stands is kept."""
-        await self._checks.stop()
+    ``before_run`` is how many arguments come before the run: the job's value, or none.
+    """
+    called = awaited(handler, f"{describe}: a handler", _GRACE)
+    if _takes_run(handler, before_run):
+        return called
 
-    async def cancel(self) -> bool:
-        """Forgets the alert and where it stood, until the program opens it again: one that fires says nothing more."""
-        return await self._checks.cancel()
+    async def without_run(*args: Any) -> Any:
+        return await called(*args[:before_run])
+
+    return without_run
+
+
+def _takes_run(handler: Callable[..., Any], before_run: int) -> bool:
+    """Whether a handler has a parameter for its run, after the ``before_run`` others.
+
+    One with a default is the handler's own, a loop's value kept by a lambda
+    say, unless it is named run.
+    """
+    try:
+        # a decorator's wrapper says what it takes itself, unless it takes anything: then what it wraps says it
+        parameters = inspect.signature(handler, follow_wrapped=False).parameters.values()
+        if any(each.kind is each.VAR_POSITIONAL for each in parameters):
+            parameters = inspect.signature(handler).parameters.values()
+    except (TypeError, ValueError):
+        # some functions written in C say nothing of their parameters
+        return True
+    if any(each.kind is each.VAR_POSITIONAL for each in parameters):
+        return True
+    places = [each for each in parameters if each.kind in (each.POSITIONAL_ONLY, each.POSITIONAL_OR_KEYWORD)]
+    after = places[before_run:]
+    return bool(after) and (after[0].default is after[0].empty or after[0].name == "run")
 
 
 def _whole(n: int | None, describe: str, what: str) -> int | None:
@@ -1300,6 +1725,13 @@ class QueueOptions:
     """jobs of each group started in any span, beside rate: "2/s", each account's own limit"""
     quiet: Quiet | None = None
     """hours in which the queue's jobs do not run, which a job's own win over"""
+    failed_to: Queue[Any] | None = None
+    """the queue a job that failed for good is added to, in the commit that fails it"""
+    keep_done: Duration | None = None
+    """how long a done job with an id is kept to be read, its id free; without it or dedupe, an hour for a
+    job with a result, and not at all for one without; "0s" keeps neither"""
+    keep_runs: Duration | None = None
+    """how long each run is kept, for ``runs``"""
 
 
 def queue_fields(name: str, describe: str, options: QueueOptions) -> dict[str, Any]:
@@ -1329,7 +1761,22 @@ def queue_fields(name: str, describe: str, options: QueueOptions) -> dict[str, A
         "keep": None if options.keep is None else ms(options.keep, f"{describe}: keep"),
         "max_waiting": _whole(options.max_waiting, describe, "a max_waiting"),
         "quiet": quiet_fields(options.quiet),
+        "keep_done": None if options.keep_done is None else ms(options.keep_done, f"{describe}: keep_done"),
+        "keep_runs": None if options.keep_runs is None else ms(options.keep_runs, f"{describe}: keep_runs"),
     }
+
+
+def _failures_in(told: Queue[Any], link: Link, home: Home | None, name: str, describe: str) -> Source[Any]:
+    """The queue told as the failures of the queue name go to it: another queue, kept in the same file."""
+    if not isinstance(told, Queue):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise InvalidError(f"{describe}: failed_to is the queue its failed jobs go to")
+    source = source_of(told)
+    if source.link is not link or source.home is not home:
+        kept = source.describe
+        raise InvalidError(f"{describe}: its failed jobs go to a queue of its own file, and not to {kept}")
+    if told.name == name:
+        raise InvalidError(f"{describe}: its failed jobs go to another queue, and not to itself")
+    return source
 
 
 def open_queue(
@@ -1344,13 +1791,19 @@ def open_queue(
     fields = queue_fields(name, describe, options)
     opener: Opener = JobsQueueOpen.encode(fields)
     via = via_link(link)
+    failed_to = options.failed_to
+    told = None if failed_to is None else _failures_in(failed_to, link, home, name, describe)
+
+    async def make(connection: Connection) -> bytes:
+        database = None if home is None else await home.handle(connection)
+        failures = None if told is None else await handle_on(connection, told.open_method, told.opener)
+        return JobsQueueOpen.encode(fields, database=database, failed_to=failures)
+
     if home is not None:
-
-        async def make(connection: Connection) -> bytes:
-            return JobsQueueOpen.encode(fields, database=await home.handle(connection))
-
         opener = home.keep(methods["jobs.queue.open"], opener, make)
         via = home.via(f"jobs queue {name}")
+    elif told is not None:
+        opener = make
     timeout = 60.0 if options.timeout is None else ms(options.timeout) / 1000
     source: Source[Any] = Source(link, describe, methods["jobs.queue.open"], opener, via, of, timeout, workers, home)
     return Queue(source, name)
@@ -1360,7 +1813,7 @@ def open_schedule(
     link: Link,
     workers: set[Worker],
     name: str,
-    handler: Callable[[Run], Awaitable[Outcome | None]],
+    handler: Callable[[Any], Any],
     *,
     every: Duration | None,
     cron: str | None,
@@ -1368,12 +1821,15 @@ def open_schedule(
     attempts: int | None,
     backoff: Backoff | None,
     timeout: Duration | None,
+    keep_runs: Duration | None,
 ) -> Schedule:
     """A schedule, its open checked before anything leaves, and its worker started."""
     check_name(name, "schedule")
     describe = f"jobs schedule {name}"
     options = ScheduleOptions(every, cron, time_zone, attempts, backoff, timeout)
-    opener = JobsScheduleOpen.encode({"name": name, **_repeat_fields(describe, "a schedule runs", options)})
+    fields = _repeat_fields(describe, "a schedule runs", options)
+    kept = None if keep_runs is None else ms(keep_runs, f"{describe}: keep_runs")
+    opener = JobsScheduleOpen.encode({"name": name, **fields, "keep_runs": kept})
     source = _repeating(link, workers, describe, methods["jobs.schedule.open"], opener, timeout)
     return Schedule(source, name, handler)
 
@@ -1382,7 +1838,7 @@ def open_alert(
     link: Link,
     workers: set[Worker],
     name: str,
-    check: Callable[[Run], Awaitable[bool]],
+    check: Callable[[Any], Any],
     options: ScheduleOptions,
     *,
     for_: Duration | None,
@@ -1397,7 +1853,7 @@ def open_alert(
     describe = f"jobs alert {name}"
     if not isinstance(notify, Queue):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise InvalidError(f"{describe}: an alert needs notify, the queue it tells")
-    told = notify.source
+    told = source_of(notify)
     if told.link is not link:
         raise InvalidError(f"{describe}: it tells a queue of its own store, not another's")
     fields = {
@@ -1450,6 +1906,15 @@ def _repeating(
     return Source(link, describe, open_method, opener, via_link(link), None, seconds, workers)
 
 
+@dataclass(frozen=True, slots=True)
+class _Work:
+    """What a worker runs: its handler, how many at once, and its check, both as the loop awaits them."""
+
+    handler: Callable[..., Awaitable[Any]]
+    concurrency: int | None = None
+    check: Callable[..., Awaitable[Any]] | Literal["unknown"] | None = None
+
+
 @dataclass
 class _Working:
     """A worker's state, which its loop and its stop share."""
@@ -1495,19 +1960,14 @@ class Worker:
         await self.stop()
 
 
-async def _keep_working[T](
-    source: Source[T],
-    handler: Callable[[T, Run], Awaitable[Outcome | None]],
-    concurrency: int | None,
-    working: _Working,
-) -> None:
+async def _keep_working(source: Source[Any], work: _Work, working: _Working) -> None:
     """Runs a worker until it stops: a stream on the link's connection, and another once one is lost."""
     failures = FailureLog(f"{source.describe} worker")
     pause = _FIRST_PAUSE
     while not working.stopping:
         try:
             await source.link.run(
-                "read", lambda connection: _serve(connection, source, handler, concurrency, working, until_idle=False)
+                "read", lambda connection: _serve(connection, source, work, working, until_idle=False)
             )
             failures.succeeded()
             pause = _FIRST_PAUSE
@@ -1520,24 +1980,14 @@ async def _keep_working[T](
             await asyncio.wait_for(working.wake.wait(), pause)
 
 
-async def _run_due[T](
-    source: Source[T], handler: Callable[[T, Run], Awaitable[Outcome | None]], concurrency: int | None
-) -> int:
+async def _run_due(source: Source[Any], work: _Work) -> int:
     """Runs a stream that ends once nothing is due, and says how many jobs its handlers finished."""
     working = _Working()
-    return await source.link.run(
-        "read", lambda connection: _serve(connection, source, handler, concurrency, working, until_idle=True)
-    )
+    return await source.link.run("read", lambda connection: _serve(connection, source, work, working, until_idle=True))
 
 
-async def _serve[T](
-    connection: Connection,
-    source: Source[T],
-    handler: Callable[[T, Run], Awaitable[Outcome | None]],
-    concurrency: int | None,
-    working: _Working,
-    *,
-    until_idle: bool,
+async def _serve(
+    connection: Connection, source: Source[Any], work: _Work, working: _Working, *, until_idle: bool
 ) -> int:
     """Opens a worker's stream on a connection and runs it to its end, which the store sends.
 
@@ -1546,13 +1996,14 @@ async def _serve[T](
     finished.
     """
     handle = await handle_on(connection, source.open_method, source.opener)
-    asked = JobsWork.encode(handle=handle, concurrency=concurrency, until_idle=until_idle or None)
+    check = "ask" if callable(work.check) else work.check
+    asked = JobsWork.encode(handle=handle, concurrency=work.concurrency, until_idle=until_idle or None, check=check)
     stream = await connection.session.open(methods["jobs.work"], asked, False)
     working.stream = stream
     if working.stopping:
         with contextlib.suppress(Exception):
             await stream.send(JobsAnswer.encode(how="stop"), False)
-    serving = _WorkStream(source, handler, connection, stream)
+    serving = _WorkStream(source, work, connection, stream)
     try:
         return await serving.serve()
     finally:
@@ -1566,12 +2017,12 @@ class _WorkStream[T]:
     def __init__(
         self,
         source: Source[T],
-        handler: Callable[[T, Run], Awaitable[Outcome | None]],
+        work: _Work,
         connection: Connection,
         stream: Stream,
     ) -> None:
         self._source = source
-        self._handler = handler
+        self._work = work
         self._connection = connection
         self._stream = stream
         self._runs: dict[int, tuple[asyncio.Task[None], list[bool]]] = {}
@@ -1612,30 +2063,61 @@ class _WorkStream[T]:
         task.add_done_callback(lambda _: self._runs.pop(run, None))
 
     async def _run(self, held: dict[str, Any], cancelled: list[bool]) -> None:
-        """Runs one job's handler and sends the answer it ended with; a job a cancel took gets none."""
+        """Asks one job's check, when its last run ended without an answer, runs its handler and sends the answer.
+
+        A job a cancel took gets none.
+        """
         number = held.get("run", 0)
 
         async def report(progress: str) -> None:
             await self._stream.send(JobsAnswer.encode(run=number, how="progress", progress=progress), False)
 
         reporter = _Reporter(report)
+        steps = _Steps(self._connection, number)
         try:
-            value = self._source.decode(held.get("value", "null"))
+            # read for each: a handler never gets a value its check changed
+            answer = await self._asked(self._source.decode(held.get("value", "null")), held, steps, reporter)
+            if answer is None and not cancelled[0]:
+                state = _RunState()
+                run = Run(held, steps, reporter, state)
+                value = self._source.decode(held.get("value", "null"))
+                answer = await self._handled(value, run, state, cancelled)
         except CorruptError as err:
-            answer: dict[str, Any] = {"how": "fail", "error": f"its value no longer reads: {err}"}
-        else:
-            state = _RunState()
-            run = Run(held, _Steps(self._connection, number), reporter, state)
-            answer = await self._handled(value, run, state, cancelled)
+            answer = {"how": "fail", "error": f"its value no longer reads: {err}"}
         await reporter.stop()
-        if cancelled[0]:
+        if cancelled[0] or answer is None:
             return
+        if self._work.check is None:
+            # only a worker with a check says so, and an older store knows no such field
+            answer = {key: said for key, said in answer.items() if key != "unanswered"}
         self._finished += 1
         with contextlib.suppress(Exception):
             await self._stream.send(JobsAnswer.encode({**answer, "run": number}), False)
 
+    async def _asked(self, value: T, held: dict[str, Any], steps: _Steps, reporter: _Reporter) -> dict[str, Any] | None:
+        """What the check says of a job whose last run ended without an answer, as the job's answer.
+
+        None for any other job, and for one that was not done and runs now,
+        which the store hears before its handler begins.
+        """
+        check = self._work.check
+        if not held.get("ask") or not callable(check):
+            return None
+        state = _RunState()
+        try:
+            found = await asyncio.wait_for(check(value, Run(held, steps, reporter, state)), self._source.timeout)
+            answer = _found(found, held.get("spent", False))
+        except TimeoutError:
+            answer = {"how": "unknown", "error": f"the check passed its timeout of {self._source.timeout:g} s"}
+        except (Exception, WaitingError) as err:
+            answer = {"how": "unknown", "error": f"the check failed: {message_of(err)}"}
+        if answer is None:
+            with contextlib.suppress(Exception):
+                await self._stream.send(JobsAnswer.encode(run=held.get("run", 0), how="not-done"), False)
+        return answer
+
     async def _handled(self, value: T, run: Run, state: _RunState, cancelled: list[bool]) -> dict[str, Any]:
-        handling = asyncio.ensure_future(self._handler(value, run))
+        handling = asyncio.ensure_future(self._work.handler(value, run))
         try:
             returned = await asyncio.wait_for(asyncio.shield(handling), self._source.timeout)
         except TimeoutError:
@@ -1646,17 +2128,17 @@ class _WorkStream[T]:
             try:
                 returned = await handling
             except asyncio.CancelledError:
-                return {"how": "retry", "error": f"the run passed its timeout of {self._source.timeout:g} s"}
-            except Exception as err:
-                return {"how": "retry", "error": message_of(err)}
+                return _lost(f"the run passed its timeout of {self._source.timeout:g} s")
+            except (Exception, WaitingError) as err:
+                return _raised(err, state)
         except asyncio.CancelledError:
             state.stopped = True
             handling.cancel()
             with contextlib.suppress(BaseException):
                 await handling
             if cancelled[0]:
-                return {"how": "retry", "error": "a cancel took the job while it ran"}
+                return _lost("a cancel took the job while it ran")
             raise
-        except Exception as err:
-            return {"how": "retry", "error": message_of(err)}
+        except (Exception, WaitingError) as err:
+            return _raised(err, state)
         return _answer_of(returned, state)

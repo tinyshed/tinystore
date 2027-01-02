@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"time"
 
 	"tinyshed.org/tinystore"
@@ -48,6 +49,9 @@ type queueOptions struct {
 	keep        *time.Duration
 	maxWaiting  *uint64
 	quiet       *wire.JobsQuiet
+	failedTo    *failedTo
+	keepDone    *time.Duration
+	keepRuns    *time.Duration
 	every       *time.Duration
 	cron        *cron
 	lasting     *time.Duration
@@ -76,7 +80,26 @@ type listOptions struct {
 	limit                *uint64
 }
 
-type workOptions struct{ handlers *uint64 }
+type workOptions struct {
+	handlers *uint64
+	// check is what a worker does with a job whose last run ended without an
+	// answer, as the store takes it: "ask", "unknown", or nil to run it again
+	check *string
+	ask   func(ctx context.Context, held wire.JobsHeld, run *Run) (Found, error)
+}
+
+// RunsOption is how a page of runs reads.
+type RunsOption interface{ runs(*runsOptions) }
+
+type runsOptions struct {
+	id, after *string
+	limit     *uint64
+}
+
+// WaitOption is how a run waits for an answer.
+type WaitOption interface{ wait(*waitOptions) }
+
+type waitOptions struct{ timeout *time.Duration }
 
 type attempts int
 
@@ -110,12 +133,14 @@ func (b Backoff) alert(o *queueOptions)    { b.queue(o) }
 type timeout time.Duration
 
 // Timeout is how long one run may take: a minute unless given. Past it the
-// run's ctx ends, and what the handler then returns settles the job.
+// run's ctx ends, and what the handler then returns settles the job. Given to
+// WaitFor, it is how long the job waits for its answer.
 func Timeout(d time.Duration) timeout { return timeout(d) }
 
 func (t timeout) queue(o *queueOptions)    { d := time.Duration(t); o.timeout = &d }
 func (t timeout) schedule(o *queueOptions) { t.queue(o) }
 func (t timeout) alert(o *queueOptions)    { t.queue(o) }
+func (t timeout) wait(o *waitOptions)      { d := time.Duration(t); o.timeout = &d }
 
 // Concurrency is how many jobs of a queue run at once: Total across every
 // worker of the store, Group in each group, so that one customer's backlog
@@ -253,6 +278,87 @@ func NoQuiet() noQuiet { return noQuiet{} }
 func (noQuiet) add(o *jobOptions)   { o.quiet, o.noQuiet = nil, true }
 func (n noQuiet) set(o *jobOptions) { n.add(o) }
 
+type failedTo struct {
+	name   string
+	source *source
+}
+
+// FailedTo is the queue a job that failed for good is added to, in the very
+// commit that fails it and whichever way it failed: an error past its
+// attempts, run.Fail, a run whose process died, a check that found it not
+// done. It is another queue kept in the same file, the store's or the
+// database's:
+//
+//	failed, err := jobs.OpenQueue[jobs.Failure[Import]](store, "imports-failed")
+//	imports, err := jobs.OpenQueue[Import](store, "imports", jobs.Attempts(5), jobs.FailedTo(failed))
+func FailedTo[T any](queue *Queue[Failure[T]]) failedTo {
+	if queue == nil {
+		return failedTo{}
+	}
+	return failedTo{queue.name, &queue.source}
+}
+
+func (f failedTo) queue(o *queueOptions) { o.failedTo = &f }
+
+type keepDone time.Duration
+
+// KeepDone is how long a done job with an ID is kept to be read, with its
+// result, by Get and by a list of the Done ones. It holds no ID, as Dedupe
+// does: adding the ID again adds a job in its place. Without either a done job
+// with a result is kept for an hour, and one without is gone at once. Zero
+// keeps neither.
+func KeepDone(d time.Duration) keepDone { return keepDone(d) }
+
+func (k keepDone) queue(o *queueOptions) { v := time.Duration(k); o.keepDone = &v }
+
+type keepRuns time.Duration
+
+// KeepRuns keeps each run of a queue or a schedule this long, which its Runs
+// reads: when it started and ended, and how, one whose process died too.
+func KeepRuns(d time.Duration) keepRuns { return keepRuns(d) }
+
+func (k keepRuns) queue(o *queueOptions)    { v := time.Duration(k); o.keepRuns = &v }
+func (k keepRuns) schedule(o *queueOptions) { k.queue(o) }
+
+type checking workOptions
+
+// Check is asked before a job whose last run ended without an answer runs
+// again, an error, a panic or a process that died: whether its work was done
+// all the same. FoundDone ends the job with its result, FoundNotDone runs the
+// handler, or fails the job with no attempt left, and FoundUnknown, or an
+// error, leaves it StateUnknown, asked about again later and later until the
+// check knows or Settle says. What the handler itself returned of its run,
+// run.Fail, a retry or a snooze, is a clear no and asks nothing. Give every
+// worker of the queue the same check: one without runs the job again.
+//
+//	err = courses.Work(ctx, create, jobs.Check(func(ctx context.Context, c Course, run *jobs.Run) (jobs.Found, error) {
+//		id, found, err := remote.Find(ctx, c.Name)
+//		if err != nil || !found {
+//			return jobs.FoundNotDone, err
+//		}
+//		return jobs.FoundDone(id), nil
+//	}))
+func Check[T any](check func(ctx context.Context, value T, run *Run) (Found, error)) checking {
+	ask := "ask"
+	return checking{check: &ask, ask: func(ctx context.Context, held wire.JobsHeld, run *Run) (Found, error) {
+		value, err := valueOf[T](held)
+		if err != nil {
+			return Found{}, run.Fail(err)
+		}
+		return check(ctx, value, run)
+	}}
+}
+
+// CheckUnknown leaves a job whose last run ended without an answer
+// StateUnknown, and never runs it a second time by itself: for a remote that
+// cannot be asked, a messenger. Settle ends it.
+func CheckUnknown() checking {
+	unknown := "unknown"
+	return checking{check: &unknown}
+}
+
+func (c checking) work(o *workOptions) { o.check, o.ask = c.check, c.ask }
+
 type maxWaiting int
 
 // MaxWaiting is how many jobs a queue holds waiting before an add is a Limit error.
@@ -265,7 +371,8 @@ type id string
 // ID is a job's id, which finds it again and which an add of a taken one adds nothing under.
 func ID(s string) id { return id(s) }
 
-func (i id) add(o *jobOptions) { s := string(i); o.id = &s }
+func (i id) add(o *jobOptions)   { s := string(i); o.id = &s }
+func (i id) runs(o *runsOptions) { s := string(i); o.id = &s }
 
 type at time.Time
 
@@ -351,6 +458,9 @@ const (
 	Scheduled state = "scheduled"
 	Waiting   state = "waiting"
 	Running   state = "running"
+	Blocked   state = "blocked"
+	Unknown   state = "unknown"
+	Done      state = "done"
 	Failed    state = "failed"
 )
 
@@ -358,10 +468,11 @@ func (s state) list(o *listOptions) { v := string(s); o.state = &v }
 
 type limit int
 
-// Limit is how many jobs a page holds: 100, and 1000 at most.
+// Limit is how many jobs or runs a page holds: 100, and 1000 at most.
 func Limit(n int) limit { return limit(n) }
 
 func (l limit) list(o *listOptions) { n := uint64(max(int(l), 0)); o.limit = &n }
+func (l limit) runs(o *runsOptions) { n := uint64(max(int(l), 0)); o.limit = &n }
 
 type after string
 
@@ -369,6 +480,13 @@ type after string
 func After(next string) after { return after(next) }
 
 func (a after) list(o *listOptions) {
+	if a != "" {
+		s := string(a)
+		o.after = &s
+	}
+}
+
+func (a after) runs(o *runsOptions) {
 	if a != "" {
 		s := string(a)
 		o.after = &s

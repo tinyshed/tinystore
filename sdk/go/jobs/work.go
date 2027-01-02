@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tinyshed.org/tinystore/internal/core"
@@ -32,14 +33,18 @@ type Run struct {
 	At time.Time
 	// Attempt is this run's number among the job's attempts, the first being 1.
 	Attempt int
-	Group   string
-	steps   *core.Connection
-	number  uint64
-	report  *reporter
+	// LastAttempt says a run that fails now fails its job for good.
+	LastAttempt bool
+	Group       string
+	steps       *core.Connection
+	number      uint64
+	report      *reporter
+	// waits is what ended the run to wait for an answer
+	waits atomic.Pointer[outcome]
 }
 
-// outcome is how a run ends otherwise than done, made by its Retry, Snooze
-// or Fail: its handler returns it.
+// outcome is how a run ends, made by its Done, Retry, Snooze or Fail, or by
+// WaitFor: its handler returns it.
 type outcome struct {
 	run    *Run
 	answer wire.JobsAnswer
@@ -50,6 +55,23 @@ func (o *outcome) Error() string {
 		return "run." + o.answer.How + ": " + *o.answer.Error
 	}
 	return "run." + o.answer.How
+}
+
+// Is says that what WaitFor ended a run with is ErrWaiting.
+func (o *outcome) Is(target error) bool { return target == ErrWaiting && o.answer.How == "wait" }
+
+// Done ends the job with what came of it, anything JSON writes within 1 MiB,
+// which Get, a watch and a list of Done jobs show as its Result: return it. A
+// job with an ID is kept with its Result for an hour, or as long as the
+// queue's KeepDone or Dedupe says. One without an ID is gone at once.
+//
+//	return run.Done(Synced{Rows: 812})
+func (r *Run) Done(result any) error {
+	encoded, err := bounded(result, "a job's result")
+	if err != nil {
+		return err
+	}
+	return &outcome{r, wire.JobsAnswer{How: "done", Result: &encoded}}
 }
 
 // Retry runs the job again after its backoff, the run counted as an attempt: return it.
@@ -212,59 +234,61 @@ func (r *reporter) stop() {
 // under it. A worker whose connection is lost reaches the store again, the
 // jobs it held running again as a dead worker's would.
 func (q *Queue[T]) Work(ctx context.Context, handler func(ctx context.Context, value T, run *Run) error, opts ...WorkOption) error {
-	handlers, err := handlersOf(opts, q.describe)
+	how, err := workingOf(opts, q.describe)
 	if err != nil {
 		return err
 	}
-	return keepWorking(ctx, &q.source, handlers, func(ctx context.Context, held wire.JobsHeld, run *Run) error {
-		var value T
-		if held.Value != nil && *held.Value != "" {
-			if err := json.Unmarshal([]byte(*held.Value), &value); err != nil {
-				return run.Fail(fmt.Sprintf("its value no longer reads: %v", err))
-			}
+	return keepWorking(ctx, &q.source, how, handling(handler))
+}
+
+// handling is a queue's handler on the jobs the store hands over, its value read first.
+func handling[T any](handler func(ctx context.Context, value T, run *Run) error) handle {
+	return func(ctx context.Context, held wire.JobsHeld, run *Run) error {
+		value, err := valueOf[T](held)
+		if err != nil {
+			return run.Fail(err)
 		}
 		return handler(ctx, value, run)
-	})
+	}
+}
+
+func valueOf[T any](held wire.JobsHeld) (T, error) {
+	var value T
+	if held.Value != nil && *held.Value != "" {
+		if err := json.Unmarshal([]byte(*held.Value), &value); err != nil {
+			return value, fmt.Errorf("its value no longer reads: %w", err)
+		}
+	}
+	return value, nil
 }
 
 // RunDue runs what is due when it starts and what falls due meanwhile, then
 // returns; it never waits for a later job. Tests, scripts and commands use it.
 func (q *Queue[T]) RunDue(ctx context.Context, handler func(ctx context.Context, value T, run *Run) error, opts ...WorkOption) error {
-	handlers, err := handlersOf(opts, q.describe)
+	how, err := workingOf(opts, q.describe)
 	if err != nil {
 		return err
 	}
-	_, err = runDue(ctx, &q.source, handlers, func(ctx context.Context, held wire.JobsHeld, run *Run) error {
-		var value T
-		if held.Value != nil && *held.Value != "" {
-			if err := json.Unmarshal([]byte(*held.Value), &value); err != nil {
-				return run.Fail(fmt.Sprintf("its value no longer reads: %v", err))
-			}
-		}
-		return handler(ctx, value, run)
-	})
+	_, err = runDue(ctx, &q.source, how, handling(handler))
 	return err
 }
 
-func handlersOf(opts []WorkOption, describe string) (*uint64, error) {
+func workingOf(opts []WorkOption, describe string) (workOptions, error) {
 	var o workOptions
 	for _, opt := range opts {
 		opt.work(&o)
 	}
 	if o.handlers != nil && (*o.handlers < 1 || *o.handlers > mostHandlers) {
-		return nil, core.Errorf(core.Invalid, "%s: a worker of %d handlers, not 1 to %d", describe, *o.handlers, mostHandlers)
+		return o, core.Errorf(core.Invalid, "%s: a worker of %d handlers, not 1 to %d", describe, *o.handlers, mostHandlers)
 	}
-	return o.handlers, nil
+	return o, nil
 }
 
 type handle func(ctx context.Context, held wire.JobsHeld, run *Run) error
 
 // keepWorking runs a worker until ctx ends or the store closes: a stream on
 // the link's connection, and another once one is lost.
-func keepWorking(ctx context.Context, s *source, handlers *uint64, run handle) error {
-	if s.err != nil {
-		return s.err
-	}
+func keepWorking(ctx context.Context, s *source, how workOptions, run handle) error {
 	stopping := make(chan struct{})
 	var stopOnce sync.Once
 	stop := func() { stopOnce.Do(func() { close(stopping) }) }
@@ -292,7 +316,7 @@ func keepWorking(ctx context.Context, s *source, handlers *uint64, run handle) e
 		default:
 		}
 		err := s.store.Link.Run(context.WithoutCancel(ctx), core.Reading, func(c *core.Connection) error {
-			_, err := serve(ctx, c, s, handlers, false, stopping, run)
+			_, err := serve(ctx, c, s, how, false, stopping, run)
 			return err
 		})
 		select {
@@ -320,13 +344,10 @@ func keepWorking(ctx context.Context, s *source, handlers *uint64, run handle) e
 
 // runDue runs a stream that ends once nothing is due, and says how many jobs
 // its handlers finished.
-func runDue(ctx context.Context, s *source, handlers *uint64, run handle) (int, error) {
-	if s.err != nil {
-		return 0, s.err
-	}
+func runDue(ctx context.Context, s *source, how workOptions, run handle) (int, error) {
 	finished := 0
 	err := s.store.Link.Run(ctx, core.Reading, func(c *core.Connection) (err error) {
-		finished, err = serve(ctx, c, s, handlers, true, nil, run)
+		finished, err = serve(ctx, c, s, how, true, nil, run)
 		return err
 	})
 	return finished, err
@@ -336,19 +357,19 @@ func runDue(ctx context.Context, s *source, handlers *uint64, run handle) (int, 
 // which the store sends after a stop or a GOAWAY once the jobs in hand are
 // answered, or once nothing is due when it ends when idle. It says how many
 // jobs its handlers finished.
-func serve(ctx context.Context, c *core.Connection, s *source, handlers *uint64, untilIdle bool, stopping <-chan struct{}, run handle) (int, error) {
+func serve(ctx context.Context, c *core.Connection, s *source, how workOptions, untilIdle bool, stopping <-chan struct{}, run handle) (int, error) {
 	// the stream outlives ctx: a stop ends it once the handlers under way answered
 	streaming := context.WithoutCancel(ctx)
 	id, err := core.HandleOn(streaming, c, s.opener)
 	if err != nil {
 		return 0, err
 	}
-	asked := wire.Encode(&wire.JobsWork{Handle: id, Concurrency: handlers, UntilIdle: untilIdle})
+	asked := wire.Encode(&wire.JobsWork{Handle: id, Concurrency: how.handlers, UntilIdle: untilIdle, Check: how.check})
 	stream, err := c.Session.Open(streaming, wire.MethodJobsWork, asked, false)
 	if err != nil {
 		return 0, err
 	}
-	w := &workStream{source: s, conn: c, stream: stream, run: run, runs: map[uint64]*running{}}
+	w := &workStream{source: s, conn: c, stream: stream, run: run, how: how, runs: map[uint64]*running{}}
 	served := make(chan struct{})
 	defer close(served)
 	if stopping != nil {
@@ -370,6 +391,7 @@ type workStream struct {
 	conn     *core.Connection
 	stream   *core.Stream
 	run      handle
+	how      workOptions
 	mu       sync.Mutex
 	runs     map[uint64]*running
 	finished int
@@ -454,19 +476,22 @@ func (w *workStream) take(ctx context.Context, held wire.JobsHeld) {
 	}()
 }
 
-// handle runs one job's handler and sends the answer it ended with; a job a
-// cancel took gets none.
+// handle asks one job's check, when its last run ended without an answer,
+// runs its handler and sends the answer it ended with; a job a cancel took
+// gets none.
 func (w *workStream) handle(ctx context.Context, held wire.JobsHeld, r *running) {
 	number := held.Run
 	report := newReporter(func(progress string) {
 		_ = w.stream.Send(context.Background(), wire.Encode(&wire.JobsAnswer{Run: number, How: "progress", Progress: &progress}), false)
 	})
-	run := &Run{ID: text(held.Id), At: core.Moment(held.At), Attempt: int(held.Attempt), Group: text(held.Group),
-		steps: w.conn, number: number, report: report}
-	timed, stop := context.WithTimeout(ctx, w.source.timeout)
-	err := w.handled(timed, held, run)
-	timedOut := errors.Is(timed.Err(), context.DeadlineExceeded)
-	stop()
+	begin := func() *Run {
+		return &Run{ID: text(held.Id), At: core.Moment(held.At), Attempt: int(held.Attempt), LastAttempt: held.LastAttempt,
+			Group: text(held.Group), steps: w.conn, number: number, report: report}
+	}
+	answer, asked := w.asked(ctx, held, begin)
+	if !asked {
+		answer = w.ran(ctx, held, begin())
+	}
 	report.stop()
 	w.mu.Lock()
 	cancelled := r.cancelled
@@ -477,9 +502,54 @@ func (w *workStream) handle(ctx context.Context, held wire.JobsHeld, r *running)
 	if cancelled {
 		return
 	}
-	answer := answerOf(err, run, timedOut, w.source.timeout)
+	if w.how.check == nil {
+		// only a worker with a check says so, and an older store knows no such field
+		answer.Unanswered = false
+	}
 	answer.Run = number
 	_ = w.stream.Send(context.Background(), wire.Encode(&answer), false)
+}
+
+// ran is how a job's handler ended its run, within the queue's timeout.
+func (w *workStream) ran(ctx context.Context, held wire.JobsHeld, run *Run) wire.JobsAnswer {
+	timed, stop := context.WithTimeout(ctx, w.source.timeout)
+	defer stop()
+	err := w.handled(timed, held, run)
+	return answerOf(err, run, errors.Is(timed.Err(), context.DeadlineExceeded), w.source.timeout)
+}
+
+// asked is what the check says of a job whose last run ended without an
+// answer, as the job's answer; false for any other job, and for one that was
+// not done and runs now, which the store hears before its handler begins.
+func (w *workStream) asked(ctx context.Context, held wire.JobsHeld, begin func() *Run) (wire.JobsAnswer, bool) {
+	if !held.Ask || w.how.ask == nil {
+		return wire.JobsAnswer{}, false
+	}
+	timed, stop := context.WithTimeout(ctx, w.source.timeout)
+	defer stop()
+	found, err := w.checked(timed, held, begin())
+	var unread *outcome
+	if errors.As(err, &unread) && unread.answer.How == "fail" {
+		return unread.answer, true
+	}
+	if err != nil {
+		reason := fmt.Sprintf("the check failed: %v", err)
+		return wire.JobsAnswer{How: "unknown", Error: &reason}, true
+	}
+	if found.how != "not-done" || held.Spent {
+		return found.answer(), true
+	}
+	_ = w.stream.Send(context.Background(), wire.Encode(&wire.JobsAnswer{Run: held.Run, How: "not-done"}), false)
+	return wire.JobsAnswer{}, false
+}
+
+func (w *workStream) checked(ctx context.Context, held wire.JobsHeld, run *Run) (found Found, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("it panicked: %v", r)
+		}
+	}()
+	return w.how.ask(ctx, held, run)
 }
 
 func (w *workStream) handled(ctx context.Context, held wire.JobsHeld, run *Run) (err error) {
@@ -492,8 +562,13 @@ func (w *workStream) handled(ctx context.Context, held wire.JobsHeld, run *Run) 
 }
 
 // answerOf is how a handler's error ends its run: done for none, an
-// answer the run made, or a retry naming the error.
+// answer the run made, or a retry naming the error. A run that went on past
+// the end of its wait has failed its attempt, whatever it answered.
 func answerOf(err error, run *Run, timedOut bool, timeout time.Duration) wire.JobsAnswer {
+	if waits := run.waits.Load(); waits != nil && !errors.Is(err, ErrWaiting) {
+		reason := fmt.Sprintf("the handler caught what its wait for the answer %q ended it with, and went on: return ErrWaiting", *waits.answer.Name)
+		return wire.JobsAnswer{How: "retry", Error: &reason, Unanswered: true}
+	}
 	if err == nil {
 		return wire.JobsAnswer{How: "done"}
 	}
@@ -501,7 +576,7 @@ func answerOf(err error, run *Run, timedOut bool, timeout time.Duration) wire.Jo
 	if errors.As(err, &made) {
 		if made.run != run {
 			reason := "the handler returned an answer another run made"
-			return wire.JobsAnswer{How: "retry", Error: &reason}
+			return wire.JobsAnswer{How: "retry", Error: &reason, Unanswered: true}
 		}
 		return made.answer
 	}
@@ -509,5 +584,5 @@ func answerOf(err error, run *Run, timedOut bool, timeout time.Duration) wire.Jo
 	if timedOut && errors.Is(err, context.DeadlineExceeded) {
 		reason = fmt.Sprintf("the run passed its timeout of %s", timeout)
 	}
-	return wire.JobsAnswer{How: "retry", Error: &reason}
+	return wire.JobsAnswer{How: "retry", Error: &reason, Unanswered: true}
 }

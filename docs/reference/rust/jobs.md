@@ -88,6 +88,18 @@ An alert: a condition checked on a repeat, and a notice once it has
 held long enough and once it no longer does, as the blocking
 `Store::alert` opens one.
 
+## When
+
+```rust
+pub enum When {
+    After(Duration),
+    At(SystemTime),
+}
+```
+
+A moment a call names, a job's next run or a pause's end: a span from now,
+or a time.
+
 ## Alert
 
 ```rust
@@ -497,6 +509,49 @@ pub fn calendar(unit: Calendar, zone: &str) -> Dedupe
 Until the end of the local `unit` the job was done in, in `zone`, an
 IANA name, `"UTC"` among them.
 
+## Found
+
+```rust
+pub enum Found {
+    Done(Value),
+    NotDone,
+    Unknown,
+}
+```
+
+What a check found of the run that ended without an answer, or what a
+person says of a job in the state unknown, to `Queue::settle`.
+
+`Queue::settle`: super::Queue::settle
+
+### Found.done
+
+```rust
+pub fn done(result: impl Serialize) -> Result<Found>
+```
+
+The work was done, and `result` is the job's, as `run.done_with` keeps
+one; a result JSON cannot write is `invalid`.
+
+## Failed
+
+```rust
+pub struct Failed<V> {
+    pub id: Option<String>,
+    pub queue: String,
+    pub value: V,
+    pub error: String,
+    pub attempts: u32,
+}
+```
+
+What a `failed_to` queue's job says of the job that failed for good, in
+every language the same JSON:
+
+```json
+{"id":"import-1","queue":"imports","value":{"id":1},"error":"no such file","attempts":5}
+```
+
 ## Gather
 
 ```rust
@@ -542,6 +597,7 @@ holds now, and when it is due.
 pub struct Maintenance {
     pub failed: usize,
     pub done: usize,
+    pub runs: usize,
     pub ids: usize,
     pub expired: usize,
 }
@@ -730,16 +786,18 @@ pub fn get(&self, id: impl AsRef<str>) -> Result<Option<Job<V>>>
 ```
 
 Where the job under `id` is: scheduled, waiting and how many jobs are
-ahead of it, running and its progress, failed and why, or done while the
-queue's dedupe keeps its id; none for an id with no job.
+ahead of it, running and its progress, failed and why, or done while it
+is kept; none for an id with no job.
 
 ### Queue.list
 
 ```rust
-pub fn list(&self, filter: &Filter) -> Result<Page<V>>
+pub fn list(&self, filter: &Filter) -> Result<Page<Job<V>>>
 ```
 
-A page of the queue's jobs; see `Filter`.
+A page of the queue's jobs, from one snapshot; see `Filter`. A page
+of one state may read several, one for each window of rows it reads
+past the other states'.
 
 ### Queue.all
 
@@ -800,6 +858,73 @@ The handler gets the job's value and its run. `Ok(())` is done; an
 answer of the run's says otherwise; an error retries the job after its
 backoff, its text kept as the job's error, and so does a panic.
 
+### Queue.check
+
+```rust
+pub fn check<C, E>(&self, check: C) -> Workers<'_, V>
+where
+    C: Fn(V, &Run) -> Result<Found, E> + Send + Sync + 'static,
+    E: Display,
+```
+
+A worker that asks `check` before it runs a job whose last run ended
+without an answer, by an error, a panic or a process that died: whether
+its work was done all the same. `store.queue…check(find).work(create)`.
+
+```rust
+courses
+    .check(|name: String, _run: &Run| -> tinystore::Result<Found> {
+        match find(&name)? {
+            Some(id) => Found::done(id), // done: the job's result is the id
+            None => Ok(Found::NotDone),  // the handler runs
+        }
+    })
+    .work(|name: String, _run| create(&name))?;
+```
+
+`Found::Unknown`, or an error, leaves the job in the state unknown: it
+runs no more, holds its id, and is asked about again after a backoff
+that grows up to the queue's most, until the check knows or
+`settle` says. An answer the handler returned,
+`run.fail`, `run.retry` and `run.snooze`, is a clear no and asks
+nothing. A job past its last attempt is asked about too, and fails only
+when the check finds it not done. Give every worker of the queue the
+same check: one without runs the job again.
+
+### Queue.check_unknown
+
+```rust
+pub fn check_unknown(&self) -> Workers<'_, V>
+```
+
+A worker that leaves a job whose last run ended without an answer in
+the state unknown, and never runs it a second time: for a remote that
+cannot be asked, a messenger. `settle` ends it.
+
+### Queue.settle
+
+```rust
+pub fn settle(&self, id: impl AsRef<str>, found: Found) -> Result<bool>
+```
+
+Settles the job under `id` whose state is unknown, as a person who
+looked says: `Found::done(42)?`, done with this result, or
+`Found::NotDone`, after which it runs again, or fails for good when no
+attempt is left. Says whether it did: false for a job that is not
+unknown, one settled or asked about meanwhile among them.
+
+### Queue.answer
+
+```rust
+pub fn answer(&self, id: impl AsRef<str>, name: &str, answer: &impl Serialize) -> Result<bool>
+```
+
+Gives the job under `id` the answer `name`, JSON, which its run waits
+for with `Run::wait_for`: a job that waits for it runs at once, and
+one that has not come to its wait yet finds it there. The first answer
+counts: says whether this one did, and not one before it or the end of
+the wait. A job that is gone, done or failed, is `not_found`.
+
 ### Queue.run_due
 
 ```rust
@@ -832,6 +957,17 @@ pub fn claim(&self) -> Result<Option<Claimed<V>>>
 Takes the next due job for a loop of the program's own, which settles
 it with `Claimed::settle`; none when nothing is due. A job not settled
 within the queue's timeout goes back to the queue.
+
+### Queue.runs
+
+```rust
+pub fn runs(&self, filter: &RunFilter) -> Result<Page<PastRun>>
+```
+
+The runs the queue's jobs made, the last started first, a page at a
+time: when each started and ended, how, and why it failed, one whose
+process died among them. A queue opened without
+`keep_runs` keeps none.
 
 ### Queue.watch
 
@@ -928,6 +1064,49 @@ How long a failed job stays, with its error, to be found and started
 again: a week; `Duration::ZERO` keeps it not at all. A job's own wins
 over it.
 
+### QueueBuilder.failed_to
+
+```rust
+pub fn failed_to(self, queue: &Queue<Failed<V>>) -> Self
+```
+
+The queue a job that failed for good is added to, in the very commit
+that fails it and whichever way it failed: an error past its attempts,
+`run.fail`, a run whose process died, a check that found it not done.
+Its jobs are `Failed`: the id, the queue, the value, the error and
+the attempts.
+
+```rust
+let failed = store.queue::<Failed<Import>>("imports-failed").open()?;
+let imports = store.queue::<Import>("imports").attempts(5).failed_to(&failed).open()?;
+failed.work(|job: Failed<Import>, _run| tell(&job.value.file, &job.error))?;
+```
+
+The queue lies in the same file, the store's or the database's, and is
+not this one: another is `invalid`. Its `max_waiting` refuses no
+failure. A repeating job whose run failed goes on, and is not added.
+
+### QueueBuilder.keep_done
+
+```rust
+pub fn keep_done(self, span: Duration) -> Self
+```
+
+How long a done job with an id is kept to be read, with its result: by
+`get`, and by a list of the done ones. It holds no id, as `dedupe`
+does: adding the id again adds a job in its place. Without either a
+done job with a result is kept for an hour, and one without is gone at
+once. `Duration::ZERO` keeps neither.
+
+### QueueBuilder.keep_runs
+
+```rust
+pub fn keep_runs(self, span: Duration) -> Self
+```
+
+Keeps each run of the queue's jobs for `span`, which `Queue::runs`
+reads: when it started and ended, and how, one whose process died too.
+
 ### QueueBuilder.quiet
 
 ```rust
@@ -959,6 +1138,27 @@ pub struct Workers<'a, V> { /* private fields */ }
 ```
 
 A worker being started: how many handlers it runs at once.
+
+### Workers.check
+
+```rust
+pub fn check<C, E>(self, check: C) -> Self
+where
+    C: Fn(V, &Run) -> Result<Found, E> + Send + Sync + 'static,
+    E: Display,
+```
+
+Asks `check` before a job whose last run ended without an answer runs
+again; see `Queue::check`.
+
+### Workers.check_unknown
+
+```rust
+pub fn check_unknown(self) -> Self
+```
+
+Leaves such a job unknown, and never runs it again by itself; see
+`Queue::check_unknown`.
 
 ### Workers.work
 
@@ -1017,11 +1217,13 @@ pub struct Counts {
     pub waiting: u64,
     pub running: u64,
     pub failed: u64,
+    pub blocked: u64,
+    pub unknown: u64,
 }
 ```
 
 How many jobs a queue holds in each state, from one snapshot. A job done
-is not counted: it left the queue.
+is not counted: it left the queue, kept to be read or not.
 
 ## Filter
 
@@ -1034,7 +1236,8 @@ the byte order of their ids; a prefix is text: `chat:4` meets chat 42 too,
 so end it with a separator. With none, every job the queue holds: those
 with ids in that order, then those without in the order they run, then
 those without that failed, the last failed first. With no prefix and
-`Failed`, the failed jobs alone, the last failed first.
+`Failed`, the failed jobs alone, the last failed first. Done jobs the queue
+keeps are listed by `Done` alone, by their ids.
 
 ### Filter.prefix
 
@@ -1048,7 +1251,7 @@ pub fn prefix(prefix: impl Into<String>) -> Filter
 pub fn state(self, state: State) -> Filter
 ```
 
-The jobs in `state` alone: scheduled, waiting, running or failed.
+The jobs in `state` alone: any but cancelled.
 
 ### Filter.limit
 
@@ -1082,6 +1285,9 @@ pub struct Job<V> {
     pub group: Option<String>,
     pub repeat: Option<String>,
     pub last_run: Option<LastRun>,
+    pub last_success: Option<LastRun>,
+    pub result: Option<Value>,
+    pub waits_for: Option<String>,
     pub expires_at: Option<SystemTime>,
 }
 ```
@@ -1116,18 +1322,6 @@ pub const PAGE_JOBS: usize
 
 The most jobs a page holds.
 
-## Page
-
-```rust
-pub struct Page<V> {
-    pub jobs: Vec<Job<V>>,
-    pub next: Option<String>,
-}
-```
-
-One page of jobs, from one snapshot. A page of one state may read
-several, one for each window of rows it reads past the other states'.
-
 ## State
 
 ```rust
@@ -1135,6 +1329,8 @@ pub enum State {
     Scheduled,
     Waiting,
     Running,
+    Blocked,
+    Unknown,
     Done,
     Failed,
     Cancelled,
@@ -1149,8 +1345,8 @@ Where a job is in its life.
 pub fn as_str(self) -> &'static str
 ```
 
-Its word in every language: `scheduled`, `waiting`, `running`, `done`,
-`failed` or `cancelled`.
+Its word in every language: `scheduled`, `waiting`, `running`,
+`blocked`, `unknown`, `done`, `failed` or `cancelled`.
 
 ## Outcome
 
@@ -1158,8 +1354,8 @@ Its word in every language: `scheduled`, `waiting`, `running`, `done`,
 pub struct Outcome(_)
 ```
 
-What a handler answers about its job. `Ok(())` is done; the run's `retry`,
-`snooze` and `fail` make the others.
+What a handler answers about its job. `Ok(())` is done; the run's
+`done_with`, `retry`, `snooze` and `fail` make the others.
 
 ## Run
 
@@ -1194,6 +1390,15 @@ pub fn attempt(&self) -> u32
 ```
 
 This run's number among the job's attempts, the first being 1.
+
+### Run.last_attempt
+
+```rust
+pub fn last_attempt(&self) -> bool
+```
+
+Whether this is the job's last attempt: a run that fails now fails its
+job for good.
 
 ### Run.group
 
@@ -1236,6 +1441,48 @@ answer back without running `work` again. A step whose attempt ends
 before its answer is kept runs again, so what `work` does outside the
 store should bear doing twice.
 
+### Run.wait_for
+
+```rust
+pub fn wait_for<T: DeserializeOwned>(
+    &self,
+    name: &str,
+    timeout: impl Into<Option<Duration>>,
+) -> Result<Option<T>>
+```
+
+The answer given to the job under `name` by `Queue::answer`, or
+`None` once `timeout` passed without one. While there is neither, it
+ends the run with an error the handler returns with `?`: no thread is
+held, the steps stay, no attempt is counted, and the job runs from its
+start again when the answer comes or the wait is over. So what comes
+before a wait runs twice unless it is a `step`.
+
+```rust
+refunds.work(|cents: i64, run: &Run| match run.wait_for("approval", Duration::from_hours(24 * 7))? {
+    Some(true) => pay(cents),
+    Some(false) | None => Ok(()), // refused, or nobody answered in a week
+})?;
+refunds.answer("refund:41", "approval", &true)?;
+```
+
+The timeout counts from the first time the job came to this wait, and
+`None` is no timeout. An answer that came before the wait is given at
+once. A handler that catches the error and returns something else has
+failed its attempt, and the job's error says so.
+
+`Queue::answer`: super::Queue::answer
+
+### Run.waiting
+
+```rust
+pub fn waiting(&self) -> Option<Outcome>
+```
+
+The answer that ends the run to wait, once `wait_for`
+said the run ends: what a loop of the program's own settles a job it
+claimed with. A handler returns the error instead.
+
 ### Run.done
 
 ```rust
@@ -1245,6 +1492,18 @@ pub fn done(&self) -> Outcome
 The answer that says the job is done, for a handler whose other
 branches answer `retry` or `fail`; a handler that answers nothing else
 returns `Ok(())` instead.
+
+### Run.done_with
+
+```rust
+pub fn done_with(&self, result: &impl Serialize) -> Result<Outcome>
+```
+
+The answer that says the job is done, and what came of it: a result,
+JSON up to 1 MiB, which `get`, a watch and a list of done jobs show as
+the job's `result`. A job with an id is kept with it for an hour, or as
+long as the queue's `keep_done` or `dedupe` says. One without an id is
+gone at once.
 
 ### Run.retry
 
@@ -1272,16 +1531,80 @@ pub fn fail(&self, reason: impl Display) -> Outcome
 
 Fails the job for good now, `reason` kept as its error.
 
-## When
+## PastRun
 
 ```rust
-pub enum When {
-    After(Duration),
-    At(SystemTime),
+pub struct PastRun {
+    pub id: Option<String>,
+    pub at: SystemTime,
+    pub attempt: u32,
+    pub started_at: SystemTime,
+    pub ended_at: Option<SystemTime>,
+    pub outcome: RunOutcome,
+    pub error: Option<String>,
+    pub result: Option<Value>,
 }
 ```
 
-When a retry or a snooze runs the job again: a span from now, or a time.
+One run of a job, as its queue or its schedule keeps it.
+
+## RunFilter
+
+```rust
+pub struct RunFilter { /* private fields */ }
+```
+
+Which runs a page lists, the last started first.
+
+### RunFilter.id
+
+```rust
+pub fn id(id: impl Into<String>) -> RunFilter
+```
+
+The runs of the job under `id` alone.
+
+### RunFilter.limit
+
+```rust
+pub fn limit(self, runs: usize) -> RunFilter
+```
+
+Runs a page holds at most: 100 unless said, 1000 at most.
+
+### RunFilter.after
+
+```rust
+pub fn after(self, next: impl Into<String>) -> RunFilter
+```
+
+Where the page before ended: its `next`.
+
+## RunOutcome
+
+```rust
+pub enum RunOutcome {
+    Running,
+    Done,
+    Failed,
+    Retried,
+    Snoozed,
+    Blocked,
+    Unknown,
+    Died,
+    Cancelled,
+}
+```
+
+How a run ended.
+
+### RunOutcome.as_str
+
+```rust
+pub fn as_str(self) -> &'static str
+```
+
+Its word in every language.
 
 ## Schedule
 
@@ -1298,8 +1621,17 @@ one.
 pub fn get(&self) -> Result<Option<Job<()>>>
 ```
 
-When it runs next and how its last run went: what a page of cron jobs
-shows.
+When it runs next, how its last run went, and in `last_success` when
+one last went well: what a page of cron jobs shows.
+
+### Schedule.runs
+
+```rust
+pub fn runs(&self, filter: &RunFilter) -> Result<Page<PastRun>>
+```
+
+The schedule's runs, the last started first, a page at a time; see
+`Queue::runs`. One opened without `keep_runs` keeps none.
 
 ### Schedule.run_due
 
@@ -1388,6 +1720,15 @@ pub fn backoff(self, initial: Duration, max: Duration) -> Self
 pub fn timeout(self, timeout: Duration) -> Self
 ```
 
+### ScheduleBuilder.keep_runs
+
+```rust
+pub fn keep_runs(self, span: Duration) -> Self
+```
+
+Keeps each run of the schedule for `span`, which `Schedule::runs`
+reads: when it started and ended, and how, one whose process died too.
+
 ### ScheduleBuilder.work
 
 ```rust
@@ -1463,6 +1804,25 @@ pub fn cancel(&self, job: impl JobRef) -> Result<bool>
 Takes the job under an id, or a job a page gave, as `Queue::cancel`
 does; a running job's handler is told to stop once the transaction
 commits.
+
+### TxQueue.answer
+
+```rust
+pub fn answer(&self, id: impl AsRef<str>, name: &str, answer: &impl Serialize) -> Result<bool>
+```
+
+Gives the job under `id` the answer `name`, as `Queue::answer` does,
+with the transaction: the row that says who approved, and the answer
+the job waits for, commit together.
+
+### TxQueue.settle
+
+```rust
+pub fn settle(&self, id: impl AsRef<str>, found: Found) -> Result<bool>
+```
+
+Settles the unknown job under `id`, as `Queue::settle` does, with the
+transaction.
 
 ### TxQueue.get
 
@@ -1986,6 +2346,47 @@ job under an id, or a job a page gave, as `jobs::Queue::cancel`
 does. A running one's handler is told to stop: `run.stopped()` turns
 true, and what it returns settles nothing. A repeating job stops.
 
+### aio::jobs::Queue.answer
+
+```rust
+pub fn answer(
+    &self,
+    id: impl AsRef<str>,
+    name: &str,
+    answer: &impl Serialize,
+) -> impl Future<Output = Result<bool>> + Send + 'static
+```
+
+Gives the job under `id` the answer `name`, which its run waits for with
+`Run::wait_for`, and answers whether it is the one the job gets: the
+first counts. A job that is gone is `not_found`; see
+`jobs::Queue::answer`.
+
+### aio::jobs::Queue.settle
+
+```rust
+pub fn settle(
+    &self,
+    id: impl AsRef<str>,
+    found: Found,
+) -> impl Future<Output = Result<bool>> + Send + 'static
+```
+
+Settles the job under `id` whose state is unknown, as done or as not
+done, and answers whether it was unknown; see `jobs::Queue::settle`.
+
+### aio::jobs::Queue.runs
+
+```rust
+pub fn runs(
+    &self,
+    filter: &RunFilter,
+) -> impl Future<Output = Result<Page<PastRun>>> + Send + 'static
+```
+
+The runs the queue's jobs made, the last started first, a page read on
+the store's pool; see `jobs::Queue::runs`.
+
 ### aio::jobs::Queue.counts
 
 ```rust
@@ -2011,7 +2412,7 @@ id with no job. It reads on the store's pool, since it counts up to
 ### aio::jobs::Queue.list
 
 ```rust
-pub fn list(&self, filter: &Filter) -> impl Future<Output = Result<Page<V>>> + Send + 'static
+pub fn list(&self, filter: &Filter) -> impl Future<Output = Result<Page<Job<V>>>> + Send + 'static
 ```
 
 A page of the queue's jobs, read on the store's pool; see `Filter`.
@@ -2139,6 +2540,29 @@ pub fn concurrency(&self, handlers: u32) -> Workers<'_, V>
 A worker that runs at most `handlers` at once, under the queue's
 concurrency.
 
+### aio::jobs::Queue.check
+
+```rust
+pub fn check<C, W, E>(&self, check: C) -> Workers<'_, V>
+where
+    C: Fn(V, Run) -> W + Send + Sync + 'static,
+    W: Future<Output = Result<Found, E>> + Send + 'static,
+    E: Display + 'static,
+```
+
+A worker that asks `check` before it runs a job whose last run ended
+without an answer, whether its work was done all the same; see
+`jobs::Queue::check`: `queue.check(find).work(create)`.
+
+### aio::jobs::Queue.check_unknown
+
+```rust
+pub fn check_unknown(&self) -> Workers<'_, V>
+```
+
+A worker that leaves a job whose last run ended without an answer in
+the state unknown; see `jobs::Queue::check_unknown`.
+
 ### aio::jobs::Queue.adding
 
 ```rust
@@ -2221,6 +2645,34 @@ pub fn keep(self, span: Duration) -> Self
 How long a failed job stays, with its error, to be found and started
 again: a week; `Duration::ZERO` keeps it not at all.
 
+### aio::jobs::QueueBuilder.failed_to
+
+```rust
+pub fn failed_to(self, queue: &Queue<Failed<V>>) -> Self
+```
+
+The queue a job that failed for good is added to, in the commit that
+fails it; see `jobs::QueueBuilder::failed_to`.
+
+### aio::jobs::QueueBuilder.keep_done
+
+```rust
+pub fn keep_done(self, span: Duration) -> Self
+```
+
+How long a done job with an id is kept to be read, with its result: an
+hour for one with a result, unless this or `dedupe` says; see
+`jobs::QueueBuilder::keep_done`.
+
+### aio::jobs::QueueBuilder.keep_runs
+
+```rust
+pub fn keep_runs(self, span: Duration) -> Self
+```
+
+Keeps each run of the queue's jobs for `span`, which `Queue::runs`
+reads; see `jobs::QueueBuilder::keep_runs`.
+
 ### aio::jobs::QueueBuilder.quiet
 
 ```rust
@@ -2280,6 +2732,15 @@ pub fn attempt(&self) -> u32
 
 This run's number among the job's attempts, the first being 1.
 
+### aio::jobs::Run.last_attempt
+
+```rust
+pub fn last_attempt(&self) -> bool
+```
+
+Whether this is the job's last attempt: a run that fails now fails its
+job for good.
+
 ### aio::jobs::Run.group
 
 ```rust
@@ -2326,6 +2787,34 @@ inside this one. Dropped before `work` answers, nothing is kept and the
 step runs again in the next attempt; dropped once its answer's keep was
 queued at the writer, the keep commits.
 
+### aio::jobs::Run.wait_for
+
+```rust
+pub async fn wait_for<T>(
+    &self,
+    name: &str,
+    timeout: impl Into<Option<Duration>> + Send,
+) -> Result<Option<T>>
+where
+    T: DeserializeOwned,
+```
+
+The answer given to the job under `name`, or `None` once `timeout`
+passed without one, as `jobs::Run::wait_for` says. While there is
+neither, it ends the run with an error the handler returns with `?`:
+the job runs from its start again, its steps kept, when the answer
+comes or the wait is over. Read as a step's kept answer is.
+
+### aio::jobs::Run.waiting
+
+```rust
+pub fn waiting(&self) -> Option<Outcome>
+```
+
+The answer that ends the run to wait, once `wait_for`
+said the run ends, for a loop of the program's own that settles what it
+claims.
+
 ### aio::jobs::Run.done
 
 ```rust
@@ -2334,6 +2823,16 @@ pub fn done(&self) -> Outcome
 
 The answer that says the job is done, for a handler whose other
 branches answer `retry` or `fail`.
+
+### aio::jobs::Run.done_with
+
+```rust
+pub fn done_with(&self, result: &impl Serialize) -> Result<Outcome>
+```
+
+The answer that says the job is done, and what came of it: its
+`result`, kept with a job that has an id for an hour, or as long as the
+queue says; see `jobs::Run::done_with`.
 
 ### aio::jobs::Run.retry
 
@@ -2385,6 +2884,18 @@ pub fn get(&self) -> impl Future<Output = Result<Option<Job<()>>>> + Send + 'sta
 ```
 
 When it runs next and how its last run went, read on the store's pool.
+
+### aio::jobs::Schedule.runs
+
+```rust
+pub fn runs(
+    &self,
+    filter: &RunFilter,
+) -> impl Future<Output = Result<Page<PastRun>>> + Send + 'static
+```
+
+The schedule's runs, the last started first, read on the store's pool;
+see `jobs::Queue::runs`.
 
 ### aio::jobs::Schedule.work
 
@@ -2485,6 +2996,15 @@ pub fn backoff(self, initial: Duration, max: Duration) -> Self
 pub fn timeout(self, timeout: Duration) -> Self
 ```
 
+### aio::jobs::ScheduleBuilder.keep_runs
+
+```rust
+pub fn keep_runs(self, span: Duration) -> Self
+```
+
+Keeps each run of the schedule for `span`, which `Schedule::runs`
+reads; see `jobs::ScheduleBuilder::keep_runs`.
+
 ### aio::jobs::ScheduleBuilder.open
 
 ```rust
@@ -2547,6 +3067,28 @@ pub struct Workers<'a, V> { /* private fields */ }
 ```
 
 A worker being made: how many handlers it runs at once.
+
+### aio::jobs::Workers.check
+
+```rust
+pub fn check<C, W, E>(self, check: C) -> Self
+where
+    C: Fn(V, Run) -> W + Send + Sync + 'static,
+    W: Future<Output = Result<Found, E>> + Send + 'static,
+    E: Display + 'static,
+```
+
+Asks `check` before a job whose last run ended without an answer runs
+again; see `Queue::check`.
+
+### aio::jobs::Workers.check_unknown
+
+```rust
+pub fn check_unknown(self) -> Self
+```
+
+Leaves such a job unknown, and never runs it again by itself; see
+`Queue::check_unknown`.
 
 ### aio::jobs::Workers.work
 

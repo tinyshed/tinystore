@@ -53,6 +53,19 @@ let worker = emails.work(|email: Email, run| -> Result<(), AppError> {
 })?;
 ```
 
+<div data-for="python">
+
+In Python, a handler that blocks, in an ORM or in `requests`, is a plain
+`def`. Each of its runs takes a thread, so four of them run at once under
+`concurrency=4` and the event loop goes on. It calls `run.step(...)` without
+`await`. [Python without asyncio](../../handbook/start/python-sync.md) has the
+details, and the calls of a program with no event loop at all.
+
+A handler that does not use its run leaves it out, a plain one and an async
+one alike: `def refresh(account: int) -> None`.
+
+</div>
+
 ## What it guarantees
 
 - A job is on the disk before `add` returns, and survives any crash after
@@ -63,7 +76,8 @@ let worker = emails.work(|email: Email, run| -> Result<(), AppError> {
   (contract JOB-02).
 - A job runs at least once: a run that ends before it is settled runs again,
   and its stale lease settles nothing, so an `update` or a `set` made once
-  the lease ended runs (contract JOB-05).
+  the lease ended runs (contract JOB-05). If a second run would do harm, a
+  [check](outcomes.md#ask-before-doing-it-twice) is asked before it.
 - A step runs once per job, across its attempts (contract JOB-06).
 - `concurrency` counts every worker of every process, and a `rate` counts
   within each process (contract JOB-09).
@@ -79,6 +93,8 @@ let worker = emails.work(|email: Email, run| -> Result<(), AppError> {
 | [Concurrency and rate](concurrency.md)    | limits in all and per group, starts per second                                      |
 | [Watching a job](watching.md)             | `get`, `watch`, `ahead`, progress                                                   |
 | [Steps](steps.md)                         | answers kept across attempts                                                        |
+| [How a job ended](outcomes.md)            | results, `failedTo`, a `check` before a second run, `settle`                        |
+| [Wait for a person](answers.md)           | `run.waitFor` and `answer`                                                          |
 | [Jobs in your database](your-database.md) | `db.queue` and transactions                                                         |
 | [Testing](testing.md)                     | `runDue` and a clock you move                                                       |
 

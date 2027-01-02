@@ -58,7 +58,7 @@ for job in videos.watch(&id) {
 
 | Field          | Means                                                         |
 |----------------|---------------------------------------------------------------|
-| `state`        | `scheduled`, `waiting`, `running`, `failed` or `done`         |
+| `state`        | see below                                                     |
 | `at`           | when it runs next                                             |
 | `ahead`        | the jobs that run before a waiting one, exact up to 10,000    |
 | `aheadAtLeast` | true when the count stopped at 10,000 and more are ahead      |
@@ -66,9 +66,23 @@ for job in videos.watch(&id) {
 | `progress`     | what the handler set with `setProgress`, any JSON up to 4 KiB |
 | `error`        | why its last run failed                                       |
 | `lastRun`      | when the last finished run started and ended                  |
+| `lastSuccess`  | the same, of the last run of a repeating job that went well   |
+| `result`       | what a done job answered with `run.done(result)`              |
+| `waitsFor`     | the name of the answer that a blocked job waits for           |
 
-`get` returns nothing for an id with no job. A done job without `dedupe` is
-gone, so `get` returns nothing for it too.
+| State       | Means                                                                                                        |
+|-------------|--------------------------------------------------------------------------------------------------------------|
+| `scheduled` | its time has not come                                                                                        |
+| `waiting`   | it is due, and no handler has it yet                                                                         |
+| `running`   | a handler runs it                                                                                            |
+| `blocked`   | it waits for an [answer](answers.md)                                                                         |
+| `unknown`   | its last run ended without an answer, and it waits to be [settled](outcomes.md#settle-a-job-that-is-unknown) |
+| `done`      | it is done, and the queue still [keeps](outcomes.md#keep-a-result) it                                        |
+| `failed`    | it failed for good                                                                                           |
+
+`get` returns nothing for an id with no job. A done job without a result is
+gone unless `dedupe` or `keepDone` keeps it, so `get` returns nothing for it
+too. One with a [result](outcomes.md#keep-a-result) is kept for an hour.
 
 The store stops counting at 10,000. Past that, `ahead` is 10,000 and
 `aheadAtLeast` is true, so show "10,000+", not "10,000". It's never an
@@ -78,43 +92,47 @@ estimate (contract JOB-25). Python and Rust spell it `ahead_at_least`, Go
 ## After it ran
 
 A page that shows "sent" once a reminder ran needs the done job to stay. Open
-the queue with `dedupe`: a done job is kept that long, with its value and its
-last run, and `get` returns it as `done`.
+the queue with `keepDone`: a done job is kept that long, with its value, its
+last run and its [result](outcomes.md#keep-a-result), and `get` returns it as
+`done`. `dedupe` keeps it too, and also holds its id.
 
 ```ts
-const reminders = store.queue<Reminder>('reminders', { dedupe: '7d' })
+const reminders = store.queue<Reminder>('reminders', { keepDone: '7d' })
 
 const job = await reminders.get(id) // { state: 'done', lastRun: { startedAt, endedAt }, … } for a week
 const shown = job?.state ?? 'gone' // no job: never added, cancelled, or done more than a week ago
 ```
 
 ```python
-reminders = store.queue("reminders", Reminder, dedupe="7d")
+reminders = store.queue("reminders", Reminder, keep_done="7d")
 
 job = await reminders.get(id)  # Job(state="done", last_run=…) for a week
 shown = job.state if job else "gone"
 ```
 
 ```go
-reminders, err := jobs.OpenQueue[Reminder](store, "reminders", jobs.Dedupe(7*24*time.Hour))
+reminders, err := jobs.OpenQueue[Reminder](store, "reminders", jobs.KeepDone(7*24*time.Hour))
 
 job, found, err := reminders.Get(ctx, id) // job.State is jobs.StateDone for a week
 ```
 
 ```rust
-let reminders = store.queue::<Reminder>("reminders").dedupe(Duration::from_hours(7 * 24)).open()?;
+let reminders = store.queue::<Reminder>("reminders").keep_done(Duration::from_hours(7 * 24)).open()?;
 
 let job = reminders.get(&id)?; // Some(job) with job.state == State::Done for a week
 ```
 
 A job keeps its last run, not each attempt: `error` is why the last run
-failed. A history of every delivery, its attempt and its answer, is the
-application's own: an event the handler records, or a row it writes.
+failed. To keep every run, open the queue with `runs: { keep: '90d' }`, and
+read them with `runs`, as
+[a schedule's](schedules.md#the-runs-of-a-schedule).
 
 ## How a watch behaves
 
 - `watch` yields the job as it is, then again each time it changes, and ends
-  with it: `done`, `failed`, or `cancelled`, a state only a watcher sees.
+  with it: `done`, `failed`, or `cancelled`, a state only a watcher sees. The
+  last one has the job's `result`, even if nothing keeps the done job.
+- A `blocked` or `unknown` job doesn't end its watch.
 - A watch whose connection drops watches again on the next one; a job that
   ended meanwhile ends the watch without its last state.
 - Progress lives in memory: a run that a restart ends starts its progress

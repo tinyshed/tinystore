@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 
 use super::claim::Lease;
+use super::doubt::{self, Stands};
 use super::rows::{PARKED_BY, PARKED_FROM, due_of};
 use super::state::QueueState;
 use super::values;
@@ -33,7 +34,14 @@ pub enum State {
     /// Due, and no handler has it yet.
     Waiting,
     Running,
-    /// Done, while the queue's dedupe keeps its id.
+    /// Its run ended to wait for an answer, which the job waits for:
+    /// `waits_for` names it.
+    Blocked,
+    /// Its last run ended without an answer, and nobody could say yet whether
+    /// its work was done: a later check or `settle` does.
+    Unknown,
+    /// Done, while its dedupe or its queue's `keep_done` keeps it, or for an
+    /// hour when it has a result and the queue says neither.
     Done,
     /// Failed for good, kept for the queue's `keep`.
     Failed,
@@ -42,13 +50,15 @@ pub enum State {
 }
 
 impl State {
-    /// Its word in every language: `scheduled`, `waiting`, `running`, `done`,
-    /// `failed` or `cancelled`.
+    /// Its word in every language: `scheduled`, `waiting`, `running`,
+    /// `blocked`, `unknown`, `done`, `failed` or `cancelled`.
     pub fn as_str(self) -> &'static str {
         match self {
             State::Scheduled => "scheduled",
             State::Waiting => "waiting",
             State::Running => "running",
+            State::Blocked => "blocked",
+            State::Unknown => "unknown",
             State::Done => "done",
             State::Failed => "failed",
             State::Cancelled => "cancelled",
@@ -58,11 +68,20 @@ impl State {
     /// The state a page of jobs may be asked for by its word.
     #[cfg(any(feature = "wire", feature = "mcp"))]
     pub(crate) fn listed(word: &str) -> Result<State> {
-        [State::Scheduled, State::Waiting, State::Running, State::Failed]
+        LISTED
             .into_iter()
             .find(|state| state.as_str() == word)
-            .ok_or_else(|| Error::invalid(format!("no state {word}: scheduled, waiting, running or failed")))
+            .ok_or_else(|| Error::invalid(format!("no state {word}: {}", listed_states())))
     }
+}
+
+/// The states a page may list alone.
+const LISTED: [State; 7] =
+    [State::Scheduled, State::Waiting, State::Running, State::Blocked, State::Unknown, State::Done, State::Failed];
+
+fn listed_states() -> String {
+    let words: Vec<&str> = LISTED.iter().map(|state| state.as_str()).collect();
+    format!("{} or failed", words[..words.len() - 1].join(", "))
 }
 
 /// A job as its queue holds it.
@@ -71,7 +90,9 @@ pub struct Job<V> {
     pub id: Option<String>,
     pub value: V,
     pub state: State,
-    /// When it runs next; for a job done or failed, when its last run was for.
+    /// When it runs next; for a job done or failed, when its last run was for;
+    /// for one blocked, when its wait is over, the last moment of 9999 without
+    /// a timeout; for one unknown, when its check is asked again.
     pub at: SystemTime,
     /// The attempts its run has had, a running one included.
     pub attempt: u32,
@@ -88,6 +109,14 @@ pub struct Job<V> {
     /// A repeating job's repeat, as it keeps it.
     pub repeat: Option<String>,
     pub last_run: Option<LastRun>,
+    /// The last run of a repeating job or a schedule that went well, however
+    /// many failed since.
+    pub last_success: Option<LastRun>,
+    /// What a done job's last run answered with `run.done_with`, or its check
+    /// or `settle` said; kept for an hour unless the queue says.
+    pub result: Option<serde_json::Value>,
+    /// The name of the answer a blocked job waits for.
+    pub waits_for: Option<String>,
     /// When it leaves its queue unless written again: its `ttl` from its last
     /// write, or its `expires_at`.
     pub expires_at: Option<SystemTime>,
@@ -185,7 +214,7 @@ pub(crate) mod named {
 }
 
 /// How many jobs a queue holds in each state, from one snapshot. A job done
-/// is not counted: it left the queue.
+/// is not counted: it left the queue, kept to be read or not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts {
     /// Due later.
@@ -195,6 +224,10 @@ pub struct Counts {
     pub running: u64,
     /// Failed for good, kept for the queue's `keep`.
     pub failed: u64,
+    /// Waiting for an answer.
+    pub blocked: u64,
+    /// Ended without an answer, and not settled yet.
+    pub unknown: u64,
 }
 
 /// When the last run a handler finished began and ended.
@@ -209,7 +242,8 @@ pub struct LastRun {
 /// so end it with a separator. With none, every job the queue holds: those
 /// with ids in that order, then those without in the order they run, then
 /// those without that failed, the last failed first. With no prefix and
-/// `Failed`, the failed jobs alone, the last failed first.
+/// `Failed`, the failed jobs alone, the last failed first. Done jobs the queue
+/// keeps are listed by `Done` alone, by their ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     prefix: String,
@@ -223,7 +257,7 @@ impl Filter {
         Filter { prefix: prefix.into(), ..Filter::default() }
     }
 
-    /// The jobs in `state` alone: scheduled, waiting, running or failed.
+    /// The jobs in `state` alone: any but cancelled.
     pub fn state(mut self, state: State) -> Filter {
         self.state = Some(state);
         self
@@ -240,15 +274,6 @@ impl Filter {
         self.after = Some(next.into());
         self
     }
-}
-
-/// One page of jobs, from one snapshot. A page of one state may read
-/// several, one for each window of rows it reads past the other states'.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page<V> {
-    pub jobs: Vec<Job<V>>,
-    /// Where the next page starts, when there is more.
-    pub next: Option<String>,
 }
 
 /// A page as a walk reads it: each job, or the error of one whose value no
@@ -279,6 +304,13 @@ struct Found {
     took: Option<i64>,
     group: Option<String>,
     expires: Option<i64>,
+    stands: Stands,
+    waits: Option<String>,
+    /// When its last run that went well began, and how long it took.
+    well: Option<i64>,
+    well_took: Option<i64>,
+    result: Option<Vec<u8>>,
+    result_spill: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,14 +327,15 @@ macro_rules! job_columns {
     () => {
         "j.key, j.next, j.id, j.at, j.attempt, l.attempt, 0, j.repeat, j.error, j.value, j.spill,
             coalesce(length(j.value), (select length(s.value) from _tinystore_jobs_spilled s where s.id = j.spill), 0),
-            j.ran, j.took, j.grp, j.expires"
+            j.ran, j.took, j.grp, j.expires, j.stands, j.waits, j.well, j.well_took, null, null"
     };
 }
 macro_rules! keyed_columns {
     () => {
         concat!(
             job_columns!(),
-            " from _tinystore_jobs_keys k join _tinystore_jobs j on j.queue = k.queue and j.next = k.next and j.id = k.id
+            " from _tinystore_jobs_keys k
+            join _tinystore_jobs j on j.queue = k.queue and j.next = k.next and j.id = k.id
             left join _tinystore_jobs_leases l on l.id = j.id and l.until > ?9"
         )
     };
@@ -318,7 +351,7 @@ macro_rules! failed_columns {
     () => {
         "f.key, f.failed, f.id, f.at, f.attempt, null, 1, null, f.error, f.value, f.spill,
             coalesce(length(f.value), (select length(s.value) from _tinystore_jobs_spilled s where s.id = f.spill), 0),
-            f.ran, f.took, f.grp, null
+            f.ran, f.took, f.grp, null, null, null, null, null, null, null
         from _tinystore_jobs_failed f"
     };
 }
@@ -328,16 +361,23 @@ const GET_JOB: &str = concat!("select ", keyed_columns!(), " where k.queue = ?1 
 /// deleted it yet.
 const GET_FAILED: &str =
     concat!("select ", failed_columns!(), " where f.queue = ?1 and f.key = ?2 and (f.until is null or f.until > ?3)");
-const GET_DONE: &str = "select d.key, d.until, 0, d.at, d.attempt, null, 2, null, null, d.value, d.spill,
-        coalesce(length(d.value), (select length(s.value) from _tinystore_jobs_spilled s where s.id = d.spill), 0),
-        d.ran, d.took, d.grp, null
-    from _tinystore_jobs_done d where d.queue = ?1 and d.key = ?2 and d.until > ?3";
+macro_rules! done_columns {
+    () => {
+        "d.key, d.until, 0, d.at, d.attempt, null, 2, null, null, d.value, d.spill,
+            coalesce(length(d.value), (select length(s.value) from _tinystore_jobs_spilled s where s.id = d.spill), 0)
+                + coalesce(length(d.result),
+                    (select length(s.value) from _tinystore_jobs_spilled s where s.id = d.result_spill), 0),
+            d.ran, d.took, d.grp, null, null, null, null, null, d.result, d.result_spill
+        from _tinystore_jobs_done d"
+    };
+}
+const GET_DONE: &str = concat!("select ", done_columns!(), " where d.queue = ?1 and d.key = ?2 and d.until > ?3");
 const SPILLED: &str = "select value from _tinystore_jobs_spilled where id = ?1";
 /// The rows before a job in the order the queue runs them, at most ?4.
 const ROWS_BEFORE: &str = "select count(*) from (select 1 from _tinystore_jobs
     where queue = ?1 and (next, id) < (?2, ?3) limit cast(?4 as integer))";
 /// A page by ids: both tables merged in key order; ?5 is the tables a state
-/// asks for, 0 both, 1 the queue's, 2 the failed.
+/// asks for, 0 both, 1 the queue's, 2 the failed, 3 the done alone.
 const PAGE_BY_KEY: &str = concat!(
     "select * from (
         select ",
@@ -350,6 +390,11 @@ const PAGE_BY_KEY: &str = concat!(
     failed_columns!(),
     " where f.queue = ?1 and f.key > ?2 and f.key >= ?3 and (?4 is null or f.key < ?4) and ?5 in (0, 2)
         and (f.until is null or f.until > ?9)
+        union all
+        select ",
+    done_columns!(),
+    " where d.queue = ?1 and d.key > ?2 and d.key >= ?3 and (?4 is null or d.key < ?4) and ?5 = 3
+        and d.until > ?9
     ) order by 1 limit cast(?6 as integer)"
 );
 /// A page of the jobs without ids in the order the queue runs them, after the
@@ -402,17 +447,30 @@ pub(crate) fn counts(c: &Connection, queue: &QueueState, now: i64) -> Result<Cou
     let later = count(COUNT_LATER, &[&queue.id, &now, &PARKED_FROM, &now.saturating_add(PARKED_BY)])?;
     let leased: Vec<i64> =
         query_cached(c, (LIVE_LEASES, "the jobs that run"), params![queue.id, now], |row| row.get(0))?;
-    let running =
-        leased.into_iter().filter_map(|id| queue.held(id)).filter(|lease| lease.started() && !lease.settled()).count()
-            as u64;
+    let running: Vec<Arc<Lease>> = leased
+        .into_iter()
+        .filter_map(|id| queue.held(id))
+        .filter(|lease| lease.started() && !lease.settled())
+        .collect();
     let failed = count(COUNT_FAILED, &[&queue.id, &now])?;
-    let scheduled = later.min(rows);
-    let running = running.min(rows - scheduled);
-    Ok(Counts { scheduled, waiting: rows - scheduled - running, running, failed })
+    let aside = doubt::aside(c, queue.id, now)?;
+    // an unknown job whose check is being asked runs
+    let asked = running.iter().filter(|lease| lease.stood == Stands::Unknown).count() as u64;
+    let unknown_due = aside.unknown_due.saturating_sub(asked);
+    let later = later.min(rows);
+    let running = (running.len() as u64).min(rows - later);
+    Ok(Counts {
+        scheduled: later.saturating_sub(aside.unknown_later + aside.blocked),
+        waiting: (rows - later - running).saturating_sub(unknown_due),
+        running,
+        failed,
+        blocked: aside.blocked,
+        unknown: aside.unknown_later + unknown_due,
+    })
 }
 
 /// Reads the job under `key` from one snapshot: in the queue's rows, failed,
-/// or done while the queue's dedupe keeps its id.
+/// or done while it is kept.
 pub(crate) fn get<V: DeserializeOwned>(
     c: &Connection,
     queue: &QueueState,
@@ -454,8 +512,8 @@ pub(crate) fn page<V: DeserializeOwned>(
     if limit == 0 || limit > PAGE_JOBS {
         return Err(Error::invalid(format!("a page of {limit} jobs, not 1 to {PAGE_JOBS}")));
     }
-    if filter.state.is_some_and(|state| matches!(state, State::Done | State::Cancelled)) {
-        return Err(Error::invalid("a page lists scheduled, waiting, running or failed jobs"));
+    if filter.state == Some(State::Cancelled) {
+        return Err(Error::invalid(format!("a page lists {} jobs", listed_states())));
     }
     let mut page = Listed { jobs: Vec::new(), next: None };
     let (mut from, mut bytes) = (filter.clone(), 0);
@@ -535,6 +593,7 @@ fn rows(c: &Connection, queue: &QueueState, filter: &Filter, limit: usize, now: 
                 let tables = match filter.state {
                     None => 0,
                     Some(State::Failed) => 2,
+                    Some(State::Done) => 3,
                     Some(_) => 1,
                 };
                 let end = prefix_end(&filter.prefix);
@@ -549,7 +608,8 @@ fn rows(c: &Connection, queue: &QueueState, filter: &Filter, limit: usize, now: 
             }
             _ => {
                 let given = filter.after.as_deref().unwrap_or_default();
-                return Err(Error::invalid(format!("a cursor of {given:?}, which no page of this filter gave")));
+                return Err(crate::reasons::PAGE_WRONG_CURSOR
+                    .error(format!("a cursor of {given:?}, which no page of this filter gave")));
             }
         };
         found.extend(read);
@@ -557,7 +617,10 @@ fn rows(c: &Connection, queue: &QueueState, filter: &Filter, limit: usize, now: 
             break;
         }
         walk = match walk {
-            Cursor::Id(_) if filter.prefix.is_empty() => Cursor::Queued(i64::MIN, i64::MIN),
+            // a done job is kept by its id alone
+            Cursor::Id(_) if filter.prefix.is_empty() && filter.state != Some(State::Done) => {
+                Cursor::Queued(i64::MIN, i64::MIN)
+            }
             Cursor::Queued(..) if filter.state.is_none() => Cursor::Failed(i64::MAX, i64::MAX),
             _ => break,
         };
@@ -590,7 +653,7 @@ impl Cursor {
         if let Some((failed, number)) = place("failed:") {
             return Ok(Cursor::Failed(failed, number));
         }
-        Err(Error::invalid(format!("a cursor of {text:?}, which no page gave")))
+        Err(crate::reasons::PAGE_WRONG_CURSOR.error(format!("a cursor of {text:?}, which no page gave")))
     }
 }
 
@@ -666,6 +729,12 @@ fn found(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
         took: row.get(13)?,
         group: row.get(14)?,
         expires: row.get(15)?,
+        stands: row.get(16)?,
+        waits: row.get(17)?,
+        well: row.get(18)?,
+        well_took: row.get(19)?,
+        result: row.get(20)?,
+        result_spill: row.get(21)?,
     })
 }
 
@@ -678,6 +747,11 @@ fn state_of(queue: &QueueState, found: &Found, now: i64) -> (State, i64, Option<
         Table::Failed => (State::Failed, found.at),
         Table::Done => (State::Done, found.at),
         Table::Jobs if held.is_some() => (State::Running, found.at),
+        Table::Jobs if found.stands == Stands::Unknown => (State::Unknown, due_of(found.time)),
+        // one whose wait is over waits for a handler as any due job does
+        Table::Jobs if found.stands == Stands::Blocked && due_of(found.time) > now => {
+            (State::Blocked, due_of(found.time))
+        }
         Table::Jobs if due_of(found.time) > now => (State::Scheduled, due_of(found.time)),
         Table::Jobs => (State::Waiting, due_of(found.time)),
     };
@@ -690,20 +764,12 @@ fn job_of<V: DeserializeOwned>(c: &Connection, queue: &QueueState, found: &Found
         (Some(_), Some(leased)) => leased,
         _ => found.attempt,
     };
-    let encoded = match found.spill {
-        Some(spill) => c
-            .prepare_cached(SPILLED)
-            .and_then(|mut select| select.query_row([spill], |row| row.get::<_, Vec<u8>>(0)))
-            .map_err(|error| sql_error("the value a job spilled", error))?,
-        None => found.value.clone().unwrap_or_default(),
-    };
+    let encoded = wherever(c, found.spill, found.value.as_ref())?.unwrap_or_default();
     let value = values::decode::<V>(&encoded).map_err(|error| Error::corrupt("a job's value").with_source(error))?;
-    let last_run = match (found.ran, found.took) {
-        (Some(ran), Some(took)) => {
-            Some(LastRun { started_at: from_unix_millis(ran), ended_at: from_unix_millis(ran.saturating_add(took)) })
-        }
-        _ => None,
-    };
+    let result = wherever(c, found.result_spill, found.result.as_ref())?
+        .map(|result| serde_json::from_slice(&result))
+        .transpose()
+        .map_err(|error| Error::corrupt("a done job's result").with_source(error))?;
     Ok(Job {
         id: found.key.clone(),
         value,
@@ -716,10 +782,31 @@ fn job_of<V: DeserializeOwned>(c: &Connection, queue: &QueueState, found: &Found
         error: found.error.clone(),
         group: found.group.clone(),
         repeat: found.repeat.clone(),
-        last_run,
+        last_run: run_between(found.ran, found.took),
+        last_success: run_between(found.well, found.well_took),
+        result,
+        waits_for: found.waits.clone().filter(|_| state == State::Blocked),
         expires_at: found.expires.map(from_unix_millis),
         row: if found.key.is_none() { row_of(found) } else { None },
     })
+}
+
+/// A value or a result: the bytes its row holds, or those of the row it
+/// spilled to.
+fn wherever(c: &Connection, spill: Option<i64>, inline: Option<&Vec<u8>>) -> Result<Option<Vec<u8>>> {
+    let Some(spill) = spill else {
+        return Ok(inline.cloned());
+    };
+    c.prepare_cached(SPILLED)
+        .and_then(|mut select| select.query_row([spill], |row| row.get(0)))
+        .map(Some)
+        .map_err(|error| sql_error("the value a job spilled", error))
+}
+
+/// A run from when it began and how long it took, both unix milliseconds.
+fn run_between(ran: Option<i64>, took: Option<i64>) -> Option<LastRun> {
+    let (ran, took) = (ran?, took?);
+    Some(LastRun { started_at: from_unix_millis(ran), ended_at: from_unix_millis(ran.saturating_add(took)) })
 }
 
 /// How many jobs run before a waiting one: the waiting rows due before it,

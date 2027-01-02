@@ -51,6 +51,13 @@ pub(crate) struct Policy {
     pub(crate) max_waiting: u64,
     /// The hours in which the queue's jobs do not run, which a job's own win over.
     pub(crate) quiet: Option<Quiet>,
+    /// The queue of the same file a job that failed for good is added to.
+    pub(crate) failed_to: Option<String>,
+    /// How long a done job is kept to be read, its id free; none when the
+    /// queue does not say, which keeps one with a result for an hour.
+    pub(crate) keep_done: Option<Duration>,
+    /// How long a run is kept, for a queue or a schedule that keeps its runs.
+    pub(crate) runs: Option<Duration>,
 }
 
 impl Default for Policy {
@@ -66,6 +73,9 @@ impl Default for Policy {
             keep: Duration::from_hours(24 * 7),
             max_waiting: 10_000_000,
             quiet: None,
+            failed_to: None,
+            keep_done: None,
+            runs: None,
         }
     }
 }
@@ -91,6 +101,8 @@ impl Policy {
             Some("a rate of nothing a span".to_owned())
         } else if self.max_waiting == 0 {
             Some("a max_waiting of 0, which would refuse every add".to_owned())
+        } else if [self.keep_done, self.runs].into_iter().flatten().any(|span| millis(span) > LONGEST_SPAN) {
+            Some("done jobs or runs kept longer than the years 1 to 9999".to_owned())
         } else {
             past_the_years
                 .map(|span| format!("a timeout or a rate's span of {span:?}, longer than the years 1 to 9999"))

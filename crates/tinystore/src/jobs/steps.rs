@@ -61,7 +61,7 @@ pub(crate) fn encoded<T: Serialize>(answer: &T) -> Result<Vec<u8>> {
 /// The answer a job's run kept under a step's name, as JSON; none for a step
 /// not yet kept.
 pub(crate) fn kept(jobs: &Jobs, lease: &Lease, name: &str) -> Result<Option<Vec<u8>>> {
-    check_name(name)?;
+    check_name(name, "a step's")?;
     let job = lease.id;
     jobs.file().read(|c| {
         c.prepare_cached(FIND_STEP)
@@ -100,7 +100,7 @@ fn keeping(
     name: &str,
     encoded: Vec<u8>,
 ) -> Result<(usize, impl FnOnce(&Tx<'_>) -> Result<usize> + Send + 'static)> {
-    check_name(name)?;
+    check_name(name, "a step's")?;
     check_size(encoded.len(), "an answer")?;
     let (job, attempt, now, name, bytes) = (lease.id, lease.attempt, jobs.now(), name.to_owned(), encoded.len());
     let write = move |tx: &Tx<'_>| {
@@ -120,9 +120,10 @@ fn kept_one(kept: usize) -> Result<()> {
     Ok(())
 }
 
-fn check_name(name: &str) -> Result<()> {
+/// Checks the name of a step or of an answer, as `what` says: `a step's`.
+pub(crate) fn check_name(name: &str, what: &str) -> Result<()> {
     if name.is_empty() || name.len() > MAX_NAME {
-        return Err(Error::invalid(format!("a step's name is 1 to {MAX_NAME} bytes")));
+        return Err(Error::invalid(format!("{what} name is 1 to {MAX_NAME} bytes")));
     }
     Ok(())
 }

@@ -40,6 +40,8 @@ enum Gone {
     Cancelled,
     /// Failed for good with a keep of zero, and why.
     Failed(String),
+    /// Done with a result, as JSON, and kept not at all.
+    Done(Vec<u8>),
 }
 
 impl Watchers {
@@ -64,6 +66,12 @@ impl Watchers {
     /// with `error` and is kept not at all, inside the write that deletes it.
     pub(crate) fn failed(&self, key: &str, error: &str) {
         self.mark(key, Some(Gone::Failed(error.to_owned())));
+    }
+
+    /// Tells the watchers of `key` what its job's last run answered, inside
+    /// the write that deletes the done job, which nothing keeps.
+    pub(crate) fn done(&self, key: &str, result: &[u8]) {
+        self.mark(key, Some(Gone::Done(result.to_vec())));
     }
 
     fn mark(&self, key: &str, gone: Option<Gone>) {
@@ -148,7 +156,11 @@ where
                     None => last.state = State::Done,
                     Some(Gone::Cancelled) => last.state = State::Cancelled,
                     Some(Gone::Failed(error)) => (last.state, last.error) = (State::Failed, Some(error)),
+                    Some(Gone::Done(result)) => {
+                        (last.state, last.result) = (State::Done, serde_json::from_slice(&result).ok());
+                    }
                 }
+                last.waits_for = None;
                 (last.ahead, last.ahead_at_least) = (0, false);
                 Report::Changed(Box::new(last))
             }));
@@ -163,11 +175,12 @@ where
 }
 
 /// Whether two readings of a job show a watcher the same: its state, place,
-/// attempt, time, progress and error.
+/// attempt, time, progress, error and the answer it waits for.
 fn shows_the_same<V>(a: &Job<V>, b: &Job<V>) -> bool {
     (a.state, a.ahead, a.ahead_at_least, a.attempt, a.at) == (b.state, b.ahead, b.ahead_at_least, b.attempt, b.at)
         && a.progress == b.progress
         && a.error == b.error
+        && a.waits_for == b.waits_for
 }
 
 /// A job watched from Rust: the job as it is, then again each time it

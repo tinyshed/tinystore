@@ -12,10 +12,11 @@ use serde::de::DeserializeOwned;
 
 use super::run::Run;
 use crate::jobs::{
-    self, Change, Concurrency, Counts, Dedupe, Filter, Gather, Gathered, Job, JobRef, Lease, Outcome, Page, Quiet, Took,
+    self, Change, Concurrency, Counts, Dedupe, Failed, Filter, Found, Gather, Gathered, Job, JobRef, Lease, Outcome,
+    PastRun, Quiet, RunFilter, Took,
 };
 use crate::pool::Pool;
-use crate::{ErrorKind, Result, Transaction, TxHandle};
+use crate::{ErrorKind, Page, Result, Transaction, TxHandle};
 
 /// A queue being opened, as [`jobs::QueueBuilder`]: its name, its type, and
 /// how it treats its jobs.
@@ -84,6 +85,25 @@ where
     /// again: a week; `Duration::ZERO` keeps it not at all.
     pub fn keep(self, span: Duration) -> Self {
         self.with(|builder| builder.keep(span))
+    }
+
+    /// The queue a job that failed for good is added to, in the commit that
+    /// fails it; see [`jobs::QueueBuilder::failed_to`].
+    pub fn failed_to(self, queue: &Queue<Failed<V>>) -> Self {
+        self.with(|builder| builder.failed_to(&queue.queue))
+    }
+
+    /// How long a done job with an id is kept to be read, with its result: an
+    /// hour for one with a result, unless this or `dedupe` says; see
+    /// [`jobs::QueueBuilder::keep_done`].
+    pub fn keep_done(self, span: Duration) -> Self {
+        self.with(|builder| builder.keep_done(span))
+    }
+
+    /// Keeps each run of the queue's jobs for `span`, which [`Queue::runs`]
+    /// reads; see [`jobs::QueueBuilder::keep_runs`].
+    pub fn keep_runs(self, span: Duration) -> Self {
+        self.with(|builder| builder.keep_runs(span))
     }
 
     /// The hours in which the queue's jobs do not run; see [`jobs::QueueBuilder::quiet`].
@@ -196,6 +216,41 @@ where
         })
     }
 
+    /// Gives the job under `id` the answer `name`, which its run waits for with
+    /// [`Run::wait_for`], and answers whether it is the one the job gets: the
+    /// first counts. A job that is gone is `not_found`; see
+    /// [`jobs::Queue::answer`].
+    pub fn answer(
+        &self,
+        id: impl AsRef<str>,
+        name: &str,
+        answer: &impl Serialize,
+    ) -> impl Future<Output = Result<bool>> + Send + 'static {
+        let (queue, id, name) = (self.queue.clone(), id.as_ref().to_owned(), name.to_owned());
+        let (what, encoded) = (format!("{queue:?}: id {id:?}: an answer"), jobs::answer_json(answer));
+        crate::aio::run::write(&self.pool, what, move |answer| {
+            queue.answer_then((id, name), encoded, move |taken| answer.send(taken));
+        })
+    }
+
+    /// Settles the job under `id` whose state is unknown, as done or as not
+    /// done, and answers whether it was unknown; see [`jobs::Queue::settle`].
+    pub fn settle(&self, id: impl AsRef<str>, found: Found) -> impl Future<Output = Result<bool>> + Send + 'static {
+        let (queue, id) = (self.queue.clone(), id.as_ref().to_owned());
+        let (what, told) = (format!("{queue:?}: id {id:?}: a settlement"), found.told());
+        crate::aio::run::write(&self.pool, what, move |answer| match told {
+            Ok(told) => queue.settle_then(id, told, move |settled| answer.send(settled)),
+            Err(error) => answer.send(Err(queue.fail(Some(&id), error))),
+        })
+    }
+
+    /// The runs the queue's jobs made, the last started first, a page read on
+    /// the store's pool; see [`jobs::Queue::runs`].
+    pub fn runs(&self, filter: &RunFilter) -> impl Future<Output = Result<Page<PastRun>>> + Send + 'static {
+        let (queue, filter) = (self.queue.clone(), filter.clone());
+        crate::aio::run::read(&self.pool, format!("{queue:?}: its runs"), move || queue.runs(&filter))
+    }
+
     /// How many jobs the queue holds in each state, from one snapshot, read on
     /// the store's pool; see [`jobs::Queue::counts`].
     pub fn counts(&self) -> impl Future<Output = Result<Counts>> + Send + 'static {
@@ -212,7 +267,7 @@ where
     }
 
     /// A page of the queue's jobs, read on the store's pool; see [`Filter`].
-    pub fn list(&self, filter: &Filter) -> impl Future<Output = Result<Page<V>>> + Send + 'static {
+    pub fn list(&self, filter: &Filter) -> impl Future<Output = Result<Page<Job<V>>>> + Send + 'static {
         let (queue, filter) = (self.queue.clone(), filter.clone());
         crate::aio::run::read(&self.pool, format!("{queue:?}: a list"), move || queue.list(&filter))
     }

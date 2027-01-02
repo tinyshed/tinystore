@@ -16,7 +16,7 @@ use tinystore::Store;
 use tinystore::jobs::{AlertState, Standing};
 use tinystore::mcp::jobs::{alert_json, alerts, fires, unchecked};
 
-use crate::asked::{self, Asked, Done, failed, wrong};
+use crate::asked::{self, Asked, Done, Refused, wrong};
 use crate::lines::{Terminal, paint};
 use crate::{help, window};
 
@@ -42,8 +42,8 @@ fn show(asked: Asked) -> Done {
 
 /// The alerts of the store in `dir`, by name.
 pub(crate) fn of(dir: &Path) -> Result<Vec<Standing>, asked::Refused> {
-    let store = Store::open_beside(dir).map_err(failed)?;
-    alerts(&store).map_err(failed)
+    let store = Store::open_beside(dir).map_err(Refused::from)?;
+    alerts(&store).map_err(Refused::from)
 }
 
 /// What `status` says of the alerts in a line: which fire, how many checks

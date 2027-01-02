@@ -63,6 +63,9 @@ pub(crate) struct QueueState {
     pub(crate) writes: Quiet,
     /// The queue an alert tells, as its last open here asked.
     told: Mutex<Option<Arc<QueueState>>>,
+    /// Whether its workers take nothing: it lies in a fork, whose jobs were
+    /// copied and run where they were added.
+    pub(crate) rests: bool,
 }
 
 impl QueueState {
@@ -90,7 +93,13 @@ impl QueueState {
             lost: Quiet::new("a worker lost the lease of a job it ran"),
             writes: Quiet::new("a worker's write failed, and it tries again"),
             told: Mutex::default(),
+            rests: false,
         }
+    }
+
+    /// The queue with its workers taking nothing, when `rests`.
+    pub(crate) fn resting(self, rests: bool) -> QueueState {
+        QueueState { rests, ..self }
     }
 
     /// Has an alert tell `queue` from its next check on.

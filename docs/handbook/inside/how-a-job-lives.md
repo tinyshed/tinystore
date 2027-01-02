@@ -17,6 +17,10 @@ flowchart TB
   running -->|"retry, snooze, lease ended"| scheduled
   running -->|returns| done(done)
   running -->|"throws past its attempts, or fail()"| failed(failed)
+  running -->|"waitFor()"| blocked(blocked)
+  blocked -->|"answer or timeout"| waiting
+  running -->|"no answer"| unknown(unknown)
+  unknown -->|"settle"| done
 ```
 
 | State       | The job                                                                   |
@@ -24,7 +28,9 @@ flowchart TB
 | `scheduled` | waits for its time                                                        |
 | `waiting`   | is due, and waits for a worker; `ahead` counts the jobs before it         |
 | `running`   | a worker holds a lease on it                                              |
-| `done`      | finished; kept while `dedupe` says, so that its id adds nothing           |
+| `blocked`   | its run ended to wait for an answer, and holds no worker                  |
+| `unknown`   | its run ended without an answer, and nobody could say what it did         |
+| `done`      | finished; kept while `dedupe` or `keepDone` says, or 1 hour with a result |
 | `failed`    | failed for good; kept with its error while `keep` says, 7 days unless set |
 
 Jobs that are due start in the order of their time (contract JOB-01). A job
@@ -103,6 +109,11 @@ whose handler crashes the process every time still reaches its `attempts`
 and fails for good, instead of taking the worker down on every restart. A
 job that repeats moves on to its next time instead, its error kept.
 
+A run that ends this way leaves a mark on its job: nobody knows whether its
+work was done. A worker with a [check](../../guides/jobs/outcomes.md#ask-before-doing-it-twice)
+reads the mark and asks the check before it runs the job again. A handler
+that returns an answer, `run.fail` or `run.retry` for example, leaves no mark.
+
 ## Retries and their waits
 
 A handler that throws runs again after its backoff: one second, then two,
@@ -136,7 +147,8 @@ jobs, so steps and unique keys make the second run harmless.
 **Why at least once.** A worker can always die after the work and before the
 settlement. No queue can know whether the email went out, so it must choose
 between running the job again and possibly never running it. TinyStore never
-loses a job, and tells you so.
+loses a job, and tells you so. If you can find out, give the worker a check:
+the remote system knows what the queue can't.
 
 ## See also
 

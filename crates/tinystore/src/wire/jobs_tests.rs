@@ -5,9 +5,10 @@ use crate::pipe::{Connect, Pipe};
 use crate::wire::codec::Message;
 use crate::wire::frame::{self, Frame, Kind};
 use crate::wire::protocol::{
-    Empty, Handle, Hello, JobsAlert, JobsAlertOpen, JobsAnswer, JobsCalendar, JobsCall, JobsChanged, JobsCounts,
-    JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept, JobsList, JobsOp, JobsPage, JobsQueueOpen,
-    JobsQuiet, JobsScheduleOpen, JobsStep, JobsTx, JobsTxResults, JobsWork, method,
+    Empty, Handle, Hello, JobsAlert, JobsAlertOpen, JobsAnswer, JobsAnswerTo, JobsAwait, JobsAwaited, JobsBackoff,
+    JobsCalendar, JobsCall, JobsChanged, JobsCounts, JobsGather, JobsGathered, JobsHeld, JobsId, JobsJob, JobsKept,
+    JobsList, JobsOp, JobsPage, JobsQueueOpen, JobsQuiet, JobsRuns, JobsRunsPage, JobsScheduleOpen, JobsSettle,
+    JobsStep, JobsTx, JobsTxResults, JobsWork, method,
 };
 use crate::{Options, Store};
 
@@ -179,7 +180,7 @@ fn a_client_counts_the_jobs_of_a_queue_in_each_state() {
     add(&mut client, &JobsCall { delay: Some(60_000), ..job(handle, "later", "1") });
     add(&mut client, &job(handle, "now", "2"));
     let counts: JobsCounts = client.call(method::JOBS_COUNTS, &Handle { handle }).unwrap();
-    assert_eq!(counts, JobsCounts { scheduled: 1, waiting: 1, running: 0, failed: 0 });
+    assert_eq!(counts, JobsCounts { scheduled: 1, waiting: 1, ..JobsCounts::default() });
     let stream = work(&mut client, handle, Some(1));
     held(&mut client, stream);
     let counts: JobsCounts = client.call(method::JOBS_COUNTS, &Handle { handle }).unwrap();
@@ -834,4 +835,105 @@ fn a_client_that_read_its_answer_finds_its_stream_ended() {
         assert!(!get(&mut client, handle, "none").found);
         assert_eq!(client.pipe.streams(), 0, "the answer was read, and its stream is counted still");
     }
+}
+
+fn changed<M: Message>(client: &mut Client, called: u16, asked: &M) -> bool {
+    client.call::<JobsChanged>(called, asked).unwrap().changed
+}
+
+// contract: JOB-30, JOB-31, JOB-32
+#[test]
+fn a_client_asks_its_check_first_and_a_person_settles_what_it_cannot_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path());
+    let failed = queue(&mut client, "failed");
+    let open = JobsQueueOpen {
+        name: "courses".to_owned(),
+        attempts: Some(1),
+        backoff: Some(JobsBackoff { initial: 1, max: 1 }),
+        failed_to: Some(failed),
+        keep_done: Some(60_000),
+        ..JobsQueueOpen::default()
+    };
+    let handle = client.call::<Handle>(method::JOBS_QUEUE_OPEN, &open).unwrap().handle;
+    for id in ["a", "b"] {
+        add(&mut client, &job(handle, id, "1"));
+    }
+    let asks = JobsWork { handle, check: Some("ask".to_owned()), ..JobsWork::default() };
+    let stream = start(&mut client, &asks);
+    for _ in 0..2 {
+        let first = held(&mut client, stream);
+        assert_eq!((first.ask, first.last_attempt, first.spent), (false, true, false), "a first run asks nothing");
+        let lost = JobsAnswer { unanswered: true, error: Some("socket closed".into()), ..how(first.run, "retry") };
+        answer(&mut client, stream, &lost);
+    }
+    let asked = held(&mut client, stream);
+    assert!(asked.ask && asked.spent, "no attempt is left, and only its check");
+    answer(&mut client, stream, &JobsAnswer { result: Some("41".into()), ..how(asked.run, "done") });
+    let other = held(&mut client, stream);
+    answer(&mut client, stream, &JobsAnswer { error: Some("remote down".into()), ..how(other.run, "unknown") });
+    end(&mut client, stream);
+
+    let (done, unknown) = (asked.id.unwrap(), other.id.unwrap());
+    let found = get(&mut client, handle, &done);
+    assert_eq!((found.state.as_str(), found.result.as_deref()), ("done", Some("41")));
+    assert_eq!(get(&mut client, handle, &unknown).state, "unknown");
+    assert_eq!(client.call::<JobsCounts>(method::JOBS_COUNTS, &Handle { handle }).unwrap().unknown, 1);
+    let not_done = JobsSettle { handle, id: unknown.clone(), ..JobsSettle::default() };
+    assert!(changed(&mut client, method::JOBS_SETTLE, &not_done));
+    assert!(!changed(&mut client, method::JOBS_SETTLE, &not_done), "once");
+    assert_eq!(get(&mut client, handle, &unknown).state, "failed");
+    let told = page(&mut client, &JobsList { handle: failed, ..JobsList::default() });
+    let said: serde_json::Value = serde_json::from_str(told.jobs[0].value.as_deref().unwrap()).unwrap();
+    assert_eq!((said["id"].as_str(), said["queue"].as_str()), (Some(unknown.as_str()), Some("courses")));
+}
+
+// contract: JOB-33
+#[test]
+fn a_clients_run_waits_and_its_job_comes_back_with_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path());
+    let handle = queue(&mut client, "refunds");
+    add(&mut client, &job(handle, "41", "1"));
+    let stream = work(&mut client, handle, None);
+    let first = held(&mut client, stream);
+    let asked = |run: u64| JobsAwait { run, name: "approval".to_owned() };
+    assert_eq!(client.call::<JobsAwaited>(method::JOBS_AWAIT, &asked(first.run)).unwrap(), JobsAwaited::default());
+    let waits = JobsAnswer { name: Some("approval".into()), timeout: Some(60_000), ..how(first.run, "wait") };
+    answer(&mut client, stream, &waits);
+    let yes = |id: &str| JobsAnswerTo { handle, id: id.into(), name: "approval".into(), answer: r#"{"ok":1}"#.into() };
+    assert!(changed(&mut client, method::JOBS_ANSWER, &yes("41")));
+    assert!(!changed(&mut client, method::JOBS_ANSWER, &yes("41")), "the first answer counts");
+    let again = held(&mut client, stream);
+    assert_eq!(again.attempt, 1, "a wait counts no attempt");
+    let came: JobsAwaited = client.call(method::JOBS_AWAIT, &asked(again.run)).unwrap();
+    assert_eq!(came, JobsAwaited { found: true, answer: Some(r#"{"ok":1}"#.into()), over: false });
+    answer(&mut client, stream, &how(again.run, "done"));
+    end(&mut client, stream);
+    let gone = client.call::<JobsChanged>(method::JOBS_ANSWER, &yes("41")).unwrap_err();
+    assert_eq!(gone.code, "not_found");
+}
+
+// contract: JOB-34
+#[test]
+fn a_client_reads_the_runs_a_schedule_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path());
+    let open = JobsScheduleOpen {
+        name: "sync".to_owned(),
+        every: Some(3_600_000),
+        keep_runs: Some(86_400_000),
+        ..JobsScheduleOpen::default()
+    };
+    let handle = client.call::<Handle>(method::JOBS_SCHEDULE_OPEN, &open).unwrap().handle;
+    client.call::<Empty>(method::JOBS_RUN_NOW, &Handle { handle }).unwrap();
+    let stream = work(&mut client, handle, None);
+    let run = held(&mut client, stream);
+    answer(&mut client, stream, &JobsAnswer { result: Some(r#"{"rows":812}"#.into()), ..how(run.run, "done") });
+    end(&mut client, stream);
+    let page: JobsRunsPage = client.call(method::JOBS_RUNS, &JobsRuns { handle, ..JobsRuns::default() }).unwrap();
+    assert_eq!((page.runs.len(), page.next), (1, None));
+    let kept = &page.runs[0];
+    assert_eq!((kept.outcome.as_str(), kept.result.as_deref()), ("done", Some(r#"{"rows":812}"#)));
+    assert!(get(&mut client, handle, "sync").success_ended_at.is_some());
 }

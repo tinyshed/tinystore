@@ -26,7 +26,7 @@ fn check(f: &Fixture, alert: &Alert, holds: Checked) {
 
 fn told(f: &Fixture) -> Vec<Notice> {
     let page = notices(f).list(&crate::jobs::Filter::default()).unwrap();
-    page.jobs.into_iter().map(|job| job.value).collect()
+    page.items.into_iter().map(|job| job.value).collect()
 }
 
 fn state(alert: &Alert) -> AlertState {

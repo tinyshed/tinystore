@@ -3,6 +3,7 @@
 //! in each state, as `tinystore jobs counts` reads them, and where each alert
 //! stands, as `tinystore alerts` shows them.
 
+use crate::reason::told;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -11,19 +12,21 @@ use serde_json::{Value, json};
 use super::given::none_kept;
 use super::store::{Arguments, MOST, Opener, count, opened, schema, text, with_database};
 use super::tool::Tool;
-use crate::Store;
-use crate::jobs::{AlertState, Counts, Filter, Job, Page, Queue, Standing, State};
+use crate::jobs::{AlertState, Counts, Filter, Job, Queue, Standing, State};
+use crate::{Page, Store};
 
 pub(super) fn tools(open: &Opener) -> Vec<Tool> {
     let (open, alerting) = (Arc::clone(open), Arc::clone(open));
     let takes = with_database(json!({
         "queue": text("the queue"),
         "prefix": text("the jobs whose ids start with it"),
-        "state": text("scheduled, waiting, running or failed"),
+        "state": text("scheduled, waiting, running, blocked, unknown, done or failed"),
         "limit": count("200 at most"),
         "after": text("the next of the page before, to read on"),
     }));
-    let description = "A queue's jobs with their state, attempts and last error, as a list: those with ids in the \
+    let description = "A queue's jobs with their state, attempts and last error, as a list; a blocked one waits for \
+                       the answer waitsFor names, an unknown one ended without an answer and needs somebody to look, \
+                       and a done one is listed by its state alone, with its result. Those with ids come in the \
                        order of their ids, then, with no prefix, those without as they run, then those without that \
                        failed; or, with state failed and no prefix, its failed jobs, the last failed first. When more \
                        jobs follow than one call answers, { jobs, next } instead: pass next as after to read them.";
@@ -43,7 +46,7 @@ pub(super) fn tools(open: &Opener) -> Vec<Tool> {
 
 /// The alerts the store keeps, by name.
 pub fn alerts(store: &Store) -> Result<Vec<Standing>, String> {
-    crate::jobs::alerts(store).map_err(|error| error.to_string())
+    crate::jobs::alerts(store).map_err(|error| told(&error))
 }
 
 /// How long past its time a check waits before its alert counts as one no
@@ -91,7 +94,7 @@ fn page(open: &Opener, given: &Arguments) -> Result<Value, String> {
         state: given.text("state"),
     };
     let page = listed(&opened(open)?, &listing, given.limit(MOST), given.text("after"))?;
-    let jobs: Vec<Value> = page.jobs.iter().map(json).collect();
+    let jobs: Vec<Value> = page.items.iter().map(json).collect();
     Ok(match page.next {
         Some(next) => json!({ "jobs": jobs, "next": next }),
         None => Value::Array(jobs),
@@ -111,21 +114,21 @@ pub struct Listing<'a> {
 
 /// A page of the queue's jobs, `limit` of them at most, after the page that
 /// ended at `after`.
-pub fn listed(store: &Store, listing: &Listing, limit: usize, after: Option<&str>) -> Result<Page<Value>, String> {
+pub fn listed(store: &Store, listing: &Listing, limit: usize, after: Option<&str>) -> Result<Page<Job<Value>>, String> {
     let opened = queue(store, listing.queue, listing.database)?;
     let mut filter = Filter::prefix(listing.prefix.unwrap_or_default()).limit(limit);
     if let Some(after) = after {
         filter = filter.after(after);
     }
     if let Some(state) = listing.state {
-        filter = filter.state(State::listed(state).map_err(|error| error.to_string())?);
+        filter = filter.state(State::listed(state).map_err(|error| told(&error))?);
     }
-    opened.list(&filter).map_err(|error| error.to_string())
+    opened.list(&filter).map_err(|error| told(&error))
 }
 
 /// How many jobs the queue holds in each state, from one snapshot.
 pub fn counted(store: &Store, queue_name: &str, database: Option<&str>) -> Result<Counts, String> {
-    queue(store, queue_name, database)?.counts().map_err(|error| error.to_string())
+    queue(store, queue_name, database)?.counts().map_err(|error| told(&error))
 }
 
 /// The queue `name`, kept in the database a program opened it from, or in
@@ -139,7 +142,7 @@ fn queue(store: &Store, name: &str, database: Option<&str>) -> Result<Queue<Valu
         None if !store.dir().join("jobs.db").exists() => return Err(none_kept(store.dir(), "jobs.db", "queue")),
         None => store.queue::<Value>(name),
     };
-    opened.open().map_err(|error| error.to_string())
+    opened.open().map_err(|error| told(&error))
 }
 
 /// A job as JSON: its time whole and UTC.
@@ -150,6 +153,8 @@ pub fn json(job: &Job<Value>) -> Value {
         "at": utc(job.at),
         "attempt": job.attempt,
         "error": job.error,
+        "result": job.result,
+        "waitsFor": job.waits_for,
         "group": job.group,
         "value": job.value,
     })
