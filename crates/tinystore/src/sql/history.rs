@@ -1,22 +1,26 @@
-//! A table's history: each row as it was before a handle's edit changed it,
-//! kept in a table of the program's own beside it.
+//! A table's history: each row as it was before an edit changed it, kept in a
+//! table of the program's own beside it.
 //!
-//! The edit's own statement cannot say which rows it changed, nor how an
-//! upsert found them, so SQLite says it: for the length of the statement, in
-//! its savepoint, the writer has a trigger that copies each old row. It is a
-//! temporary one, gone before the write returns: one left in the file would
-//! keep the edits of every other program too, and stop a migration that
-//! drops a column.
+//! A handle says which table keeps the versions; from then on whoever in this
+//! process writes the table leaves them, by hand, in a batch or a mirror, as
+//! the handle's own edits do. What a statement changed is the capture's to
+//! say ([`changes`](super::changes)); here each changed row becomes a past
+//! version, in the statement's own savepoint.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rusqlite::Connection;
+use rusqlite::types::ToSql;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::changes::{Cell, Layout, Net, Row, Watched, key_cells};
 use super::mark::Unit;
+use super::pieces::{conditions_text, quote};
+use super::run::Writer;
 use super::statement::Sql;
 use super::values::{Value, to_value};
+use super::visible::own_name;
 use crate::clock::{from_unix_millis, millis, unix_millis};
 use crate::sqlite::{query_cached, quote_ident, sql_error};
 use crate::{Clock, Error, Result};
@@ -133,26 +137,74 @@ pub(crate) struct Keeping {
 
 /// The history's own column: when its row was replaced.
 pub(crate) const CHANGED_AT: &str = "changed_at";
-/// The trigger of the write under way.
-const TRIGGER: &str = "\"__tinystore_history\"";
 
-/// Runs `work`, which runs `statement`, with what the statement keeps of the
-/// rows it changes. Called in a savepoint, so a write that fails keeps
-/// nothing, and one whose rows cannot be kept writes nothing.
-pub(crate) fn kept<T>(connection: &Connection, statement: &Sql, work: impl FnOnce() -> Result<T>) -> Result<T> {
-    let Some(keeping) = statement.keeping() else {
-        return work();
-    };
-    let trigger = keeping.trigger(connection, statement.text())?;
-    let run = |sql: &str| connection.execute_batch(sql).map_err(|error| sql_error("a table's history", error));
-    run(&trigger)?;
-    let done = work();
-    // a statement that rolled the whole transaction back took the trigger with it
-    let dropped = if connection.is_autocommit() { Ok(()) } else { run(&format!("drop trigger if exists {TRIGGER}")) };
-    done.and_then(|done| dropped.map(|()| done))
+/// Readies what `statement` is about to change for its tables' histories,
+/// and refuses one that could not keep a row whole before anything is
+/// written; none when nobody asks.
+pub(crate) fn before(writer: &Writer<'_>, statement: &Sql) -> Result<Option<Watched>> {
+    let changes = writer.changes();
+    if let Some(keeping) = statement.keeping() {
+        keeping.check_on(writer)?;
+        changes.learn_history(keeping);
+    }
+    let facts = writer.facts_of(statement.text());
+    for table in facts.iter().flat_map(|facts| facts.writes.keys()) {
+        if let Some(kept) = changes.history_of(table) {
+            kept.check_on(writer)?;
+        }
+    }
+    changes.before(writer, statement.text(), facts)
+}
+
+/// Keeps a past version of each row that `statement`, which ran, changed in
+/// a table with a history. Called in its savepoint: both or neither.
+pub(crate) fn after(writer: &Writer<'_>, statement: &Sql, watched: &Watched) -> Result<()> {
+    let changes = writer.changes();
+    if watched.tables().any(|table| changes.history_of(table).is_some()) {
+        let how = |kept: Keeping| match statement.keeping() {
+            Some(own) if own.table.eq_ignore_ascii_case(&kept.table) => (own.clone(), false),
+            // a write that names no author is nobody's, and not the last one's
+            _ => {
+                let unsaid = kept.by.as_deref().is_some_and(|by| !watched.sets(&kept.table, by));
+                (kept, unsaid)
+            }
+        };
+        changes.each_piece(writer, watched, |nets| keep_versions(writer, nets, how))?;
+    }
+    changes.done_with(writer, watched)
+}
+
+/// Keeps a past version of each of `nets` whose table has a history, and
+/// takes the history of each row gone for good. `how` says how a table's
+/// history keeps these, and whether nobody said who made the edit.
+pub(crate) fn keep_versions(writer: &Writer<'_>, nets: &[Net], how: impl Fn(Keeping) -> (Keeping, bool)) -> Result<()> {
+    let changes = writer.changes();
+    let layouts = changes.layouts();
+    for (number, layout) in layouts.iter().enumerate() {
+        let Some(kept) = changes.history_of(&layout.table) else { continue };
+        let (keeping, unsaid) = how(kept);
+        let of_the_table = || nets.iter().filter(|net| net.layout == number && !net.changed_nothing());
+        let versions = Versions::of(writer, &keeping, (layout, unsaid))?;
+        let after = changes.last_step(writer)?;
+        for net in of_the_table() {
+            if let (Some(old), Some(new)) = (&net.old, &net.new) {
+                versions.keep(old, new)?;
+            }
+        }
+        if changes.records() {
+            // a version stays when its edit is undone; one that went with its row comes back with it
+            changes.forget(writer, after, Some(&keeping.history))?;
+            changes.watch_deletes(writer, &keeping.history)?;
+        }
+        for net in of_the_table().filter(|net| net.new.is_none()) {
+            versions.forget(&net.key(layout))?;
+        }
+    }
+    Ok(())
 }
 
 const COLUMNS: &str = "select name, pk from pragma_table_info(?1) order by cid";
+const MAY_BE_NULL: &str = "select \"notnull\" = 0 from pragma_table_info(?1) where name = ?2 collate nocase";
 
 /// A table's columns in its order, and the columns of its primary key in the
 /// key's order. A generated column is not among them: the table that copies
@@ -167,14 +219,11 @@ fn columns_of(connection: &Connection, table: &str) -> Result<(Vec<String>, Vec<
 }
 
 impl Keeping {
-    /// The trigger that keeps what `text`, a statement a table's handle
-    /// wrote, changes: a delete for good takes the row's history with it, and
-    /// any other write keeps each row it updates.
-    fn trigger(&self, connection: &Connection, text: &str) -> Result<String> {
+    /// [`Keeping::check`], of the tables as the file has them.
+    fn check_on(&self, connection: &Connection) -> Result<()> {
         let (columns, key) = columns_of(connection, &self.table)?;
         let (held, held_key) = columns_of(connection, &self.history)?;
-        self.check((&columns, &key), (&held, &held_key))?;
-        Ok(if text.starts_with("delete ") { self.on_delete(&key) } else { self.on_update(&columns, &key) })
+        self.check((&columns, &key), (&held, &held_key))
     }
 
     /// Refuses a history that could not keep a row of its table whole, before
@@ -205,80 +254,156 @@ impl Keeping {
         Ok(())
     }
 
-    /// ```text
-    /// create temp trigger … after update on main."tasks" when new."version" is not old."version" begin
-    ///   delete from "tasks_history" where "id" = old."id" and "version" >= old."version";
-    ///   insert into "tasks_history" ("id", "title", "version", "changed_at")
-    ///     select old."id", old."title", old."version", 1795790506171;
-    ///   delete from "tasks_history" where "id" = old."id" and "version" <= (
-    ///     select "version" from "tasks_history" where "id" = old."id" order by "version" desc limit 1 offset 50);
-    /// end
-    /// ```
-    ///
-    /// Every edit of a handle raises the version, and only it does: a trigger
-    /// of the program's own that updates the row again adds nothing. Its
-    /// first statement clears what a row that had the key before left,
-    /// whose versions the new row counts through again. A trigger binds no
-    /// value, so the numbers in it are written out; they are the store's own.
-    fn on_update(&self, columns: &[String], key: &[String]) -> String {
-        let (table, history, version) =
-            (quote_ident(&self.table), quote_ident(&self.history), quote_ident(&self.version));
-        let quoted: Vec<String> = columns.iter().map(|column| quote_ident(column)).collect();
-        let old: Vec<String> = quoted.iter().map(|column| format!("old.{column}")).collect();
-        let row = of_the_row(key);
-        let (now, changed_at) = (self.at(self.now), quote_ident(CHANGED_AT));
-        let unless = self.merged(&row, &history, &version);
-        let trimmed = self.keep.map_or_else(String::new, |keep| {
-            format!(
-                "delete from {history} where {row} and {version} <= (select {version} from {history} \
-                 where {row} order by {version} desc limit 1 offset {keep}); "
-            )
-        });
-        format!(
-            "create temp trigger {TRIGGER} after update on main.{table} when new.{version} is not old.{version} begin \
-             delete from {history} where {row} and {version} >= old.{version}; \
-             insert into {history} ({}, {changed_at}) select {}, {now}{unless}; {trimmed}end",
-            quoted.join(", "),
-            old.join(", "),
-        )
-    }
-
-    /// The condition under which an edit adds no version of its own: the
-    /// row's newest past version is younger than the merge, by the clock the
-    /// store has now, and the same one made the edit.
-    fn merged(&self, row: &str, history: &str, version: &str) -> String {
-        let Some(merge) = self.merge else { return String::new() };
-        let same = self.by.as_deref().map_or_else(String::new, |by| {
-            let by = quote_ident(by);
-            format!("new.{by} is old.{by} and ")
-        });
-        let (changed_at, now, from) =
-            (quote_ident(CHANGED_AT), self.at(self.now), self.at(self.now.saturating_sub(merge)));
-        format!(
-            " where not ({same}exists (select 1 from {history} where {row} \
-             and {version} = (select max({version}) from {history} where {row}) \
-             and {changed_at} > {from} and {changed_at} <= {now}))"
-        )
-    }
-
-    fn on_delete(&self, key: &[String]) -> String {
-        let (table, history) = (quote_ident(&self.table), quote_ident(&self.history));
-        format!(
-            "create temp trigger {TRIGGER} after delete on main.{table} begin \
-             delete from {history} where {}; end",
-            of_the_row(key)
-        )
-    }
-
     fn at(&self, time: i64) -> i64 {
         self.unit.of(from_unix_millis(time))
     }
 }
 
-/// `"course_id" = old."course_id" and "id" = old."id"`
-fn of_the_row(key: &[String]) -> String {
-    let same = |column: &String| format!("{0} = old.{0}", quote_ident(column));
-    key.iter().map(same).collect::<Vec<_>>().join(" and ")
+/// The versions of one table's rows as one write leaves them.
+struct Versions<'v> {
+    writer: &'v Writer<'v>,
+    keeping: &'v Keeping,
+    layout: &'v Layout,
+    /// Where the version, and who made it, lie among the table's columns.
+    version: usize,
+    by: Option<usize>,
+    /// Nobody said who made the edit.
+    unsaid: bool,
+    /// The row's author is to be taken out: unsaid, and its column may be null.
+    unnames: bool,
+    texts: Texts,
+}
+
+/// The statements a row's version is kept by, written once a write and bound
+/// a row at a time: each names the row by its key's values, which come first.
+///
+/// ```text
+/// clear   delete from "tasks_history" where "id" is ?1 and "version" >= ?2
+/// insert  insert into "tasks_history" ("id", "title", "version", "changed_at") values (?1, ?2, ?3, ?4)
+/// trim    delete from "tasks_history" where "id" is ?1 and "version" <= (… offset 50)
+/// ```
+struct Texts {
+    /// Gives the row its next version.
+    raise: String,
+    /// The same, which takes out an author who did not make the edit too.
+    raise_unnamed: String,
+    /// Takes out what a row that had the key before left.
+    clear: String,
+    /// Keeps the old row.
+    insert: String,
+    /// When the row's newest past version was replaced.
+    newest: String,
+    /// Lets go of the versions past the newest the history keeps.
+    trim: Option<String>,
+    forget: String,
+}
+
+impl Texts {
+    fn of(keeping: &Keeping, layout: &Layout) -> Texts {
+        let (table, history) = (quote_ident(&layout.table), quote_ident(&keeping.history));
+        let (version, changed_at) = (quote_ident(&keeping.version), quote_ident(CHANGED_AT));
+        let (row, next) = (layout.one_row(1), layout.key.len() + 1);
+        let columns: Vec<String> = layout.columns.iter().map(|column| quote_ident(column)).collect();
+        let marks: Vec<String> = (1..=columns.len() + 1).map(|at| format!("?{at}")).collect();
+        let (columns, marks) = (columns.join(", "), marks.join(", "));
+        let by = keeping.by.as_deref().map(quote_ident).unwrap_or_default();
+        let past =
+            |keep| format!("select {version} from {history} where {row} order by {version} desc limit 1 offset {keep}");
+        Texts {
+            raise: format!("update {table} set {version} = ?{next} where {row}"),
+            raise_unnamed: format!("update {table} set {version} = ?{next}, {by} = null where {row}"),
+            clear: format!("delete from {history} where {row} and {version} >= ?{next}"),
+            insert: format!("insert into {history} ({columns}, {changed_at}) values ({marks})"),
+            newest: format!("select {changed_at} from {history} where {row} order by {version} desc limit 1"),
+            trim: keeping
+                .keep
+                .map(|keep| format!("delete from {history} where {row} and {version} <= ({})", past(keep))),
+            forget: format!("delete from {history} where {row}"),
+        }
+    }
+}
+
+impl<'v> Versions<'v> {
+    fn of(writer: &'v Writer<'v>, keeping: &'v Keeping, (layout, unsaid): (&'v Layout, bool)) -> Result<Versions<'v>> {
+        let lacks = |column: &str| Error::invalid(format!("table {}: no column {column}", layout.table));
+        let place = |column: &str| layout.place_of(column).ok_or_else(|| lacks(column));
+        let by = keeping.by.as_deref().map(place).transpose()?;
+        let may_be_null = match &keeping.by {
+            Some(by) if unsaid => {
+                query_cached(writer, (MAY_BE_NULL, "a table's author"), [&layout.table, by], |row| {
+                    row.get::<_, bool>(0)
+                })?
+            }
+            _ => Vec::new(),
+        };
+        let (version, unnames) = (place(&keeping.version)?, may_be_null.contains(&true));
+        Ok(Versions { writer, keeping, layout, version, by, unsaid, unnames, texts: Texts::of(keeping, layout) })
+    }
+
+    /// Keeps the row as it was, `old`, now that it is `new`, unless it merges
+    /// into the version before it.
+    fn keep(&self, old: &Row, new: &Row) -> Result<()> {
+        self.raise(old, new)?;
+        let key = key_cells(self.layout, old);
+        if !self.merges(&key, old, new)? {
+            let from = old[self.version].clone().unwrap_or(Cell::Null);
+            self.run(&self.texts.clear, key.iter().chain([&from]))?;
+            let now = Cell::Integer(self.keeping.at(self.keeping.now));
+            let cells = old.iter().map(|cell| cell.as_ref().unwrap_or(&Cell::Null));
+            self.run(&self.texts.insert, cells.chain([&now]))?;
+        }
+        self.texts.trim.as_ref().map_or(Ok(()), |trim| self.run(trim, &key))
+    }
+
+    /// Takes the whole history of a row deleted for good.
+    fn forget(&self, key: &[Cell]) -> Result<()> {
+        self.run(&self.texts.forget, key)
+    }
+
+    /// Gives the row the next version where its write left it no higher one,
+    /// as a statement by hand does, and takes out an author who did not make
+    /// this edit: two versions of one number would be one.
+    fn raise(&self, old: &Row, new: &Row) -> Result<()> {
+        let raised = match (&old[self.version], &new[self.version]) {
+            (Some(Cell::Integer(old)), Some(Cell::Integer(new))) if new > old => None,
+            (Some(Cell::Integer(old)), _) => Some(Cell::Integer(old.saturating_add(1))),
+            _ => None,
+        };
+        let unnames = self.unnames && self.by.is_some_and(|by| new[by] != Some(Cell::Null));
+        if raised.is_none() && !unnames {
+            return Ok(());
+        }
+        let key = key_cells(self.layout, new);
+        let version = raised.or_else(|| new[self.version].clone()).unwrap_or(Cell::Null);
+        let text = if unnames { &self.texts.raise_unnamed } else { &self.texts.raise };
+        self.run(text, key.iter().chain([&version]))
+    }
+
+    /// Whether the edit adds no version of its own: the row's newest past
+    /// version is younger than the merge, by the clock the store has now, and
+    /// the same one made this edit.
+    fn merges(&self, key: &[Cell], old: &Row, new: &Row) -> Result<bool> {
+        let Some(merge) = self.keeping.merge else { return Ok(false) };
+        if self.by.is_some_and(|by| self.unsaid || old[by] != new[by]) {
+            return Ok(false);
+        }
+        let newest: Option<i64> = self
+            .writer
+            .prepare_cached(&self.texts.newest)
+            .and_then(|mut select| select.query_row(rusqlite::params_from_iter(key), |row| row.get(0)).optional())
+            .map_err(failed)?;
+        let (now, from) = (self.keeping.now, self.keeping.now.saturating_sub(merge));
+        Ok(newest.is_some_and(|at| at > self.keeping.at(from) && at <= self.keeping.at(now)))
+    }
+
+    fn run<'c>(&self, text: &str, values: impl IntoIterator<Item = &'c Cell>) -> Result<()> {
+        let values: Vec<&dyn ToSql> = values.into_iter().map(|cell| cell as &dyn ToSql).collect();
+        self.writer.own(text, &values).map(drop).map_err(failed)
+    }
+}
+
+fn failed(error: rusqlite::Error) -> Error {
+    sql_error("a table's history", error)
 }
 
 /// The columns of a table's primary key, by their place in it.
@@ -287,13 +412,9 @@ pub(crate) fn key_sql(table: &str) -> Sql {
     Sql::piece(text.to_owned(), vec![Value::Text(table.to_owned())], false)
 }
 
-/// The past versions of the row whose primary key, `columns`, holds
-/// `values`, the newest first.
-pub(crate) fn past_sql(
-    (table, keeper, version): (&str, &Keeper, &str),
-    columns: &[String],
-    values: Vec<Value>,
-) -> Result<Sql> {
+/// The condition that names one row, in `table` and in its history alike: its
+/// primary key, `columns`, holding `values`.
+pub(crate) fn row_of_key(table: &str, columns: &[String], values: Vec<Value>) -> Result<Sql> {
     if columns.is_empty() {
         return Err(Error::invalid(format!("table {table}: a history needs a primary key, and the table has none")));
     }
@@ -304,12 +425,31 @@ pub(crate) fn past_sql(
         )));
     }
     let row: Vec<String> = columns.iter().map(|column| format!("{} = ?", quote_ident(column))).collect();
+    Ok(Sql::piece(row.join(" and "), values, true))
+}
+
+/// The past versions of `row`, the newest first. A table's `rule` of who sees
+/// its rows is asked twice, of the row as it is now and of each version as it
+/// was: a page opened today shows nothing of what it said while it was
+/// closed, and one closed today nothing at all.
+///
+/// ```text
+/// select * from "pages_history" as "pages" where "id" = ? and (rule)
+///   and exists (select 1 from "pages" where "id" = ? and (rule)) order by "version" desc
+/// ```
+pub(crate) fn past_sql((table, keeper, version): (&str, &Keeper, &str), row: Sql, rule: Option<&Sql>) -> Result<Sql> {
     let (history, version) = (quote_ident(keeper.table()), quote_ident(version));
-    Ok(Sql::piece(
-        format!("select * from {history} where {} order by {version} desc", row.join(" and ")),
-        values,
-        false,
-    ))
+    let Some(rule) = rule else {
+        let (row, values, _) = row.into_parts();
+        return Ok(Sql::piece(format!("select * from {history} where {row} order by {version} desc"), values, false));
+    };
+    let (seen, mut values) = conditions_text(&[row, rule.clone()])?;
+    values.extend(values.clone());
+    let (now, was) = (quote(table).map_err(Error::invalid)?, quote_ident(own_name(table)));
+    let text = format!(
+        "select * from {history} as {was} where {seen} and exists (select 1 from {now} where {seen}) order by {version} desc"
+    );
+    Ok(Sql::piece(text, values, false))
 }
 
 /// A row's key as the values of its columns: a number or a text alone, or a

@@ -156,6 +156,8 @@ tasks.deleted_only().filter(sql!("deleted_at < ?", month_ago)).purge()?; // dele
   (contract SQL-22).
 - `delete`, `restore` and `purge` need a condition, like `update` does.
 - `insert` writes the deleted column as the row gives it.
+- A join by the table's name reads marked rows too. Join the handle, and it
+  skips them: `notes.join(tasks, 'tasks.id = notes.task')`.
 - A marked row is still in the file and still uses its key, so an `insert`
   with the same key fails with a conflict error. An upsert whose key belongs
   to a marked row updates that row and clears its mark, so the task is back.
@@ -370,15 +372,31 @@ store's clock. The row as it is now is not in the list.
 What each write keeps, in the same commit as the write itself (contract
 SQL-29):
 
-| Write                                                         | Its history                                              |
-|---------------------------------------------------------------|----------------------------------------------------------|
-| an update, a delete that marks, a restore, an upsert's update | each row it changes, as it was                           |
-| an insert, or a row that an upsert's condition left alone     | nothing                                                  |
-| `purge`, or a delete on a table without `deleted`             | goes with the row: it is a delete for good               |
-| SQL by hand, a batch, a [mirror](mirror.md)                   | nothing; the next edit of the handle keeps what it finds |
+| Write                                                         | Its history                    |
+|---------------------------------------------------------------|--------------------------------|
+| an update, a delete that marks, a restore, an upsert's update | each row it changes, as it was |
+| an insert, or a row that an upsert's condition left alone     | nothing                        |
+| a delete for good: `purge`, or SQL's `delete`                 | goes with the row              |
+| SQL by hand, a batch, a [mirror](mirror.md), a trigger        | each row it changes, as it was |
+
+The last two rows of the table hold from the moment your program opens the
+table with its `history` option until the store closes. They are about writes
+of the same store: a program that writes the file beside it leaves no history.
+Two things differ for a write that is not the handle's own:
+
+- If it doesn't raise the version, TinyStore raises it, because each entry
+  needs a version of its own. An edit with `ifVersion` therefore notices SQL
+  by hand too.
+- If it doesn't set the `by` column, nobody knows who made the change.
+  TinyStore sets `by` to null, and the edit never merges into another one.
+  If `by` is declared `not null`, it keeps the author from before.
+
+Before 0.16, SQL by hand, a batch and a mirror left no history.
 
 To take a row back to an old version, update it with that version's fields.
-That is an edit like any other, so it adds an entry of its own.
+That is an edit like any other, so it adds an entry of its own. To take back
+one change of several rows and keep what others did since, use
+[undo](undo.md).
 
 When a migration adds a column to `tasks`, add it to `tasks_history` in the
 same migration. Until then every edit of the handle fails `invalid` and names

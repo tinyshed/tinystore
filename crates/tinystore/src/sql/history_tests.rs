@@ -135,15 +135,44 @@ fn tinystore_null() -> Sql {
 
 // contract: SQL-29
 #[test]
-fn a_statement_by_hand_and_a_batch_keep_nothing_and_the_next_edit_keeps_the_row_as_they_left_it() {
+fn a_statement_by_hand_a_batch_and_a_mirror_keep_what_they_change_as_an_edit_does() {
     let f = fixture();
     let tasks = f.tasks(all());
     tasks.insert(&task(1, "v0")).unwrap();
     f.db.exec("update tasks set title = 'by hand' where id = 1").unwrap();
     f.db.batch([sql!("update tasks set title = 'in a batch' where id = ?", 1)]).unwrap();
-    assert_eq!(f.kept(), 0);
-    tasks.filter(sql::eq("id", &1)).update(title("v1")).unwrap();
-    assert_eq!(seen(&tasks.history(&1).unwrap()), [(0, "in a batch")]);
+    let mirror = f.db.mirror::<Task>("tasks").key(["id"]).change_on(["title"]).open().unwrap();
+    mirror.upsert(&[Task { version: 2, ..task(1, "mirrored") }]).unwrap();
+    f.db.exec("update tasks set title = title where id = 1").unwrap();
+    tasks.filter(sql::eq("id", &1)).update(title("v4")).unwrap();
+    let wanted = [(3, "mirrored"), (2, "in a batch"), (1, "by hand"), (0, "v0")];
+    assert_eq!(seen(&tasks.history(&1).unwrap()), wanted);
+    let late = tasks.filter(sql::eq("id", &1)).if_version(2).update(title("late")).unwrap_err();
+    assert_eq!(late.kind(), ErrorKind::Conflict, "an edit by hand is a newer version too");
+
+    f.db.exec("replace into tasks (id, title) values (1, 'replaced')").unwrap();
+    let now = tasks.filter(sql::eq("id", &1)).one().unwrap().unwrap();
+    assert_eq!((now.title.as_str(), now.version), ("replaced", 5), "a version never goes back");
+    assert_eq!(seen(&tasks.history(&1).unwrap())[0], (4, "v4"));
+}
+
+// contract: SQL-31
+#[test]
+fn a_write_that_names_no_author_is_nobody_s_and_merges_into_none() {
+    let f = fixture();
+    let tasks = f.tasks(all().merge(10 * MINUTE).by("updated_by"));
+    tasks.insert(&task(1, "v0")).unwrap();
+    let ann = [("title", sql::value("ann's")), ("updated_by", sql::value("ann"))];
+    tasks.filter(sql::eq("id", &1)).update(ann).unwrap();
+    f.db.exec("update tasks set title = 'by hand' where id = 1").unwrap();
+    f.db.exec("update tasks set title = 'again' where id = 1").unwrap();
+    let authors: Vec<(String, Option<String>)> =
+        tasks.history(&1).unwrap().into_iter().map(|past| (past.row.title, past.row.updated_by)).collect();
+    let ann = Some("ann".to_owned());
+    assert_eq!(authors, [("by hand".to_owned(), None), ("ann's".to_owned(), ann.clone()), ("v0".to_owned(), ann)]);
+    f.db.exec("update tasks set title = 'ben by hand', updated_by = 'ben' where id = 1").unwrap();
+    let now = tasks.filter(sql::eq("id", &1)).one().unwrap().unwrap();
+    assert_eq!(now.updated_by.as_deref(), Some("ben"));
 }
 
 /// The program's trigger updates the row the edit did, which fires the
@@ -196,9 +225,10 @@ fn a_row_deleted_for_good_takes_its_history_and_a_new_one_of_its_key_starts_clea
     assert_eq!((tasks.history(&1).unwrap().len(), tasks.history(&2).unwrap().len()), (0, 1));
 
     f.db.exec("delete from tasks where id = 2").unwrap();
+    assert_eq!(f.kept(), 0, "a delete by hand is for good too");
     tasks.insert(&task(2, "another")).unwrap();
     tasks.filter(sql::eq("id", &2)).update(title("another's")).unwrap();
-    assert_eq!(seen(&tasks.history(&2).unwrap()), [(0, "another")], "what a delete by hand left is not its past");
+    assert_eq!(seen(&tasks.history(&2).unwrap()), [(0, "another")]);
 
     let plain = f.db.table::<Task>("tasks").version("version").keep_history(all());
     plain.filter(sql::eq("id", &2)).delete().unwrap();
@@ -320,6 +350,32 @@ fn a_key_of_several_columns_is_a_tuple_in_its_order() {
     assert!(short.contains("its key is (course, student), and history was given 1 values"), "{short}");
 }
 
+/// Three thousand rows of 4 KiB, old and new, are four times the store's
+/// memory, and a trigger of the program's changes each of them twice.
+// contract: SQL-29
+#[test]
+fn a_statement_of_more_rows_than_memory_holds_keeps_one_version_of_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options { memory: Some(6 << 20), background: false, ..Options::default() };
+    let store = Store::open(dir.path(), options).unwrap();
+    let db = store.database("app").migrations(guide_migrations()).open().unwrap();
+    let many = "with recursive ids (id) as (select 1 union all select id + 1 from ids where id < 3000)
+        insert into tasks (id, title) select id, hex(zeroblob(2048)) from ids";
+    db.exec(many).unwrap();
+    db.exec(
+        "create trigger tasks_touched after update of title on tasks begin
+            update tasks set updated_by = 'the trigger' where id = new.id; end",
+    )
+    .unwrap();
+    let _tasks = db.table::<Task>("tasks").version("version").keep_history(all());
+    assert_eq!(db.exec("update tasks set title = title || '!'").unwrap().changes, 3000);
+    let kept: (i64, i64, i64) =
+        db.one("select count(*), max(version), sum(updated_by is null) from tasks_history").unwrap().unwrap();
+    assert_eq!(kept, (3000, 0, 3000), "each as it was before the statement");
+    assert_eq!(db.scalar::<i64>("select count(*) from tasks where version = 1").unwrap(), 3000);
+    store.close().unwrap();
+}
+
 /// A row's past version is the history's row, not the statement's: its rowid
 /// may be the one the connection's last insert left.
 #[test]
@@ -335,12 +391,14 @@ fn an_update_reports_no_row_inserted_though_its_history_took_one() {
 #[test]
 #[ignore = "a timing, run by hand"]
 fn what_a_history_costs_an_edit() {
-    let f = fixture();
     let rows: Vec<Task> = (0..10_000).map(|id| task(id, "a task of some length")).collect();
-    f.tasks(all()).insert_all(&rows).unwrap();
-    let plain = f.db.table::<Task>("tasks").version("version");
-    let kept = f.tasks(all().keep(50));
-    for (name, tasks) in [("plain", &plain), ("with a history", &kept)] {
+    for name in ["plain", "with a history"] {
+        // a store of its own: one handle with a history has every write of the table keep it
+        let f = fixture();
+        let plain = f.db.table::<Task>("tasks").version("version");
+        // a statement binds 32,766 values at most
+        rows.chunks(5000).for_each(|rows| drop(plain.insert_all(rows).unwrap()));
+        let tasks = if name == "plain" { plain } else { f.tasks(all().keep(50)) };
         for _ in 0..3 {
             let started = std::time::Instant::now();
             tasks.filter(sql!("id >= ?", 0)).update(title("edited")).unwrap();
